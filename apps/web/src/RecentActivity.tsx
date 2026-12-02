@@ -1,0 +1,9 @@
+import { useQuery } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
+import { api, type Job } from './api';
+const labels:Record<string,string>={succeeded:'завершена',failed:'ошибка',paused_review:'ожидает проверки',paused_provider:'недоступен провайдер',paused_stale:'источники изменились',unknown_remote_outcome:'результат неизвестен',cancelled:'отменена'};
+export function RecentActivity(){
+  const query=useQuery({queryKey:['jobs','activity'],queryFn:()=>api<{items:Job[]}>('/jobs'),refetchInterval:10000});
+  const items=query.data?.items.filter(j=>labels[j.status]).slice(0,3)??[];
+  return <details className="activity"><summary>События задач {items.length>0&&<span aria-label={`${items.length} последних событий`}>{items.length}</span>}</summary><div aria-live="polite">{query.error?<p>Не удалось обновить события.</p>:items.length?items.map(j=><p key={j.id}>{j.kind}: {labels[j.status]}{j.error&&` · ${j.error}`}</p>):<p>Пока нет завершённых задач.</p>}</div><Link to="/runs">Открыть задачи</Link></details>;
+}

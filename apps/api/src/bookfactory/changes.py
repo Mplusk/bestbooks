@@ -112,6 +112,8 @@ def decide(project_id:str,id:str,body:Decision,db:Session=Depends(get_db)):
             db.flush()
         change.result_id=f.id
         change.status="applied"
+        from .revalidation import enqueue_change
+        enqueue_change(db,change)
     change.decided_at=now()
     db.commit()
     return encode(change)

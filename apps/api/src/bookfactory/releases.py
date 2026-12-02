@@ -75,8 +75,10 @@ def export_release(project_id: str, book_id: str, release_id: str, format: str =
     release = db.get(BookRelease, release_id)
     if not release or release.project_id != project_id or release.book_id != book_id: raise HTTPException(404, "Релиз не найден")
     if manifest_hash(release.manifest) != release.manifest_sha256: raise HTTPException(409, "Контрольная сумма релиза не совпадает")
+    chapter_starts = {chapter["scene_ids"][0]: chapter["title"] for chapter in release.manifest.get("chapters", []) if chapter.get("scene_ids")}
     response = render_book(release.manifest["title"], [(x["title"], x["text"]) for x in release.manifest["scenes"]], format,
-                           [x.get("document") for x in release.manifest["scenes"]])
+                           [x.get("document") for x in release.manifest["scenes"]],
+                           [chapter_starts.get(x["scene_id"]) for x in release.manifest["scenes"]])
     response.headers["X-BookFactory-Quality"] = "restored-unverified" if p.restored_unverified else "validated-book-and-series-snapshot"
     response.headers["Content-Disposition"] = f'attachment; filename="bookfactory-release.{format}"'
     return response

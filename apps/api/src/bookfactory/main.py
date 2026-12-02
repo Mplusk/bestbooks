@@ -9,10 +9,12 @@ from sqlalchemy import text
 from redis import Redis
 from . import auth, jobs, literature, providers, semantic, campaigns, retrieval, book_audits, editor, changes, settings, style, files, capabilities, chapter_audits
 from .db import engine
+from . import qualification
+from . import revalidation, storylines
 
 app=FastAPI(title="BookFactory",docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(auth.router,prefix="/api/v1")
-for module in (literature,providers,jobs,semantic,campaigns,retrieval,book_audits,editor,changes,settings,style,files,capabilities,chapter_audits):
+for module in (literature,providers,jobs,semantic,campaigns,retrieval,book_audits,editor,changes,settings,style,files,capabilities,chapter_audits,qualification,revalidation,storylines):
     app.include_router(module.router,prefix="/api/v1",dependencies=[Depends(auth.owner)])
 
 @app.exception_handler(RequestValidationError)

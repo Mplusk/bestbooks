@@ -66,6 +66,10 @@ def build_book_manifest(db: Session, project_id: str, book_id: str, frozen: dict
     if len(scenes) > 1 and not chapters: raise HTTPException(409, "Распределите сцены по главам перед аудитом")
     order_map = {s.id: s for s in scenes}
     ordered = [order_map[sid] for sid in chapter_scene_ids] if chapters else scenes
+    from .storylines import check_deadlines
+    storyline_checks = check_deadlines(db, project_id, book_id)
+    if storyline_checks['status'] != 'PASS':
+        raise HTTPException(409, 'Проверьте сроки сюжетных линий: ' + '; '.join(x['reason'] for x in storyline_checks['items'] if x['status'] != 'PASS'))
     frozen_scenes = {s["scene_id"]: s for s in (frozen or {}).get("scenes", [])}
     items = []
     for s in ordered:
@@ -103,15 +107,15 @@ def build_book_manifest(db: Session, project_id: str, book_id: str, frozen: dict
     events = db.scalars(select(WorldEvent).where(WorldEvent.project_id == project_id).order_by(WorldEvent.id)).all()
     def values(obj, fields): return {name: getattr(obj, name) for name in fields}
     return jsonable_encoder({"version": 1, "project_id": project_id, "book_id": book_id, "book_title": b.title,
-        "canon_head_id": branch.canon_head_id, "chapters": chapter_data, "scenes": items, "previous_releases": previous,
+        "canon_head_id": branch.canon_head_id, "chapters": chapter_data, "scenes": items, "previous_releases": previous, "storyline_checks": storyline_checks,
         "entities": [values(x, ("id", "name", "kind", "description")) for x in entities],
-        "world_events": [values(x, ("id", "entity_id", "predicate", "value", "at", "reading_order", "layer", "holder_id", "source", "basis_id")) for x in events]})
+        "world_events": [values(x, ("id", "entity_id", "predicate", "value", "at", "reading_order", "layer", "holder_id", "source", "basis_id","timing")) for x in events]})
 
 
 @router.post("/projects/{project_id}/books/{book_id}/audits", status_code=202)
 def start_book_audit(project_id: str, book_id: str, db: Session = Depends(get_db)):
     manifest = build_book_manifest(db, project_id, book_id)
-    profile = effective(db, project_id)
+    profile = effective(db, project_id, book_id)
     selected = profile["bindings"].get("series_auditor")
     if not selected: raise HTTPException(409, "Не настроена модель роли series_auditor")
     conn, model, family = get_binding(db, selected)

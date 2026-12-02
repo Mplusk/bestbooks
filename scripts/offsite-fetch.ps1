@@ -1,6 +1,7 @@
 param([string]$Base = "$env:LOCALAPPDATA\BestbooksBackup")
 $ErrorActionPreference = 'Stop'
 $key = Join-Path $Base 'ssh\id_ed25519'
+$knownHosts = Join-Path $Base 'ssh\known_hosts'
 $partial = Join-Path $Base 'transfer.tmp'
 $unpack = Join-Path $Base 'incoming'
 New-Item -ItemType Directory -Force -Path $Base | Out-Null
@@ -12,7 +13,7 @@ try {
     $start.UseShellExecute = $false
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
-    foreach ($arg in @('-i', $key, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', 'root@132.243.234.163', 'fetch')) { $start.ArgumentList.Add($arg) }
+    $start.Arguments = '-i "' + $key + '" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="' + $knownHosts + '" root@132.243.234.163 fetch'
     $process = [System.Diagnostics.Process]::Start($start)
     $out = [System.IO.File]::Create($partial)
     try { $process.StandardOutput.BaseStream.CopyTo($out) } finally { $out.Dispose() }

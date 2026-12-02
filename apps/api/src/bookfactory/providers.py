@@ -279,7 +279,9 @@ def probe(id:str,data:Probe,db:Session=Depends(get_db)):
     m=db.get(Catalog,(id,data.model))
     if c.generation!=generation:
         raise HTTPException(409,"Ключ изменился в ходе проверки")
-    from .capabilities import add
+    from .capabilities import add, observe
+    if status == "supported" and data.operation != "embeddings":
+        observe(db, id, data.model, family, result.model)
     add(db,id,data.model,family,"probe",{data.operation:status},"Результат пробного запроса")
     m.probes={**m.probes,f"{family}/{data.operation}":{"result":status,"at":now()}}
     db.commit()
@@ -301,6 +303,7 @@ def effective(db,scope=None,book_id=None):
     book_profile=latest("book:"+book_id) if book_id else None
     item=book_profile or override or base
     return {"version":item.id if item else None,"preset":item.preset if item else "custom",
+            "sources":{role:level for level,profile in (("workspace",base),("series",override),("book",book_profile)) if profile for role in profile.bindings},
             "bindings":{**(base.bindings if base else {}),**(override.bindings if override else {}),**(book_profile.bindings if book_profile else {})},
             "roles":ROLES,"presets":PRESETS}
 
@@ -311,6 +314,12 @@ def routing(project_id:str|None=None,book_id:str|None=None,db:Session=Depends(ge
 @router.put("/routing")
 def set_routing(data:RoutingInput,db:Session=Depends(get_db)):
     effective(db,data.project_id,data.book_id)
+    validate_roles(db,data)
+    db.add(Profile(scope=("book:"+data.book_id) if data.book_id else (data.project_id or "workspace"),preset=data.preset,bindings={k:v.model_dump() for k,v in data.bindings.items()}))
+    db.commit()
+    return effective(db,data.project_id,data.book_id)
+
+def validate_roles(db,data):
     if set(data.bindings)-set(ROLES):
         raise HTTPException(422,"Неизвестная роль")
     for role,bind in data.bindings.items():
@@ -329,7 +338,4 @@ def set_routing(data:RoutingInput,db:Session=Depends(get_db)):
             expected=pair[-1] if role in (*REVIEWERS,"extractor") else pair[0]
             if c.provider!=expected:
                 raise HTTPException(422,"Подключение не соответствует выбранному профилю")
-    db.add(Profile(scope=("book:"+data.book_id) if data.book_id else (data.project_id or "workspace"),preset=data.preset,bindings={k:v.model_dump() for k,v in data.bindings.items()}))
-    db.commit()
-    return effective(db,data.project_id,data.book_id)
 

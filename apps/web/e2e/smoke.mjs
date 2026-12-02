@@ -20,8 +20,19 @@ try {
   browser=await chromium.launch({channel:'chrome',headless:true});
   const page=await browser.newPage({viewport:{width:1440,height:900}});
   await page.goto(origin);
-  await page.getByLabel('Электронная почта').fill('maksim@kuchermg.ru');
-  await page.getByRole('button',{name:'Получить ссылку для входа'}).click();
+  await page.getByLabel('Электронная почта').waitFor();
+  await page.keyboard.press('Tab');
+  await expect(page.getByLabel('Электронная почта')).toBeFocused();
+  if(await page.getByLabel('Электронная почта').evaluate(el=>getComputedStyle(el).outlineStyle)==='none')throw new Error('Нет видимого фокуса поля входа');
+  const contrast=await page.locator('.login-form > .muted').evaluate(el=>{
+    const rgb=getComputedStyle(el).color.match(/\d+/g).slice(0,3).map(Number).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4});
+    return 1.05/(.05+.2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2]);
+  });
+  if(contrast<4.5)throw new Error(`Недостаточный контраст текста входа: ${contrast.toFixed(2)}`);
+  await page.keyboard.insertText('maksim@kuchermg.ru');
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button',{name:'Получить ссылку для входа'})).toBeFocused();
+  await page.keyboard.press('Enter');
   await page.getByText('Проверьте почту').waitFor();
   let token; for(let i=0;i<50;i++){try{token=await readFile(sink,'utf8');break}catch{await delay(100)}}
   if(!token) throw new Error('test mail not delivered');
@@ -105,10 +116,23 @@ try {
   await page.getByLabel('Имя или название').fill('Лина');
   await page.getByRole('button',{name:'Добавить карточку'}).click();
   await page.getByText('Лина',{exact:true}).first().waitFor();
+  await page.getByRole('link',{name:'Задачи',exact:true}).click();
+  await page.getByText('Модель для этого запуска').click();
+  await page.getByLabel('Роль',{exact:true}).selectOption('writer');
+  await expect(page.getByRole('button',{name:'Запустить',exact:true})).toBeDisabled();
+  await page.getByLabel('Роль',{exact:true}).selectOption('');
+  await expect(page.getByRole('button',{name:'Запустить',exact:true})).toBeEnabled();
   await page.setViewportSize({width:390,height:844});
   await page.getByLabel('Открыть меню').click();
   await page.getByRole('link',{name:'Библиотека'}).first().click();
   await page.getByRole('heading',{name:'Библиотека'}).waitFor();
+  for(const width of [320,390,768,1024,1440]){
+    await page.setViewportSize({width,height:844});
+    const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth);
+    if(overflow>1){const bad=await page.evaluate(()=>[...document.querySelectorAll('body *')].filter(el=>el.getBoundingClientRect().right>innerWidth+1).slice(0,8).map(el=>`${el.tagName}.${el.className} ${Math.round(el.getBoundingClientRect().right)}`));throw new Error(`Горизонтальное переполнение на ширине ${width}: ${overflow}px (${bad.join(', ')})`)}
+  }
+  await page.setViewportSize({width:390,height:844});
+  if(await page.locator('.sidebar').evaluate(el=>getComputedStyle(el).visibility)!=='hidden')throw new Error('Закрытое мобильное меню остаётся доступным фокусу');
   console.log('E2E: вход, мастер, сцена, сохранение, импорт, экспорт, план, ветка, глава, безопасная остановка кампании и мобильная навигация прошли.');
 } finally {
   if(browser) await browser.close();

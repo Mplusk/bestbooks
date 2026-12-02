@@ -85,6 +85,8 @@ def seed_demo(db: Session, data: SeedSeries) -> list[str]:
     db.flush()
     from .branches import main_branch
     main_branch(db, p.id)
+    from .demo_inputs import enrich_demo
+    enrich_demo(db,p.id,data)
     other = Project(id=uid(), title="Демонстрация изоляции: другой мир", description="Независимый мир с персонажем по имени Марк.", status="active")
     db.add(other); db.flush()
     db.add(Entity(project_id=other.id, name="Марк", kind="character", description="картограф"))

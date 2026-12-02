@@ -1,8 +1,8 @@
 """Select canon that an author may use at this story and reading position."""
-from sqlalchemy import and_, select
+from sqlalchemy import func, select
 
 from .branches import BranchHead, get_branch, main_branch
-from .literature import Fact, Revision, Validation
+from .literature import Fact, Validation
 from .semantic import Entity, SceneScope
 
 
@@ -25,6 +25,7 @@ def visible_facts(db, project_id, scene_id, branch_id=None):
             .join(SceneScope, SceneScope.scene_id == BranchHead.scene_id)
             .where(BranchHead.branch_id == branch.id, SceneScope.project_id == project_id,
                    SceneScope.scene_id != scene_id, SceneScope.layer == frame.layer, SceneScope.at <= frame.at,
+                   func.coalesce(SceneScope.calendar_id,"story") == (frame.calendar_id or "story"),
                    SceneScope.reading_order < frame.reading_order, BranchHead.accepted_revision_id.is_not(None)))
         valid_revisions = list(db.scalars(previous))
         if valid_revisions:

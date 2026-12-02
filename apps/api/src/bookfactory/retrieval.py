@@ -71,14 +71,15 @@ def selected_branch(db,project_id,id=None):
         return get_branch(db,project_id,id)
     return main_branch(db,project_id)
 
-def matched(db,project_id,branch_id,q,limit=12,clock=None,reader=None):
+def matched(db,project_id,branch_id,q,limit=12,clock=None,reader=None,calendar="story",layer="reality"):
     query=(select(Scene,Revision).join(BranchHead,BranchHead.scene_id==Scene.id)
            .join(Revision,Revision.id==BranchHead.accepted_revision_id)
            .where(Scene.project_id==project_id,BranchHead.branch_id==branch_id,Revision.scene_id==Scene.id))
     if clock is not None or reader is not None:
         if clock is None or reader is None:
             return []
-        query=query.join(SceneScope,SceneScope.scene_id==Scene.id).where(SceneScope.at<=clock,SceneScope.reading_order<reader)
+        query=query.join(SceneScope,SceneScope.scene_id==Scene.id).where(SceneScope.at<=clock,SceneScope.reading_order<reader,
+            func.coalesce(SceneScope.calendar_id,"story")==calendar,SceneScope.layer==layer)
     if db.get_bind().dialect.name=="postgresql":
         lexical=literal_column("literature_revisions.search_vector")
         tsquery=func.websearch_to_tsquery(text("'russian'::regconfig"),q)

@@ -52,6 +52,10 @@ def main():
                 dispatch()
                 active={id:f for id,f in active.items() if not f.done()}
                 with SessionLocal() as db:
+                    from .qualification import candidate, evaluate_one
+                    quality_id = candidate(db)
+                    if quality_id and quality_id not in active and len(active)<2:
+                        active[quality_id] = pool.submit(evaluate_one,quality_id)
                     expired=db.scalars(select(IndexBuild).where(IndexBuild.status=="running",IndexBuild.updated_at<now()-600))
                     for build in expired:
                         build.status,build.error="failed","unknown_remote_outcome"

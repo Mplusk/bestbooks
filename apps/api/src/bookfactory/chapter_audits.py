@@ -80,7 +80,11 @@ def build_manifest(db,project_id,chapter_id,branch_id):
 
 @router.post('/projects/{project_id}/chapters/{chapter_id}/branch-audits',status_code=202)
 def start_audit(project_id:str,chapter_id:str,body:AuditInput,db:Session=Depends(get_db)):
-    manifest=build_manifest(db,project_id,chapter_id,body.branch_id)
+    row=create_audit(db,project_id,chapter_id,body.branch_id)
+    db.commit();return encoded(row)
+
+def create_audit(db,project_id,chapter_id,branch_id):
+    manifest=build_manifest(db,project_id,chapter_id,branch_id)
     profile=effective(db,project_id,manifest['book_id']); selected=profile['bindings'].get('series_auditor')
     if not selected: raise HTTPException(409,'Не настроена модель роли series_auditor')
     conn,model,family=get_binding(db,selected)
@@ -88,9 +92,9 @@ def start_audit(project_id:str,chapter_id:str,body:AuditInput,db:Session=Depends
         raise HTTPException(409,'Аудитор должен использовать другого провайдера')
     binding={**selected,'provider':conn.provider,'family':family,'input_limit':model.input_limit,
              'catalog_output_limit':model.output_limit,'credential_generation':conn.generation,'routing_version':profile['version']}
-    row=ChapterAudit(id=uid(),project_id=project_id,chapter_id=chapter_id,branch_id=body.branch_id,status='queued',
+    row=ChapterAudit(id=uid(),project_id=project_id,chapter_id=chapter_id,branch_id=branch_id,status='queued',
                      binding=binding,manifest=manifest,manifest_sha256=manifest_hash(manifest))
-    db.add(row);db.commit();return encoded(row)
+    db.add(row);db.flush();return row
 
 @router.get('/projects/{project_id}/chapters/{chapter_id}/branch-audits')
 def list_audits(project_id:str,chapter_id:str,db:Session=Depends(get_db)):
@@ -129,7 +133,8 @@ def complete(db,audit_id,fence,report=None,error=None):
     for key in DIMENSIONS:
         if not parsed[key]['reason'].strip() or parsed[key]['status']=='INCONCLUSIVE': problems.append(key.upper()+'_INCOMPLETE')
     failed=any(parsed[key]['status']=='FAIL' for key in DIMENSIONS) or any(f['severity'] in ('major','blocker') for f in parsed['findings'])
-    row.report={**parsed,'problems':problems,'manifest_sha256':row.manifest_sha256,
+    row.report={**parsed,'actual_model':report.get('_actual_model'),'response_id':report.get('_response_id'),
+                'problems':problems,'manifest_sha256':row.manifest_sha256,
                 'provider':row.binding['provider'],'model':row.binding['model'],
                 'limitations':['Вероятностный аудит не гарантирует отсутствия ошибок.']}
     row.status='INCONCLUSIVE' if problems else 'FAIL' if failed else 'PASS';row.error=', '.join(problems) or None;row.lease=0;db.flush();return encoded(row)
@@ -156,6 +161,8 @@ def audit_chapter(audit_id):
             if count>min(model.input_limit or 16000,64000)*0.9: raise ProviderError('context_overflow_required')
             result=api.generate(work['binding']['model'],work['binding']['family'],system,payload,min(model.output_limit or 8000,8000),schema)
             report=ChapterReport.model_validate_json(result.text).model_dump()
+            report['_actual_model']=result.model
+            report['_response_id']=result.response_id
     except Exception as exc:error=normalize_error(exc)
     finally:
         if api:api.close()

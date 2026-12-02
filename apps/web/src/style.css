@@ -25,3 +25,14 @@
 .branch-editor{border:1px solid #e9e7e3;border-radius:4px;padding:20px;min-height:320px;margin:12px 0}
 
 input[type=checkbox]{width:auto;min-height:auto;margin:0 6px 0 0}.style-metrics{border-top:1px solid #eee;margin:20px 0;padding-top:14px;font-size:12px}.style-metrics summary{cursor:pointer}.style-metrics p{margin:8px 0}.style-metrics blockquote{margin:8px 0;border-left:2px solid #ccd4c9;padding-left:9px}
+.activity{margin:12px 32px 0 auto;max-width:380px;color:var(--ink,#302c28);font-size:.875rem}
+.activity summary{cursor:pointer;text-align:right;font-weight:600}
+.activity summary span{display:inline-block;margin-left:.3rem;padding:.1rem .4rem;border-radius:1rem;background:#ede2d1}
+.activity>div{padding:.35rem 0}.activity p{margin:.5rem 0}.activity a{color:inherit;text-decoration:underline}
+@media(max-width:700px){.activity{margin:10px 20px 0}}
+/* Small supporting text and keyboard focus remain legible across the workspace. */
+.workspace-label,.account small,.crumb,.section-head p,.project-info small,.model-list small,.role-detail>summary span{color:#68645f}
+.muted,.page-heading p,.logout,.provider-row p,.document-row small,.format-toolbar span{color:#625e59}
+summary:focus-visible,.prose-editor:focus-visible{outline:2px solid #335f89;outline-offset:3px}
+@media(max-width:650px){.sidebar{visibility:hidden}.sidebar.open{visibility:visible}}
+.library-panel{min-width:0}.section-head{flex-wrap:wrap}

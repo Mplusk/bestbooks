@@ -6,7 +6,10 @@ revision='0016'
 down_revision='0015'
 
 def upgrade():
-    op.add_column('literature_campaigns',sa.Column('branch_id',sa.String(36),sa.ForeignKey('literature_branches.id'),nullable=True))
+    with op.batch_alter_table('literature_campaigns') as batch:
+        batch.add_column(sa.Column('branch_id',sa.String(36),nullable=True))
+        batch.add_column(sa.Column('audit_id',sa.String(36),nullable=True))
+        batch.create_foreign_key('fk_campaign_branch','literature_branches',['branch_id'],['id'])
     op.create_table('literature_chapter_audits',
         sa.Column('id',sa.String(36),primary_key=True),
         sa.Column('project_id',sa.String(36),sa.ForeignKey('literature_projects.id'),nullable=False),

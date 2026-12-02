@@ -588,3 +588,87 @@ def test_replacing_accepted_scene_requires_review_for_removed_facts_and_deduplic
         facts=db.scalars(select(Fact).where(Fact.project_id==p["id"])).all()
         assert db.get(Fact,old_id).status == "superseded"
         assert sum(f.status == "accepted" for f in facts) == 1
+
+
+def test_chapter_reorder_invalidates_frozen_reading_context(client):
+    from bookfactory.campaigns import Chapter, ChapterScene
+    from bookfactory.semantic import SceneScope, scene_memory
+    p,b,s=make_scene(client)
+    with client.factory.begin() as db:
+        chapter=Chapter(project_id=p['id'],book_id=b['id'],title='Первая глава',order=0)
+        db.add(chapter); db.flush()
+        db.add(ChapterScene(chapter_id=chapter.id,scene_id=s['id'],order=0))
+        db.add(SceneScope(project_id=p['id'],scene_id=s['id'],at=1,reading_order=1,layer='reality'))
+        db.flush(); before=scene_memory(db,p['id'],s['id'])['source_hash']
+        chapter.order=1; db.flush()
+        assert scene_memory(db,p['id'],s['id'])['source_hash'] != before
+        assert s['id'] == db.get(SceneScope,s['id']).scene_id
+
+
+def test_creative_detail_requires_independent_evidence_and_place(client,monkeypatch):
+    import sys
+    from types import ModuleType
+    from bookfactory.semantic import Entity
+    from bookfactory.literature import final_validate,manifest_hash
+    p,_,s=make_scene(client)
+    source={"scene_revision_id":s["revision_id"],"text":s["text"],"plan":{"id":"p"},"style":{"id":"s"},"world":{"frame":{"at":1,"layer":"reality"}}}
+    jobs=ModuleType("bookfactory.jobs");jobs.scene_context=lambda *_:source;monkeypatch.setitem(sys.modules,"bookfactory.jobs",jobs)
+    with client.factory.begin() as db:
+        location=Entity(project_id=p['id'],name='Порт',kind='place',description='');db.add(location);db.flush()
+        fact={"subject":"Порт","predicate":"decorative_detail","value":"Ржавый фонарь","quote":"Ёж","modality":"narrated_observation"}
+        extraction=save_ai_extractions(db,p['id'],s['id'],s['revision_id'],[fact]);h=manifest_hash(source)
+        continuity={"findings":[],"plan_compliance":{"status":"PASS","reason":"Да","quote":"Ёж"},"extraction_coverage":{"status":"PASS","reason":"Проверено"},"creative_details":[]}
+        steps=[{"role":"extractor","status":"succeeded","target_revision_id":s['revision_id'],"source_manifest_hash":h,"output":{"facts":[fact]},"extraction":extraction},
+               {"role":"continuity_reviewer","status":"succeeded","target_revision_id":s['revision_id'],"source_manifest_hash":h,"output":continuity},
+               {"role":"style_reviewer","status":"succeeded","target_revision_id":s['revision_id'],"source_manifest_hash":h,"output":{"findings":[]}}]
+        assert final_validate(db,p['id'],s['id'],s['revision_id'],source,steps)['status']=='INCONCLUSIVE'
+        continuity['creative_details']=[{"status":"PASS","reason":"Без влияния на сюжет","quote":"Ёж"}]
+        assert final_validate(db,p['id'],s['id'],s['revision_id'],source,steps)['status']=='PASS'
+        location.kind='character';db.flush()
+        assert final_validate(db,p['id'],s['id'],s['revision_id'],source,steps)['status']=='INCONCLUSIVE'
+
+
+def test_item_loss_blocks_holder_without_erasing_owner(client,monkeypatch):
+    import sys
+    from types import ModuleType
+    from bookfactory.semantic import Entity,WorldEvent
+    from bookfactory.literature import final_validate,manifest_hash
+    p,_,s=make_scene(client)
+    source={"scene_revision_id":s['revision_id'],"text":s['text'],"plan":{"id":"p"},"style":{"id":"s"},"world":{"frame":{"at":4,"layer":"reality"}}}
+    jobs=ModuleType('bookfactory.jobs');jobs.scene_context=lambda *_:source;monkeypatch.setitem(sys.modules,'bookfactory.jobs',jobs)
+    with client.factory.begin() as db:
+        item=Entity(project_id=p['id'],name='Ключ',kind='item',description='');db.add(item);db.flush()
+        def event(predicate,value,at): return WorldEvent(project_id=p['id'],entity_id=item.id,predicate=predicate,value=value,at=at,layer='reality',source='Автор')
+        db.add_all([event('owner','Музей',1),event('holder','Марк',2),event('lost','утерян',3)]);db.flush()
+        def validate(predicate,value):
+            fact={'subject':'Ключ','predicate':predicate,'value':value,'quote':'Ёж','modality':'narrated_observation'}
+            extraction=save_ai_extractions(db,p['id'],s['id'],s['revision_id'],[fact]);h=manifest_hash(source)
+            steps=[{'role':'extractor','status':'succeeded','target_revision_id':s['revision_id'],'source_manifest_hash':h,'output':{'facts':[fact]},'extraction':extraction},
+                   {'role':'continuity_reviewer','status':'succeeded','target_revision_id':s['revision_id'],'source_manifest_hash':h,'output':{'findings':[],'plan_compliance':{'status':'PASS','reason':'Да','quote':'Ёж'},'extraction_coverage':{'status':'PASS','reason':'Проверено'}}},
+                   {'role':'style_reviewer','status':'succeeded','target_revision_id':s['revision_id'],'source_manifest_hash':h,'output':{'findings':[]}}]
+            return final_validate(db,p['id'],s['id'],s['revision_id'],source,steps)
+        assert validate('owner','Музей')['status']=='PASS'
+        assert validate('holder','Нора')['status']=='FAIL'
+        db.add(event('holder','Нора',4));db.flush()
+        assert validate('holder','Нора')['status']=='PASS'
+        assert validate('owner','Музей')['status']=='PASS'
+
+
+def test_book_exports_follow_chapter_order_and_include_contents(client):
+    import io,zipfile
+    from docx import Document
+    p,b,s=make_scene(client);base=f"/api/v1/projects/{p['id']}"
+    second=client.post(base+f"/books/{b['id']}/scenes",json={'title':'Вторая','text':'Вторая часть','order':1}).json()
+    from bookfactory.campaigns import Chapter,ChapterScene
+    with client.factory.begin() as db:
+        chapter=Chapter(project_id=p['id'],book_id=b['id'],title='Обратный порядок',order=0);db.add(chapter);db.flush()
+        db.add_all([ChapterScene(chapter_id=chapter.id,scene_id=second['id'],order=0),ChapterScene(chapter_id=chapter.id,scene_id=s['id'],order=1)])
+    docx=client.get(base+f"/books/{b['id']}/export",params={'format':'docx'})
+    document=Document(io.BytesIO(docx.content))
+    headings=[x.text for x in document.paragraphs if x.style.name=='Heading 2']
+    assert headings==['Вторая','Первая'] and 'Оглавление' in [x.text for x in document.paragraphs]
+    epub=client.get(base+f"/books/{b['id']}/export",params={'format':'epub'})
+    with zipfile.ZipFile(io.BytesIO(epub.content)) as z:
+        nav=z.read('OEBPS/nav.xhtml').decode();first=z.read('OEBPS/scene-0.xhtml').decode();second_page=z.read('OEBPS/scene-1.xhtml').decode()
+        assert 'Обратный порядок' in nav and nav.index('Вторая') < nav.index('Первая')
+        assert 'Вторая часть' in first and 'Ёж' in second_page

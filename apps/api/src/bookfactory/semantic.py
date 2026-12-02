@@ -4,11 +4,13 @@ import json
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import ForeignKey, Integer, String, Text, select
+from sqlalchemy import JSON, BigInteger, ForeignKey, Integer, String, Text, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .db import Base, get_db
 from .literature import PlanningDocument, project, scene, uid
+
+from .story_time import Timing, active_window, prepare, strictly_before
 
 router=APIRouter(prefix="/projects/{project_id}",tags=["Мир"])
 Layer=Literal["reality","dream","memory","plan"]
@@ -25,12 +27,13 @@ class Entity(Base):
 
 class WorldEvent(Base):
     __tablename__="world_events"
+    timing: Mapped[dict|None]=mapped_column(JSON,nullable=True)
     id:Mapped[str]=mapped_column(String(36),primary_key=True,default=uid)
     project_id:Mapped[str]=mapped_column(ForeignKey("literature_projects.id"),index=True)
     entity_id:Mapped[str]=mapped_column(ForeignKey("world_entities.id"),index=True)
     predicate:Mapped[str]=mapped_column(String(40))
     value:Mapped[str]=mapped_column(Text)
-    at:Mapped[int|None]=mapped_column(Integer,index=True)
+    at:Mapped[int|None]=mapped_column(Integer().with_variant(BigInteger(),"postgresql"),index=True)
     reading_order:Mapped[int|None]=mapped_column(Integer)
     layer:Mapped[str]=mapped_column(String(24))
     holder_id:Mapped[str|None]=mapped_column(ForeignKey("world_entities.id"))
@@ -39,9 +42,10 @@ class WorldEvent(Base):
 
 class SceneScope(Base):
     __tablename__="world_scene_scopes"
+    calendar_id: Mapped[str|None]=mapped_column(String(80),nullable=True)
     scene_id:Mapped[str]=mapped_column(ForeignKey("literature_scenes.id"),primary_key=True)
     project_id:Mapped[str]=mapped_column(ForeignKey("literature_projects.id"),index=True)
-    at:Mapped[int|None]=mapped_column(Integer)
+    at:Mapped[int|None]=mapped_column(Integer().with_variant(BigInteger(),"postgresql"))
     reading_order:Mapped[int|None]=mapped_column(Integer)
     layer:Mapped[str]=mapped_column(String(24))
     plan_id:Mapped[str|None]=mapped_column(ForeignKey("literature_planning_documents.id"))
@@ -53,6 +57,7 @@ class EntityBody(BaseModel):
     description:str=Field(default="",max_length=8000)
 
 class WorldBody(BaseModel):
+    timing: Timing | None = None
     entity_id:str
     predicate:Predicate
     value:str=Field(min_length=1,max_length=2000)
@@ -64,6 +69,7 @@ class WorldBody(BaseModel):
     basis_id:str|None=None
 
 class ScopeBody(BaseModel):
+    calendar_id: str | None = Field(default=None,min_length=1,max_length=80)
     plan_id:str|None=None
     at:int|None=None
     reading_order:int|None=None
@@ -117,12 +123,27 @@ def add_event(project_id:str,body:WorldBody,db:Session=Depends(get_db)):
             raise HTTPException(422,"Основание отсутствует в этом мире")
         if body.predicate=="inferred" and (basis.holder_id!=body.holder_id or basis.predicate not in {"holds_clue","knows","inferred"} or basis.layer!="reality" or basis.at is None or body.at is None or basis.at>body.at):
             raise HTTPException(422,"Персонаж не имел этого основания в указанный момент")
-    event=WorldEvent(project_id=project_id,**body.model_dump())
+    event_id=uid()
+    values=body.model_dump(exclude={"timing"})
+    if body.timing:
+        existing = db.scalars(select(WorldEvent).where(WorldEvent.project_id==project_id)).all()
+        try:
+            normalized_time=prepare(event_id,body.timing,existing)
+        except ValueError as exc:
+            raise HTTPException(422,str(exc)) from exc
+        if body.at is not None and (normalized_time.start_min!=body.at or normalized_time.start_max!=body.at):
+            raise HTTPException(422,"Точное время расходится с заданными границами")
+        values["timing"]=normalized_time.external()
+        values["at"]=normalized_time.start_min if normalized_time.start_min==normalized_time.start_max else None
+    event=WorldEvent(id=event_id,project_id=project_id,**values)
     db.add(event)
     db.commit()
     return record(event)
 
-def project_state(events,at,layer,reading_order):
+def project_state(events,at,layer,reading_order,calendar="story"):
+    events=list(events)
+    if calendar!="story" or any(getattr(e,"timing",None) for e in events):
+        return timed_state(events,at,layer,reading_order,calendar)
     latest={}
     uncertain=[]
     for e in events:
@@ -155,11 +176,48 @@ def project_state(events,at,layer,reading_order):
             items.append(record(sorted(records,key=lambda e:e.id)[0]))
     return {"items":sorted(items,key=lambda e:e["id"]),"uncertain":sorted(uncertain,key=lambda e:e["id"])}
 
+def timed_state(events,at,layer,reading_order,calendar):
+    edges={}
+    grouped={}
+    for event in events:
+        if event.layer!=layer:
+            continue
+        clock=event.timing or {}
+        for relation in clock.get("links",[]):
+            kind=relation["kind"]
+            if kind in ("before","causes","after","requires"):
+                first,last=(event.id,relation["event_id"]) if kind in ("before","causes") else (relation["event_id"],event.id)
+                edges.setdefault(first,set()).add(last)
+        if event.predicate=="revealed":
+            if reading_order is None or event.reading_order is None or event.reading_order>reading_order:
+                continue
+            status,lo,hi="active",event.reading_order,event.reading_order
+        else:
+            status,lo,hi=active_window(event,at,calendar)
+            if status=="outside":
+                continue
+        field={"lost":"holder","inferred":"knows"}.get(event.predicate,event.predicate)
+        grouped.setdefault((event.entity_id,field,event.holder_id),[]).append((event,status,lo,hi))
+    items=[]
+    uncertain=[]
+    for candidates in grouped.values():
+        # Ignore effects definitively superseded by another effect. Overlapping
+        # windows without an explicit order cannot select a new winner.
+        latest_lower=max((lo for _,st,lo,_ in candidates if st=="active" and lo is not None),default=None)
+        possible=[row for row in candidates if row[3] is None or latest_lower is None or row[3]>=latest_lower]
+        if edges:
+            possible=[row for row in possible if not any(other[1]=="active" and strictly_before(row[0].id,other[0].id,edges) for other in possible if other[0].id!=row[0].id)]
+        if len({(e.predicate,e.value) for e,_,_,_ in possible})==1 and all(st=="active" for _,st,_,_ in possible):
+            items.append(record(min((e for e,_,_,_ in possible),key=lambda e:e.id)))
+        else:
+            uncertain.extend(record(e) for e,_,_,_ in possible)
+    return {"items":sorted(items,key=lambda e:e["id"]),"uncertain":sorted(uncertain,key=lambda e:e["id"])}
+
 @router.get("/world-state")
-def world_state(project_id:str,at:int|None=None,layer:Layer="reality",reading_order:int|None=None,db:Session=Depends(get_db)):
+def world_state(project_id:str,at:int|None=None,layer:Layer="reality",reading_order:int|None=None,calendar_id:str="story",db:Session=Depends(get_db)):
     project(db,project_id)
     rows=db.scalars(select(WorldEvent).where(WorldEvent.project_id==project_id)).all()
-    return project_state(rows,at,layer,reading_order)
+    return project_state(rows,at,layer,reading_order,calendar_id)
 
 @router.get("/scenes/{scene_id}/scope")
 def scope(project_id:str,scene_id:str,db:Session=Depends(get_db)):
@@ -185,17 +243,32 @@ def set_scope(project_id:str,scene_id:str,body:ScopeBody,db:Session=Depends(get_
     return record(row)
 
 def scene_memory(db,project_id,scene_id):
+    from .campaigns import Chapter, ChapterScene
+    from .literature import Book, Scene
     frame=db.get(SceneScope,scene_id)
     rows=db.scalars(select(WorldEvent).where(WorldEvent.project_id==project_id)).all()
     entity_rows=db.scalars(select(Entity).where(Entity.project_id==project_id)).all()
     # Bind validation to concealed as well as visible source data without
     # disclosing private canon to the writer's context.
+    books=db.scalars(select(Book).where(Book.project_id==project_id)).all()
+    chapters=db.scalars(select(Chapter).where(Chapter.project_id==project_id)).all()
+    chapter_ids=[c.id for c in chapters]
+    links=db.scalars(select(ChapterScene).where(ChapterScene.chapter_id.in_(chapter_ids))).all()
+    scenes=db.scalars(select(Scene).where(Scene.project_id==project_id)).all()
+    scopes=db.scalars(select(SceneScope).where(SceneScope.project_id==project_id)).all()
     source={"entities": sorted((record(e) for e in entity_rows),key=lambda e:e["id"]),
-            "events": sorted((record(e) for e in rows),key=lambda e:e["id"])}
+            "events": sorted((record(e) for e in rows),key=lambda e:e["id"]),
+            # Reordering invalidates old reader/reveal checks, including checks
+            # for scenes whose own text and world time did not change.
+            "reading_manifest": {"books":sorted((b.id,b.order) for b in books),
+                "chapters":sorted((c.id,c.book_id,c.order) for c in chapters),
+                "scenes":sorted((s.id,s.book_id,s.order) for s in scenes),
+                "links":sorted((link.chapter_id,link.scene_id,link.order) for link in links),
+                "scope":sorted((s.scene_id,s.reading_order) for s in scopes)}}
     source_hash=hashlib.sha256(json.dumps(source,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode("utf-8")).hexdigest()
     if not frame:
         return {"frame":None,"states":[],"source_hash":source_hash}
-    states=project_state(rows,frame.at,frame.layer,frame.reading_order)
+    states=project_state(rows,frame.at,frame.layer,frame.reading_order,frame.calendar_id or "story")
     # Concealed information about a secret does not enter the writer context through author notes.
     visible=[e for e in states["items"] if e["predicate"]!="revealed" and
              (e["predicate"] not in {"knows","holds_clue","inferred","belief"} or e["holder_id"]==frame.pov_id)]

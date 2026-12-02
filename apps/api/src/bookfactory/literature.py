@@ -40,6 +40,7 @@ def manifest_hash(source: dict) -> str:
 
 class Project(Base):
     __tablename__ = "literature_projects"
+    editorial_epoch: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     title: Mapped[str] = mapped_column(String(300))
     description: Mapped[str] = mapped_column(Text, default="")
@@ -282,14 +283,10 @@ def update_project(project_id: str, body: ProjectUpdate, db: Session = Depends(g
 @router.post("/projects/{project_id}/archive")
 def archive_project(project_id: str, db: Session = Depends(get_db)):
     obj = project(db, project_id, lock=True)
-    # Until a transactional stop-and-archive command exists, do not archive
-    # while any job could still be resumed or write its result.
-    import sys
-    if "bookfactory.jobs" in sys.modules:
-        from .jobs import Run
-        active = db.scalar(select(Run.id).where(Run.project_id == project_id,
-                           Run.status.not_in(["succeeded", "failed", "cancelled"])).limit(1))
-        if active: raise HTTPException(409, "Перед архивированием отмените незавершённые задания")
+    if obj.status != "archived":
+        from .archive_work import withdraw
+        withdraw(db,project_id)
+        obj.editorial_epoch += 1
     obj.status = "archived"; db.commit()
     return project_json(obj)
 
@@ -392,7 +389,7 @@ def restore_revision(project_id: str, scene_id: str, body: Restore, db: Session 
 @router.get("/projects/{project_id}/facts")
 def list_facts(project_id: str, db: Session = Depends(get_db)):
     project(db, project_id)
-    return [{"id": x.id, "project_id": x.project_id, "subject": x.subject, "predicate": x.predicate, "value": x.value, "source_type": x.source_type, "status": x.status, "modality": x.modality, "source_revision_id": x.source_revision_id, "quote": x.quote, "quote_sha256": x.quote_sha256, "start_offset": x.start_offset, "end_offset": x.end_offset} for x in db.scalars(select(Fact).where(Fact.project_id == project_id)).all()]
+    return [{"id": x.id, "project_id": x.project_id, "subject": x.subject, "predicate": x.predicate, "value": x.value, "source_type": x.source_type, "status": x.status, "modality": x.modality, "holder": x.holder, "basis_event_id": x.basis_event_id, "source_revision_id": x.source_revision_id, "quote": x.quote, "quote_sha256": x.quote_sha256, "start_offset": x.start_offset, "end_offset": x.end_offset} for x in db.scalars(select(Fact).where(Fact.project_id == project_id)).all()]
 
 
 @router.post("/projects/{project_id}/facts", status_code=201)
@@ -563,12 +560,12 @@ def build_scene_context(db: Session, project_id: str, scene_id: str, branch_id: 
     style = db.scalar(select(PlanningDocument).where(PlanningDocument.project_id == project_id,
                       PlanningDocument.kind == "style", PlanningDocument.approved_at.is_not(None))
                       .order_by(PlanningDocument.approved_at.desc()))
-    scope = {}
+    scope = {"editorial_epoch":proj.editorial_epoch} if proj.editorial_epoch else {}
     if branch_id:
         from .branches import get_branch
         branch = get_branch(db, project_id, branch_id, writable=True)
         if not branch.is_main:
-            scope = {"branch_id": branch.id, "base_canon_head_id": branch.canon_head_id}
+            scope.update(branch_id=branch.id, base_canon_head_id=branch.canon_head_id)
     return {**scope, "project_id": project_id, "project_title": proj.title, "project_description": proj.description,
             "wizard_config": proj.wizard_config, "scene_id": scene_id,
             "scene_revision_id": rev.id, "scene_title": obj.title, "text": rev.text, "provider": rev.provider,
@@ -604,6 +601,20 @@ def save_ai_draft(db: Session, project_id: str, scene_id: str, expected_revision
     head = db.get(BranchHead, (main.id, scene_id))
     if head is None: raise HTTPException(409, "Основная ветка не содержит сцену")
     head.draft_revision_id = revision.id
+    db.add(revision)
+    db.flush()
+    return revision.id
+
+
+def save_alternate(db, project_id, scene_id, expected_revision_id, text, provider, branch_id=None):
+    """Keep the completed AI alternative accessible without moving either head."""
+    project(db,project_id,True)
+    obj=scene(db,project_id,scene_id)
+    old=db.get(Revision,expected_revision_id)
+    if not old or old.scene_id!=scene_id or scoped_revision(db,project_id,obj,branch_id)==expected_revision_id:
+        return None
+    revision=Revision(id=uid(),scene_id=scene_id,parent_id=expected_revision_id,text=text,
+                      sha256=digest(text),source="ai_variant",provider=provider)
     db.add(revision)
     db.flush()
     return revision.id
@@ -735,7 +746,7 @@ def final_validate(db: Session, project_id: str, scene_id: str, revision_id: str
     candidate_ids = evidence.get("ids", []) if extracted else []
     proposals = {f.id: f for f in db.scalars(select(Fact).where(Fact.project_id == project_id, Fact.id.in_(candidate_ids))).all()}
     if len(set(candidate_ids)) != len(candidate_ids) or len(proposals) != len(candidate_ids): incomplete.append("extraction_evidence")
-    allowed_predicates = {"status", "health", "location", "owner", "holder", "lost", "holds_clue", "knows", "inferred", "revealed", "belief", "opened", "resolved", "exception", "ability"}
+    allowed_predicates = {"status", "health", "location", "owner", "holder", "lost", "holds_clue", "knows", "inferred", "revealed", "belief", "opened", "resolved", "exception", "ability", "decorative_detail"}
     extracted_facts = extracted.get("output", {}).get("facts", [])
     for fact_id, item in zip(candidate_ids, extracted_facts):
         fact = proposals.get(fact_id)
@@ -765,13 +776,20 @@ def final_validate(db: Session, project_id: str, scene_id: str, revision_id: str
             incomplete.append("knowledge_holder_or_reader_scope"); continue
         if not scoped or scoped.get("at") is None:
             incomplete.append("scene_time_scope"); continue
+        if predicate == "decorative_detail":
+            assessments = [v for v in continuity.get("creative_details", []) if isinstance(v, dict) and v.get("quote") == fact.quote]
+            if (subjects[0].kind != "place" or len(fact.value) > 300 or len(assessments) != 1
+                    or assessments[0].get("status") != "PASS" or not assessments[0].get("reason")):
+                incomplete.append("creative_detail_review"); continue
+            accepted_candidates.append(fact.id)
+            continue
         if predicate in {"knows", "holds_clue", "inferred"}:
             holders = entity_names.get(normalized(fact.holder or "").casefold(), [])
             if len(holders) != 1 or holders[0].kind != "character":
                 incomplete.append("knowledge_holder_ambiguous_or_missing"); continue
             knowledge_events = [e for e in events if e.entity_id == subjects[0].id and e.holder_id == holders[0].id
                                 and e.layer == scoped.get("layer", "reality") and e.predicate in ({"knows", "inferred"} if predicate in {"knows", "inferred"} else {"holds_clue"})]
-            state = project_state(knowledge_events, scoped["at"], scoped.get("layer", "reality"), scoped.get("reading_order"))
+            state = project_state(knowledge_events, scoped["at"], scoped.get("layer", "reality"), scoped.get("reading_order"), scoped.get("calendar_id") or "story")
             if state["uncertain"]:
                 incomplete.append("knowledge_time_or_state_uncertain"); continue
             matching = [e for e in state["items"] if normalized(e["value"]).casefold().strip() == normalized(fact.value).casefold().strip()]
@@ -793,11 +811,21 @@ def final_validate(db: Session, project_id: str, scene_id: str, revision_id: str
         # and holder share a physical-possession timeline; ownership stays separate.
         relevant_predicates = {"holder", "lost"} if predicate in {"holder", "lost"} else {predicate}
         relevant = [e for e in events if e.entity_id == subjects[0].id and e.layer == scoped.get("layer", "reality") and e.predicate in relevant_predicates]
-        state = project_state(relevant, scoped["at"], scoped.get("layer", "reality"), scoped.get("reading_order"))
+        state = project_state(relevant, scoped["at"], scoped.get("layer", "reality"), scoped.get("reading_order"), scoped.get("calendar_id") or "story")
         if state["uncertain"]:
             incomplete.append("world_state_conflicts_or_unknown_time"); continue
         matching = [e for e in state["items"] if e["predicate"] == predicate]
         if not matching:
+            lost = [e for e in state["items"] if e["predicate"] == "lost" and
+                    normalized(e["value"]).casefold().strip() in {"lost", "true", "1", "да", "утерян", "утеряна", "потерян", "потеряна", "потеряно"}]
+            if predicate == "holder" and subjects[0].kind == "item" and lost:
+                issues.append({"category": "FORMAL_CANON", "severity": "major", "description": "Предмет используется после зарегистрированной потери без события возвращения", "quote": fact.quote, "fact_id": fact.id, "source_ids": [e["id"] for e in lost]})
+                continue
+            future = [e for e in relevant if e.at is not None and e.at > scoped["at"]]
+            if future:
+                issues.append({"category": "FUTURE_IMPACT", "severity": "info", "description": "У нового факта есть более поздние события; требуется анализ изменения канона", "quote": fact.quote, "fact_id": fact.id, "source_ids": [e.id for e in future]})
+                incomplete.append("future_impact_change_request")
+                continue
             declarations = db.scalars(select(Fact).where(Fact.project_id == project_id, Fact.status == "accepted",
                                        Fact.source_type == "author_declaration", Fact.modality == "author_declaration")).all()
             declarations = [d for d in declarations if normalized(d.subject).casefold().strip() == normalized(fact.subject).casefold().strip()
@@ -814,6 +842,10 @@ def final_validate(db: Session, project_id: str, scene_id: str, revision_id: str
         value = normalized(fact.value).casefold().strip()
         if value not in known_values:
             prior = next(iter(known_values))
+            future = [e for e in relevant if e.at is not None and e.at > scoped["at"]]
+            if future:
+                issues.append({"category": "FUTURE_IMPACT", "severity": "info", "description": "Изменение прошлого затрагивает более поздние события; требуется анализ канона", "quote": fact.quote, "fact_id": fact.id, "source_ids": [e.id for e in future]})
+                incomplete.append("future_impact_change_request")
             alive = {"жив", "жива", "живой", "живая", "alive"}
             dead = {"мертв", "мёртв", "мертва", "мёртвый", "мёртвая", "погиб", "погибла", "dead"}
             definite = (predicate == "status" and ((value in alive and prior in dead) or (value in dead and prior in alive)))

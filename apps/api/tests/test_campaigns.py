@@ -97,12 +97,26 @@ def test_chapter_acceptance_promotes_all_only_after_audits(client,monkeypatch):
                    {'role':'style_reviewer','status':'succeeded','target_revision_id':rev,'source_manifest_hash':h,'output':{'findings':[]}}]
             checked=literature.final_validate(db,p['id'],s['id'],rev,source,steps)
             assert checked['status']=='PASS';reports[s['id']]=checked['id']
-        manifest=chapter_audits.build_manifest(db,p['id'],ch['id'],br['id'])
-        audit=chapter_audits.ChapterAudit(id=literature.uid(),project_id=p['id'],chapter_id=ch['id'],branch_id=br['id'],status='running',binding={'provider':'openai','model':'fixture'},manifest=manifest,manifest_sha256=literature.manifest_hash(manifest),fence=1)
-        db.add(audit);db.flush()
-        coverage={k:{'status':'PASS','reason':'Проверено'} for k in chapter_audits.DIMENSIONS}
-        assert chapter_audits.complete(db,audit.id,1,{'summary':'Глава проверена','findings':[],**coverage})['status']=='PASS'
-        audit_id=audit.id
+    import json
+    from types import SimpleNamespace
+    from contextlib import nullcontext
+    from bookfactory import permits
+    coverage={k:{'status':'PASS','reason':'Проверено'} for k in chapter_audits.DIMENSIONS}
+    class FakeAdapter:
+        def count_tokens(self,*args):return 100
+        def generate(self,*args):return SimpleNamespace(text=json.dumps({'summary':'Глава проверена','findings':[],**coverage}),model='fixture',response_id='response')
+        def close(self):pass
+    monkeypatch.setattr(chapter_audits,'SessionLocal',client.factory)
+    monkeypatch.setattr(chapter_audits,'get_binding',lambda *_:(SimpleNamespace(generation=1,provider='openai'),SimpleNamespace(input_limit=10000,output_limit=1000),'responses'))
+    monkeypatch.setattr(chapter_audits,'effective',lambda *_:{'bindings':{'series_auditor':{'model':'fixture'}},'preset':'openai','version':1})
+    monkeypatch.setattr(chapter_audits,'adapter',lambda *_:FakeAdapter())
+    monkeypatch.setattr(chapter_audits,'heartbeat',lambda *_:nullcontext())
+    monkeypatch.setattr(permits,'permit',lambda:nullcontext())
+    scheduled=client.post(base+'/chapters/'+ch['id']+'/branch-audits',json={'branch_id':br['id']})
+    assert scheduled.status_code==202,scheduled.text
+    audit_id=scheduled.json()['id']
+    chapter_audits.audit_chapter.run(audit_id)
+    with client.factory() as db:assert db.get(chapter_audits.ChapterAudit,audit_id).status=='PASS'
     body={'branch_id':br['id'],'expected_canon_head_id':None,'expected_revisions':{s['id']:edited[i]['revision_id'] for i,s in enumerate(scenes)},'audit_id':audit_id,'validation_ids':reports}
     url=base+'/chapters/'+ch['id']+'/accept'
     mismatch={**body,'expected_revisions':{**body['expected_revisions'],scenes[1]['id']:'stale'}}
@@ -115,3 +129,86 @@ def test_chapter_acceptance_promotes_all_only_after_audits(client,monkeypatch):
         main=client.get(base+'/scenes/'+s['id']).json()
         assert main['revision_id']==edited[i]['revision_id']==main['accepted_revision_id']
     assert client.post(url,json=body).status_code==409
+
+def test_branch_campaign_advances_only_after_branch_final_validation(client,monkeypatch):
+    p=client.post('/api/v1/projects',json={'title':'Мир'}).json();base='/api/v1/projects/'+p['id']
+    b=client.post(base+'/books',json={'title':'Книга'}).json()
+    scenes=[client.post(base+'/books/'+b['id']+'/scenes',json={'title':f'Сцена {i}','text':f'Текст {i}'}).json() for i in range(2)]
+    ch=client.post(base+'/books/'+b['id']+'/chapters',json={'title':'Глава'}).json()
+    for i,s in enumerate(scenes):client.post(base+'/chapters/'+ch['id']+'/scenes',json={'scene_id':s['id'],'order':i})
+    br=client.post(base+'/branches',json={'title':'Вариант'}).json()
+    body={'project_id':p['id'],'chapter_id':ch['id'],'branch_id':br['id'],'scene_ids':[s['id'] for s in scenes],'kind':'review'}
+    assert client.post('/api/v1/campaigns',json=body,headers={'Idempotency-Key':'missing-scope'}).status_code==409
+    with client.factory.begin() as db:
+        for i,s in enumerate(scenes):db.add(semantic.SceneScope(scene_id=s['id'],project_id=p['id'],at=i,reading_order=i,layer='reality'))
+    created=client.post('/api/v1/campaigns',json=body,headers={'Idempotency-Key':'branch-campaign'})
+    assert created.status_code==202,created.text
+    cid=created.json()['id']
+    def context(db,project_id,scene_id,branch_id=None):
+        head=db.get(branches.BranchHead,(branch_id,scene_id));rev=db.get(literature.Revision,head.draft_revision_id)
+        return {'scene_revision_id':rev.id,'text':rev.text,'branch_id':branch_id,'base_canon_head_id':None,
+                'plan':{'id':'p'},'style':{'id':'s'},'world':{'frame':{'at':1,'layer':'reality'}}}
+    monkeypatch.setattr(jobs,'scene_context',context)
+    def fake_start(db,data,key=None,commit=True):
+        assert data.branch_id==br['id'] and not commit
+        run=jobs.Run(id=literature.uid(),project_id=data.project_id,scene_id=data.scene_id,kind=data.kind,request_key=key,body_hash='test',status='queued',source=context(db,data.project_id,data.scene_id,data.branch_id),routing={},instructions='',steps=[])
+        db.add(run);db.flush();return run
+    monkeypatch.setattr(jobs,'start',fake_start)
+    with client.factory() as db:campaigns.tick_campaigns(db)
+    running=client.get('/api/v1/campaigns/'+cid).json();assert running['status']=='running' and running['cursor']==0
+    with client.factory.begin() as db:
+        run=db.get(jobs.Run,running['job_id']);source=run.source;rev=source['scene_revision_id'];h=literature.manifest_hash(source)
+        steps=[{'role':'extractor','status':'succeeded','target_revision_id':rev,'source_manifest_hash':h,'output':{'facts':[]},'extraction':{'ids':[],'rejected':[]}},
+               {'role':'continuity_reviewer','status':'succeeded','target_revision_id':rev,'source_manifest_hash':h,'output':{'findings':[],'plan_compliance':{'status':'PASS','reason':'Да','quote':'Текст 0'},'extraction_coverage':{'status':'PASS','reason':'Проверено'}}},
+               {'role':'style_reviewer','status':'succeeded','target_revision_id':rev,'source_manifest_hash':h,'output':{'findings':[]}}]
+        report=literature.final_validate(db,p['id'],scenes[0]['id'],rev,source,steps);assert report['status']=='PASS'
+        from fastapi.encoders import jsonable_encoder
+        run.steps=[{'role':'final_validate','status':'PASS','output':jsonable_encoder(report)}];run.status='succeeded'
+    with client.factory() as db:campaigns.tick_campaigns(db)
+    current=client.get('/api/v1/campaigns/'+cid).json();assert current['cursor']==1 and current['status']=='queued'
+    with client.factory() as db:
+        h=db.get(branches.BranchHead,(br['id'],scenes[0]['id']))
+        assert h.accepted_revision_id==h.draft_revision_id
+        assert db.get(literature.Scene,scenes[0]['id']).accepted_revision_id is None
+    with client.factory() as db:campaigns.tick_campaigns(db)
+    second=client.get('/api/v1/campaigns/'+cid).json();assert second['status']=='running'
+    from bookfactory import qualification, permits
+    from types import SimpleNamespace
+    from contextlib import nullcontext
+    import json
+    with client.factory.begin() as db:
+        run=db.get(jobs.Run,second['job_id']);source=run.source;rev=source['scene_revision_id'];h=literature.manifest_hash(source)
+        steps=[{'role':'extractor','status':'succeeded','target_revision_id':rev,'source_manifest_hash':h,'output':{'facts':[]},'extraction':{'ids':[],'rejected':[]}},
+               {'role':'continuity_reviewer','status':'succeeded','target_revision_id':rev,'source_manifest_hash':h,'output':{'findings':[],'plan_compliance':{'status':'PASS','reason':'Да','quote':'Текст 1'},'extraction_coverage':{'status':'PASS','reason':'Проверено'}}},
+               {'role':'style_reviewer','status':'succeeded','target_revision_id':rev,'source_manifest_hash':h,'output':{'findings':[]}}]
+        report=literature.final_validate(db,p['id'],scenes[1]['id'],rev,source,steps);assert report['status']=='PASS'
+        from fastapi.encoders import jsonable_encoder
+        run.steps=[{'role':'final_validate','status':'PASS','output':jsonable_encoder(report)}];run.status='succeeded'
+        obj=db.get(campaigns.Campaign,cid);config={**obj.config_snapshot};config['policies']={**config['policies'],'values':{**config['policies']['values'],'mode':'autopilot'}};obj.config_snapshot=config
+    monkeypatch.setattr(qualification,'qualifies_for_automatic_acceptance',lambda *_:False)
+    with client.factory() as db:campaigns.tick_campaigns(db)
+    assert client.get('/api/v1/campaigns/'+cid).json()['status']=='needs_audit'
+    with client.factory() as db:
+        assert all(db.get(literature.Scene,s['id']).accepted_revision_id is None for s in scenes)
+    monkeypatch.setattr(qualification,'qualifies_for_automatic_acceptance',lambda *_:True)
+    binding={'connection_id':'fixture','provider':'openai','model':'fixture','family':'responses','resolved':'fixture'}
+    monkeypatch.setattr(qualification,'configuration',lambda *_:{'bindings':{'series_auditor':binding}})
+    monkeypatch.setattr(chapter_audits,'effective',lambda *_:{'bindings':{'series_auditor':{'connection_id':'fixture','model':'fixture'}},'preset':'openai','version':1})
+    monkeypatch.setattr(chapter_audits,'get_binding',lambda *_:(SimpleNamespace(generation=1,provider='openai'),SimpleNamespace(input_limit=10000,output_limit=1000),'responses'))
+    monkeypatch.setattr(chapter_audits,'SessionLocal',client.factory)
+    monkeypatch.setattr(chapter_audits,'scene_context',context)
+    monkeypatch.setattr(chapter_audits,'heartbeat',lambda *_:nullcontext())
+    monkeypatch.setattr(permits,'permit',lambda:nullcontext())
+    coverage={k:{'status':'PASS','reason':'Проверено'} for k in chapter_audits.DIMENSIONS}
+    class FakeAdapter:
+        def count_tokens(self,*args):return 100
+        def generate(self,*args):return SimpleNamespace(text=json.dumps({'summary':'OK','findings':[],**coverage}),model='fixture',response_id='response')
+        def close(self):pass
+    monkeypatch.setattr(chapter_audits,'adapter',lambda *_:FakeAdapter())
+    with client.factory.begin() as db:campaigns.begin_branch_audit(db,db.get(campaigns.Campaign,cid))
+    auditing=client.get('/api/v1/campaigns/'+cid).json();assert auditing['status']=='auditing'
+    chapter_audits.audit_chapter.run(auditing['audit_id'])
+    with client.factory() as db:campaigns.tick_campaigns(db)
+    assert client.get('/api/v1/campaigns/'+cid).json()['status']=='accepted'
+    with client.factory() as db:
+        assert all(db.get(literature.Scene,s['id']).accepted_revision_id==s['revision_id'] for s in scenes)

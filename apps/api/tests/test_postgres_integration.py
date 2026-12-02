@@ -102,3 +102,58 @@ def test_actual_redis_worker_and_watchdog(postgres,monkeypatch):
         with postgres() as db:
             assert db.get(jobs.Run,lost_id).status=="unknown_remote_outcome"
 
+
+
+def test_global_permits_and_release_after_error(postgres,monkeypatch):
+    from bookfactory import permits
+    from bookfactory.adapters import ProviderError
+    with postgres() as db:
+        monkeypatch.setattr(permits,"engine",db.get_bind())
+        with permits.permit(), permits.permit():
+            with pytest.raises(ProviderError,match="local_capacity"):
+                with permits.permit():
+                    pytest.fail("Third external call acquired a slot")
+        with pytest.raises(RuntimeError):
+            with permits.permit():
+                raise RuntimeError("interrupted")
+        with permits.permit(), permits.permit():
+            pass
+
+
+def test_duplicate_delivery_and_late_completion_are_fenced(postgres,monkeypatch):
+    from threading import Event,Thread
+    from bookfactory.adapters import Result
+    entered,release=Event(),Event()
+    calls=[]
+    def delayed(*_):
+        calls.append(True)
+        entered.set()
+        assert release.wait(10)
+        return {"role":"planner","status":"succeeded","output":"план","provider":"openai","model":"offline"}
+    monkeypatch.setattr(jobs,"call",delayed)
+    with postgres() as db:
+        p=literature.create_project(literature.ProjectCreate(title="Ограждение"),db)["id"]
+        b=literature.create_book(p,literature.BookCreate(title="Книга"),db)["id"]
+        s=literature.create_scene(p,b,literature.SceneCreate(title="Сцена"),db)["id"]
+        c=providers.Connection(id=providers.uid(),provider="openai",name="Тест",secret="fixture")
+        db.add(c)
+        db.flush()
+        db.add(providers.Catalog(connection_id=c.id,model="offline",name="offline",raw={},methods=[]))
+        db.add(providers.Profile(scope="workspace",preset="openai",bindings={"planner":{"connection_id":c.id,"model":"offline"}}))
+        db.commit()
+        id=jobs.start(db,jobs.TaskInput(project_id=p,scene_id=s,kind="plan")).id
+    thread=Thread(target=jobs.execute.run,args=(id,))
+    thread.start()
+    try:
+        assert entered.wait(10)
+        jobs.execute.run(id)
+        with postgres.begin() as db:
+            db.get(jobs.Run,id).lease=0
+        dispatcher.dispatch()
+    finally:
+        release.set()
+        thread.join(10)
+    with postgres() as db:
+        run=db.get(jobs.Run,id)
+        assert not thread.is_alive() and calls==[True]
+        assert run.status=="unknown_remote_outcome" and run.stage==0 and run.steps==[]

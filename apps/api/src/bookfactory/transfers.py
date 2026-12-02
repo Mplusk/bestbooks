@@ -54,12 +54,28 @@ def file_response(content: bytes, media_type: str, suffix: str) -> Response:
 
 def manuscript(db: Session, project_id: str, book_id: str) -> tuple[Book, list[tuple[str, str]]]:
     project(db, project_id); obj = book(db, project_id, book_id)
-    scenes = db.scalars(select(Scene).where(Scene.project_id == project_id, Scene.book_id == book_id).order_by(Scene.order, Scene.id)).all()
+    scenes, _ = ordered_book_scenes(db, project_id, book_id)
     parts = []
     for s in scenes:
         rev = db.get(Revision, s.revision_id) if s.revision_id else None
         if rev: parts.append((s.title, rev.text))
     return obj, parts
+
+
+def ordered_book_scenes(db, project_id, book_id):
+    from .campaigns import Chapter, ChapterScene
+    scenes = db.scalars(select(Scene).where(Scene.project_id == project_id, Scene.book_id == book_id).order_by(Scene.order, Scene.id)).all()
+    by_id = {s.id: s for s in scenes}; ordered = []; labels = []
+    chapters = db.scalars(select(Chapter).where(Chapter.project_id == project_id, Chapter.book_id == book_id).order_by(Chapter.order, Chapter.id)).all()
+    for chapter in chapters:
+        links = db.scalars(select(ChapterScene).where(ChapterScene.chapter_id == chapter.id).order_by(ChapterScene.order, ChapterScene.scene_id)).all()
+        first = True
+        for link in links:
+            if link.scene_id in by_id:
+                ordered.append(by_id.pop(link.scene_id)); labels.append(chapter.title if first else None); first = False
+    for scene in scenes:
+        if scene.id in by_id: ordered.append(scene); labels.append(None)
+    return ordered, labels
 
 
 def document_html(document: dict | None, text: str) -> str:
@@ -101,7 +117,7 @@ def document_markdown(document: dict | None, text: str) -> str:
     return "\n\n".join(blocks)
 
 
-def epub_bytes(title: str, parts: list[tuple[str, str]], documents: list[dict | None] | None = None) -> bytes:
+def epub_bytes(title: str, parts: list[tuple[str, str]], documents: list[dict | None] | None = None, chapters: list[str | None] | None = None) -> bytes:
     def page(body: str) -> str:
         return '<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml" lang="ru"><head><title>' + escape(title) + '</title></head><body>' + body + '</body></html>'
     entries = []
@@ -113,9 +129,10 @@ def epub_bytes(title: str, parts: list[tuple[str, str]], documents: list[dict | 
         for index, (name, text) in enumerate(parts):
             filename = f"scene-{index}.xhtml"
             document = documents[index] if documents else None
-            body = "<h1>" + escape(name) + "</h1>" + document_html(document, text)
+            chapter = chapters[index] if chapters else None
+            body = (("<h1>" + escape(chapter) + "</h1>") if chapter else "") + "<h2>" + escape(name) + "</h2>" + document_html(document, text)
             z.writestr("OEBPS/" + filename, page(body))
-            entries.append((f"s{index}", filename)); nav.append(f'<li><a href="{filename}">{escape(name)}</a></li>')
+            entries.append((f"s{index}", filename)); nav.append(f'<li><a href="{filename}">{escape((chapter + " — ") if chapter else "")}{escape(name)}</a></li>')
         z.writestr("OEBPS/nav.xhtml", page('<nav xmlns:epub="http://www.idpf.org/2007/ops" epub:type="toc"><ol>' + "".join(nav) + '</ol></nav>'))
         manifest = '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>' + "".join(f'<item id="{i}" href="{f}" media-type="application/xhtml+xml"/>' for i, f in entries)
         spine = "".join(f'<itemref idref="{i}"/>' for i, _ in entries)
@@ -125,18 +142,21 @@ def epub_bytes(title: str, parts: list[tuple[str, str]], documents: list[dict | 
 
 @router.get("/projects/{project_id}/books/{book_id}/export")
 def export_book(project_id: str, book_id: str, format: str = "txt", db: Session = Depends(get_db)):
-    obj, parts = manuscript(db, project_id, book_id)
-    scenes = db.scalars(select(Scene).where(Scene.project_id == project_id, Scene.book_id == book_id).order_by(Scene.order, Scene.id)).all()
-    revisions = [db.get(Revision, s.revision_id) for s in scenes if s.revision_id]
-    documents = [r.document for r in revisions if r]
-    return render_book(obj.title, parts, format, documents)
+    project(db, project_id); obj = book(db, project_id, book_id)
+    scenes, labels = ordered_book_scenes(db, project_id, book_id)
+    selected = [(s, label, db.get(Revision, s.revision_id)) for s, label in zip(scenes, labels) if s.revision_id]
+    selected = [(s, label, revision) for s, label, revision in selected if revision]
+    return render_book(obj.title, [(s.title, r.text) for s, _, r in selected], format,
+                       [r.document for _, _, r in selected], [label for _, label, _ in selected])
 
 
-def render_book(title: str, parts: list[tuple[str, str]], format: str, documents: list[dict | None] | None = None):
+def render_book(title: str, parts: list[tuple[str, str]], format: str, documents: list[dict | None] | None = None, chapters: list[str | None] | None = None):
+    if chapters is not None and len(chapters) != len(parts): raise HTTPException(422, "Структура глав не совпадает со сценами")
+    chapter_before = lambda i: chapters[i] if chapters else None
     if format == "txt":
-        return file_response((title + "\n\n" + "\n\n".join(name + "\n\n" + text for name, text in parts)).encode("utf-8"), "text/plain; charset=utf-8", "txt")
+        return file_response((title + "\n\nОглавление\n" + "\n".join(((chapter_before(i) + " — ") if chapter_before(i) else "") + name for i,(name,_) in enumerate(parts)) + "\n\n" + "\n\n".join(((chapter_before(i) + "\n\n") if chapter_before(i) else "") + name + "\n\n" + text for i,(name,text) in enumerate(parts))).encode("utf-8"), "text/plain; charset=utf-8", "txt")
     if format == "md":
-        return file_response(("# " + title + "\n\n" + "\n\n".join("## " + name + "\n\n" + document_markdown(documents[i] if documents else None, text) for i, (name, text) in enumerate(parts))).encode("utf-8"), "text/markdown; charset=utf-8", "md")
+        return file_response(("# " + title + "\n\n## Оглавление\n" + "\n".join("- " + (((chapter_before(i) + " — ") if chapter_before(i) else "") + name) for i,(name,_) in enumerate(parts)) + "\n\n" + "\n\n".join((("## " + chapter_before(i) + "\n\n") if chapter_before(i) else "") + "### " + name + "\n\n" + document_markdown(documents[i] if documents else None, text) for i, (name, text) in enumerate(parts))).encode("utf-8"), "text/markdown; charset=utf-8", "md")
     if format == "docx":
         from docx import Document
         from docx.shared import Mm, Pt
@@ -145,8 +165,12 @@ def render_book(title: str, parts: list[tuple[str, str]], format: str, documents
         section.left_margin = section.right_margin = section.top_margin = section.bottom_margin = Mm(18)
         doc.styles["Normal"].font.size = Pt(11); doc.styles["Normal"].paragraph_format.line_spacing = 1.15
         doc.add_heading(title, 0)
+        doc.add_heading("Оглавление", 1)
+        for i, (name, _) in enumerate(parts):
+            doc.add_paragraph(((chapter_before(i) + " — ") if chapter_before(i) else "") + name)
         for index, (scene_title, text) in enumerate(parts):
-            doc.add_heading(scene_title, 1)
+            if chapter_before(index): doc.add_heading(chapter_before(index), 1)
+            doc.add_heading(scene_title, 2)
             document = documents[index] if documents else None
             if not document:
                 for line in text.split("\n"): doc.add_paragraph(line)
@@ -162,13 +186,14 @@ def render_book(title: str, parts: list[tuple[str, str]], format: str, documents
         out = io.BytesIO(); doc.save(out)
         return file_response(out.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx")
     if format == "epub":
-        return file_response(epub_bytes(title, parts, documents), "application/epub+zip", "epub")
+        return file_response(epub_bytes(title, parts, documents, chapters), "application/epub+zip", "epub")
     if format == "pdf":
         try:
             from weasyprint import HTML, CSS
         except ImportError as exc:
             raise HTTPException(503, "PDF-рендерер не установлен") from exc
-        html = "<html lang='ru'><meta charset='utf-8'><body><h1>" + escape(title) + "</h1>" + "".join("<h2>" + escape(scene_title) + "</h2>" + document_html(documents[i] if documents else None, text) for i, (scene_title, text) in enumerate(parts)) + "</body></html>"
+        toc = "<h2>Оглавление</h2><ol>" + "".join(f'<li><a href="#scene-{i}">' + escape(((chapter_before(i) + " — ") if chapter_before(i) else "") + name) + '</a></li>' for i,(name,_) in enumerate(parts)) + "</ol>"
+        html = "<html lang='ru'><meta charset='utf-8'><body><h1>" + escape(title) + "</h1>" + toc + "".join((("<h2>" + escape(chapter_before(i)) + "</h2>") if chapter_before(i) else "") + f'<h3 id="scene-{i}">' + escape(scene_title) + "</h3>" + document_html(documents[i] if documents else None, text) for i, (scene_title, text) in enumerate(parts)) + "</body></html>"
         def no_network(url, *args, **kwargs):
             raise ValueError("Внешние ресурсы запрещены")
         pdf = HTML(string=html, url_fetcher=no_network).write_pdf(stylesheets=[CSS(string="@page {size:A5; margin:18mm} body {font:11pt sans-serif; line-height:1.15}")])

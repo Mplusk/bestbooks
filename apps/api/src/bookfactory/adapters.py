@@ -1,5 +1,8 @@
 """Native provider transports. Only caller-selected official endpoints are permitted."""
 from dataclasses import dataclass, field
+from contextlib import ExitStack
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import time
 
 import httpx
@@ -19,6 +22,59 @@ def normalize_error(exc):
             return "quota_exhausted"
         return "rate_limit"
     return {400:"schema_unsupported",401:"auth",403:"permission",404:"model_unavailable"}.get(status,"unknown_remote_outcome")
+
+def retry_delay(exc, attempt):
+    headers = getattr(getattr(exc,"response",None),"headers",{}) or {}
+    value = headers.get("retry-after")
+    if value:
+        try:
+            return max(0,float(value))
+        except ValueError:
+            try:
+                date = parsedate_to_datetime(value)
+                return max(0,(date-datetime.now(timezone.utc)).total_seconds())
+            except (TypeError,ValueError,OverflowError):
+                pass
+    return 2 ** (attempt + 1)
+
+def request_hop(adapter, operation, label):
+    attempts = min(3,max(1,getattr(adapter,"network_attempts",3)))
+    for attempt in range(attempts):
+        if hasattr(adapter,"attempt_log"):
+            adapter.attempt_log.append({"operation":label,"attempt":attempt+1})
+        try:
+            return operation()
+        except Exception as exc:
+            if normalize_error(exc)!="rate_limit" or attempt+1==attempts:
+                raise
+            delay=retry_delay(exc,attempt)
+            if delay>60:
+                raise
+            time.sleep(delay)
+
+def stream_hop(adapter, create, label):
+    sentinel=object()
+    def open_stream():
+        iterator=iter(create())
+        try:
+            return iterator,next(iterator,sentinel)
+        except Exception:
+            close=getattr(iterator,"close",None)
+            if close:
+                close()
+            raise
+    iterator,first=request_hop(adapter,open_stream,label)
+    if first is sentinel:
+        return
+    try:
+        yield first
+        yield from iterator
+    except Exception as exc:
+        raise ProviderError("unknown_remote_outcome") from exc
+    finally:
+        close=getattr(iterator,"close",None)
+        if close:
+            close()
 
 @dataclass
 class Result:
@@ -50,13 +106,14 @@ class OpenAIAdapter:
         if schema:
             args["text"]={"format":{"type":"json_schema","name":"editorial_result","strict":True,"schema":schema}}
         if stream:
-            with self.client.responses.stream(**args) as events:
+            with ExitStack() as stack:
+                events=request_hop(self,lambda:stack.enter_context(self.client.responses.stream(**args)),"responses_stream")
                 for event in events:
                     if event.type=="response.output_text.delta" and getattr(self,"on_delta",None):
                         self.on_delta(event.delta)
                 response=events.get_final_response()
         else:
-            response=self.client.responses.create(**args)
+            response=request_hop(self,lambda:self.client.responses.create(**args),"responses")
         if response.status != "completed":
             raise ProviderError("incomplete")
         for item in response.output:
@@ -112,7 +169,7 @@ class GeminiAdapter:
         if schema:
             config.update(response_mime_type="application/json",response_json_schema=schema)
         args=dict(model=model,contents=payload,config=config)
-        events=self.client.models.generate_content_stream(**args) if stream else [self.client.models.generate_content(**args)]
+        events=stream_hop(self,lambda:self.client.models.generate_content_stream(**args),"generateContent_stream") if stream else [request_hop(self,lambda:self.client.models.generate_content(**args),"generateContent")]
         text=[]
         finish=None
         last=None
@@ -145,7 +202,7 @@ class GeminiAdapter:
             if stream:
                 current=[]
                 response=None
-                for event in self.client.interactions.create(stream=True,**args):
+                for event in stream_hop(self,lambda:self.client.interactions.create(stream=True,**args),f"interaction_stream_{hop}"):
                     delta=getattr(event,"delta",None)
                     if getattr(delta,"type",None)=="text":
                         current.append(delta.text)
@@ -156,7 +213,7 @@ class GeminiAdapter:
                 if response is None:
                     raise ProviderError("unknown_remote_outcome")
             else:
-                response=self.client.interactions.create(**args)
+                response=request_hop(self,lambda:self.client.interactions.create(**args),f"interaction_{hop}")
                 current=[]
             part=getattr(response,"output_text",None) or "".join(current) or "".join(
                 p.text for s in (response.steps or []) if getattr(s,"type",None)=="model_output"

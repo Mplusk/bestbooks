@@ -36,6 +36,7 @@ class Campaign(Base):
     project_id: Mapped[str] = mapped_column(ForeignKey('literature_projects.id'), index=True)
     chapter_id: Mapped[str] = mapped_column(ForeignKey('literature_chapters.id'), index=True)
     branch_id: Mapped[str | None] = mapped_column(ForeignKey('literature_branches.id'), nullable=True)
+    audit_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     request_key: Mapped[str] = mapped_column(String(128))
     body_hash: Mapped[str] = mapped_column(String(64))
     scene_ids: Mapped[list] = mapped_column(JSON)
@@ -84,7 +85,7 @@ def chapter_json(db, obj):
 
 def show(obj):
     return {'id': obj.id, 'project_id': obj.project_id, 'chapter_id': obj.chapter_id, 'scene_ids': obj.scene_ids,
-            'branch_id':obj.branch_id, 'kind': obj.kind, 'cursor': obj.cursor, 'job_id': obj.job_id, 'status': obj.status, 'config_snapshot':obj.config_snapshot,
+            'branch_id':obj.branch_id, 'audit_id':obj.audit_id, 'kind': obj.kind, 'cursor': obj.cursor, 'job_id': obj.job_id, 'status': obj.status, 'config_snapshot':obj.config_snapshot,
             'reason': obj.reason, 'created_at': obj.created_at}
 
 @router.get('/projects/{project_id}/books/{book_id}/chapters')
@@ -143,6 +144,11 @@ def audit_chapter(project_id: str, chapter_id: str, db: Session = Depends(get_db
 
 @router.post('/projects/{project_id}/chapters/{chapter_id}/accept')
 def accept_chapter(project_id: str, chapter_id: str, body: ChapterAcceptInput, db: Session = Depends(get_db)):
+    result=accept_chapter_atomic(project_id,chapter_id,body,db)
+    db.commit()
+    return result
+
+def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptInput, db: Session):
     """Validate the frozen chapter and promote all scene heads in one transaction."""
     from .branches import Branch, BranchHead, CanonCommit, get_branch
     from .chapter_audits import ChapterAudit, build_manifest
@@ -215,7 +221,6 @@ def accept_chapter(project_id: str, chapter_id: str, body: ChapterAcceptInput, d
               scene_id=sid,revision_id=actual[sid],validation_id=reports[sid].id,snapshot=snapshot,
               fact_ids=[f.id for f in facts_by_scene[sid]])
         db.add(commit);parent.canon_head_id=commit.id;commit_ids.append(commit.id)
-    db.commit()
     return {'chapter_id':chapter_id,'branch_id':branch.id,'scene_ids':ids,'canon_head_id':parent.canon_head_id,'commit_ids':commit_ids,'audit_id':audit.id}
 
 @router.post('/campaigns', status_code=202)
@@ -283,9 +288,14 @@ def campaign_action(campaign_id: str, action: Literal['pause','resume','cancel']
         obj.status='pause_requested' if obj.job_id else 'paused_user'
     elif action=='resume' and obj.status in ('paused_user','paused_provider','paused_review'):
         if obj.status=='paused_review':
-            scene=db.get(Scene,obj.scene_ids[obj.cursor])
-            if not scene or not scene.revision_id or scene.accepted_revision_id != scene.revision_id:
-                raise HTTPException(409,'Следующая сцена недоступна: текущая версия ещё не принята')
+            if obj.branch_id:
+                run=db.get(jobs.Run,obj.job_id) if obj.job_id else None
+                if not run or run.status!='succeeded':raise HTTPException(409,'Нужна успешная проверка текущей сцены ветки')
+                accept_local_step(db,obj,run)
+            else:
+                scene=db.get(Scene,obj.scene_ids[obj.cursor])
+                if not scene or not scene.revision_id or scene.accepted_revision_id != scene.revision_id:
+                    raise HTTPException(409,'Следующая сцена недоступна: текущая версия ещё не принята')
             obj.cursor+=1; obj.job_id=None
         elif obj.job_id:
             run=db.scalar(select(jobs.Run).where(jobs.Run.id==obj.job_id).with_for_update())
@@ -298,18 +308,113 @@ def campaign_action(campaign_id: str, action: Literal['pause','resume','cancel']
             run.status,run.error,run.due='queued',None,0
             jobs.log(db,run)
         obj.status=('running' if obj.job_id else 'queued') if obj.cursor<len(obj.scene_ids) else 'needs_audit'; obj.reason=None
-    elif action=='cancel' and obj.status not in ('cancelled','needs_audit'):
+    elif action=='cancel' and obj.status not in ('cancelled','needs_audit','accepted'):
         obj.status='cancel_requested' if obj.job_id else 'cancelled'
     else: raise HTTPException(409,'Команда недоступна в текущем состоянии')
     db.commit(); return show(obj)
 
+def accept_local_step(db:Session,obj:Campaign,run:jobs.Run):
+    """Only a current, fully validated branch revision enters working memory."""
+    from .branches import Branch, BranchHead, get_branch
+    from .literature import Fact, Validation, manifest_hash
+    branch=get_branch(db,obj.project_id,obj.branch_id,True)
+    parent=db.scalar(select(Branch).where(Branch.id==branch.parent_id,Branch.project_id==obj.project_id).with_for_update())
+    if not parent or not parent.is_main or parent.archived or parent.canon_head_id!=branch.canon_head_id:
+        raise HTTPException(409,'Родительский канон изменился')
+    parent_heads=db.scalars(select(BranchHead).where(BranchHead.branch_id==parent.id).with_for_update()).all()
+    if {h.scene_id:{'draft_revision_id':h.draft_revision_id,'accepted_revision_id':h.accepted_revision_id} for h in parent_heads}!=branch.parent_snapshot:
+        raise HTTPException(409,'Родительский снимок изменился')
+    sid=obj.scene_ids[obj.cursor]
+    head=db.get(BranchHead,(branch.id,sid));steps=[s for s in run.steps if s.get('role')=='final_validate']
+    report=db.get(Validation,steps[-1].get('output',{}).get('id')) if steps else None
+    if not head or not report or report.project_id!=obj.project_id or report.scene_id!=sid or report.revision_id!=head.draft_revision_id:
+        raise HTTPException(409,'Нет итоговой проверки текущей версии ветки')
+    current=jobs.scene_context(db,obj.project_id,sid,branch.id);c=report.coverage
+    if (report.status!='PASS' or c.get('kind')!='final_validation' or c.get('not_run') or c.get('branch_id')!=branch.id
+        or c.get('base_canon_head_id')!=branch.canon_head_id or c.get('source_manifest_hash')!=manifest_hash(current)
+        or any(i.get('severity') in ('major','blocker') for i in report.issues)):
+        raise HTTPException(409,'Итоговая проверка устарела или не пройдена')
+    proposed=db.scalars(select(Fact).where(Fact.project_id==obj.project_id,Fact.status=='proposal',
+                       Fact.source_revision_id==head.draft_revision_id,Fact.modality=='narrated_observation')).all()
+    if any(f.id not in set(c.get('canon_fact_ids',[])) for f in proposed):
+        raise HTTPException(409,'Предложения канона требуют рассмотрения')
+    head.accepted_revision_id=head.draft_revision_id
+    db.flush()
+
+def branch_is_current(db:Session,obj:Campaign):
+    from .branches import Branch, BranchHead, get_branch
+    branch=get_branch(db,obj.project_id,obj.branch_id,True)
+    parent=db.scalar(select(Branch).where(Branch.id==branch.parent_id,Branch.project_id==obj.project_id).with_for_update())
+    if not parent or not parent.is_main or parent.archived or parent.canon_head_id!=branch.canon_head_id:return False
+    heads=db.scalars(select(BranchHead).where(BranchHead.branch_id==parent.id).with_for_update()).all()
+    return {h.scene_id:{'draft_revision_id':h.draft_revision_id,'accepted_revision_id':h.accepted_revision_id} for h in heads}==branch.parent_snapshot
+
+def qualified_runs(db:Session,obj:Campaign):
+    from .qualification import qualifies_for_automatic_acceptance
+    ch=chapter(db,obj.project_id,obj.chapter_id)
+    if obj.scene_ids!=chapter_json(db,ch)['scene_ids']: return None
+    runs=[]
+    for index,sid in enumerate(obj.scene_ids):
+        run=db.scalar(select(jobs.Run).where(jobs.Run.project_id==obj.project_id,jobs.Run.request_key==f'campaign:{obj.id}:{index}'))
+        try:
+            qualified=bool(run and qualifies_for_automatic_acceptance(db,run,ch.book_id))
+        except HTTPException:qualified=False
+        if not run or run.scene_id!=sid or run.source.get('branch_id')!=obj.branch_id or not qualified:return None
+        runs.append(run)
+    return runs
+
+def begin_branch_audit(db:Session,obj:Campaign):
+    if obj.config_snapshot.get('policies',{}).get('values',{}).get('mode')!='autopilot':
+        obj.status='needs_audit';obj.reason='Проверьте главу и подтвердите перенос в основную ветку.';return
+    if not qualified_runs(db,obj):
+        obj.status='needs_audit';obj.reason='Автопринятие недоступно: требуется подтверждённая квалификация всех запусков и полный состав главы.';return
+    from .chapter_audits import create_audit
+    try:
+        with db.begin_nested():
+            audit=create_audit(db,obj.project_id,obj.chapter_id,obj.branch_id)
+            obj.audit_id=audit.id;obj.status='auditing';obj.reason='Выполняется аудит главы перед автопринятием.'
+    except HTTPException as exc:
+        obj.status='needs_audit';obj.reason='Автопринятие остановлено: '+str(exc.detail)
+
+def finish_autopilot(db:Session,obj:Campaign):
+    from .chapter_audits import ChapterAudit
+    from .qualification import configuration
+    audit=db.get(ChapterAudit,obj.audit_id) if obj.audit_id else None
+    if not audit:
+        obj.status='needs_audit';obj.reason='Аудит главы не найден.';return
+    if audit.status in ('queued','running'):return
+    if audit.status!='PASS' or not audit.report:
+        obj.status='needs_audit';obj.reason='Аудит главы не пройден: '+(audit.error or audit.status);return
+    runs=qualified_runs(db,obj)
+    ch=chapter(db,obj.project_id,obj.chapter_id)
+    try:config=configuration(db,obj.project_id,ch.book_id) if runs else None
+    except HTTPException:config=None
+    binding=config['bindings'].get('series_auditor') if config else None
+    if not binding or any(audit.binding.get(k)!=binding.get(k) for k in ('connection_id','provider','model','family')) or (binding.get('resolved') and audit.report.get('actual_model')!=binding['resolved']):
+        obj.status='needs_audit';obj.reason='Аудитор или квалификация профиля изменились; требуется подтверждение автора.';return
+    if any(not r.steps or not isinstance(r.steps[-1].get('output'),dict) or not r.steps[-1]['output'].get('id') for r in runs):
+        obj.status='needs_audit';obj.reason='Нет итогового отчёта одной из сцен.';return
+    validations={run.scene_id:run.steps[-1]['output']['id'] for run in runs}
+    from .branches import get_branch
+    branch=get_branch(db,obj.project_id,obj.branch_id,True)
+    body=ChapterAcceptInput(branch_id=branch.id,expected_canon_head_id=branch.canon_head_id,
+            expected_revisions={s['scene_id']:s['revision_id'] for s in audit.manifest['scenes']},
+            audit_id=audit.id,validation_ids=validations)
+    try:
+        with db.begin_nested():accept_chapter_atomic(obj.project_id,obj.chapter_id,body,db)
+    except HTTPException as exc:
+        obj.status='needs_audit';obj.reason='Автопринятие остановлено: '+str(exc.detail);return
+    obj.status='accepted';obj.reason='Глава прошла аудит и принята автоматически по квалифицированному профилю.'
+
 def tick_campaigns(db: Session):
     """Called by the durable dispatcher. A row lock serializes actions and job creation."""
-    ids=db.scalars(select(Campaign.id).where(Campaign.status.in_(['queued','running','pause_requested','cancel_requested']))).all()
+    ids=db.scalars(select(Campaign.id).where(Campaign.status.in_(['queued','running','pause_requested','cancel_requested','auditing']))).all()
     for campaign_id in ids:
         obj=db.scalar(select(Campaign).where(Campaign.id==campaign_id).with_for_update(skip_locked=True))
         if obj is None: continue
-        if obj.status=='queued' and obj.job_id is None:
+        if obj.status=='auditing':
+            finish_autopilot(db,obj)
+        elif obj.status=='queued' and obj.job_id is None:
             if obj.cursor >= len(obj.scene_ids):
                 obj.status='needs_audit'; db.commit(); continue
             from .settings import snapshot
@@ -318,13 +423,34 @@ def tick_campaigns(db: Session):
             if any(current[k]['version']!=obj.config_snapshot.get(k,{}).get('version') for k in ('policies','limits','prompts','routing')):
                 obj.status='paused_stale'; obj.reason='Настройки изменились после создания кампании. Создайте новый запуск.'
                 db.commit(); continue
-            previous=[db.scalar(select(Scene).where(Scene.id==sid).with_for_update()) for sid in obj.scene_ids[:obj.cursor]]
-            invalid=next((i for i, s in enumerate(previous) if not s or not s.revision_id or s.accepted_revision_id != s.revision_id), None)
+            if obj.branch_id:
+                try:valid_branch=branch_is_current(db,obj)
+                except HTTPException:valid_branch=False
+                if not valid_branch:
+                    obj.status='paused_stale';obj.reason='Родительская ветка изменилась. Создайте новый рабочий снимок.'
+                    db.commit();continue
+            if obj.branch_id:
+                from .branches import BranchHead
+                from .literature import Validation, manifest_hash
+                previous=[db.get(BranchHead,(obj.branch_id,sid)) for sid in obj.scene_ids[:obj.cursor]]
+                invalid=next((i for i,h in enumerate(previous) if not h or not h.draft_revision_id or h.accepted_revision_id!=h.draft_revision_id),None)
+                if invalid is None:
+                    for i,h in enumerate(previous):
+                        source=jobs.scene_context(db,obj.project_id,h.scene_id,obj.branch_id)
+                        candidates=db.scalars(select(Validation).where(Validation.project_id==obj.project_id,Validation.scene_id==h.scene_id,
+                                              Validation.revision_id==h.draft_revision_id,Validation.status=='PASS')).all()
+                        if not any(v.coverage.get('branch_id')==obj.branch_id and v.coverage.get('kind')=='final_validation'
+                                   and not v.coverage.get('not_run') and v.coverage.get('source_manifest_hash')==manifest_hash(source)
+                                   for v in candidates):
+                            invalid=i;break
+            else:
+                previous=[db.scalar(select(Scene).where(Scene.id==sid).with_for_update()) for sid in obj.scene_ids[:obj.cursor]]
+                invalid=next((i for i, s in enumerate(previous) if not s or not s.revision_id or s.accepted_revision_id != s.revision_id), None)
             if invalid is not None:
                 obj.cursor=invalid; obj.status='paused_review'; obj.reason='Ранее принятая сцена изменилась и требует повторной проверки.'
                 db.commit(); continue
             try:
-                run=jobs.start(db,jobs.TaskInput(project_id=obj.project_id,scene_id=obj.scene_ids[obj.cursor],kind=obj.kind,instructions=obj.instructions),key=f'campaign:{obj.id}:{obj.cursor}',commit=False)
+                run=jobs.start(db,jobs.TaskInput(project_id=obj.project_id,scene_id=obj.scene_ids[obj.cursor],kind=obj.kind,instructions=obj.instructions,branch_id=obj.branch_id),key=f'campaign:{obj.id}:{obj.cursor}',commit=False)
                 obj.job_id=run.id; obj.status='running'; obj.reason=None
             except HTTPException as exc:
                 obj.status='paused_provider'; obj.reason=str(exc.detail)
@@ -356,7 +482,18 @@ def tick_campaigns(db: Session):
                     obj.status='paused_provider'; obj.reason=run.error or run.status
                 if before!=run.status: jobs.log(db,run)
             elif run.status=='succeeded':
-                obj.status='paused_review'; obj.reason='Примите текущую сцену перед переходом к следующей.'
+                if obj.branch_id:
+                    try:
+                        accept_local_step(db,obj,run)
+                        obj.cursor+=1;obj.job_id=None
+                        if obj.cursor<len(obj.scene_ids):obj.status='queued';obj.reason=None
+                        else:begin_branch_audit(db,obj)
+                    except HTTPException as exc:
+                        obj.status='paused_review';obj.reason=str(exc.detail)
+                else:
+                    obj.status='paused_review'; obj.reason='Примите текущую сцену перед переходом к следующей.'
+            elif run.status=='paused_review':
+                obj.status='paused_review';obj.reason=run.error or 'Требуется проверка автора.'
             elif run.status in ('failed','cancelled','paused_provider','paused_stale','unknown_remote_outcome'):
                 obj.status='paused_provider'; obj.reason=run.error or run.status
         db.commit()
