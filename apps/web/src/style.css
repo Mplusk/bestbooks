@@ -36,3 +36,4 @@ input[type=checkbox]{width:auto;min-height:auto;margin:0 6px 0 0}.style-metrics{
 summary:focus-visible,.prose-editor:focus-visible{outline:2px solid #335f89;outline-offset:3px}
 @media(max-width:650px){.sidebar{visibility:hidden}.sidebar.open{visibility:visible}}
 .library-panel{min-width:0}.section-head{flex-wrap:wrap}
+.conflict{margin:18px 0;padding:18px;border:1px solid #c79748;border-radius:8px;background:#fff9ed}.conflict p{margin:10px 0;font-size:13px}.conflict-diff{max-height:300px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;padding:12px;font:13px/1.5 ui-monospace,monospace}.conflict-diff span{display:block}.diff-mine{background:#ffeded;color:#842a25}.diff-latest{background:#e8f4e9;color:#275b30}

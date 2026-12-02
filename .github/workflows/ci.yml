@@ -20,6 +20,8 @@ jobs:
       POSTGRES_PASSWORD: ci-test-only-not-for-production
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
       - name: Prepare isolated test configuration
         run: |
           mkdir -p "$BOOKFACTORY_STATE_DIR"
@@ -61,6 +63,29 @@ jobs:
           docker compose --env-file .env.ci --profile tools run --rm migrate alembic check
           docker compose --env-file .env.ci up -d --wait api web
           curl --fail --silent --show-error http://127.0.0.1:18837/health/ready
+      - name: Upgrade the previously released 0017 schema
+        run: |
+          set -euo pipefail
+          old_revision=572e20faf96f0bcc64de2b8a6f68337ed5bacaf4
+          mkdir -p /tmp/bestbooks-previous-release
+          git archive "$old_revision" | tar -x -C /tmp/bestbooks-previous-release
+          docker build --target runtime -f /tmp/bestbooks-previous-release/deploy/Dockerfile.api -t bestbooks-previous-ci /tmp/bestbooks-previous-release
+          container="$(docker compose --env-file .env.ci ps -q postgres)"
+          docker exec "$container" createdb -U bestbooks -O bestbooks_migrator bf_upgrade_ci
+          docker exec -i "$container" psql -v ON_ERROR_STOP=1 -U bestbooks -d bf_upgrade_ci <<'SQL'
+          CREATE EXTENSION IF NOT EXISTS pg_trgm;
+          CREATE EXTENSION IF NOT EXISTS vector;
+          ALTER SCHEMA public OWNER TO bestbooks_migrator;
+          REVOKE ALL ON SCHEMA public FROM PUBLIC;
+          GRANT USAGE ON SCHEMA public TO bestbooks_runtime;
+          ALTER DEFAULT PRIVILEGES FOR ROLE bestbooks_migrator IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO bestbooks_runtime;
+          ALTER DEFAULT PRIVILEGES FOR ROLE bestbooks_migrator IN SCHEMA public GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO bestbooks_runtime;
+          SQL
+          source .env.ci
+          migration_test_url="${MIGRATION_DATABASE_URL%/*}/bf_upgrade_ci"
+          docker run --rm --network bestbooks_private -e "DATABASE_URL=$migration_test_url" -e REDIS_URL=redis://redis:6379/0 bestbooks-previous-ci alembic upgrade head
+          docker run --rm --network bestbooks_private -e "DATABASE_URL=$migration_test_url" -e REDIS_URL=redis://redis:6379/0 bestbooks-app:ci alembic upgrade head
+          docker run --rm --network bestbooks_private -e "DATABASE_URL=$migration_test_url" -e REDIS_URL=redis://redis:6379/0 bestbooks-app:ci alembic check
   browser-e2e:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

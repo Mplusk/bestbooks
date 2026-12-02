@@ -66,6 +66,7 @@ def observe(db,connection_id,model,family,resolved):
             "Фактическая версия изменилась" if old else "Версия из ответа модели")
         probes["resolved/"+family]=resolved
         if old:
+            probes={k:v for k,v in probes.items() if not k.startswith(family+"/")}
             probes["qualification"]="unverified"
         m.probes=probes
 

@@ -119,6 +119,8 @@ def start_book_audit(project_id: str, book_id: str, db: Session = Depends(get_db
     selected = profile["bindings"].get("series_auditor")
     if not selected: raise HTTPException(409, "Не настроена модель роли series_auditor")
     conn, model, family = get_binding(db, selected)
+    from .providers import require_operation
+    require_operation(conn,model,family,"series_auditor")
     binding = {**selected, "provider": conn.provider, "family": family, "input_limit": model.input_limit,
                "catalog_output_limit": model.output_limit, "credential_generation": conn.generation,
                "routing_version": profile["version"], "preset": profile["preset"]}

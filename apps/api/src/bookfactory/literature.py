@@ -690,7 +690,7 @@ def final_validate(db: Session, project_id: str, scene_id: str, revision_id: str
     from .branches import main_branch
     from .jobs import scene_context
     from .semantic import Entity, WorldEvent, project_state
-    from .formal_rules import evaluate_rules
+    from .formal_rules import evaluate_rules, known_health_conflict
     project(db, project_id, True)
     obj = scene(db, project_id, scene_id)
     rev = db.get(Revision, revision_id)
@@ -849,6 +849,7 @@ def final_validate(db: Session, project_id: str, scene_id: str, revision_id: str
             alive = {"жив", "жива", "живой", "живая", "alive"}
             dead = {"мертв", "мёртв", "мертва", "мёртвый", "мёртвая", "погиб", "погибла", "dead"}
             definite = (predicate == "status" and ((value in alive and prior in dead) or (value in dead and prior in alive)))
+            definite = definite or (predicate == "health" and known_health_conflict(value, prior))
             definite = definite or (predicate in {"holder", "owner"} and subjects[0].kind == "item" and value != "неизвестно" and prior != "неизвестно")
             if definite:
                 issues.append({"category": "FORMAL_CANON", "severity": "major", "description": "Утверждение противоречит зарегистрированному состоянию", "quote": fact.quote, "fact_id": fact.id, "source_ids": [e["id"] for e in matching]})

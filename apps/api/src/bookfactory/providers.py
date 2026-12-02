@@ -252,6 +252,31 @@ def get_binding(db,b):
         raise HTTPException(422,"Семейство API несовместимо с подключением")
     return c,m,family
 
+def require_operation(conn, model, family, role, operation=None):
+    desired=operation or ("stream" if role in {"writer","editor"} else "embeddings" if role=="embeddings" else
+        "structured" if role in {*REVIEWERS,"extractor","architect"} else "text")
+    probe=model.probes.get(f"{family}/{desired}",{})
+    if probe.get("result")!="supported" or probe.get("generation",1)!=conn.generation:
+        raise HTTPException(409,f"Для роли {role} выполните проверку модели в разделе подключений: {family} / {desired}")
+
+@router.get("/routing/readiness")
+def readiness(project_id:str|None=None,book_id:str|None=None,db:Session=Depends(get_db)):
+    profile=effective(db,project_id,book_id)
+    rows=[]
+    for role in ROLES:
+        binding=profile["bindings"].get(role)
+        if not binding:
+            rows.append({"role":role,"ready":False,"reason":"Модель не назначена"})
+            continue
+        try:
+            c,m,family=get_binding(db,binding)
+            require_operation(c,m,family,role)
+        except HTTPException as error:
+            rows.append({"role":role,"ready":False,"reason":str(error.detail)})
+        else:
+            rows.append({"role":role,"ready":True,"model":m.model,"provider":c.provider,"family":family})
+    return {"roles":rows,"sources":profile["sources"]}
+
 @router.post("/providers/{id}/probe")
 def probe(id:str,data:Probe,db:Session=Depends(get_db)):
     import json
@@ -283,7 +308,7 @@ def probe(id:str,data:Probe,db:Session=Depends(get_db)):
     if status == "supported" and data.operation != "embeddings":
         observe(db, id, data.model, family, result.model)
     add(db,id,data.model,family,"probe",{data.operation:status},"Результат пробного запроса")
-    m.probes={**m.probes,f"{family}/{data.operation}":{"result":status,"at":now()}}
+    m.probes={**m.probes,f"{family}/{data.operation}":{"result":status,"generation":generation,"at":now()}}
     db.commit()
     return {"result":status,"qualification":"unverified"}
 

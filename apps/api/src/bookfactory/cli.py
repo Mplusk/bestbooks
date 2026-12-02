@@ -41,41 +41,68 @@ def doctor():
 def test_live(mode):
     configured()
     report={"at":datetime.now(timezone.utc).isoformat(),"mode":mode,"models":[]}
+    from . import jobs
+    from .adapters import normalize_error
+    from .permits import permit
+    from .settings import snapshot
     with SessionLocal() as db:
         kinds={"openai","gemini"} if mode=="mixed" else {mode}
         if not kinds.issubset(set(db.scalars(select(Connection.provider).where(Connection.enabled)))):
             report["status"]="SKIPPED_NOT_CONFIGURED"
         else:
-            preset=effective(db)
-            roles=["writer","extractor","continuity_reviewer","style_reviewer","editor"] if mode=="mixed" else ["writer"]
-            for role in roles:
-                binding=preset["bindings"].get(role)
+            profile=effective(db)
+            configuration=snapshot(db)
+            sequence=("writer","extractor","continuity_reviewer","style_reviewer","editor","extractor","continuity_reviewer","style_reviewer")
+            targets={}
+            for role in dict.fromkeys(sequence):
+                binding=profile["bindings"].get(role)
                 if not binding:
                     report["status"]="SKIPPED_ROUTING_INCOMPLETE"
                     break
-                c,m,family=get_binding(db,binding)
-                if c.provider not in kinds or (mode=="mixed" and c.provider!=("gemini" if role in {"extractor","continuity_reviewer","style_reviewer"} else "openai")):
+                try:
+                    c,m,family=get_binding(db,binding)
+                except Exception:
                     report["status"]="SKIPPED_ROUTING_INCOMPATIBLE"
                     break
-                report["models"].append(dict(role=role,provider=c.provider,model=m.model,family=family))
+                if c.provider not in kinds:
+                    report["status"]="SKIPPED_ROUTING_INCOMPATIBLE"
+                    break
+                targets[role]=(c,{**binding,"family":family,"input_limit":m.input_limit,
+                    "catalog_output_limit":m.output_limit,"output_limit":min(1024,binding.get("output_limit") or 1024)})
+            if "status" not in report and mode=="mixed":
+                authors={targets[r][0].provider for r in ("writer","editor")}
+                reviewers={targets[r][0].provider for r in ("extractor","continuity_reviewer","style_reviewer")}
+                if authors & reviewers:
+                    report["status"]="SKIPPED_ROUTING_INCOMPATIBLE"
             if "status" not in report:
-                source="Текст сцены: Анна вошла в пустой архив."
-                for item in report["models"]:
-                    binding=preset["bindings"][item["role"]]
-                    c,_,_=get_binding(db,binding)
-                    client=adapter(c)
-                    try:
-                        result=client.generate(item["model"],item["family"],
-                            "Проверка подключения литературного редактора. Ответьте по-русски.",
-                            source+"\nЗадача роли "+item["role"]+": добавьте одно короткое предложение.",256)
-                        item["actual_model"]=result.model
-                        item["response_id"]=result.response_id
-                        source=result.text
-                    finally:
-                        client.close()
-                report["status"]="NATIVE_TRANSPORT_PASSED"
+                source={"text":"Анна вошла в пустой архив.","canon":[],"plan":"Анна кладёт чистую бумагу на стол.",
+                    "style":"Короткая реалистическая сцена, до четырёх предложений, на русском языке."}
+                previous=[]
+                reviews=[]
+                try:
+                    for role in sequence:
+                        c,binding=targets[role]
+                        with permit(configuration["limits"]["values"]["call_concurrency"]):
+                            record=jobs.call(binding,c,role,source,"Техническая проверка на синтетической сцене.",
+                                reviews if role=="editor" else previous,configuration)
+                        report["models"].append({k:record.get(k) for k in ("role","provider","model","actual_model","response_id","usage","hops")})
+                        report["models"][-1]["family"]=binding["family"]
+                        if role in {"writer","editor"}:
+                            source["text"]=record["output"]
+                            previous,reviews=[],[]
+                        elif role=="extractor":
+                            previous=[record["output"]]
+                            if any(not fact["quote"] or source["text"].count(fact["quote"])!=1 for fact in record["output"]["facts"]):
+                                raise jobs.ProviderError("invalid_extraction_evidence")
+                        else:
+                            reviews.append(record["output"])
+                            if any(not f["quote"] or source["text"].count(f["quote"])!=1 for f in record["output"]["findings"]):
+                                raise jobs.ProviderError("invalid_reviewer_evidence")
+                    report["status"]="NATIVE_EDITORIAL_SMOKE_PASSED"
+                except Exception as exc:
+                    report.update(status="FAILED",error=normalize_error(exc))
     print(json.dumps(report,ensure_ascii=False))
-    return 0
+    return 1 if report["status"]=="FAILED" else 0
 
 def run():
     parser=argparse.ArgumentParser(description="Служебные команды BookFactory")

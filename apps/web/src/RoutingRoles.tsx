@@ -1,3 +1,4 @@
+import { Readiness } from './Readiness';
 import { useQuery } from '@tanstack/react-query';
 import { Qualification } from './Qualification';
 import { useEffect, useState } from 'react';
@@ -21,7 +22,7 @@ export function RoutingRoles(props:Props) {
       <option value="">Вся серия</option>{books.data?.map(b=><option key={b.id} value={b.id}>{b.title}</option>)}</select></label>}
   </section>{value && <RoleEditor key={project+'-'+book+'-'+value.version} {...props} initial={value}
     project={project} book={book} onSaved={()=>{props.onSaved(); if(project) void scope.refetch()}}/>}
-    {project && <Qualification projectId={project} bookId={book||undefined}/>}</>;
+    <Readiness key={project+book} project={project} book={book}/>{project && <Qualification projectId={project} bookId={book||undefined}/>}</>;
 }
 function RoleEditor({initial,providers,onSaved,project,book}: Props & {project:string;book:string}){const [preset,setPreset]=useState(initial.preset);const [bindings,setBindings]=useState<Record<string,Binding>>(initial.bindings);const [error,setError]=useState(''),[notice,setNotice]=useState(''),[cache,setCache]=useState<Record<string,Model[]>>({}),[loadErrors,setLoadErrors]=useState<Record<string,string>>({});
  useEffect(()=>{let active=true;for(const p of providers)void allModels(p.id).then(r=>{if(active)setCache(c=>({...c,[p.id]:r.items}))}).catch(e=>{if(active)setLoadErrors(c=>({...c,[p.id]:e instanceof Error?e.message:'Каталог недоступен'}))});return()=>{active=false}},[providers]);

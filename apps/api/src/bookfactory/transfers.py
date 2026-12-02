@@ -217,25 +217,11 @@ async def preview_import(file: UploadFile = File(...)):
         try: text = data.decode("utf-8-sig")
         except UnicodeDecodeError as exc: raise HTTPException(422, "Требуется UTF-8") from exc
     elif ext == "docx":
-        z = safe_zip(data, 100 * 1024 * 1024, 5000)
-        names = z.namelist()
-        if any(x.lower().endswith(("vbaproject.bin", ".exe")) for x in names): raise HTTPException(422, "Макросы запрещены")
-        from defusedxml import ElementTree
-        try:
-            for entry in names:
-                if entry.endswith(".rels"):
-                    if z.getinfo(entry).file_size > 1024 * 1024:
-                        raise ValueError("Слишком большой файл связей")
-                    root = ElementTree.fromstring(z.read(entry))
-                    if any(e.attrib.get("TargetMode", "").casefold() == "external" for e in root.iter()):
-                        raise ValueError("Внешние связи запрещены")
-        except Exception as exc:
-            raise HTTPException(422, "Небезопасные связи DOCX") from exc
-        from docx import Document
-        try: doc = Document(io.BytesIO(data)); text = "\n".join(p.text for p in doc.paragraphs)
-        except Exception as exc: raise HTTPException(422, "DOCX не удалось прочитать") from exc
+        from .import_preview import read_docx
+        text = await read_docx(data)
     else: raise HTTPException(422, "Разрешены TXT, Markdown и DOCX")
-    return {"filename": name, "text": text, "characters": len(text), "warnings": ["Форматирование и структура могут быть утрачены; документ ещё не импортирован."]}
+    from .import_preview import inspect_text
+    return {"filename": name, "text": text, "characters": len(text), "structure":inspect_text(text), "warnings": ["Форматирование и структура могут быть утрачены; документ ещё не импортирован."]}
 
 
 @router.post("/projects/{project_id}/books/{book_id}/import", status_code=201)

@@ -36,9 +36,13 @@ for i,book in enumerate(fixture.model_dump()['books'],start=1):
             for title,text in parts:
                 assert title in paragraphs and text.split('\n')[0] in paragraphs
             assert headings == [title for title,_ in parts]; assert 'Оглавление' in paragraphs
+            assert [p.text for p in doc.paragraphs if p.style.name == 'Heading 1'] == ['Оглавление','Глава 1','Глава 2','Глава 3']
         if fmt=='epub':
             with zipfile.ZipFile(io.BytesIO(raw)) as z:
                 assert z.infolist()[0].filename=='mimetype' and z.infolist()[0].compress_type==zipfile.ZIP_STORED
+                nav=z.read('OEBPS/nav.xhtml').decode('utf-8')
+                assert all(f'Глава {number}' in nav for number in (1,2,3))
+                positions=[nav.index(title) for title,_ in parts]; assert positions == sorted(positions)
                 for j,(title,text) in enumerate(parts):
                     page=z.read(f'OEBPS/scene-{j}.xhtml').decode();assert title in page and text[:50] in page
     print('Book',i,': 6 scenes, TXT/MD/DOCX/EPUB verified')

@@ -88,6 +88,8 @@ def create_audit(db,project_id,chapter_id,branch_id):
     profile=effective(db,project_id,manifest['book_id']); selected=profile['bindings'].get('series_auditor')
     if not selected: raise HTTPException(409,'Не настроена модель роли series_auditor')
     conn,model,family=get_binding(db,selected)
+    from .providers import require_operation
+    require_operation(conn,model,family,"series_auditor")
     if profile['preset'] in ('openai_gemini','gemini_openai') and conn.provider in {s['source'].get('provider') for s in manifest['scenes']}:
         raise HTTPException(409,'Аудитор должен использовать другого провайдера')
     binding={**selected,'provider':conn.provider,'family':family,'input_limit':model.input_limit,

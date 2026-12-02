@@ -152,7 +152,7 @@ def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptI
     """Validate the frozen chapter and promote all scene heads in one transaction."""
     from .branches import Branch, BranchHead, CanonCommit, get_branch
     from .chapter_audits import ChapterAudit, build_manifest
-    from .literature import Fact, Validation, manifest_hash
+    from .literature import Fact, Validation, manifest_hash, normalized
     project(db, project_id, True)
     obj=chapter(db, project_id, chapter_id)
     branch=get_branch(db, project_id, body.branch_id, True)
@@ -185,7 +185,10 @@ def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptI
     if set(body.validation_ids)!=set(ids):
         raise HTTPException(409,'Нужны проверки всех сцен главы')
     evidence={item['scene_id']:item for item in current_manifest['scenes']}
-    reports={}; facts_by_scene={}; assertions={}
+    reports={}; facts_by_scene={}; previous_by_scene={}; assertions={}
+    def fact_key(f):
+        return (normalized(f.subject).casefold().strip(),normalized(f.predicate).casefold().strip(),
+                normalized(f.value).casefold().strip(),f.modality,normalized(f.holder or '').casefold().strip(),f.basis_event_id)
     for sid in ids:
         report=db.get(Validation,body.validation_ids[sid]); source=evidence[sid]
         if not report or report.project_id!=project_id or report.scene_id!=sid or report.revision_id!=actual[sid]:
@@ -195,16 +198,24 @@ def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptI
             c.get('branch_id')!=branch.id or c.get('base_canon_head_id')!=parent.canon_head_id or
             c.get('source_manifest_hash')!=source['source_hash'] or any(i.get('severity') in ('major','blocker') for i in report.issues)):
             raise HTTPException(409,'Проверка сцены устарела или не пройдена')
+        allowed=set(c.get('canon_fact_ids',[]))
         proposed=db.scalars(select(Fact).where(Fact.project_id==project_id,Fact.status=='proposal',
-                            Fact.source_revision_id==actual[sid],Fact.modality=='narrated_observation')).all()
-        if any(f.id not in set(c.get('canon_fact_ids',[])) for f in proposed):
+                            Fact.source_revision_id==actual[sid],Fact.modality=='narrated_observation',Fact.id.in_(allowed))).all()
+        if {f.id for f in proposed}!=allowed:
             raise HTTPException(409,'Предложения канона требуют рассмотрения')
+        scene_row=db.get(Scene,sid)
+        previous=[]
+        if scene_row and scene_row.accepted_revision_id and scene_row.accepted_revision_id!=actual[sid]:
+            previous=db.scalars(select(Fact).where(Fact.project_id==project_id,Fact.status=='accepted',
+                                Fact.source_revision_id==scene_row.accepted_revision_id)).all()
+            if any(fact_key(f) not in {fact_key(x) for x in proposed} for f in previous):
+                raise HTTPException(409,'Изменённые или удалённые факты принятой сцены требуют отдельного изменения канона')
         for fact in proposed:
             key=(fact.subject.casefold().strip(),fact.predicate.casefold().strip())
             if key in assertions and assertions[key]!=fact.value:
                 raise HTTPException(409,'Утверждения сцен требуют отдельного согласования в хронологии')
             assertions[key]=fact.value
-        reports[sid]=report;facts_by_scene[sid]=proposed
+        reports[sid]=report;facts_by_scene[sid]=proposed;previous_by_scene[sid]=previous
     parent_by_id={h.scene_id:h for h in parent_heads}
     for sid in ids:
         source=db.get(Scene,sid); ph=parent_by_id.get(sid); bh=next(h for h in heads if h.scene_id==sid)
@@ -212,7 +223,12 @@ def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptI
             raise HTTPException(409,'Основная версия сцены изменилась')
         source.revision_id=actual[sid];source.accepted_revision_id=actual[sid]
         ph.draft_revision_id=actual[sid];ph.accepted_revision_id=actual[sid];bh.accepted_revision_id=actual[sid]
-        for fact in facts_by_scene[sid]:fact.status='accepted'
+        for fact in previous_by_scene[sid]:fact.status='superseded'
+        unique={}
+        for fact in sorted(facts_by_scene[sid],key=lambda f:f.id):
+            if fact_key(fact) in unique:fact.status='superseded'
+            else:unique[fact_key(fact)]=fact;fact.status='accepted'
+        facts_by_scene[sid]=list(unique.values())
     db.flush()
     snapshot={h.scene_id:{'draft_revision_id':h.draft_revision_id,'accepted_revision_id':h.accepted_revision_id} for h in parent_heads}
     commit_ids=[]

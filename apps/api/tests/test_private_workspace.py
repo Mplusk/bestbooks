@@ -67,7 +67,8 @@ def test_expiry_and_throttle(site,monkeypatch):
     monkeypatch.setattr(auth.time,"time",lambda:stamp+901)
     assert client.post(P+"/auth/verify",json={"token":mailbox[-1]}).status_code==401
 
-def test_catalog_routing_and_durable_jobs(site,monkeypatch):
+@pytest.mark.parametrize("preset",["openai_gemini","gemini_openai","openai","gemini"])
+def test_catalog_routing_and_durable_jobs(site,monkeypatch,preset):
     client,mailbox,factory=site
     login(client,mailbox)
     from bookfactory import adapters
@@ -83,6 +84,8 @@ def test_catalog_routing_and_durable_jobs(site,monkeypatch):
         def generate(self,model,family,instructions,payload,limit,schema=None,stream=False):
             if not schema:
                 content="В архив легла серебряная нить."
+            elif "ok" in schema["properties"]:
+                content=json.dumps({"ok":True})
             elif "facts" in schema["properties"]:
                 content=json.dumps({"facts":[]})
             else:
@@ -96,7 +99,8 @@ def test_catalog_routing_and_durable_jobs(site,monkeypatch):
     monkeypatch.setattr(providers,"adapter",factory_adapter)
     monkeypatch.setattr(jobs,"adapter",factory_adapter)
     ids={}
-    for kind in ("openai","gemini"):
+    sides=preset.split("_")
+    for kind in sides:
         response=client.post(P+"/providers",json={"provider":kind,"name":kind,"api_key":"synthetic-secret"})
         assert response.status_code==201,response.text
         assert "synthetic-secret" not in response.text
@@ -105,9 +109,12 @@ def test_catalog_routing_and_durable_jobs(site,monkeypatch):
             assert "synthetic-secret" not in dbs.get(providers.Connection,id).secret
         providers.sync_one(id)
         assert client.get(P+f"/providers/{id}/models").json()["items"][0]["id"]=="fixture-model"
-    bindings={role:{"connection_id":ids["gemini" if role in (*providers.REVIEWERS,"extractor") else "openai"],
+        for operation in ("stream","structured"):
+            checked=client.post(P+f"/providers/{id}/probe",json={"model":"fixture-model","operation":operation})
+            assert checked.json()["result"]=="supported"
+    bindings={role:{"connection_id":ids[sides[-1] if role in (*providers.REVIEWERS,"extractor") else sides[0]],
                     "model":"fixture-model"} for role in providers.ROLES}
-    result=client.put(P+"/routing",json={"preset":"openai_gemini","bindings":bindings})
+    result=client.put(P+"/routing",json={"preset":preset,"bindings":bindings})
     assert result.status_code==200,result.text
     project=client.post(P+"/projects",json={"title":"Архив"}).json()["id"]
     book=client.post(P+f"/projects/{project}/books",json={"title":"Книга"}).json()["id"]
@@ -129,7 +136,7 @@ def test_catalog_routing_and_durable_jobs(site,monkeypatch):
         jobs.execute.run(run)
     result=client.get(P+"/jobs/"+run).json()
     assert result["status"]=="succeeded",result
-    assert [s["provider"] for s in result["steps"] if "provider" in s]==["openai","gemini","gemini","gemini"]
+    assert [s["provider"] for s in result["steps"] if "provider" in s]==[sides[0],sides[-1],sides[-1],sides[-1]]
     assert result["steps"][0]["output"] in client.get(P+f"/projects/{project}/scenes/{scene}").json()["text"]
     assert result["steps"][-1]["status"]=="PASS"
     assert len(result["steps"])==5

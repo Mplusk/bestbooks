@@ -2,6 +2,14 @@
 import json
 
 
+def known_health_conflict(first, second):
+    """Only definite, explicitly mapped contradictions; unknown wording is not guessed."""
+    healthy = {"здоровая правая рука", "правая рука здорова", "healthy right arm"}
+    fractured = {"перелом правой руки", "перелом правого предплечья", "сломана правая рука", "fractured right arm"}
+    a, b = first.strip().casefold(), second.strip().casefold()
+    return (a in healthy and b in fractured) or (a in fractured and b in healthy)
+
+
 def _spec(value):
     try:
         data = json.loads(value)

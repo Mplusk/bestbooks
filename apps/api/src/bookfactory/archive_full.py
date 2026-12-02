@@ -267,6 +267,12 @@ class RevalidationRecord(BaseModel):
     created_at: int
 
 
+class HistoryRecord(BaseModel):
+    id: str
+    kind: str
+    data: dict
+
+
 class Archive(BaseModel):
     source_project_id: str | None = None
     title: str = Field(min_length=1, max_length=300)
@@ -295,6 +301,7 @@ class Archive(BaseModel):
     style_cards: list[StyleRecord] = Field(default_factory=list, max_length=50000)
     storyline_deadlines: list[StorylineRecord] = Field(default_factory=list, max_length=50000)
     revalidations: list[RevalidationRecord] = Field(default_factory=list, max_length=100000)
+    history: list[HistoryRecord] = Field(default_factory=list, max_length=100000)
 
 
 def values(obj, names):
@@ -366,7 +373,7 @@ def content_hash(data: Archive) -> str:
 
 
 @router.get("/projects/{project_id}/archive-export")
-def export_archive(project_id: str, db: Session = Depends(get_db)):
+def export_archive(project_id: str, db: Session = Depends(get_db), include_history_payload: bool = False):
     from .semantic import Entity, WorldEvent, SceneScope
     from .campaigns import Chapter, ChapterScene
     from .book_audits import BookAudit
@@ -376,6 +383,7 @@ def export_archive(project_id: str, db: Session = Depends(get_db)):
     from .style import StyleCard
     from .storylines import StorylineDeadline
     from .revalidation import Revalidation
+    from .history import ArchiveHistory, history_from_live, safe_data
     p = project(db, project_id)
     books = db.scalars(select(Book).where(Book.project_id == project_id).order_by(Book.order, Book.id)).all()
     scenes = db.scalars(select(Scene).where(Scene.project_id == project_id).order_by(Scene.book_id, Scene.order, Scene.id)).all()
@@ -402,6 +410,9 @@ def export_archive(project_id: str, db: Session = Depends(get_db)):
     styles = db.scalars(select(StyleCard).where(StyleCard.project_id == project_id)).all()
     deadlines = db.scalars(select(StorylineDeadline).where(StorylineDeadline.project_id == project_id)).all()
     revalidations = db.scalars(select(Revalidation).where(Revalidation.project_id == project_id)).all()
+    history = [{"id":x.id,"kind":x.kind,"data":safe_data(x.kind,x.data,include_history_payload)}
+               for x in db.scalars(select(ArchiveHistory).where(ArchiveHistory.project_id == project_id)).all()]
+    history += history_from_live(db, project_id, include_history_payload)
     data = Archive(source_project_id=p.id, title=p.title, description=p.description, wizard_config=p.wizard_config,
         books=[values(x, ("id", "title", "description", "order")) for x in books],
         scenes=[values(x, ("id", "book_id", "title", "order", "revision_id", "accepted_revision_id")) for x in scenes],
@@ -426,7 +437,7 @@ def export_archive(project_id: str, db: Session = Depends(get_db)):
         files=[values(x, ("id", "sha256", "size", "name", "media_type", "kind", "quality", "created_at")) for x in files],
         style_cards=[values(x, ("id", "scope", "target_id", "parent_id", "title", "fields", "locks", "samples", "created_at", "approved_at")) for x in styles],
         storyline_deadlines=[values(x, ("id", "entity_id", "due_book_id", "description")) for x in deadlines],
-        revalidations=[values(x, ("id", "change_id", "scene_id", "revision_id", "status", "reason", "created_at")) for x in revalidations])
+        revalidations=[values(x, ("id", "change_id", "scene_id", "revision_id", "status", "reason", "created_at")) for x in revalidations], history=history)
     payload = data.model_dump_json().encode("utf-8")
     manifest = {"format": "bookfactory-implemented-data", "version": 2,
                 "sha256": hashlib.sha256(payload).hexdigest(), "content_sha256": content_hash(data), "files": ["project.json"],
@@ -453,7 +464,7 @@ def export_archive(project_id: str, db: Session = Depends(get_db)):
 
 
 def validate_archive(data: Archive):
-    groups = (data.books, data.scenes, data.revisions, data.facts, data.documents, data.validations, data.branches, data.entities, data.world_events, data.canon_commits, data.releases, data.chapters, data.audits, data.protected_spans, data.canon_changes, data.attestations, data.files, data.style_cards, data.storyline_deadlines, data.revalidations)
+    groups = (data.books, data.scenes, data.revisions, data.facts, data.documents, data.validations, data.branches, data.entities, data.world_events, data.canon_commits, data.releases, data.chapters, data.audits, data.protected_spans, data.canon_changes, data.attestations, data.files, data.style_cards, data.storyline_deadlines, data.revalidations, data.history)
     ids = [x.id for group in groups for x in group]
     if len(ids) != len(set(ids)): raise ValueError("Повторяющийся ID")
     if data.source_project_id and data.source_project_id in ids: raise ValueError("ID проекта совпадает с ID объекта")
@@ -478,6 +489,13 @@ def validate_archive(data: Archive):
     for task in data.revalidations:
         if task.change_id not in change_ids or task.scene_id not in scenes or task.revision_id not in revs or revs[task.revision_id].scene_id != task.scene_id:
             raise ValueError("Некорректная очередь перепроверки")
+    allowed_history = {
+        "run": {"origin_ref", "scene_id", "branch_id", "operation", "status", "created_at", "stage", "providers", "steps", "content"},
+        "campaign": {"origin_ref", "run_ref", "audit_ref", "chapter_id", "branch_id", "scene_ids", "operation", "status", "cursor", "created_at", "content"},
+        "chapter_audit": {"origin_ref", "chapter_id", "branch_id", "status", "created_at", "manifest_sha256", "provider", "model", "content"}}
+    for history in data.history:
+        if history.kind not in allowed_history or set(history.data) - allowed_history[history.kind]:
+            raise ValueError("Некорректная историческая запись")
     if sum(1 for b in data.branches if b.is_main) > 1: raise ValueError("Несколько основных веток")
     for s in data.scenes:
         if s.book_id not in books: raise ValueError("Книга сцены не найдена")
@@ -494,7 +512,7 @@ def validate_archive(data: Archive):
             except HTTPException as exc: raise ValueError("Некорректное форматирование ревизии") from exc
             if clean != r.document: raise ValueError("Архив содержит несохранённые атрибуты документа")
     for d in data.documents:
-        if d.kind not in ("plan", "style") or digest(d.content) != d.sha256: raise ValueError("Документ или его хеш неверны")
+        if d.kind not in ("plan", "style","concept","summary") or digest(d.content) != d.sha256: raise ValueError("Документ или его хеш неверны")
         if d.parent_id and (d.parent_id not in docs or docs[d.parent_id].kind != d.kind or d.parent_id == d.id): raise ValueError("Родитель документа неверен")
     for report in data.validations:
         if report.scene_id not in scenes or report.revision_id not in revs or revs[report.revision_id].scene_id != report.scene_id: raise ValueError("Отчёт относится к другой сцене")
@@ -609,6 +627,7 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
     from .style import StyleCard
     from .storylines import StorylineDeadline
     from .revalidation import Revalidation
+    from .history import ArchiveHistory, safe_data
     raw = await file.read(MAX_ARCHIVE + 1)
     if len(raw) > MAX_ARCHIVE: raise HTTPException(413, "Архив превышает лимит")
     z = safe_zip(raw, MAX_UNPACKED, 50000)
@@ -635,7 +654,7 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
             if len(raw_file) != size or hashlib.sha256(raw_file).hexdigest() != checksum: raise ValueError("Контрольная сумма файла не совпадает")
         for checksum in blob_sizes:
             store_bytes(z.read("blobs/" + checksum), checksum)
-        ids = {obj.id: uid() for group in (data.books, data.scenes, data.revisions, data.facts, data.documents, data.validations, data.branches, data.entities, data.world_events, data.canon_commits, data.releases, data.chapters, data.audits, data.protected_spans, data.canon_changes, data.attestations, data.files, data.style_cards, data.storyline_deadlines, data.revalidations) for obj in group}
+        ids = {obj.id: uid() for group in (data.books, data.scenes, data.revisions, data.facts, data.documents, data.validations, data.branches, data.entities, data.world_events, data.canon_commits, data.releases, data.chapters, data.audits, data.protected_spans, data.canon_changes, data.attestations, data.files, data.style_cards, data.storyline_deadlines, data.revalidations, data.history) for obj in group}
         p = Project(id=uid(), title=data.title, description=data.description, wizard_config=data.wizard_config.model_dump(), status="active", restored_unverified=True)
         if data.source_project_id: ids[data.source_project_id] = p.id
         db.add(p); db.flush()
@@ -775,6 +794,8 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
         db.flush()
         for x in data.revalidations:
             db.add(Revalidation(id=ids[x.id],project_id=p.id,change_id=ids[x.change_id],scene_id=ids[x.scene_id],revision_id=ids[x.revision_id],status='pending',reason='После восстановления нужна новая проверка',attempts=0,created_at=x.created_at))
+        for x in data.history:
+            db.add(ArchiveHistory(id=ids[x.id],project_id=p.id,kind=x.kind,data=remap_refs(safe_data(x.kind,x.data,True),ids)))
         for x in data.attestations:
             db.add(RestoreAttestation(id=ids[x.id], project_id=p.id, content_sha256=x.content_sha256,
                                       actor=x.actor, created_at=x.created_at))

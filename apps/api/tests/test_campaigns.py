@@ -81,6 +81,11 @@ def test_chapter_acceptance_promotes_all_only_after_audits(client,monkeypatch):
     scenes=[client.post(base+'/books/'+b['id']+'/scenes',json={'title':f'Сцена {i}','text':f'Начало {i}'}).json() for i in range(2)]
     ch=client.post(base+'/books/'+b['id']+'/chapters',json={'title':'Глава'}).json()
     for i,s in enumerate(scenes):client.post(base+'/chapters/'+ch['id']+'/scenes',json={'scene_id':s['id'],'order':i})
+    with client.factory.begin() as db:
+        main=branches.main_branch(db,p['id']);db.get(literature.Scene,scenes[0]['id']).accepted_revision_id=scenes[0]['revision_id']
+        db.get(branches.BranchHead,(main.id,scenes[0]['id'])).accepted_revision_id=scenes[0]['revision_id']
+        old=literature.Fact(id=literature.uid(),project_id=p['id'],subject='Марк',predicate='holder',value='ключ',status='accepted',source_revision_id=scenes[0]['revision_id'])
+        db.add(old);old_fact_id=old.id
     br=client.post(base+'/branches',json={'title':'Вариант'}).json()
     edited=[client.put(base+'/branches/'+br['id']+'/scenes/'+s['id'],json={'text':f'Вариант {i}','expected_revision_id':s['revision_id']}).json() for i,s in enumerate(scenes)]
     def context(db,project_id,scene_id,branch_id=None):
@@ -107,7 +112,7 @@ def test_chapter_acceptance_promotes_all_only_after_audits(client,monkeypatch):
         def generate(self,*args):return SimpleNamespace(text=json.dumps({'summary':'Глава проверена','findings':[],**coverage}),model='fixture',response_id='response')
         def close(self):pass
     monkeypatch.setattr(chapter_audits,'SessionLocal',client.factory)
-    monkeypatch.setattr(chapter_audits,'get_binding',lambda *_:(SimpleNamespace(generation=1,provider='openai'),SimpleNamespace(input_limit=10000,output_limit=1000),'responses'))
+    monkeypatch.setattr(chapter_audits,'get_binding',lambda *_:(SimpleNamespace(generation=1,provider='openai'),SimpleNamespace(input_limit=10000,output_limit=1000,probes={'responses/structured':{'result':'supported','generation':1}}),'responses'))
     monkeypatch.setattr(chapter_audits,'effective',lambda *_:{'bindings':{'series_auditor':{'model':'fixture'}},'preset':'openai','version':1})
     monkeypatch.setattr(chapter_audits,'adapter',lambda *_:FakeAdapter())
     monkeypatch.setattr(chapter_audits,'heartbeat',lambda *_:nullcontext())
@@ -122,6 +127,11 @@ def test_chapter_acceptance_promotes_all_only_after_audits(client,monkeypatch):
     mismatch={**body,'expected_revisions':{**body['expected_revisions'],scenes[1]['id']:'stale'}}
     assert client.post(url,json=mismatch).status_code==409
     for s in scenes:assert client.get(base+'/scenes/'+s['id']).json()['revision_id']==s['revision_id']
+    rejected=client.post(url,json=body)
+    assert rejected.status_code==409 and 'удалённые факты' in rejected.json()['detail']
+    with client.factory.begin() as db:
+        assert db.get(literature.Fact,old_fact_id).status=='accepted'
+        db.get(literature.Fact,old_fact_id).status='superseded'  # Simulate the separately reviewed canon change.
     result=client.post(url,json=body)
     assert result.status_code==200,result.text
     assert len(result.json()['commit_ids'])==2
@@ -194,7 +204,7 @@ def test_branch_campaign_advances_only_after_branch_final_validation(client,monk
     binding={'connection_id':'fixture','provider':'openai','model':'fixture','family':'responses','resolved':'fixture'}
     monkeypatch.setattr(qualification,'configuration',lambda *_:{'bindings':{'series_auditor':binding}})
     monkeypatch.setattr(chapter_audits,'effective',lambda *_:{'bindings':{'series_auditor':{'connection_id':'fixture','model':'fixture'}},'preset':'openai','version':1})
-    monkeypatch.setattr(chapter_audits,'get_binding',lambda *_:(SimpleNamespace(generation=1,provider='openai'),SimpleNamespace(input_limit=10000,output_limit=1000),'responses'))
+    monkeypatch.setattr(chapter_audits,'get_binding',lambda *_:(SimpleNamespace(generation=1,provider='openai'),SimpleNamespace(input_limit=10000,output_limit=1000,probes={'responses/structured':{'result':'supported','generation':1}}),'responses'))
     monkeypatch.setattr(chapter_audits,'SessionLocal',client.factory)
     monkeypatch.setattr(chapter_audits,'scene_context',context)
     monkeypatch.setattr(chapter_audits,'heartbeat',lambda *_:nullcontext())

@@ -672,3 +672,65 @@ def test_book_exports_follow_chapter_order_and_include_contents(client):
         nav=z.read('OEBPS/nav.xhtml').decode();first=z.read('OEBPS/scene-0.xhtml').decode();second_page=z.read('OEBPS/scene-1.xhtml').decode()
         assert 'Обратный порядок' in nav and nav.index('Вторая') < nav.index('Первая')
         assert 'Вторая часть' in first and 'Ёж' in second_page
+
+
+def test_demo_arm_fracture_conflict_and_earlier_scene(client,monkeypatch):
+    import json,sys
+    from pathlib import Path
+    from types import ModuleType
+    from bookfactory.semantic import Entity,WorldEvent
+    from bookfactory.literature import final_validate,manifest_hash
+    from bookfactory.seed import load_fixture
+    negative=json.loads(Path('fixtures/demo/negative.json').read_text(encoding='utf-8'))
+    case=next(x for x in negative['cases'] if x['id']=='broken-hand') if 'cases' in negative else next(x for x in negative['scenarios'] if x['id']=='broken-hand')
+    p=client.post('/api/v1/projects',json={'title':'Демо'}).json();base=f"/api/v1/projects/{p['id']}"
+    b=client.post(base+'/books',json={'title':'Книга'}).json()
+    s=client.post(base+f"/books/{b['id']}/scenes",json={'title':'Сцена','text':case['text']}).json()
+    frame={'at':6,'layer':'reality'}
+    source={'scene_revision_id':s['revision_id'],'text':s['text'],'plan':{'id':'p'},'style':{'id':'s'},'world':{'frame':frame}}
+    jobs=ModuleType('bookfactory.jobs');jobs.scene_context=lambda *_:source;monkeypatch.setitem(sys.modules,'bookfactory.jobs',jobs)
+    with client.factory.begin() as db:
+        mark=Entity(project_id=p['id'],name='Марк',kind='character',description='');db.add(mark);db.flush()
+        for at,value in [(1,'здоровая правая рука'),(4,'перелом правого предплечья')]:
+            db.add(WorldEvent(project_id=p['id'],entity_id=mark.id,predicate='health',value=value,at=at,layer='reality',source='Декларация автора'))
+        db.flush()
+        assertion={'subject':'Марк','predicate':'health','value':'здоровая правая рука','quote':case['evidence'],'modality':'narrated_observation'}
+        extraction=save_ai_extractions(db,p['id'],s['id'],s['revision_id'],[assertion])
+        def check():
+            h=manifest_hash(source);steps=[{'role':'extractor','status':'succeeded','target_revision_id':s['revision_id'],'source_manifest_hash':h,'output':{'facts':[assertion]},'extraction':extraction},
+              {'role':'continuity_reviewer','status':'succeeded','target_revision_id':s['revision_id'],'source_manifest_hash':h,'output':{'findings':[],'plan_compliance':{'status':'PASS','reason':'Да','quote':case['evidence']},'extraction_coverage':{'status':'PASS','reason':'Проверено'}}},
+              {'role':'style_reviewer','status':'succeeded','target_revision_id':s['revision_id'],'source_manifest_hash':h,'output':{'findings':[]}}]
+            return final_validate(db,p['id'],s['id'],s['revision_id'],source,steps)
+        report=check();assert report['status']=='FAIL' and report['issues'][0]['category']=='FORMAL_CANON'
+        frame['at']=2
+        assert check()['status']=='PASS'
+
+
+def test_demo_teleport_rule_and_explicit_authorized_exception(client,monkeypatch):
+    import json,sys
+    from pathlib import Path
+    from types import ModuleType
+    from bookfactory.semantic import Entity,WorldEvent
+    from bookfactory.literature import final_validate,manifest_hash
+    data=json.loads(Path('fixtures/demo/negative.json').read_text(encoding='utf-8'))
+    case=next(x for x in data['cases'] if x['id']=='unearned-ability')
+    p=client.post('/api/v1/projects',json={'title':'Демо'}).json();base=f"/api/v1/projects/{p['id']}"
+    b=client.post(base+'/books',json={'title':'Книга'}).json()
+    s=client.post(base+f"/books/{b['id']}/scenes",json={'title':'Сцена','text':case['text']}).json()
+    source={'scene_revision_id':s['revision_id'],'text':s['text'],'plan':{'id':'p'},'style':{'id':'s'},'world':{'frame':{'at':5,'layer':'reality'}}}
+    jobs=ModuleType('bookfactory.jobs');jobs.scene_context=lambda *_:source;monkeypatch.setitem(sys.modules,'bookfactory.jobs',jobs)
+    with client.factory.begin() as db:
+        lina=Entity(project_id=p['id'],name='Лина',kind='character',description='')
+        rule=Entity(project_id=p['id'],name='Без телепортации',kind='rule',description='');db.add_all([lina,rule]);db.flush()
+        rule_event=WorldEvent(project_id=p['id'],entity_id=rule.id,predicate='ability',value=json.dumps({'type':'forbidden_values','subject':'Лина','predicate':'ability','values':['телепортация']}),at=1,layer='reality',source='Правило автора')
+        db.add(rule_event);db.flush()
+        fact={'subject':'Лина','predicate':'ability','value':'телепортация','quote':case['evidence'],'modality':'narrated_observation'}
+        extraction=save_ai_extractions(db,p['id'],s['id'],s['revision_id'],[fact]);h=manifest_hash(source)
+        steps=[{'role':'extractor','status':'succeeded','target_revision_id':s['revision_id'],'source_manifest_hash':h,'output':{'facts':[fact]},'extraction':extraction},
+              {'role':'continuity_reviewer','status':'succeeded','target_revision_id':s['revision_id'],'source_manifest_hash':h,'output':{'findings':[],'plan_compliance':{'status':'PASS','reason':'Да','quote':case['evidence']},'extraction_coverage':{'status':'PASS','reason':'Проверено'}}},
+              {'role':'style_reviewer','status':'succeeded','target_revision_id':s['revision_id'],'source_manifest_hash':h,'output':{'findings':[]}}]
+        fail=final_validate(db,p['id'],s['id'],s['revision_id'],source,steps)
+        assert fail['status']=='FAIL' and fail['issues'][0]['category']=='FORMAL_RULE'
+        db.add(WorldEvent(project_id=p['id'],entity_id=rule.id,predicate='exception',value=json.dumps({'subject':'Лина','predicate':'ability','until':6}),at=3,layer='reality',basis_id=rule_event.id,source='Разрешённое событие'))
+        db.add(WorldEvent(project_id=p['id'],entity_id=lina.id,predicate='ability',value='телепортация',at=4,layer='reality',source='Декларация автора'));db.flush()
+        assert final_validate(db,p['id'],s['id'],s['revision_id'],source,steps)['status']=='PASS'

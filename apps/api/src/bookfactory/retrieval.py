@@ -113,8 +113,8 @@ def create_index(project_id:str,body:BuildInput,db:Session=Depends(get_db)):
     if not bind:
         raise HTTPException(409,"Назначьте модель для embeddings в настройках ИИ")
     c,m,family=get_binding(db,bind)
-    if m.probes.get(family+"/embeddings",{}).get("result")!="supported":
-        raise HTTPException(409,"Сначала проверьте совместимость embedding-модели")
+    from .providers import require_operation
+    require_operation(c,m,family,"embeddings")
     existing=db.scalar(select(IndexBuild).where(IndexBuild.branch_id==branch.id,IndexBuild.status.in_(["queued","running"])))
     if existing:
         return build_json(existing)
