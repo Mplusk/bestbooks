@@ -65,7 +65,7 @@ def test_campaign_boundaries_idempotency_and_gate(client,monkeypatch):
 def test_demo_fixture_scope_and_minimum_length():
     import json
     from pathlib import Path
-    fixture=Path(__file__).resolve().parents[3] / 'fixtures' / 'demo' / 'series.json'
+    fixture=Path(os.environ['BOOKFACTORY_DEMO_FIXTURE']) if os.environ.get('BOOKFACTORY_DEMO_FIXTURE') else Path(__file__).resolve().parents[3] / 'fixtures' / 'demo' / 'series.json'
     data=json.loads(fixture.read_text(encoding='utf-8'))
     assert data['title']=='Архив северного порта'
     assert len(data['books'])==2
