@@ -1,0 +1,49 @@
+import { useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { api, json } from './api';
+
+type Entity = {id:string; name:string; kind:string; description:string};
+type Entry = {id:string; entity_id:string; predicate:string; value:string; source:string; at:number|null; holder_id:string|null; layer:string};
+const kinds:Record<string,string> = {character:'Персонаж', place:'Место', item:'Предмет', secret:'Тайна', thread:'Сюжетная линия', rule:'Правило мира', organization:'Организация', other:'Другое'};
+const predicates:Record<string,string> = {status:'Состояние',health:'Здоровье',location:'Местоположение',owner:'Владелец',holder:'У кого находится',lost:'Потеря предмета',holds_clue:'Улика',knows:'Знает',inferred:'Сделал вывод',revealed:'Раскрыто читателю',belief:'Убеждение',opened:'Начало линии',resolved:'Развязка',exception:'Исключение',ability:'Способность'};
+const layers:Record<string,string>={reality:'Действительность',dream:'Сон',memory:'Воспоминание',plan:'План'};
+const options=(labels:Record<string,string>)=>Object.entries(labels).map(([v,l])=><option key={v} value={v}>{l}</option>);
+const num=(v:FormDataEntryValue|null)=>v===''||v===null?null:Number(v);
+
+export function WorldPanel({projectId}:{projectId:string}) {
+  const base='/projects/'+encodeURIComponent(projectId);
+  const qc=useQueryClient();
+  const entities=useQuery({queryKey:['entities',projectId],queryFn:()=>api<Entity[]>(base+'/entities')});
+  const timeline=useQuery({queryKey:['timeline',projectId],queryFn:()=>api<Entry[]>(base+'/timeline')});
+  const [stamp,setStamp]=useState('1'), [reader,setReader]=useState('1'), [layer,setLayer]=useState('reality');
+  const [predicate,setPredicate]=useState('status'),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const state=useQuery({queryKey:['world-state',projectId,stamp,reader,layer],queryFn:()=>api<{items:Entry[];uncertain:Entry[]}>(base+'/world-state?'+new URLSearchParams({...(stamp?{at:stamp}:{}),...(reader?{reading_order:reader}:{}),layer}))});
+  const list=entities.data??[];
+  const name=(id:string)=>list.find(e=>e.id===id)?.name??'…';
+  async function submit(event:React.FormEvent<HTMLFormElement>,path:string) {
+    event.preventDefault();
+    const form=event.currentTarget, data=new FormData(form);
+    const body=path==='/entities'?Object.fromEntries(data):{...Object.fromEntries(data),at:num(data.get('at')),reading_order:num(data.get('reading_order')),holder_id:data.get('holder_id')||null,basis_id:data.get('basis_id')||null};
+    setError('');setBusy(true);
+    try {
+      await api(base+path,json(body));form.reset();setPredicate('status');
+      await Promise.all(['entities','timeline','world-state'].map(k=>qc.invalidateQueries({queryKey:[k,projectId]})));
+    } catch (e) {setError(e instanceof Error?e.message:'Не удалось сохранить');} finally {setBusy(false);}
+  }
+  function entry(row:Entry) {
+    return <article className="document-row" key={row.id}><strong>{name(row.entity_id)} · {predicates[row.predicate]}</strong><p>{row.value}{row.holder_id?' · '+name(row.holder_id):''}</p><small>{layers[row.layer]} · {row.at===null?'Время неизвестно':'Момент '+row.at} · {row.source}</small></article>;
+  }
+  return <section><h2>Мир и хронология</h2>{error&&<p role="alert" className="error">{error}</p>}
+    <div className="grid-two"><section className="panel"><h3>Карточки мира</h3>{entities.error&&<p role="alert">Не удалось загрузить карточки</p>}
+    {list.map(e=><article key={e.id} className="document-row"><small>{kinds[e.kind]}</small><strong>{e.name}</strong>{e.description&&<p>{e.description}</p>}</article>)}
+    <form onSubmit={e=>void submit(e,'/entities')}><label>Тип<select name="kind">{options(kinds)}</select></label><label>Имя или название<input required name="name" maxLength={300}/></label><label>Описание<textarea name="description" rows={2}/></label><button className="button" disabled={busy}>Добавить карточку</button></form></section>
+    <section className="panel"><h3>Событие мира</h3>{list.length?<form onSubmit={e=>void submit(e,'/timeline')}><label>Карточка<select name="entity_id">{list.map(e=><option key={e.id} value={e.id}>{e.name} · {kinds[e.kind]}</option>)}</select></label><label>Изменение<select name="predicate" value={predicate} onChange={e=>setPredicate(e.target.value)}>{options(predicates)}</select></label><label>Значение<input required name="value"/></label>
+    <label>Слой повествования<select name="layer">{options(layers)}</select></label><label>Момент в мире<input type="number" name="at" placeholder="Если известен"/></label><label>Порядок чтения<input type="number" name="reading_order" required={predicate==='revealed'}/></label>
+    <label>Носитель знания<select name="holder_id" defaultValue=""><option value="">Не указан</option>{list.filter(e=>e.kind==='character').map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select></label>
+    {predicate==='inferred'&&<label>Улика или предыдущее знание<select name="basis_id" required defaultValue=""><option value="">Выберите основание</option>{(timeline.data??[]).filter(e=>['knows','inferred','holds_clue'].includes(e.predicate)).map(e=><option key={e.id} value={e.id}>{name(e.entity_id)} · {e.value}</option>)}</select></label>}
+    <label>Авторский источник<textarea name="source" required rows={2}/></label><button className="button primary" disabled={busy}>Записать событие</button></form>:<p>Создайте первую карточку мира.</p>}</section></div>
+    <section className="panel"><h3>Состояние в момент действия</h3><div className="inline-form"><label>Момент в мире<input type="number" value={stamp} onChange={e=>setStamp(e.target.value)}/></label><label>Порядок чтения<input type="number" value={reader} onChange={e=>setReader(e.target.value)}/></label><label>Слой<select value={layer} onChange={e=>setLayer(e.target.value)}>{options(layers)}</select></label></div>
+    {state.error?<p role="alert">Не удалось восстановить состояние</p>:state.data?.items.length?state.data.items.map(entry):<p>На этот момент нет зарегистрированного состояния.</p>}
+    {!!state.data?.uncertain.length&&<details><summary>Неопределённые события · {state.data.uncertain.length}</summary>{state.data.uncertain.map(entry)}</details>}</section></section>;
+}
+

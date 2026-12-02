@@ -1,0 +1,309 @@
+import base64
+import os
+import secrets
+import time
+from pathlib import Path
+from typing import Literal
+from uuid import uuid4
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, Text, select
+from sqlalchemy.orm import Mapped, Session, mapped_column
+
+from .adapters import GeminiAdapter, OpenAIAdapter, normalize_error
+from .db import Base, SessionLocal, get_db
+
+router=APIRouter(tags=["ИИ"])
+ROLES=("architect","planner","writer","extractor","continuity_reviewer","style_reviewer","editor","summarizer","series_auditor","embeddings")
+REVIEWERS=("continuity_reviewer","style_reviewer","series_auditor")
+PRESETS=("openai","gemini","openai_gemini","gemini_openai","custom")
+
+def uid():
+    return str(uuid4())
+
+def now():
+    return int(time.time())
+
+class Connection(Base):
+    __tablename__="provider_connections"
+    id: Mapped[str]=mapped_column(String(36),primary_key=True,default=uid)
+    provider: Mapped[str]=mapped_column(String(12))
+    name: Mapped[str]=mapped_column(String(100))
+    secret: Mapped[str]=mapped_column(Text,default="")
+    managed: Mapped[bool]=mapped_column(Boolean,default=False)
+    enabled: Mapped[bool]=mapped_column(Boolean,default=True)
+    generation: Mapped[int]=mapped_column(default=1)
+    status: Mapped[str]=mapped_column(String(24),default="pending")
+    last_attempt: Mapped[int]=mapped_column(default=0)
+    last_success: Mapped[int]=mapped_column(default=0)
+    due: Mapped[int]=mapped_column(default=0)
+    error: Mapped[str|None]=mapped_column(String(64))
+
+class Catalog(Base):
+    __tablename__="model_catalog"
+    connection_id: Mapped[str]=mapped_column(ForeignKey("provider_connections.id"),primary_key=True)
+    model: Mapped[str]=mapped_column(String(512),primary_key=True)
+    name: Mapped[str]=mapped_column(Text)
+    raw: Mapped[dict]=mapped_column(JSON)
+    methods: Mapped[list]=mapped_column(JSON)
+    input_limit: Mapped[int|None]=mapped_column(Integer)
+    output_limit: Mapped[int|None]=mapped_column(Integer)
+    first_seen: Mapped[int]=mapped_column(default=now)
+    last_seen: Mapped[int]=mapped_column(default=now)
+    missing_since: Mapped[int]=mapped_column(default=0)
+    state: Mapped[str]=mapped_column(String(32),default="available")
+    probes: Mapped[dict]=mapped_column(JSON,default=dict)
+
+class Profile(Base):
+    __tablename__="routing_revisions"
+    id: Mapped[int]=mapped_column(primary_key=True)
+    scope: Mapped[str]=mapped_column(String(50),index=True)
+    preset: Mapped[str]=mapped_column(String(32))
+    bindings: Mapped[dict]=mapped_column(JSON)
+    created_at: Mapped[int]=mapped_column(default=now)
+
+class Input(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+
+class Connect(Input):
+    provider: Literal["openai","gemini"]
+    name: str=Field(min_length=1,max_length=100)
+    api_key: SecretStr=Field(min_length=8,max_length=1000)
+
+class Rotate(Input):
+    api_key: SecretStr=Field(min_length=8,max_length=1000)
+
+class Binding(Input):
+    connection_id: str
+    model: str=Field(min_length=1,max_length=512)
+    family: Literal["responses","interactions","generateContent"]|None=None
+    output_limit: int|None=Field(default=None,ge=16,le=64000)
+
+class RoutingInput(Input):
+    project_id: str|None=None
+    preset: Literal["openai","gemini","openai_gemini","gemini_openai","custom"]
+    bindings: dict[str,Binding]
+
+class Probe(Input):
+    model: str
+    operation: Literal["text","structured","stream","embeddings"]
+    family: Literal["responses","interactions","generateContent"]|None=None
+
+def server_key(provider):
+    key_name=provider.upper()+"_API_KEY"
+    path=os.getenv(key_name+"_FILE")
+    return Path(path).read_text().strip() if path else os.getenv(key_name,"").strip()
+
+def cipher():
+    return AESGCM(base64.urlsafe_b64decode(os.environ["APP_SECRET"]))
+
+def aad(c):
+    return f"owner:{c.provider}:{c.id}:{c.generation}".encode()
+
+def encrypt(c,key):
+    nonce=secrets.token_bytes(12)
+    return base64.urlsafe_b64encode(nonce+cipher().encrypt(nonce,key.encode(),aad(c))).decode()
+
+def adapter(c):
+    if not c.enabled:
+        raise HTTPException(409,"Подключение отключено")
+    if c.managed:
+        key=server_key(c.provider)
+    else:
+        raw=base64.urlsafe_b64decode(c.secret)
+        key=cipher().decrypt(raw[:12],raw[12:],aad(c)).decode()
+    if not key:
+        raise HTTPException(409,"Отсутствует ключ подключения")
+    return (OpenAIAdapter if c.provider=="openai" else GeminiAdapter)(key)
+
+def connection(db,id,lock=False):
+    c=db.scalar(select(Connection).where(Connection.id==id).with_for_update()) if lock else db.get(Connection,id)
+    if not c:
+        raise HTTPException(404,"Подключение не найдено")
+    return c
+
+def configured():
+    with SessionLocal.begin() as db:
+        for provider in ("openai","gemini"):
+            if server_key(provider) and not db.scalar(select(Connection.id).where(Connection.managed,Connection.provider==provider)):
+                db.add(Connection(id="env-"+provider,provider=provider,name=provider.capitalize(),managed=True))
+
+def summary(c):
+    return dict(id=c.id,provider=c.provider,name=c.name,status=c.status if c.enabled else "disabled",
+                enabled=c.enabled,last_success_at=c.last_success or None,last_attempt_at=c.last_attempt or None,
+                error=c.error,managed=c.managed)
+
+@router.get("/providers")
+def providers(db:Session=Depends(get_db)):
+    return {"items":[summary(c) for c in db.scalars(select(Connection).order_by(Connection.name))]}
+
+@router.post("/providers",status_code=201)
+def connect(data:Connect,db:Session=Depends(get_db)):
+    c=Connection(id=uid(),provider=data.provider,name=data.name,generation=1)
+    c.secret=encrypt(c,data.api_key.get_secret_value())
+    db.add(c)
+    db.commit()
+    return summary(c)
+
+@router.post("/providers/{id}/rotate")
+def rotate(id:str,data:Rotate,db:Session=Depends(get_db)):
+    c=connection(db,id,True)
+    if c.managed:
+        raise HTTPException(409,"Ключ задан на сервере")
+    c.generation+=1
+    c.secret=encrypt(c,data.api_key.get_secret_value())
+    c.enabled=True
+    c.status,c.due,c.error="pending",0,None
+    for m in db.scalars(select(Catalog).where(Catalog.connection_id==id)):
+        m.state="stale"
+    db.commit()
+    return summary(c)
+
+@router.post("/providers/{id}/disable")
+def disable(id:str,db:Session=Depends(get_db)):
+    c=connection(db,id,True)
+    c.enabled=False
+    c.generation+=1
+    c.secret=""
+    db.commit()
+    return summary(c)
+
+@router.post("/providers/{id}/sync",status_code=202)
+def schedule(id:str,db:Session=Depends(get_db)):
+    c=connection(db,id,True)
+    if not c.enabled:
+        raise HTTPException(409,"Подключение отключено")
+    if c.status not in {"pending","syncing"}:
+        if now()-c.last_attempt<60:
+            raise HTTPException(429,"Повторите через минуту",headers={"Retry-After":"60"})
+        c.status,c.due="pending",0
+    db.commit()
+    return summary(c)
+
+def sync_one(id):
+    with SessionLocal.begin() as db:
+        c=connection(db,id,True)
+        if not c.enabled or c.due>now():
+            return
+        c.last_attempt=stamp=now()
+        generation=c.generation
+        c.status,c.due="syncing",now()+600
+    api=None
+    try:
+        api=adapter(c)
+        rows={row[0]:row for row in api.list_models()}
+        if len(rows)>50000:
+            raise RuntimeError("catalog_limit")
+        failure=None
+    except Exception as exc:
+        failure=normalize_error(exc)
+    finally:
+        if api:
+            api.close()
+    with SessionLocal.begin() as db:
+        c=connection(db,id,True)
+        if c.generation!=generation or c.last_attempt!=stamp or not c.enabled:
+            return
+        if failure:
+            c.status,c.error,c.due="error",failure,now()+900
+            return
+        existing={m.model:m for m in db.scalars(select(Catalog).where(Catalog.connection_id==id))}
+        for name,(_,label,raw,methods,il,ol) in rows.items():
+            entry=existing.pop(name,None) or Catalog(connection_id=id,model=name)
+            entry.name,entry.raw,entry.methods=label,raw,methods
+            entry.input_limit,entry.output_limit=il,ol
+            entry.last_seen,entry.state,entry.missing_since=now(),"available",0
+            db.add(entry)
+        for entry in existing.values():
+            if not entry.missing_since:
+                entry.missing_since,entry.state=now(),"not_listed"
+            elif now()-entry.missing_since>=900:
+                entry.state="missing_from_catalog"
+        c.last_success,c.due=now(),now()+21600+secrets.randbelow(601)-300
+        c.status,c.error="ready",None if rows else "empty_catalog"
+
+@router.get("/providers/{id}/models")
+def models(id:str,limit:int=Query(200,ge=1,le=200),offset:int=Query(0,ge=0),db:Session=Depends(get_db)):
+    c=connection(db,id,True)
+    if c.enabled and now()-c.last_success>900 and c.status=="ready":
+        c.status,c.due="pending",0
+        db.commit()
+    items=list(db.scalars(select(Catalog).where(Catalog.connection_id==id).order_by(Catalog.model).offset(offset).limit(limit+1)))
+    return {**summary(c),"items":[dict(id=m.model,name=m.name,state=m.state,methods=m.methods,input_limit=m.input_limit,
+                    output_limit=m.output_limit,probes=m.probes) for m in items[:limit]],
+            "next_cursor":offset+limit if len(items)>limit else None,"is_stale":now()-c.last_success>21600}
+
+def get_binding(db,b):
+    c=connection(db,b["connection_id"])
+    m=db.get(Catalog,(c.id,b["model"]))
+    if not c.enabled or not m or m.state!="available":
+        raise HTTPException(409,"Модель недоступна в каталоге подключения")
+    family=b.get("family") or ("responses" if c.provider=="openai" else "interactions")
+    if (family=="responses")!=(c.provider=="openai"):
+        raise HTTPException(422,"Семейство API несовместимо с подключением")
+    return c,m,family
+
+@router.post("/providers/{id}/probe")
+def probe(id:str,data:Probe,db:Session=Depends(get_db)):
+    import json
+    c,m,family=get_binding(db,dict(connection_id=id,**data.model_dump()))
+    generation=c.generation
+    api=adapter(c)
+    db.commit()
+    try:
+        if data.operation=="embeddings":
+            api.embed(m.model,"Литературная проба")
+        else:
+            schema={"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":False} if data.operation=="structured" else None
+            result=api.generate(m.model,family,"Ответьте кратко.","Подтвердите готовность.",256 if schema else 128,schema,data.operation=="stream")
+            if schema and json.loads(result.text)!={"ok":True}:
+                raise ValueError("invalid output")
+        status="supported"
+    except Exception as exc:
+        status=normalize_error(exc)
+    finally:
+        api.close()
+    db.expire_all()
+    c=connection(db,id,True)
+    m=db.get(Catalog,(id,data.model))
+    if c.generation!=generation:
+        raise HTTPException(409,"Ключ изменился в ходе проверки")
+    m.probes={**m.probes,f"{family}/{data.operation}":{"result":status,"at":now()}}
+    db.commit()
+    return {"result":status,"qualification":"unverified"}
+
+def effective(db,scope=None):
+    if scope:
+        from .literature import project
+        project(db,scope)
+    def latest(key):
+        return db.scalar(select(Profile).where(Profile.scope==key).order_by(Profile.id.desc()).limit(1))
+    base=latest("workspace")
+    override=latest(scope) if scope else None
+    item=override or base
+    return {"version":item.id if item else None,"preset":item.preset if item else "custom",
+            "bindings":{**(base.bindings if base else {}),**(override.bindings if override else {})},
+            "roles":ROLES,"presets":PRESETS}
+
+@router.get("/routing")
+def routing(project_id:str|None=None,db:Session=Depends(get_db)):
+    return effective(db,project_id)
+
+@router.put("/routing")
+def set_routing(data:RoutingInput,db:Session=Depends(get_db)):
+    effective(db,data.project_id)
+    if set(data.bindings)-set(ROLES):
+        raise HTTPException(422,"Неизвестная роль")
+    for role,bind in data.bindings.items():
+        c,_,_=get_binding(db,bind.model_dump())
+        if data.preset!="custom" and role!="embeddings":
+            pair=data.preset.split("_")
+            expected=pair[-1] if role in (*REVIEWERS,"extractor") else pair[0]
+            if c.provider!=expected:
+                raise HTTPException(422,"Подключение не соответствует выбранному профилю")
+    db.add(Profile(scope=data.project_id or "workspace",preset=data.preset,bindings={k:v.model_dump() for k,v in data.bindings.items()}))
+    db.commit()
+    return effective(db,data.project_id)
+

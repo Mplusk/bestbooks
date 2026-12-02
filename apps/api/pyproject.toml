@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bookfactory"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "fastapi>=0.116,<1",
+  "uvicorn[standard]>=0.35,<1",
+  "sqlalchemy>=2.0.40,<2.1",
+  "psycopg[binary]>=3.2,<4",
+  "alembic>=1.15,<2",
+  "pydantic>=2.11,<3",
+  "celery[redis]>=5.5,<6",
+  "cryptography>=45",
+  "openai>=2.26,<3",
+  "google-genai>=1.55,<3",
+  "python-multipart>=0.0.22",
+  "python-docx>=1.2,<2",
+  "defusedxml>=0.7,<1",
+  "httpx>=0.28,<1",
+  "weasyprint>=65,<80",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8.4,<10", "hypothesis>=6.130,<7", "ruff>=0.13,<1"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+

@@ -1,0 +1,10 @@
+[Unit]
+Description=Check bestbooks deployment after CI
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=60s
+Unit=bestbooks-pull.service
+
+[Install]
+WantedBy=timers.target

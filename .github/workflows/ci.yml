@@ -1,0 +1,42 @@
+name: CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BOOKFACTORY_ENV_FILE: .env.example
+      POSTGRES_PASSWORD: ci-test-only-not-for-production
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Validate compose
+        run: docker compose --env-file .env.example config --quiet
+      - name: Build application images
+        run: docker compose --env-file .env.example build api web
+      - name: Run backend tests
+        run: |
+          docker build --target test -f deploy/Dockerfile.api -t bestbooks-test .
+          docker run --rm bestbooks-test python -m pytest -q
+  deploy:
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - name: Publish validated commit for server
+        run: |
+          set -euo pipefail
+          git push origin "$GITHUB_SHA:refs/heads/deploy-ready"

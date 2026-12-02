@@ -1,0 +1,556 @@
+"""Author-facing manuscript API. Accepted text never follows draft edits automatically."""
+from __future__ import annotations
+
+import hashlib
+import unicodedata
+from datetime import datetime, timezone
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, select, update
+from sqlalchemy.orm import Mapped, Session, mapped_column
+
+from .db import Base, get_db
+
+router = APIRouter(tags=["literature"])
+
+
+def uid() -> str:
+    return str(uuid4())
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def normalized(text: str) -> str:
+    return unicodedata.normalize("NFC", text.replace("\r\n", "\n").replace("\r", "\n"))
+
+
+def digest(text: str) -> str:
+    return hashlib.sha256(normalized(text).encode("utf-8")).hexdigest()
+
+
+class Project(Base):
+    __tablename__ = "literature_projects"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    title: Mapped[str] = mapped_column(String(300))
+    description: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(20), default="active")
+    restored_unverified: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class Book(Base):
+    __tablename__ = "literature_books"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("literature_projects.id"), index=True)
+    title: Mapped[str] = mapped_column(String(300))
+    description: Mapped[str] = mapped_column(Text, default="")
+    order: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class Scene(Base):
+    __tablename__ = "literature_scenes"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("literature_projects.id"), index=True)
+    book_id: Mapped[str] = mapped_column(ForeignKey("literature_books.id"), index=True)
+    title: Mapped[str] = mapped_column(String(300))
+    order: Mapped[int] = mapped_column(Integer, default=0)
+    revision_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    accepted_revision_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
+class Revision(Base):
+    __tablename__ = "literature_revisions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    scene_id: Mapped[str] = mapped_column(ForeignKey("literature_scenes.id"), index=True)
+    parent_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    text: Mapped[str] = mapped_column(Text)
+    sha256: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(20), default="human")
+    provider: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class Fact(Base):
+    __tablename__ = "literature_facts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("literature_projects.id"), index=True)
+    subject: Mapped[str] = mapped_column(String(300))
+    predicate: Mapped[str] = mapped_column(String(300))
+    value: Mapped[str] = mapped_column(Text)
+    source_type: Mapped[str] = mapped_column(String(30), default="author_declaration")
+    status: Mapped[str] = mapped_column(String(30), default="proposal")
+    source_revision_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    quote: Mapped[str | None] = mapped_column(Text, nullable=True)
+    quote_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    start_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    end_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    modality: Mapped[str] = mapped_column(String(50), default="narrated_observation")
+
+
+class PlanningDocument(Base):
+    __tablename__ = "literature_planning_documents"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("literature_projects.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))
+    title: Mapped[str] = mapped_column(String(300))
+    content: Mapped[str] = mapped_column(Text)
+    sha256: Mapped[str] = mapped_column(String(64))
+    parent_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class Validation(Base):
+    __tablename__ = "literature_validations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("literature_projects.id"), index=True)
+    scene_id: Mapped[str] = mapped_column(ForeignKey("literature_scenes.id"), index=True)
+    revision_id: Mapped[str] = mapped_column(ForeignKey("literature_revisions.id"))
+    status: Mapped[str] = mapped_column(String(20))
+    coverage: Mapped[dict] = mapped_column(JSON)
+    issues: Mapped[list] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class ProjectCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    description: str = ""
+
+
+class ProjectUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+    description: str | None = None
+
+
+class BookCreate(ProjectCreate):
+    order: int = 0
+
+
+class SceneCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    text: str = ""
+    order: int = 0
+
+
+class SceneUpdate(BaseModel):
+    text: str
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+    expected_revision_id: str
+
+
+class Restore(BaseModel):
+    revision_id: str
+    expected_revision_id: str
+
+
+class FactCreate(BaseModel):
+    subject: str = Field(min_length=1, max_length=300)
+    predicate: str = Field(min_length=1, max_length=300)
+    value: str = Field(min_length=1)
+    source_type: str = "author_declaration"
+
+
+class Accept(BaseModel):
+    expected_revision_id: str
+    check_id: str
+
+
+class PlanningCreate(BaseModel):
+    kind: str
+    title: str = Field(min_length=1, max_length=300)
+    content: str = Field(min_length=1)
+    parent_id: str | None = None
+
+
+def project(db: Session, project_id: str, writable: bool = False, lock: bool = False) -> Project:
+    statement = select(Project).where(Project.id == project_id)
+    if writable or lock:
+        statement = statement.with_for_update()
+    obj = db.scalar(statement)
+    if obj is None:
+        raise HTTPException(404, "Проект не найден")
+    if writable and obj.status != "active":
+        raise HTTPException(409, "Проект архивирован")
+    return obj
+
+
+def book(db: Session, project_id: str, book_id: str) -> Book:
+    obj = db.get(Book, book_id)
+    if obj is None or obj.project_id != project_id:
+        raise HTTPException(404, "Книга не найдена")
+    return obj
+
+
+def scene(db: Session, project_id: str, scene_id: str) -> Scene:
+    obj = db.get(Scene, scene_id)
+    if obj is None or obj.project_id != project_id:
+        raise HTTPException(404, "Сцена не найдена")
+    return obj
+
+
+def project_json(obj: Project) -> dict:
+    return {"id": obj.id, "title": obj.title, "description": obj.description, "status": obj.status, "created_at": obj.created_at, "restored_unverified": obj.restored_unverified}
+
+
+def book_json(obj: Book) -> dict:
+    return {"id": obj.id, "project_id": obj.project_id, "title": obj.title, "description": obj.description, "order": obj.order}
+
+
+def revision_json(obj: Revision) -> dict:
+    return {"id": obj.id, "scene_id": obj.scene_id, "parent_id": obj.parent_id, "text": obj.text, "sha256": obj.sha256, "source": obj.source, "provider": obj.provider, "created_at": obj.created_at}
+
+
+def scene_json(db: Session, obj: Scene) -> dict:
+    revision = db.get(Revision, obj.revision_id) if obj.revision_id else None
+    owner = db.get(Project, obj.project_id)
+    status = "accepted" if obj.accepted_revision_id == obj.revision_id and obj.revision_id else "draft"
+    if owner and owner.restored_unverified and status == "accepted": status = "historical_unverified"
+    return {"id": obj.id, "project_id": obj.project_id, "book_id": obj.book_id, "title": obj.title, "order": obj.order, "text": revision.text if revision else "", "revision_id": obj.revision_id, "accepted_revision_id": obj.accepted_revision_id, "status": status}
+
+
+def validation_json(obj: Validation) -> dict:
+    return {"id": obj.id, "scene_id": obj.scene_id, "revision_id": obj.revision_id, "status": obj.status, "coverage": obj.coverage, "issues": obj.issues, "created_at": obj.created_at}
+
+
+def document_json(obj: PlanningDocument) -> dict:
+    return {"id": obj.id, "project_id": obj.project_id, "kind": obj.kind, "title": obj.title,
+            "content": obj.content, "sha256": obj.sha256, "parent_id": obj.parent_id,
+            "approved_at": obj.approved_at, "created_at": obj.created_at}
+
+
+@router.get("/projects")
+def list_projects(db: Session = Depends(get_db)):
+    return [project_json(x) for x in db.scalars(select(Project).order_by(Project.created_at.desc())).all()]
+
+
+@router.post("/projects", status_code=201)
+def create_project(body: ProjectCreate, db: Session = Depends(get_db)):
+    obj = Project(title=body.title, description=body.description)
+    db.add(obj); db.flush()
+    from .branches import main_branch
+    main_branch(db, obj.id)
+    db.commit(); db.refresh(obj)
+    return project_json(obj)
+
+
+@router.get("/projects/{project_id}")
+def get_project(project_id: str, db: Session = Depends(get_db)):
+    return project_json(project(db, project_id))
+
+
+@router.patch("/projects/{project_id}")
+def update_project(project_id: str, body: ProjectUpdate, db: Session = Depends(get_db)):
+    obj = project(db, project_id, True)
+    for key, value in body.model_dump(exclude_unset=True).items():
+        if value is not None: setattr(obj, key, value)
+    db.commit(); db.refresh(obj)
+    return project_json(obj)
+
+
+@router.post("/projects/{project_id}/archive")
+def archive_project(project_id: str, db: Session = Depends(get_db)):
+    obj = project(db, project_id, lock=True)
+    # Until a transactional stop-and-archive command exists, do not archive
+    # while any job could still be resumed or write its result.
+    import sys
+    if "bookfactory.jobs" in sys.modules:
+        from .jobs import Run
+        active = db.scalar(select(Run.id).where(Run.project_id == project_id,
+                           Run.status.not_in(["succeeded", "failed", "cancelled"])).limit(1))
+        if active: raise HTTPException(409, "Перед архивированием отмените незавершённые задания")
+    obj.status = "archived"; db.commit()
+    return project_json(obj)
+
+
+@router.post("/projects/{project_id}/unarchive")
+def unarchive_project(project_id: str, db: Session = Depends(get_db)):
+    obj = project(db, project_id, lock=True)
+    obj.status = "active"; db.commit()
+    return project_json(obj)
+
+
+@router.get("/projects/{project_id}/books")
+def list_books(project_id: str, db: Session = Depends(get_db)):
+    project(db, project_id)
+    return [book_json(x) for x in db.scalars(select(Book).where(Book.project_id == project_id).order_by(Book.order, Book.id)).all()]
+
+
+@router.post("/projects/{project_id}/books", status_code=201)
+def create_book(project_id: str, body: BookCreate, db: Session = Depends(get_db)):
+    project(db, project_id, True)
+    obj = Book(project_id=project_id, **body.model_dump())
+    db.add(obj); db.commit(); db.refresh(obj)
+    return book_json(obj)
+
+
+@router.get("/projects/{project_id}/books/{book_id}/scenes")
+def list_scenes(project_id: str, book_id: str, db: Session = Depends(get_db)):
+    project(db, project_id); book(db, project_id, book_id)
+    return [scene_json(db, x) for x in db.scalars(select(Scene).where(Scene.project_id == project_id, Scene.book_id == book_id).order_by(Scene.order, Scene.id)).all()]
+
+
+@router.post("/projects/{project_id}/books/{book_id}/scenes", status_code=201)
+def create_scene(project_id: str, book_id: str, body: SceneCreate, db: Session = Depends(get_db)):
+    project(db, project_id, True); book(db, project_id, book_id)
+    from .branches import BranchHead, main_branch
+    main = main_branch(db, project_id)
+    obj = Scene(id=uid(), project_id=project_id, book_id=book_id, title=body.title, order=body.order)
+    rev = Revision(id=uid(), scene_id=obj.id, text=body.text, sha256=digest(body.text), source="human")
+    obj.revision_id = rev.id
+    db.add(obj); db.flush(); db.add(rev)
+    db.add(BranchHead(branch_id=main.id, scene_id=obj.id, draft_revision_id=rev.id))
+    db.commit()
+    return scene_json(db, obj)
+
+
+@router.get("/projects/{project_id}/scenes/{scene_id}")
+def get_scene(project_id: str, scene_id: str, db: Session = Depends(get_db)):
+    project(db, project_id)
+    return scene_json(db, scene(db, project_id, scene_id))
+
+
+def save_revision(db: Session, obj: Scene, expected: str, text: str, source: str, title: str | None = None, provider: str | None = None, inherit_provider: bool = True):
+    parent = db.get(Revision, expected)
+    rev = Revision(id=uid(), scene_id=obj.id, parent_id=expected, text=text, sha256=digest(text), source=source,
+                   provider=(parent.provider if parent else None) if inherit_provider else provider)
+    values = {"revision_id": rev.id}
+    if title is not None: values["title"] = title
+    result = db.execute(update(Scene).where(Scene.id == obj.id, Scene.project_id == obj.project_id, Scene.revision_id == expected).values(**values))
+    if result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(409, "STALE_REVISION")
+    from .branches import BranchHead, main_branch
+    main = main_branch(db, obj.project_id)
+    head = db.get(BranchHead, (main.id, obj.id))
+    if head is None: raise HTTPException(409, "Основная ветка не содержит сцену")
+    head.draft_revision_id = rev.id
+    db.add(rev); db.commit(); db.refresh(obj)
+    return scene_json(db, obj)
+
+
+@router.put("/projects/{project_id}/scenes/{scene_id}")
+def update_scene(project_id: str, scene_id: str, body: SceneUpdate, db: Session = Depends(get_db)):
+    project(db, project_id, True); obj = scene(db, project_id, scene_id)
+    return save_revision(db, obj, body.expected_revision_id, body.text, "human", body.title)
+
+
+@router.get("/projects/{project_id}/scenes/{scene_id}/revisions")
+def list_revisions(project_id: str, scene_id: str, db: Session = Depends(get_db)):
+    project(db, project_id); scene(db, project_id, scene_id)
+    return [revision_json(x) for x in db.scalars(select(Revision).where(Revision.scene_id == scene_id).order_by(Revision.created_at.desc())).all()]
+
+
+@router.post("/projects/{project_id}/scenes/{scene_id}/restore")
+def restore_revision(project_id: str, scene_id: str, body: Restore, db: Session = Depends(get_db)):
+    project(db, project_id, True); obj = scene(db, project_id, scene_id)
+    rev = db.get(Revision, body.revision_id)
+    if rev is None or rev.scene_id != scene_id: raise HTTPException(404, "Ревизия не найдена")
+    return save_revision(db, obj, body.expected_revision_id, rev.text, "restore", provider=rev.provider, inherit_provider=False)
+
+
+@router.get("/projects/{project_id}/facts")
+def list_facts(project_id: str, db: Session = Depends(get_db)):
+    project(db, project_id)
+    return [{"id": x.id, "project_id": x.project_id, "subject": x.subject, "predicate": x.predicate, "value": x.value, "source_type": x.source_type, "status": x.status, "modality": x.modality, "source_revision_id": x.source_revision_id, "quote": x.quote, "quote_sha256": x.quote_sha256, "start_offset": x.start_offset, "end_offset": x.end_offset} for x in db.scalars(select(Fact).where(Fact.project_id == project_id)).all()]
+
+
+@router.post("/projects/{project_id}/facts", status_code=201)
+def create_fact(project_id: str, body: FactCreate, db: Session = Depends(get_db)):
+    project(db, project_id, True)
+    if body.source_type != "author_declaration": raise HTTPException(422, "Недопустимый источник")
+    obj = Fact(project_id=project_id, **body.model_dump())
+    db.add(obj); db.commit(); db.refresh(obj)
+    return {"id": obj.id, "project_id": obj.project_id, "subject": obj.subject, "predicate": obj.predicate, "value": obj.value, "source_type": obj.source_type, "status": obj.status}
+
+
+@router.get("/projects/{project_id}/documents")
+def list_documents(project_id: str, kind: str | None = None, db: Session = Depends(get_db)):
+    project(db, project_id)
+    stmt = select(PlanningDocument).where(PlanningDocument.project_id == project_id)
+    if kind: stmt = stmt.where(PlanningDocument.kind == kind)
+    return [document_json(x) for x in db.scalars(stmt.order_by(PlanningDocument.created_at.desc())).all()]
+
+
+@router.post("/projects/{project_id}/documents", status_code=201)
+def create_document(project_id: str, body: PlanningCreate, db: Session = Depends(get_db)):
+    project(db, project_id, True)
+    if body.kind not in ("plan", "style"): raise HTTPException(422, "Допустимы plan и style")
+    if body.parent_id:
+        parent = db.get(PlanningDocument, body.parent_id)
+        if parent is None or parent.project_id != project_id or parent.kind != body.kind: raise HTTPException(404, "Исходный документ не найден")
+    obj = PlanningDocument(project_id=project_id, kind=body.kind, title=body.title,
+                           content=body.content, sha256=digest(body.content), parent_id=body.parent_id)
+    db.add(obj); db.commit(); db.refresh(obj)
+    return document_json(obj)
+
+
+@router.post("/projects/{project_id}/documents/{document_id}/approve")
+def approve_document(project_id: str, document_id: str, db: Session = Depends(get_db)):
+    project(db, project_id, True)
+    obj = db.get(PlanningDocument, document_id)
+    if obj is None or obj.project_id != project_id: raise HTTPException(404, "Документ не найден")
+    if obj.approved_at is None: obj.approved_at = now()
+    db.commit(); db.refresh(obj)
+    return document_json(obj)
+
+
+@router.post("/projects/{project_id}/scenes/{scene_id}/checks", status_code=201)
+def check_scene(project_id: str, scene_id: str, db: Session = Depends(get_db)):
+    project(db, project_id, True); obj = scene(db, project_id, scene_id)
+    rev = db.get(Revision, obj.revision_id)
+    if rev is None: raise HTTPException(409, "Ревизия отсутствует")
+    empty = not rev.text.strip()
+    issues = [{"category": "MISSING_COVERAGE", "severity": "blocker", "description": "Текст сцены пуст"}] if empty else []
+    coverage = {"checked_characters": len(rev.text), "completed": ["nonempty_text"], "not_run": ["canon", "semantic", "style", "plan"], "reason": "Обязательные содержательные проверки ещё не выполнены"}
+    report = Validation(project_id=project_id, scene_id=scene_id, revision_id=rev.id, status="FAIL" if empty else "INCONCLUSIVE", coverage=coverage, issues=issues)
+    db.add(report); db.commit(); db.refresh(report)
+    return validation_json(report)
+
+
+@router.get("/projects/{project_id}/scenes/{scene_id}/checks")
+def list_checks(project_id: str, scene_id: str, db: Session = Depends(get_db)):
+    project(db, project_id); scene(db, project_id, scene_id)
+    return [validation_json(x) for x in db.scalars(select(Validation).where(
+        Validation.project_id == project_id, Validation.scene_id == scene_id
+    ).order_by(Validation.created_at.desc())).all()]
+
+
+@router.post("/projects/{project_id}/scenes/{scene_id}/accept")
+def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Depends(get_db)):
+    project(db, project_id, True); obj = scene(db, project_id, scene_id)
+    report = db.get(Validation, body.check_id)
+    if obj.revision_id != body.expected_revision_id or report is None or report.scene_id != scene_id or report.project_id != project_id or report.revision_id != obj.revision_id:
+        raise HTTPException(409, "STALE_VALIDATION")
+    # Never accept partial checks as a complete editorial workflow.
+    raise HTTPException(409, "Обязательные проверки и транзакция канона ещё не реализованы")
+
+
+@router.get("/projects/{project_id}/search")
+def search(project_id: str, q: str = Query(min_length=1, max_length=200), db: Session = Depends(get_db)):
+    project(db, project_id)
+    scenes = db.scalars(select(Scene).where(Scene.project_id == project_id)).all()
+    needle = normalized(q).casefold()
+    result = []
+    for obj in scenes:
+        rev = db.get(Revision, obj.revision_id) if obj.revision_id else None
+        if rev and needle in normalized(rev.text).casefold(): result.append(scene_json(db, obj))
+    return result
+
+
+@router.post("/demo/seed", status_code=201)
+def create_demo(db: Session = Depends(get_db)):
+    import os
+    if os.getenv("BOOKFACTORY_DEMO_ENABLED", "false").lower() not in ("true", "1"):
+        raise HTTPException(403, "Демонстрационные данные отключены")
+    from .seed import load_fixture, seed_demo
+    try:
+        ids = seed_demo(db, load_fixture())
+        db.commit()
+    except (OSError, ValueError) as exc:
+        db.rollback()
+        raise HTTPException(503, "Демонстрационные данные недоступны") from exc
+    return {"project_ids": ids, "notice": "Демонстрационные тексты являются черновиками; автоматическая литературная проверка не выполнялась."}
+
+
+def build_scene_context(db: Session, project_id: str, scene_id: str) -> dict:
+    """Return scoped source text and accepted facts; unapproved proposals are not canon."""
+    obj = scene(db, project_id, scene_id)
+    proj = project(db, project_id, True)
+    rev = db.get(Revision, obj.revision_id) if obj.revision_id else None
+    if rev is None:
+        raise HTTPException(409, "Ревизия отсутствует")
+    facts = [] if proj.restored_unverified else db.scalars(select(Fact).where(Fact.project_id == project_id, Fact.status == "accepted")).all()
+    style = db.scalar(select(PlanningDocument).where(PlanningDocument.project_id == project_id,
+                      PlanningDocument.kind == "style", PlanningDocument.approved_at.is_not(None))
+                      .order_by(PlanningDocument.approved_at.desc()))
+    return {"project_id": project_id, "project_title": proj.title, "scene_id": scene_id,
+            "scene_revision_id": rev.id, "scene_title": obj.title, "text": rev.text, "provider": rev.provider,
+            "canon": [{"subject": f.subject, "predicate": f.predicate, "value": f.value} for f in facts],
+            "plan": None, "style": document_json(style) if style else None,
+            "limitations": ["План сцены и ограничения раскрытия ещё не реализованы"] + (["Канон восстановленного проекта не проверен"] if proj.restored_unverified else [])}
+
+
+def save_ai_draft(db: Session, project_id: str, scene_id: str, expected_revision_id: str, text: str, provider: str) -> str:
+    """Store a draft in the caller's transaction; accepted head stays unchanged."""
+    project(db, project_id, True)
+    obj = scene(db, project_id, scene_id)
+    revision = Revision(id=uid(), scene_id=scene_id, parent_id=expected_revision_id,
+                        text=text, sha256=digest(text), source="ai", provider=provider)
+    result = db.execute(update(Scene).where(Scene.id == scene_id, Scene.project_id == project_id,
+                        Scene.revision_id == expected_revision_id).values(revision_id=revision.id))
+    if result.rowcount != 1:
+        raise HTTPException(409, "STALE_REVISION")
+    from .branches import BranchHead, main_branch
+    main = main_branch(db, project_id)
+    head = db.get(BranchHead, (main.id, scene_id))
+    if head is None: raise HTTPException(409, "Основная ветка не содержит сцену")
+    head.draft_revision_id = revision.id
+    db.add(revision)
+    db.flush()
+    return revision.id
+
+
+def save_ai_review(db: Session, project_id: str, scene_id: str, revision_id: str, role: str, report: dict) -> str:
+    """Persist a review without treating model output as verified canon or final acceptance."""
+    project(db, project_id, True)
+    obj = scene(db, project_id, scene_id)
+    revision = db.get(Revision, revision_id)
+    if not revision or revision.scene_id != scene_id:
+        raise HTTPException(404, "Ревизия не найдена")
+    if obj.revision_id != revision_id:
+        raise HTTPException(409, "STALE_VALIDATION")
+    findings = report.get("findings", [])
+    if not isinstance(findings, list):
+        raise HTTPException(422, "Некорректный отчёт")
+    issues = []
+    for finding in findings:
+        if not isinstance(finding, dict):
+            raise HTTPException(422, "Некорректное замечание")
+        quote = finding.get("quote", "")
+        verified = bool(quote and quote in revision.text)
+        issues.append({**finding, "evidence_status": "verified_quote" if verified else "INVALID_EVIDENCE"})
+    validation = Validation(id=uid(), project_id=project_id, scene_id=scene_id, revision_id=revision_id,
+                            status="INCONCLUSIVE", issues=issues,
+                            coverage={"role": role, "summary": str(report.get("summary", "")),
+                                      "reason": "Обязательные стадии и проверка evidence не завершены"})
+    db.add(validation)
+    db.flush()
+    return validation.id
+
+
+def save_ai_extractions(db: Session, project_id: str, scene_id: str, revision_id: str, proposals: list[dict]) -> dict:
+    """Store separately scoped, quote-backed proposals, never accepted canon."""
+    project(db, project_id, True)
+    obj = scene(db, project_id, scene_id)
+    revision = db.get(Revision, revision_id)
+    if not revision or revision.scene_id != scene_id: raise HTTPException(404, "Ревизия не найдена")
+    if obj.revision_id != revision_id: raise HTTPException(409, "STALE_VALIDATION")
+    if not isinstance(proposals, list) or len(proposals) > 5000: raise HTTPException(422, "Некорректный список извлечений")
+    allowed = {"author_declaration", "narrated_observation", "character_statement", "inference", "uncertain_memory", "hypothetical", "belief", "dialogue", "plan"}
+    saved = []; rejected = []
+    for index, item in enumerate(proposals):
+        if not isinstance(item, dict): rejected.append({"index": index, "reason": "INVALID_PROPOSAL"}); continue
+        subject, predicate, value, quote = (item.get(k) for k in ("subject", "predicate", "value", "quote"))
+        modality = item.get("modality", "narrated_observation")
+        if not all(isinstance(v, str) and v.strip() for v in (subject, predicate, value, quote)) or len(subject) > 300 or len(predicate) > 300 or modality not in allowed:
+            rejected.append({"index": index, "reason": "INVALID_PROPOSAL"}); continue
+        start = revision.text.find(quote)
+        if start < 0 or revision.text.find(quote, start + 1) >= 0:
+            rejected.append({"index": index, "reason": "INVALID_OR_AMBIGUOUS_EVIDENCE"}); continue
+        fact = Fact(id=uid(), project_id=project_id, subject=subject, predicate=predicate, value=value,
+                    source_type="model_extraction", status="proposal", source_revision_id=revision_id,
+                    quote=quote, quote_sha256=hashlib.sha256(quote.encode("utf-8")).hexdigest(),
+                    start_offset=start, end_offset=start + len(quote), modality=modality)
+        db.add(fact); saved.append(fact.id)
+    db.flush()
+    return {"ids": saved, "rejected": rejected, "status": "INCONCLUSIVE" if rejected else "PROPOSED"}
+
+
+from .branches import router as branches_router
+router.include_router(branches_router)
+from .transfers import router as transfers_router  # imported after models to avoid circular initialization
+router.include_router(transfers_router)

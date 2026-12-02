@@ -1,0 +1,22 @@
+:8080 {
+    encode zstd gzip
+    @maintenance {
+        file {
+            root /state
+            try_files /maintenance
+        }
+    }
+    handle @maintenance {
+        header Retry-After 120
+        respond "Сервис временно обновляется. Повторите попытку позже." 503
+    }
+    @backend path /api/* /health/*
+    handle @backend {
+        reverse_proxy api:8000
+    }
+    handle {
+        root * /srv
+        try_files {path} /index.html
+        file_server
+    }
+}

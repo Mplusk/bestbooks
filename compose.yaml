@@ -1,0 +1,116 @@
+name: bestbooks
+
+x-app: &app
+  image: bestbooks-app:${APP_VERSION:-local}
+  build:
+    context: .
+    dockerfile: deploy/Dockerfile.api
+    target: runtime
+  env_file: ${BOOKFACTORY_ENV_FILE:-.env}
+  restart: unless-stopped
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,size=128m
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  volumes:
+    - blobs:/data/blobs
+  networks: [app, private]
+  logging: &logging
+    driver: json-file
+    options: {max-size: '10m', max-file: '5'}
+  depends_on:
+    postgres: {condition: service_healthy}
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.2-pg17@sha256:feb68f4f15446397d8cac7f4fe48fe4586de83160d1fc48b46283312d1a33966
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?required}
+      POSTGRES_USER: ${POSTGRES_USER:?required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+    restart: unless-stopped
+    volumes: [postgres:/var/lib/postgresql/data]
+    networks: [private]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    logging: *logging
+    mem_limit: 1g
+  redis:
+    image: redis:7.4.3-alpine@sha256:f773b35a95e170d92dd4214a3ec4859b1b7960bf56896ae687646d695f311187
+    command: [redis-server, --save, '', --appendonly, 'no']
+    restart: unless-stopped
+    networks: [private]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    logging: *logging
+    mem_limit: 256m
+  api:
+    <<: *app
+    command: [uvicorn, 'bookfactory.main:app', --host, 0.0.0.0, --port, '8000', --proxy-headers, --forwarded-allow-ips, '172.0.0.0/8']
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live',timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+    mem_limit: 768m
+  worker:
+    <<: *app
+    command: [celery, -A, 'bookfactory.jobs:celery', worker, --loglevel=INFO, --concurrency=2]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    mem_limit: 768m
+  scheduler:
+    <<: *app
+    command: [python, -m, bookfactory.dispatcher]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    mem_limit: 256m
+  migrate:
+    <<: *app
+    profiles: [tools]
+    restart: 'no'
+    working_dir: /app
+    command: [alembic, upgrade, head]
+  cli:
+    <<: *app
+    profiles: [tools]
+    restart: 'no'
+    entrypoint: [python, -m, bookfactory.cli]
+  web:
+    image: bestbooks-web:${APP_VERSION:-local}
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.web
+    restart: unless-stopped
+    ports: ['${BOOKFACTORY_GATEWAY_BIND:-172.20.0.1}:18837:8080']
+    volumes:
+      - ${BOOKFACTORY_STATE_DIR:-/opt/bestbooks/shared/state}:/state:ro
+    networks: [app]
+    depends_on:
+      api: {condition: service_healthy}
+    read_only: true
+    tmpfs:
+      - /tmp:uid=10001,gid=10001,mode=0700
+      - /config:uid=10001,gid=10001,mode=0700
+      - /data:uid=10001,gid=10001,mode=0700
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging: *logging
+    mem_limit: 128m
+
+networks:
+  app: {}
+  private: {internal: true}
+volumes:
+  postgres: {}
+  blobs: {}
