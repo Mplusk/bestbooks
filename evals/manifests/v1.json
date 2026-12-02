@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "sha256": {
+    "control/correct.json": "a076c38be8bc1cf64e779cde720db9d74a5cffa707c9aee885868a43360e97ec",
+    "control/english.json": "826886a80993bd5ab3889a64627324d07ffea2c2edd5e1f7b8d565e746aed59d",
+    "development/formal.json": "57d01c49dfd5bbdacfcf3b8fae61f1528f9507d48d0f5e66dc8794298e389e16",
+    "development/semantic.json": "8ee184ba5a9ab30c08f68069db58b4d487f910eb0c0c37c23c1af108e9812746",
+    "holdout/semantic.json": "81fdacddfa62264d91c77112a0e30c3096be54cdb840a3f38a548a3b5d9af83b"
+  }
+}

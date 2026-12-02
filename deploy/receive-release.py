@@ -19,7 +19,8 @@ commit = match.group(1).decode('ascii')
 payload = sys.stdin.buffer.read(MAX_ARCHIVE + 1)
 if len(payload) > MAX_ARCHIVE:
     sys.exit("Archive exceeds size limit")
-base = Path('/opt/bestbooks/releases')
+root = Path(os.environ.get('BOOKFACTORY_ROOT', '/opt/bestbooks'))
+base = root / 'releases'
 base.mkdir(mode=0o700, parents=True, exist_ok=True)
 target = base / commit
 if target.exists():
@@ -34,12 +35,17 @@ with tempfile.TemporaryDirectory(prefix='.unpack-', dir=base) as temp:
             if path.is_absolute() or '..' in path.parts or not (item.isfile() or item.isdir()):
                 sys.exit('Unsafe archive member')
         archive.extractall(path=temp, filter='data')
+        # A hardened service umask must not make application source unreadable
+        # to the unprivileged user in the built images.
+        for item in members:
+            path = Path(temp, item.name)
+            os.chmod(path, 0o755 if item.isdir() or item.mode & 0o111 else 0o644)
     os.rename(temp, target)
 env = os.environ.copy()
 env['APP_VERSION'] = commit
-env['BOOKFACTORY_ENV_FILE'] = '/opt/bestbooks/shared/.env'
+env['BOOKFACTORY_ENV_FILE'] = os.environ.get('BOOKFACTORY_ENV_FILE', str(root / 'shared/.env'))
 subprocess.run(['/bin/bash', str(target / 'scripts/release.sh')], cwd=target, env=env, check=True)
-current = Path('/opt/bestbooks/current')
+current = root / 'current'
 new_link = current.with_name('.current-next')
 new_link.unlink(missing_ok=True)
 new_link.symlink_to(target, target_is_directory=True)

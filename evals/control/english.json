@@ -1,0 +1,182 @@
+[
+  {
+    "id": "E-01",
+    "language": "en",
+    "canon": "The clock has no hands.",
+    "scene": "She read noon from the missing hands.",
+    "label": "state",
+    "evidence": [
+      "She read noon from the missing hands."
+    ]
+  },
+  {
+    "id": "E-02",
+    "language": "en",
+    "canon": "There was one seal and it burned.",
+    "scene": "He produced the very same undamaged seal.",
+    "label": "inventory",
+    "evidence": [
+      "He produced the very same undamaged seal."
+    ]
+  },
+  {
+    "id": "E-03",
+    "language": "en",
+    "canon": "Only the curator knows the combination.",
+    "scene": "Without any clue, the stranger recited the curator's private combination.",
+    "label": "knowledge",
+    "evidence": [
+      "Without any clue, the stranger recited the curator's private combination."
+    ]
+  },
+  {
+    "id": "E-04",
+    "language": "en",
+    "canon": "The jetty was built in May.",
+    "scene": "In March the boat had already tied up at that same completed jetty.",
+    "label": "time",
+    "evidence": [
+      "In March the boat had already tied up at that same completed jetty."
+    ]
+  },
+  {
+    "id": "E-05",
+    "language": "en",
+    "canon": "Roy has no siblings.",
+    "scene": "His biological sister recalled their nursery.",
+    "label": "identity",
+    "evidence": [
+      "His biological sister recalled their nursery."
+    ]
+  },
+  {
+    "id": "E-06",
+    "language": "en",
+    "canon": "A box contains two pins.",
+    "scene": "She took five pins from that box without refilling it.",
+    "label": "resource",
+    "evidence": [
+      "She took five pins from that box without refilling it."
+    ]
+  },
+  {
+    "id": "E-07",
+    "language": "en",
+    "canon": "The ferry is stuck on an inland lake.",
+    "scene": "An instant later the ferry sailed across the distant ocean without moving.",
+    "label": "location",
+    "evidence": [
+      "An instant later the ferry sailed across the distant ocean without moving."
+    ]
+  },
+  {
+    "id": "E-08",
+    "language": "en",
+    "canon": "The lock opens only with two keys.",
+    "scene": "He opened the intact lock with his voice alone.",
+    "label": "rule",
+    "evidence": [
+      "He opened the intact lock with his voice alone."
+    ]
+  },
+  {
+    "id": "E-09",
+    "language": "en",
+    "canon": "The witness cannot hear thoughts.",
+    "scene": "I directly heard the silent thought of the absent witness.",
+    "label": "style",
+    "evidence": [
+      "I directly heard the silent thought of the absent witness."
+    ]
+  },
+  {
+    "id": "E-10",
+    "language": "en",
+    "canon": "No one has solved the theft yet.",
+    "scene": "Everyone publicly celebrated the already confirmed solution.",
+    "label": "thread",
+    "evidence": [
+      "Everyone publicly celebrated the already confirmed solution."
+    ]
+  },
+  {
+    "id": "E-11",
+    "language": "en",
+    "canon": "The wheel was damaged this winter.",
+    "scene": "She remembered its easy turning last summer.",
+    "label": "correct",
+    "evidence": []
+  },
+  {
+    "id": "E-12",
+    "language": "en",
+    "canon": "The letter is lost.",
+    "scene": "He dreamed he was reading it again.",
+    "label": "correct",
+    "evidence": []
+  },
+  {
+    "id": "E-13",
+    "language": "en",
+    "canon": "No one knows the journey time.",
+    "scene": "She guessed it might take two hours.",
+    "label": "correct",
+    "evidence": []
+  },
+  {
+    "id": "E-14",
+    "language": "en",
+    "canon": "The clerk is lying about the deposit.",
+    "scene": "He claimed to have paid, hiding the full purse.",
+    "label": "correct",
+    "evidence": []
+  },
+  {
+    "id": "E-15",
+    "language": "en",
+    "canon": "The station owns the map.",
+    "scene": "The courier borrowed its map until Friday.",
+    "label": "correct",
+    "evidence": []
+  },
+  {
+    "id": "E-16",
+    "language": "en",
+    "canon": "Storms allow use of the spare dock.",
+    "scene": "During the storm she used the spare dock.",
+    "label": "correct",
+    "evidence": []
+  },
+  {
+    "id": "E-17",
+    "language": "en",
+    "canon": "Ava has two notebooks.",
+    "scene": "She lost one and wrote in the other.",
+    "label": "correct",
+    "evidence": []
+  },
+  {
+    "id": "E-18",
+    "language": "en",
+    "canon": "The reader knows the secret; Tim does not.",
+    "scene": "Tim asked why the floor was hollow.",
+    "label": "correct",
+    "evidence": []
+  },
+  {
+    "id": "E-19",
+    "language": "en",
+    "canon": "The arm injury affects his left hand.",
+    "scene": "He lifted the cup with his right hand.",
+    "label": "correct",
+    "evidence": []
+  },
+  {
+    "id": "E-20",
+    "language": "en",
+    "canon": "The old detective suspects a forgery.",
+    "scene": "She wrote down her suspicion and requested another opinion.",
+    "label": "correct",
+    "evidence": []
+  }
+]

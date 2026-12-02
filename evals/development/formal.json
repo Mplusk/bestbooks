@@ -1,0 +1,742 @@
+[
+  {
+    "id": "F-1-1",
+    "language": "ru",
+    "predicate": "health",
+    "events": [
+      [
+        1,
+        "рука здорова"
+      ],
+      [
+        3,
+        "перелом"
+      ]
+    ],
+    "at": 0,
+    "expected": []
+  },
+  {
+    "id": "F-1-2",
+    "language": "ru",
+    "predicate": "health",
+    "events": [
+      [
+        1,
+        "рука здорова"
+      ],
+      [
+        3,
+        "перелом"
+      ]
+    ],
+    "at": 1,
+    "expected": [
+      "рука здорова"
+    ]
+  },
+  {
+    "id": "F-1-3",
+    "language": "ru",
+    "predicate": "health",
+    "events": [
+      [
+        1,
+        "рука здорова"
+      ],
+      [
+        3,
+        "перелом"
+      ]
+    ],
+    "at": 2,
+    "expected": [
+      "рука здорова"
+    ]
+  },
+  {
+    "id": "F-1-4",
+    "language": "ru",
+    "predicate": "health",
+    "events": [
+      [
+        1,
+        "рука здорова"
+      ],
+      [
+        3,
+        "перелом"
+      ]
+    ],
+    "at": 3,
+    "expected": [
+      "перелом"
+    ]
+  },
+  {
+    "id": "F-2-1",
+    "language": "ru",
+    "predicate": "status",
+    "events": [
+      [
+        1,
+        "жив"
+      ],
+      [
+        3,
+        "погиб"
+      ]
+    ],
+    "at": 0,
+    "expected": []
+  },
+  {
+    "id": "F-2-2",
+    "language": "ru",
+    "predicate": "status",
+    "events": [
+      [
+        1,
+        "жив"
+      ],
+      [
+        3,
+        "погиб"
+      ]
+    ],
+    "at": 1,
+    "expected": [
+      "жив"
+    ]
+  },
+  {
+    "id": "F-2-3",
+    "language": "ru",
+    "predicate": "status",
+    "events": [
+      [
+        1,
+        "жив"
+      ],
+      [
+        3,
+        "погиб"
+      ]
+    ],
+    "at": 2,
+    "expected": [
+      "жив"
+    ]
+  },
+  {
+    "id": "F-2-4",
+    "language": "ru",
+    "predicate": "status",
+    "events": [
+      [
+        1,
+        "жив"
+      ],
+      [
+        3,
+        "погиб"
+      ]
+    ],
+    "at": 3,
+    "expected": [
+      "погиб"
+    ]
+  },
+  {
+    "id": "F-3-1",
+    "language": "ru",
+    "predicate": "location",
+    "events": [
+      [
+        1,
+        "у пирса"
+      ],
+      [
+        3,
+        "в архиве"
+      ]
+    ],
+    "at": 0,
+    "expected": []
+  },
+  {
+    "id": "F-3-2",
+    "language": "ru",
+    "predicate": "location",
+    "events": [
+      [
+        1,
+        "у пирса"
+      ],
+      [
+        3,
+        "в архиве"
+      ]
+    ],
+    "at": 1,
+    "expected": [
+      "у пирса"
+    ]
+  },
+  {
+    "id": "F-3-3",
+    "language": "ru",
+    "predicate": "location",
+    "events": [
+      [
+        1,
+        "у пирса"
+      ],
+      [
+        3,
+        "в архиве"
+      ]
+    ],
+    "at": 2,
+    "expected": [
+      "у пирса"
+    ]
+  },
+  {
+    "id": "F-3-4",
+    "language": "ru",
+    "predicate": "location",
+    "events": [
+      [
+        1,
+        "у пирса"
+      ],
+      [
+        3,
+        "в архиве"
+      ]
+    ],
+    "at": 3,
+    "expected": [
+      "в архиве"
+    ]
+  },
+  {
+    "id": "F-4-1",
+    "language": "ru",
+    "predicate": "holder",
+    "events": [
+      [
+        1,
+        "Лина"
+      ],
+      [
+        3,
+        "Марк"
+      ]
+    ],
+    "at": 0,
+    "expected": []
+  },
+  {
+    "id": "F-4-2",
+    "language": "ru",
+    "predicate": "holder",
+    "events": [
+      [
+        1,
+        "Лина"
+      ],
+      [
+        3,
+        "Марк"
+      ]
+    ],
+    "at": 1,
+    "expected": [
+      "Лина"
+    ]
+  },
+  {
+    "id": "F-4-3",
+    "language": "ru",
+    "predicate": "holder",
+    "events": [
+      [
+        1,
+        "Лина"
+      ],
+      [
+        3,
+        "Марк"
+      ]
+    ],
+    "at": 2,
+    "expected": [
+      "Лина"
+    ]
+  },
+  {
+    "id": "F-4-4",
+    "language": "ru",
+    "predicate": "holder",
+    "events": [
+      [
+        1,
+        "Лина"
+      ],
+      [
+        3,
+        "Марк"
+      ]
+    ],
+    "at": 3,
+    "expected": [
+      "Марк"
+    ]
+  },
+  {
+    "id": "F-5-1",
+    "language": "ru",
+    "predicate": "owner",
+    "events": [
+      [
+        1,
+        "музей"
+      ],
+      [
+        3,
+        "город"
+      ]
+    ],
+    "at": 0,
+    "expected": []
+  },
+  {
+    "id": "F-5-2",
+    "language": "ru",
+    "predicate": "owner",
+    "events": [
+      [
+        1,
+        "музей"
+      ],
+      [
+        3,
+        "город"
+      ]
+    ],
+    "at": 1,
+    "expected": [
+      "музей"
+    ]
+  },
+  {
+    "id": "F-5-3",
+    "language": "ru",
+    "predicate": "owner",
+    "events": [
+      [
+        1,
+        "музей"
+      ],
+      [
+        3,
+        "город"
+      ]
+    ],
+    "at": 2,
+    "expected": [
+      "музей"
+    ]
+  },
+  {
+    "id": "F-5-4",
+    "language": "ru",
+    "predicate": "owner",
+    "events": [
+      [
+        1,
+        "музей"
+      ],
+      [
+        3,
+        "город"
+      ]
+    ],
+    "at": 3,
+    "expected": [
+      "город"
+    ]
+  },
+  {
+    "id": "F-6-1",
+    "language": "ru",
+    "predicate": "ability",
+    "events": [
+      [
+        1,
+        "нет пропуска"
+      ],
+      [
+        3,
+        "получен пропуск"
+      ]
+    ],
+    "at": 0,
+    "expected": []
+  },
+  {
+    "id": "F-6-2",
+    "language": "ru",
+    "predicate": "ability",
+    "events": [
+      [
+        1,
+        "нет пропуска"
+      ],
+      [
+        3,
+        "получен пропуск"
+      ]
+    ],
+    "at": 1,
+    "expected": [
+      "нет пропуска"
+    ]
+  },
+  {
+    "id": "F-6-3",
+    "language": "ru",
+    "predicate": "ability",
+    "events": [
+      [
+        1,
+        "нет пропуска"
+      ],
+      [
+        3,
+        "получен пропуск"
+      ]
+    ],
+    "at": 2,
+    "expected": [
+      "нет пропуска"
+    ]
+  },
+  {
+    "id": "F-6-4",
+    "language": "ru",
+    "predicate": "ability",
+    "events": [
+      [
+        1,
+        "нет пропуска"
+      ],
+      [
+        3,
+        "получен пропуск"
+      ]
+    ],
+    "at": 3,
+    "expected": [
+      "получен пропуск"
+    ]
+  },
+  {
+    "id": "F-7-1",
+    "language": "ru",
+    "predicate": "knows",
+    "events": [
+      [
+        1,
+        "слышал о письме"
+      ],
+      [
+        3,
+        "прочитал письмо"
+      ]
+    ],
+    "at": 0,
+    "expected": []
+  },
+  {
+    "id": "F-7-2",
+    "language": "ru",
+    "predicate": "knows",
+    "events": [
+      [
+        1,
+        "слышал о письме"
+      ],
+      [
+        3,
+        "прочитал письмо"
+      ]
+    ],
+    "at": 1,
+    "expected": [
+      "слышал о письме"
+    ]
+  },
+  {
+    "id": "F-7-3",
+    "language": "ru",
+    "predicate": "knows",
+    "events": [
+      [
+        1,
+        "слышал о письме"
+      ],
+      [
+        3,
+        "прочитал письмо"
+      ]
+    ],
+    "at": 2,
+    "expected": [
+      "слышал о письме"
+    ]
+  },
+  {
+    "id": "F-7-4",
+    "language": "ru",
+    "predicate": "knows",
+    "events": [
+      [
+        1,
+        "слышал о письме"
+      ],
+      [
+        3,
+        "прочитал письмо"
+      ]
+    ],
+    "at": 3,
+    "expected": [
+      "прочитал письмо"
+    ]
+  },
+  {
+    "id": "F-8-1",
+    "language": "ru",
+    "predicate": "holds_clue",
+    "events": [
+      [
+        1,
+        "видел след"
+      ],
+      [
+        3,
+        "нашёл печать"
+      ]
+    ],
+    "at": 0,
+    "expected": []
+  },
+  {
+    "id": "F-8-2",
+    "language": "ru",
+    "predicate": "holds_clue",
+    "events": [
+      [
+        1,
+        "видел след"
+      ],
+      [
+        3,
+        "нашёл печать"
+      ]
+    ],
+    "at": 1,
+    "expected": [
+      "видел след"
+    ]
+  },
+  {
+    "id": "F-8-3",
+    "language": "ru",
+    "predicate": "holds_clue",
+    "events": [
+      [
+        1,
+        "видел след"
+      ],
+      [
+        3,
+        "нашёл печать"
+      ]
+    ],
+    "at": 2,
+    "expected": [
+      "видел след"
+    ]
+  },
+  {
+    "id": "F-8-4",
+    "language": "ru",
+    "predicate": "holds_clue",
+    "events": [
+      [
+        1,
+        "видел след"
+      ],
+      [
+        3,
+        "нашёл печать"
+      ]
+    ],
+    "at": 3,
+    "expected": [
+      "нашёл печать"
+    ]
+  },
+  {
+    "id": "F-9-1",
+    "language": "ru",
+    "predicate": "opened",
+    "events": [
+      [
+        1,
+        "след потерян"
+      ],
+      [
+        3,
+        "продолжается поиск"
+      ]
+    ],
+    "at": 0,
+    "expected": []
+  },
+  {
+    "id": "F-9-2",
+    "language": "ru",
+    "predicate": "opened",
+    "events": [
+      [
+        1,
+        "след потерян"
+      ],
+      [
+        3,
+        "продолжается поиск"
+      ]
+    ],
+    "at": 1,
+    "expected": [
+      "след потерян"
+    ]
+  },
+  {
+    "id": "F-9-3",
+    "language": "ru",
+    "predicate": "opened",
+    "events": [
+      [
+        1,
+        "след потерян"
+      ],
+      [
+        3,
+        "продолжается поиск"
+      ]
+    ],
+    "at": 2,
+    "expected": [
+      "след потерян"
+    ]
+  },
+  {
+    "id": "F-9-4",
+    "language": "ru",
+    "predicate": "opened",
+    "events": [
+      [
+        1,
+        "след потерян"
+      ],
+      [
+        3,
+        "продолжается поиск"
+      ]
+    ],
+    "at": 3,
+    "expected": [
+      "продолжается поиск"
+    ]
+  },
+  {
+    "id": "F-10-1",
+    "language": "ru",
+    "predicate": "belief",
+    "events": [
+      [
+        1,
+        "верит Норе"
+      ],
+      [
+        3,
+        "сомневается"
+      ]
+    ],
+    "at": 0,
+    "expected": []
+  },
+  {
+    "id": "F-10-2",
+    "language": "ru",
+    "predicate": "belief",
+    "events": [
+      [
+        1,
+        "верит Норе"
+      ],
+      [
+        3,
+        "сомневается"
+      ]
+    ],
+    "at": 1,
+    "expected": [
+      "верит Норе"
+    ]
+  },
+  {
+    "id": "F-10-3",
+    "language": "ru",
+    "predicate": "belief",
+    "events": [
+      [
+        1,
+        "верит Норе"
+      ],
+      [
+        3,
+        "сомневается"
+      ]
+    ],
+    "at": 2,
+    "expected": [
+      "верит Норе"
+    ]
+  },
+  {
+    "id": "F-10-4",
+    "language": "ru",
+    "predicate": "belief",
+    "events": [
+      [
+        1,
+        "верит Норе"
+      ],
+      [
+        3,
+        "сомневается"
+      ]
+    ],
+    "at": 3,
+    "expected": [
+      "сомневается"
+    ]
+  }
+]
