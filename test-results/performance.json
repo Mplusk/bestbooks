@@ -1,0 +1,28 @@
+{
+  "date": "2026-12-03",
+  "target": "isolated PostgreSQL 17 on project VPS",
+  "fixture": {
+    "books": 20,
+    "scenes": 1000,
+    "words": 3000000,
+    "facts": 100000,
+    "search_chunks": 50000,
+    "sessions": 5,
+    "measurements_per_operation": 40,
+    "baseline_revisions": 1000,
+    "new_revisions": 40
+  },
+  "p95_ms": {
+    "before": {
+      "read": 53.3,
+      "save": 87.2,
+      "full_text_search": 4997.1
+    },
+    "after_stored_tsvector": {
+      "read": 45.8,
+      "save": 76,
+      "full_text_search": 119.4
+    }
+  },
+  "scope": "FastAPI in-process HTTP with real PostgreSQL. Five owner sessions. No external model calls or simultaneous AI workload. Browser page paint and SSE latency excluded."
+}

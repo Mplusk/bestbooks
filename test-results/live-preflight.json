@@ -1,0 +1,20 @@
+[
+  {
+    "at": "2026-12-03T02:08:41.015153+03:00",
+    "mode": "openai",
+    "models": [],
+    "status": "SKIPPED_NOT_CONFIGURED"
+  },
+  {
+    "at": "2026-12-03T02:08:45.175978+03:00",
+    "mode": "gemini",
+    "models": [],
+    "status": "SKIPPED_NOT_CONFIGURED"
+  },
+  {
+    "at": "2026-12-03T02:08:49.406343+03:00",
+    "mode": "mixed",
+    "models": [],
+    "status": "SKIPPED_NOT_CONFIGURED"
+  }
+]

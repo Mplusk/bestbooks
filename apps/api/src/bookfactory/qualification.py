@@ -1,4 +1,5 @@
 """Frozen, evidence-scored holdout runs for a particular editorial configuration."""
+
 import hashlib
 from functools import lru_cache
 from pathlib import Path
@@ -44,10 +45,22 @@ class Scope(BaseModel):
 @lru_cache(maxsize=1)
 def implementation():
     source = Path(__file__).resolve().parent
-    versions = {p: hashlib.sha256((source / p).read_bytes()).hexdigest() for p in (
-        "jobs.py", "adapters.py", "retrieval.py", "context_facts.py", "literature.py", "semantic.py",
-        "formal_rules.py", "qualification.py")}
-    versions["corpus"] = hashlib.sha256((corpus_dir() / "manifests/v1.json").read_bytes()).hexdigest()
+    versions = {
+        p: hashlib.sha256((source / p).read_bytes()).hexdigest()
+        for p in (
+            "jobs.py",
+            "adapters.py",
+            "retrieval.py",
+            "context_facts.py",
+            "literature.py",
+            "semantic.py",
+            "formal_rules.py",
+            "qualification.py",
+        )
+    }
+    versions["corpus"] = hashlib.sha256(
+        (corpus_dir() / "manifests/v1.json").read_bytes()
+    ).hexdigest()
     return versions
 
 
@@ -62,16 +75,34 @@ def configuration(db, project_id=None, book_id=None):
         c, m, family = get_binding(db, target)
         capability = manual(db, c.id, m.model, family)
         flags = capability.flags if capability else {}
-        bindings[role] = {**target, "provider": c.provider, "family": family,
-            "resolved": m.probes.get("resolved/" + family), "profile_id": capability.id if capability else None,
-            "input_limit": flags.get("input_limit", m.input_limit), "shared_window": flags.get("shared_window"),
-            "catalog_output_limit": flags.get("output_limit", m.output_limit)}
-    return {"bindings": bindings, "preset": profile["preset"], "settings": snapshot(db), "versions": implementation()}
+        bindings[role] = {
+            **target,
+            "provider": c.provider,
+            "family": family,
+            "resolved": m.probes.get("resolved/" + family),
+            "profile_id": capability.id if capability else None,
+            "input_limit": flags.get("input_limit", m.input_limit),
+            "shared_window": flags.get("shared_window"),
+            "catalog_output_limit": flags.get("output_limit", m.output_limit),
+        }
+    return {
+        "bindings": bindings,
+        "preset": profile["preset"],
+        "settings": snapshot(db),
+        "versions": implementation(),
+    }
 
 
 def summary(row, full=False):
-    item = {"id": row.id, "status": row.status, "configuration_hash": row.key, "at": row.at,
-            "completed": len(row.results), "total": len(load_cases("holdout")) + len(load_cases("correct")), "metrics": row.metrics}
+    item = {
+        "id": row.id,
+        "status": row.status,
+        "configuration_hash": row.key,
+        "at": row.at,
+        "completed": len(row.results),
+        "total": len(load_cases("holdout")) + len(load_cases("correct")),
+        "metrics": row.metrics,
+    }
     if full:
         item.update(cases=row.results, provenance=row.source)
     return item
@@ -80,10 +111,18 @@ def summary(row, full=False):
 def current(db, project_id=None, book_id=None):
     config = configuration(db, project_id, book_id)
     if not config:
-        return {"status":"unverified","reason":"Для оценки назначьте автора, редактора, экстрактор и двух проверяющих."}
+        return {
+            "status": "unverified",
+            "reason": "Для оценки назначьте автора, редактора, экстрактор и двух проверяющих.",
+        }
     key = manifest_hash(config)
-    row = db.scalar(select(Qualification).where(Qualification.key == key).order_by(Qualification.at.desc(), Qualification.id.desc()).limit(1))
-    return summary(row) if row else {"status":"unverified","configuration_hash":key}
+    row = db.scalar(
+        select(Qualification)
+        .where(Qualification.key == key)
+        .order_by(Qualification.at.desc(), Qualification.id.desc())
+        .limit(1)
+    )
+    return summary(row) if row else {"status": "unverified", "configuration_hash": key}
 
 
 def qualifies_for_automatic_acceptance(db, run, book_id):
@@ -100,9 +139,13 @@ def qualifies_for_automatic_acceptance(db, run, book_id):
                 return False
             continue
         binding = config["bindings"].get(step["role"])
-        if not binding or step.get("status") != "succeeded" or step.get("fallback_index") is not None:
+        if (
+            not binding
+            or step.get("status") != "succeeded"
+            or step.get("fallback_index") is not None
+        ):
             return False
-        if (step.get("provider"),step.get("model")) != (binding["provider"],binding["model"]):
+        if (step.get("provider"), step.get("model")) != (binding["provider"], binding["model"]):
             return False
         if binding.get("resolved") and step.get("actual_model") != binding["resolved"]:
             return False
@@ -110,7 +153,9 @@ def qualifies_for_automatic_acceptance(db, run, book_id):
 
 
 @router.get("/current")
-def status(project_id: str | None = None, book_id: str | None = None, db: Session = Depends(get_db)):
+def status(
+    project_id: str | None = None, book_id: str | None = None, db: Session = Depends(get_db)
+):
     return current(db, project_id, book_id)
 
 
@@ -125,13 +170,18 @@ def report(id: str, db: Session = Depends(get_db)):
 @router.post("", status_code=202)
 def enqueue(body: Scope, db: Session = Depends(get_db)):
     from sqlalchemy import text
+
     config = configuration(db, body.project_id, body.book_id)
     if not config:
         raise HTTPException(409, "Назначьте модели для обязательных ролей")
     key = manifest_hash(config)
     if db.get_bind().dialect.name == "postgresql":
-        db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key":int(key[:15], 16)})
-    active = db.scalar(select(Qualification).where(Qualification.key == key, Qualification.status.in_(["pending","running"])))
+        db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": int(key[:15], 16)})
+    active = db.scalar(
+        select(Qualification).where(
+            Qualification.key == key, Qualification.status.in_(["pending", "running"])
+        )
+    )
     if active:
         return summary(active)
     row = Qualification(key=key, source=config, status="pending", results=[], metrics={})
@@ -152,39 +202,83 @@ def score(rows):
         expected = sum(r["gold"] == label for r in positive)
         detected = sum(label in r.get("categories", []) for r in reported)
         true = sum(r["gold"] == label for r in matched)
-        groups[label] = {"recall":true/expected,"precision":true/detected if detected else None,"expected":expected}
-    return {"recall":recall,"precision":precision,"by_category":groups,
-            "false_positive_rate":sum(r["result"] == "conflict" for r in clean)/len(clean) if clean else None,
-            "inconclusive_rate":sum(r["result"] == "inconclusive" for r in rows)/len(rows) if rows else None}
+        groups[label] = {
+            "recall": true / expected,
+            "precision": true / detected if detected else None,
+            "expected": expected,
+        }
+    return {
+        "recall": recall,
+        "precision": precision,
+        "by_category": groups,
+        "false_positive_rate": sum(r["result"] == "conflict" for r in clean) / len(clean)
+        if clean
+        else None,
+        "inconclusive_rate": sum(r["result"] == "inconclusive" for r in rows) / len(rows)
+        if rows
+        else None,
+    }
 
 
 def judge(case, config, connections):
     previous = []
     findings = []
     calls = []
-    source = {"text":case["scene"], "canon":[case["canon"]], "language":case["language"],
-              "plan":"Проверить внутреннюю согласованность приведённой сцены.", "style":"Сохранять стиль исходного автора."}
-    hint = "Для существенных замечаний укажи категорию из списка " + CATEGORIES + ". Укажи точную цитату."
+    source = {
+        "text": case["scene"],
+        "canon": [case["canon"]],
+        "language": case["language"],
+        "plan": "Проверить внутреннюю согласованность приведённой сцены.",
+        "style": "Сохранять стиль исходного автора.",
+    }
+    hint = (
+        "Для существенных замечаний укажи категорию из списка "
+        + CATEGORIES
+        + ". Укажи точную цитату."
+    )
     for role in CHECK_ROLES:
         target = config["bindings"][role]
-        result = jobs.call(target, connections[target["connection_id"]], role, source, hint, previous, config["settings"])
-        calls.append({"role":role,"model":target["model"],"actual_model":result.get("actual_model"),
-                      "provider":target["provider"],"family":target["family"]})
+        result = jobs.call(
+            target,
+            connections[target["connection_id"]],
+            role,
+            source,
+            hint,
+            previous,
+            config["settings"],
+        )
+        calls.append(
+            {
+                "role": role,
+                "model": target["model"],
+                "actual_model": result.get("actual_model"),
+                "provider": target["provider"],
+                "family": target["family"],
+            }
+        )
         if target.get("resolved") and result.get("actual_model") != target["resolved"]:
-            return {"result":"inconclusive","reason":"model_version_changed","calls":calls}
+            return {"result": "inconclusive", "reason": "model_version_changed", "calls": calls}
         output = result["output"]
         if role == "extractor":
             if any(not f["quote"] or case["scene"].count(f["quote"]) != 1 for f in output["facts"]):
-                return {"result":"inconclusive","reason":"invalid_extraction_evidence","calls":calls}
+                return {
+                    "result": "inconclusive",
+                    "reason": "invalid_extraction_evidence",
+                    "calls": calls,
+                }
             previous = [output]
         else:
-            findings.extend(f for f in output["findings"] if f["severity"] in {"major","blocker"})
+            findings.extend(f for f in output["findings"] if f["severity"] in {"major", "blocker"})
             if role == "continuity_reviewer" and output["extraction_coverage"]["status"] != "PASS":
-                return {"result":"inconclusive","reason":"incomplete_extraction","calls":calls}
+                return {"result": "inconclusive", "reason": "incomplete_extraction", "calls": calls}
     if any(not f["quote"] or case["scene"].count(f["quote"]) != 1 for f in findings):
-        return {"result":"inconclusive","reason":"invalid_evidence","calls":calls}
-    return {"result":"conflict" if findings else "correct","categories":sorted({f["category"].strip().lower() for f in findings}),
-            "evidence":[f["quote"] for f in findings],"calls":calls}
+        return {"result": "inconclusive", "reason": "invalid_evidence", "calls": calls}
+    return {
+        "result": "conflict" if findings else "correct",
+        "categories": sorted({f["category"].strip().lower() for f in findings}),
+        "evidence": [f["quote"] for f in findings],
+        "calls": calls,
+    }
 
 
 def evaluate_one(id):
@@ -195,7 +289,10 @@ def evaluate_one(id):
             return
         index = len(row.results)
         config = row.source
-        connections = {b["connection_id"]:db.get(Connection,b["connection_id"]) for b in config["bindings"].values()}
+        connections = {
+            b["connection_id"]: db.get(Connection, b["connection_id"])
+            for b in config["bindings"].values()
+        }
         row.status, row.due = "running", now() + 1800
     case = cases[index]
     try:
@@ -203,31 +300,49 @@ def evaluate_one(id):
             result = judge(case, config, connections)
     except Exception as exc:
         error = normalize_error(exc)
-        result = {"result":"inconclusive","reason":error}
+        result = {"result": "inconclusive", "reason": error}
     with SessionLocal.begin() as db:
         row = db.scalar(select(Qualification).where(Qualification.id == id).with_for_update())
         if row.status != "running" or len(row.results) != index:
             return
         if result.get("reason") == "local_capacity":
-            row.status, row.due = "pending", now()+5
+            row.status, row.due = "pending", now() + 5
             return
-        row.results = [*row.results, {"id":case["id"], "gold":case["label"], **result}]
+        row.results = [*row.results, {"id": case["id"], "gold": case["label"], **result}]
         row.metrics = score(row.results)
         row.due = 0
-        if result.get("reason") in {"model_version_changed","unknown_remote_outcome","auth","permission","quota_exhausted"}:
+        if result.get("reason") in {
+            "model_version_changed",
+            "unknown_remote_outcome",
+            "auth",
+            "permission",
+            "quota_exhausted",
+        }:
             row.status = "unavailable"
         elif len(row.results) < len(cases):
             row.status = "pending"
-        elif row.metrics["recall"] >= 0.9 and row.metrics["precision"] >= 0.85 and row.metrics["inconclusive_rate"] == 0:
+        elif (
+            row.metrics["recall"] >= 0.9
+            and row.metrics["precision"] >= 0.85
+            and row.metrics["inconclusive_rate"] == 0
+        ):
             row.status = "qualified"
         else:
             row.status = "experimental"
 
 
 def candidate(db):
-    for row in db.scalars(select(Qualification).where(Qualification.status == "running",Qualification.due < now()).with_for_update(skip_locked=True)):
+    for row in db.scalars(
+        select(Qualification)
+        .where(Qualification.status == "running", Qualification.due < now())
+        .with_for_update(skip_locked=True)
+    ):
         row.status = "unavailable"
-        row.metrics = {**row.metrics,"reason":"unknown_remote_outcome"}
+        row.metrics = {**row.metrics, "reason": "unknown_remote_outcome"}
     db.commit()
-    return db.scalar(select(Qualification.id).where(Qualification.status == "pending", Qualification.due <= now()).order_by(Qualification.at).limit(1))
-
+    return db.scalar(
+        select(Qualification.id)
+        .where(Qualification.status == "pending", Qualification.due <= now())
+        .order_by(Qualification.at)
+        .limit(1)
+    )

@@ -1,76 +1,224 @@
 """Read-only provenance restored from project archives; never executable jobs."""
-from fastapi import APIRouter,Depends
+
+from fastapi import APIRouter, Depends
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import JSON,ForeignKey,String,select
-from sqlalchemy.orm import Mapped,Session,mapped_column
-from .db import Base,get_db
-from .literature import project,uid
+from sqlalchemy import JSON, ForeignKey, String, select
+from sqlalchemy.orm import Mapped, Session, mapped_column
+from .db import Base, get_db
+from .literature import project, uid
 
-router=APIRouter(tags=['archive-history'])
+router = APIRouter(tags=["archive-history"])
+
+
 class ArchiveHistory(Base):
-    __tablename__='archive_history'
-    id:Mapped[str]=mapped_column(String(36),primary_key=True,default=uid)
-    project_id:Mapped[str]=mapped_column(ForeignKey('literature_projects.id'),index=True)
-    kind:Mapped[str]=mapped_column(String(32))
-    data:Mapped[dict]=mapped_column(JSON)
+    __tablename__ = "archive_history"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("literature_projects.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    data: Mapped[dict] = mapped_column(JSON)
 
 
-def safe_data(kind,data,include_payload):
+def safe_data(kind, data, include_payload):
     """Keep an explicit field allowlist, including every nested object."""
-    fields={'run':{'origin_ref','scene_id','branch_id','operation','status','created_at','stage'},
-            'campaign':{'origin_ref','run_ref','audit_ref','chapter_id','branch_id','scene_ids','operation','status','cursor','created_at'},
-            'chapter_audit':{'origin_ref','chapter_id','branch_id','status','created_at','manifest_sha256','provider','model'}}
-    if kind not in fields or not isinstance(data,dict): return {}
-    scalar=lambda value: value if value is None or isinstance(value,(str,int,float,bool)) else None
-    result={k:scalar(data[k]) for k in fields[kind] if k in data and k!='scene_ids'}
-    if kind=='campaign':
-        result['scene_ids']=[x for x in data.get('scene_ids',[]) if isinstance(x,str)] if isinstance(data.get('scene_ids',[]),list) else []
-    if kind=='run':
-        for field,allowed in (('providers',{'role','provider','model'}),('steps',{'role','status','target_revision_id'})):
-            entries=data.get(field,[])
-            result[field]=[{k:scalar(v) for k,v in entry.items() if k in allowed} for entry in entries if isinstance(entry,dict)] if isinstance(entries,list) else []
-    content=data.get('content')
-    if include_payload and isinstance(content,dict):
-        if kind=='run':
-            entries=content.get('outputs',[])
-            result['content']={'scene_text':scalar(content.get('scene_text')),'outputs':[{k:scalar(v) for k,v in x.items() if k in {'role','text'}} for x in entries if isinstance(x,dict)] if isinstance(entries,list) else []}
-        elif kind=='campaign': result['content']={'instructions':scalar(content.get('instructions'))}
+    fields = {
+        "run": {
+            "origin_ref",
+            "scene_id",
+            "branch_id",
+            "operation",
+            "status",
+            "created_at",
+            "stage",
+        },
+        "campaign": {
+            "origin_ref",
+            "run_ref",
+            "audit_ref",
+            "chapter_id",
+            "branch_id",
+            "scene_ids",
+            "operation",
+            "status",
+            "cursor",
+            "created_at",
+        },
+        "chapter_audit": {
+            "origin_ref",
+            "chapter_id",
+            "branch_id",
+            "status",
+            "created_at",
+            "manifest_sha256",
+            "provider",
+            "model",
+        },
+    }
+    if kind not in fields or not isinstance(data, dict):
+        return {}
+    scalar = lambda value: (
+        value if value is None or isinstance(value, (str, int, float, bool)) else None
+    )
+    result = {k: scalar(data[k]) for k in fields[kind] if k in data and k != "scene_ids"}
+    if kind == "campaign":
+        result["scene_ids"] = (
+            [x for x in data.get("scene_ids", []) if isinstance(x, str)]
+            if isinstance(data.get("scene_ids", []), list)
+            else []
+        )
+    if kind == "run":
+        for field, allowed in (
+            ("providers", {"role", "provider", "model"}),
+            ("steps", {"role", "status", "target_revision_id"}),
+        ):
+            entries = data.get(field, [])
+            result[field] = (
+                [
+                    {k: scalar(v) for k, v in entry.items() if k in allowed}
+                    for entry in entries
+                    if isinstance(entry, dict)
+                ]
+                if isinstance(entries, list)
+                else []
+            )
+    content = data.get("content")
+    if include_payload and isinstance(content, dict):
+        if kind == "run":
+            entries = content.get("outputs", [])
+            result["content"] = {
+                "scene_text": scalar(content.get("scene_text")),
+                "outputs": [
+                    {k: scalar(v) for k, v in x.items() if k in {"role", "text"}}
+                    for x in entries
+                    if isinstance(x, dict)
+                ]
+                if isinstance(entries, list)
+                else [],
+            }
+        elif kind == "campaign":
+            result["content"] = {"instructions": scalar(content.get("instructions"))}
         else:
-            entries=content.get('findings',[])
-            result['content']={'summary':scalar(content.get('summary')),'findings':[{k:scalar(v) for k,v in x.items() if k in {'severity','category','quote','message','suggestion','revision_id'}} for x in entries if isinstance(x,dict)] if isinstance(entries,list) else []}
+            entries = content.get("findings", [])
+            result["content"] = {
+                "summary": scalar(content.get("summary")),
+                "findings": [
+                    {
+                        k: scalar(v)
+                        for k, v in x.items()
+                        if k
+                        in {"severity", "category", "quote", "message", "suggestion", "revision_id"}
+                    }
+                    for x in entries
+                    if isinstance(x, dict)
+                ]
+                if isinstance(entries, list)
+                else [],
+            }
     return result
 
 
-def history_from_live(db,project_id,include_payload=False):
-    from .jobs import Run
+def history_from_live(db, project_id, include_payload=False):
+    # Resolve the registered model without coupling archive reads to the worker module.
+    Run = Base.registry._class_registry["Run"]
     from .campaigns import Campaign
     from .chapter_audits import ChapterAudit
-    rows=[]
-    for r in db.scalars(select(Run).where(Run.project_id==project_id)).all():
-        bindings=r.routing.get('bindings',{}) if isinstance(r.routing,dict) else {}
-        providers=[{'role':role,'provider':value.get('provider'),'model':value.get('model')} for role,value in bindings.items() if isinstance(value,dict)]
-        steps=[{'role':s.get('role'),'status':s.get('status'),'target_revision_id':s.get('target_revision_id')} for s in r.steps if isinstance(s,dict)]
-        data={'origin_ref':r.id,'scene_id':r.scene_id,'branch_id':r.source.get('branch_id'),'operation':r.kind,'status':r.status,'created_at':r.created_at,'stage':r.stage,'providers':providers,'steps':steps}
+
+    rows = []
+    for r in db.scalars(select(Run).where(Run.project_id == project_id)).all():
+        bindings = r.routing.get("bindings", {}) if isinstance(r.routing, dict) else {}
+        providers = [
+            {"role": role, "provider": value.get("provider"), "model": value.get("model")}
+            for role, value in bindings.items()
+            if isinstance(value, dict)
+        ]
+        steps = [
+            {
+                "role": s.get("role"),
+                "status": s.get("status"),
+                "target_revision_id": s.get("target_revision_id"),
+            }
+            for s in r.steps
+            if isinstance(s, dict)
+        ]
+        data = {
+            "origin_ref": r.id,
+            "scene_id": r.scene_id,
+            "branch_id": r.source.get("branch_id"),
+            "operation": r.kind,
+            "status": r.status,
+            "created_at": r.created_at,
+            "stage": r.stage,
+            "providers": providers,
+            "steps": steps,
+        }
         if include_payload:
             # Select content fields explicitly; never serialize connection/configuration,
             # authorization headers, model credentials, task keys or settings.
-            data['content']={'scene_text':r.source.get('text'),'outputs':[{'role':s.get('role'),'text':s.get('output')} for s in r.steps if isinstance(s,dict) and s.get('role') in {'writer','editor','planner','summarizer'} and isinstance(s.get('output'),str)]}
-        rows.append({'id':uid(),'kind':'run','data':data})
-    for c in db.scalars(select(Campaign).where(Campaign.project_id==project_id)).all():
-        data={'origin_ref':c.id,'run_ref':c.job_id,'audit_ref':c.audit_id,'chapter_id':c.chapter_id,'branch_id':c.branch_id,'scene_ids':c.scene_ids,'operation':c.kind,'status':c.status,'cursor':c.cursor,'created_at':c.created_at}
-        if include_payload:data['content']={'instructions':c.instructions}
-        rows.append({'id':uid(),'kind':'campaign','data':data})
-    for a in db.scalars(select(ChapterAudit).where(ChapterAudit.project_id==project_id)).all():
-        data={'origin_ref':a.id,'chapter_id':a.chapter_id,'branch_id':a.branch_id,'status':a.status,'created_at':a.created_at,'manifest_sha256':a.manifest_sha256,
-              'provider':a.binding.get('provider'),'model':a.binding.get('model')}
+            data["content"] = {
+                "scene_text": r.source.get("text"),
+                "outputs": [
+                    {"role": s.get("role"), "text": s.get("output")}
+                    for s in r.steps
+                    if isinstance(s, dict)
+                    and s.get("role") in {"writer", "editor", "planner", "summarizer"}
+                    and isinstance(s.get("output"), str)
+                ],
+            }
+        rows.append({"id": uid(), "kind": "run", "data": data})
+    for c in db.scalars(select(Campaign).where(Campaign.project_id == project_id)).all():
+        data = {
+            "origin_ref": c.id,
+            "run_ref": c.job_id,
+            "audit_ref": c.audit_id,
+            "chapter_id": c.chapter_id,
+            "branch_id": c.branch_id,
+            "scene_ids": c.scene_ids,
+            "operation": c.kind,
+            "status": c.status,
+            "cursor": c.cursor,
+            "created_at": c.created_at,
+        }
+        if include_payload:
+            data["content"] = {"instructions": c.instructions}
+        rows.append({"id": uid(), "kind": "campaign", "data": data})
+    for a in db.scalars(select(ChapterAudit).where(ChapterAudit.project_id == project_id)).all():
+        data = {
+            "origin_ref": a.id,
+            "chapter_id": a.chapter_id,
+            "branch_id": a.branch_id,
+            "status": a.status,
+            "created_at": a.created_at,
+            "manifest_sha256": a.manifest_sha256,
+            "provider": a.binding.get("provider"),
+            "model": a.binding.get("model"),
+        }
         if include_payload:
             # Report metadata is structured; pick the known content fields only.
-            report=a.report or {}
-            data['content']={'summary':report.get('summary'),'findings':[{'severity':v.get('severity'),'category':v.get('category'),'quote':v.get('quote'),'message':v.get('message'),'suggestion':v.get('suggestion'),'revision_id':v.get('revision_id')} for v in report.get('findings',[]) if isinstance(v,dict)]}
-        rows.append({'id':uid(),'kind':'chapter_audit','data':data})
+            report = a.report or {}
+            data["content"] = {
+                "summary": report.get("summary"),
+                "findings": [
+                    {
+                        "severity": v.get("severity"),
+                        "category": v.get("category"),
+                        "quote": v.get("quote"),
+                        "message": v.get("message"),
+                        "suggestion": v.get("suggestion"),
+                        "revision_id": v.get("revision_id"),
+                    }
+                    for v in report.get("findings", [])
+                    if isinstance(v, dict)
+                ],
+            }
+        rows.append({"id": uid(), "kind": "chapter_audit", "data": data})
     return jsonable_encoder(rows)
 
-@router.get('/projects/{project_id}/history')
-def list_history(project_id:str,db:Session=Depends(get_db)):
-    project(db,project_id)
-    return [{'id':r.id,'kind':r.kind,'data':r.data,'read_only':True} for r in db.scalars(select(ArchiveHistory).where(ArchiveHistory.project_id==project_id)).all()]
+
+@router.get("/projects/{project_id}/history")
+def list_history(project_id: str, db: Session = Depends(get_db)):
+    project(db, project_id)
+    return [
+        {"id": r.id, "kind": r.kind, "data": r.data, "read_only": True}
+        for r in db.scalars(
+            select(ArchiveHistory).where(ArchiveHistory.project_id == project_id)
+        ).all()
+    ]

@@ -8,182 +8,293 @@ import { createServer } from 'node:net';
 
 const dir = await mkdtemp(join(tmpdir(), 'bookfactory-e2e-'));
 const sink = join(dir, 'mail.txt');
-const python = process.platform === 'win32' ? resolve('../api/.venv/Scripts/python.exe') : resolve('../api/.venv/bin/python');
-async function freePort(){return await new Promise((ok,fail)=>{const s=createServer();s.once('error',fail);s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>ok(p))})})}
-const apiPort=await freePort(), webPort=await freePort(), origin=`http://localhost:${webPort}`;
-const env = { ...process.env, PUBLIC_URL: origin, APP_SECRET: 'test-secret-not-for-production', DATABASE_URL: `sqlite:///${join(dir, 'test.db').replaceAll('\\', '/')}`, BOOKFACTORY_TEST_MAIL_SINK: sink, BOOKFACTORY_TEST_API_PORT:String(apiPort), BOOKFACTORY_TEST_PROXY:`http://127.0.0.1:${apiPort}`, BLOB_DIR:join(dir,'blobs') };
+const python =
+  process.platform === 'win32'
+    ? resolve('../api/.venv/Scripts/python.exe')
+    : resolve('../api/.venv/bin/python');
+async function freePort() {
+  return await new Promise((ok, fail) => {
+    const s = createServer();
+    s.once('error', fail);
+    s.listen(0, '127.0.0.1', () => {
+      const p = s.address().port;
+      s.close(() => ok(p));
+    });
+  });
+}
+const apiPort = await freePort(),
+  webPort = await freePort(),
+  origin = `http://localhost:${webPort}`;
+const env = {
+  ...process.env,
+  PUBLIC_URL: origin,
+  APP_SECRET: 'test-secret-not-for-production',
+  DATABASE_URL: `sqlite:///${join(dir, 'test.db').replaceAll('\\', '/')}`,
+  BOOKFACTORY_TEST_MAIL_SINK: sink,
+  BOOKFACTORY_TEST_API_PORT: String(apiPort),
+  BOOKFACTORY_TEST_PROXY: `http://127.0.0.1:${apiPort}`,
+  BLOB_DIR: join(dir, 'blobs'),
+};
 const server = spawn(python, ['e2e/test_server.py'], { env, stdio: 'inherit' });
-const vite = spawn(process.execPath, ['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port',String(webPort),'--strictPort'], { env, stdio: 'inherit' });
+const vite = spawn(
+  process.execPath,
+  ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', String(webPort), '--strictPort'],
+  { env, stdio: 'inherit' },
+);
 let browser;
 try {
-  for (let i=0; i<80; i++) { try { const r=await fetch(`${origin}/api/v1/auth/me`); if(r.status===401) break; } catch {} await delay(250); if(i===79) throw new Error('test server did not start'); }
-  browser=await chromium.launch({channel:'chrome',headless:true});
-  const context=await browser.newContext({viewport:{width:1440,height:900}});
-  const page=await context.newPage();
+  for (let i = 0; i < 80; i++) {
+    try {
+      const r = await fetch(`${origin}/api/v1/auth/me`);
+      if (r.status === 401) break;
+    } catch {}
+    await delay(250);
+    if (i === 79) throw new Error('test server did not start');
+  }
+  browser = await chromium.launch({ channel: 'chrome', headless: true });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
   await page.goto(origin);
   await page.getByLabel('Электронная почта').waitFor();
   await page.keyboard.press('Tab');
   await expect(page.getByLabel('Электронная почта')).toBeFocused();
-  if(await page.getByLabel('Электронная почта').evaluate(el=>getComputedStyle(el).outlineStyle)==='none')throw new Error('Нет видимого фокуса поля входа');
-  const contrast=await page.locator('.login-form > .muted').evaluate(el=>{
-    const rgb=getComputedStyle(el).color.match(/\d+/g).slice(0,3).map(Number).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4});
-    return 1.05/(.05+.2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2]);
+  if (
+    (await page.getByLabel('Электронная почта').evaluate((el) => getComputedStyle(el).outlineStyle)) ===
+    'none'
+  )
+    throw new Error('Нет видимого фокуса поля входа');
+  const contrast = await page.locator('.login-form > .muted').evaluate((el) => {
+    const rgb = getComputedStyle(el)
+      .color.match(/\d+/g)
+      .slice(0, 3)
+      .map(Number)
+      .map((v) => {
+        v /= 255;
+        return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+      });
+    return 1.05 / (0.05 + 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]);
   });
-  if(contrast<4.5)throw new Error(`Недостаточный контраст текста входа: ${contrast.toFixed(2)}`);
+  if (contrast < 4.5) throw new Error(`Недостаточный контраст текста входа: ${contrast.toFixed(2)}`);
   await page.keyboard.insertText('maksim@kuchermg.ru');
   await page.keyboard.press('Tab');
-  await expect(page.getByRole('button',{name:'Получить ссылку для входа'})).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Получить ссылку для входа' })).toBeFocused();
   await page.keyboard.press('Enter');
   await page.getByText('Проверьте почту').waitFor();
-  let token; for(let i=0;i<50;i++){try{token=await readFile(sink,'utf8');break}catch{await delay(100)}}
-  if(!token) throw new Error('test mail not delivered');
-  await page.goto(origin+'/login#token='+token);
-  await page.getByRole('heading',{name:'Библиотека'}).waitFor();
-  await page.getByRole('button',{name:'Создать проект'}).click();
-  await page.getByLabel('Название',{exact:true}).fill('Песок и море');
+  let token;
+  for (let i = 0; i < 50; i++) {
+    try {
+      token = await readFile(sink, 'utf8');
+      break;
+    } catch {
+      await delay(100);
+    }
+  }
+  if (!token) throw new Error('test mail not delivered');
+  await page.goto(origin + '/login#token=' + token);
+  await page.getByRole('heading', { name: 'Библиотека' }).waitFor();
+  await page.getByRole('button', { name: 'Создать проект' }).click();
+  await page.getByLabel('Название', { exact: true }).fill('Песок и море');
   await page.getByLabel('Идея или мир').fill('История о маяке и пропавшей карте.');
-  await page.getByRole('button',{name:'Далее'}).click();
-  await page.getByLabel('Жанр',{exact:true}).fill('Приключение');
-  await page.getByRole('button',{name:'Далее'}).click();
-  await page.getByRole('button',{name:'Далее'}).click();
-  await page.getByRole('button',{name:'Далее'}).click();
-  await page.getByRole('button',{name:'Создать проект',exact:true}).last().click();
-  await page.getByRole('heading',{name:'Песок и море'}).waitFor();
+  await page.getByRole('button', { name: 'Далее' }).click();
+  await page.getByLabel('Жанр', { exact: true }).fill('Приключение');
+  await page.getByRole('button', { name: 'Далее' }).click();
+  await page.getByRole('button', { name: 'Далее' }).click();
+  await page.getByRole('button', { name: 'Далее' }).click();
+  await page.getByRole('button', { name: 'Создать проект', exact: true }).last().click();
+  await page.getByRole('heading', { name: 'Песок и море' }).waitFor();
   await page.getByPlaceholder('Название книги').fill('Первая книга');
-  await page.getByRole('button',{name:'Добавить книгу'}).click();
+  await page.getByRole('button', { name: 'Добавить книгу' }).click();
   await page.getByText('Первая книга').first().waitFor();
   await page.getByPlaceholder('Название сцены').fill('Начало');
-  await page.getByRole('button',{name:'Добавить сцену'}).click();
-  await page.getByRole('link',{name:/Начало/}).click();
+  await page.getByRole('button', { name: 'Добавить сцену' }).click();
+  await page.getByRole('link', { name: /Начало/ }).click();
   await page.getByLabel('Текст сцены').fill('Над заливом поднялся ветер.');
-  await page.getByText('Сохранено',{exact:false}).waitFor();
+  await page.getByText('Сохранено', { exact: false }).waitFor();
   await page.getByLabel('Текст сцены').press('ControlOrMeta+a');
-  await page.getByRole('button',{name:'Полужирный'}).click();
-  await page.getByText('Сохранено',{exact:false}).waitFor();
+  await page.getByRole('button', { name: 'Полужирный' }).click();
+  await page.getByText('Сохранено', { exact: false }).waitFor();
   await page.reload();
   await page.getByText('Над заливом поднялся ветер.').waitFor();
-  if(!(await page.locator('.prose-editor strong').count())) throw new Error('Форматирование не сохранилось');
-  const second=await page.context().newPage();
+  if (!(await page.locator('.prose-editor strong').count())) throw new Error('Форматирование не сохранилось');
+  const second = await page.context().newPage();
   await second.goto(page.url());
   await second.getByLabel('Текст сцены').waitFor();
-  let savedOther=second.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/scenes/')&&r.status()===200);
+  let savedOther = second.waitForResponse(
+    (r) => r.request().method() === 'PUT' && r.url().includes('/scenes/') && r.status() === 200,
+  );
   await second.getByLabel('Текст сцены').fill('Версия второй вкладки.');
   await savedOther;
   await page.getByLabel('Текст сцены').fill('Моя отдельная версия.');
-  await page.getByRole('heading',{name:'Конфликт версий'}).waitFor();
+  await page.getByRole('heading', { name: 'Конфликт версий' }).waitFor();
   await expect(page.getByLabel('Различия версий')).toContainText('Моя отдельная версия.');
   await expect(page.getByLabel('Различия версий')).toContainText('Версия второй вкладки.');
-  await page.getByRole('button',{name:'Сохранить мой текст в отдельной ветке'}).click();
+  await page.getByRole('button', { name: 'Сохранить мой текст в отдельной ветке' }).click();
   await page.getByText('Ваша версия сохранена в отдельной ветке.').waitFor();
-  page.once('dialog',d=>void d.accept());
-  await page.getByRole('button',{name:'Загрузить последнюю версию'}).click();
+  page.once('dialog', (d) => void d.accept());
+  await page.getByRole('button', { name: 'Загрузить последнюю версию' }).click();
   await expect(page.getByLabel('Текст сцены')).toHaveText('Версия второй вкладки.');
-  savedOther=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/scenes/')&&r.status()===200);
+  savedOther = page.waitForResponse(
+    (r) => r.request().method() === 'PUT' && r.url().includes('/scenes/') && r.status() === 200,
+  );
   await page.getByLabel('Текст сцены').fill('Над заливом поднялся ветер.');
   await savedOther;
   await second.close();
   await page.getByLabel('Текст сцены').press('ControlOrMeta+a');
-  await page.getByRole('button',{name:'Защитить выделенный фрагмент'}).click();
+  await page.getByRole('button', { name: 'Защитить выделенный фрагмент' }).click();
   await page.getByText('Фрагмент защищён.').waitFor();
-  await page.getByRole('button',{name:'Проверить сцену'}).click();
+  await page.getByRole('button', { name: 'Проверить сцену' }).click();
   await page.getByText('Проверка: INCONCLUSIVE').waitFor();
-  if(await page.getByRole('button',{name:'Принять сцену'}).isEnabled()) throw new Error('Неполная проверка не должна разрешать принятие');
-  await page.getByRole('link',{name:'К проекту'}).click();
-  const archiveDownload=page.waitForEvent('download');
-  await page.getByRole('link',{name:'Скачать архив проекта ↓'}).click();
-  const archiveBytes=await readFile(await (await archiveDownload).path());
-  await page.getByRole('button',{name:'Сохранить TXT'}).click();
+  if (await page.getByRole('button', { name: 'Принять сцену' }).isEnabled())
+    throw new Error('Неполная проверка не должна разрешать принятие');
+  await page.getByRole('link', { name: 'К проекту' }).click();
+  const archiveDownload = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'Скачать архив проекта ↓' }).click();
+  const archiveBytes = await readFile(await (await archiveDownload).path());
+  await page.getByRole('button', { name: 'Сохранить TXT' }).click();
   await page.getByText('Черновой экспорт сохранён в архив файлов.').waitFor();
-  const download=page.waitForEvent('download');
-  await page.getByRole('link',{name:'Скачать Первая книга.txt ↓'}).click();
-  const exported=await download;
-  const exportText=await readFile(await exported.path(),'utf8');
-  if(!exportText.includes('Над заливом поднялся ветер.')) throw new Error('Экспорт не содержит сохранённую сцену');
-  await page.getByLabel('Загрузить текст для предварительного просмотра').setInputFiles({name:'scene.txt',mimeType:'text/plain',buffer:Buffer.from('Новая сцена у маяка.')});
-  await page.getByRole('button',{name:'Предпросмотр'}).click();
-  await page.getByRole('link',{name:'Скачать scene.txt ↓'}).waitFor();
-  await page.getByRole('button',{name:'Создать черновую сцену'}).click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'Скачать Первая книга.txt ↓' }).click();
+  const exported = await download;
+  const exportText = await readFile(await exported.path(), 'utf8');
+  if (!exportText.includes('Над заливом поднялся ветер.'))
+    throw new Error('Экспорт не содержит сохранённую сцену');
+  await page
+    .getByLabel('Загрузить текст для предварительного просмотра')
+    .setInputFiles({
+      name: 'scene.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Новая сцена у маяка.'),
+    });
+  await page.getByRole('button', { name: 'Предпросмотр' }).click();
+  await page.getByRole('link', { name: 'Скачать scene.txt ↓' }).waitFor();
+  await page.getByRole('button', { name: 'Создать черновую сцену' }).click();
   await page.getByText('Текст импортирован как черновая сцена.').waitFor();
-  await page.getByRole('link',{name:'План и стиль'}).click();
-  await page.locator('form').filter({hasText:'Сохранить черновик'}).getByLabel('Название').fill('План первой книги');
-  await page.locator('form').filter({hasText:'Сохранить черновик'}).getByLabel('Содержание').fill('Лина прибывает в порт и начинает расследование.');
-  await page.getByRole('button',{name:'Сохранить черновик'}).click();
+  await page.getByPlaceholder('Название книги').fill('Историческая книга');
+  await page.getByRole('button', { name: 'Добавить книгу' }).click();
+  await page.getByRole('button', { name: 'Историческая книга' }).click();
+  await page
+    .getByLabel('Загрузить текст для предварительного просмотра')
+    .setInputFiles({
+      name: 'old-book.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Старая рукопись о маяке.'),
+    });
+  await page.getByRole('button', { name: 'Предпросмотр' }).click();
+  await page.getByRole('button', { name: 'Создать черновую сцену' }).click();
+  await page.getByText('Текст импортирован как черновая сцена.').waitFor();
+  await page.getByLabel('Оригинал из архива').selectOption({ label: 'old-book.txt' });
+  await page.getByRole('button', { name: 'Зафиксировать исходник' }).click();
+  await page.getByText('Ожидает подтверждения').waitFor();
+  page.once('dialog', (d) => void d.accept());
+  await page.getByRole('button', { name: 'Подтвердить исходник' }).click();
+  await page.getByText('Подтверждён автором · не проверен').waitFor();
+  await page.getByRole('button', { name: 'Первая книга' }).click();
+  await page.getByRole('link', { name: 'План и стиль' }).click();
+  await page
+    .locator('form')
+    .filter({ hasText: 'Сохранить черновик' })
+    .getByLabel('Название')
+    .fill('План первой книги');
+  await page
+    .locator('form')
+    .filter({ hasText: 'Сохранить черновик' })
+    .getByLabel('Содержание')
+    .fill('Лина прибывает в порт и начинает расследование.');
+  await page.getByRole('button', { name: 'Сохранить черновик' }).click();
   await page.getByText('План первой книги').waitFor();
-  await page.getByRole('link',{name:'К проекту'}).click();
-  await page.getByRole('link',{name:'Ветки'}).click();
+  await page.getByRole('link', { name: 'К проекту' }).click();
+  await page.getByRole('link', { name: 'Ветки' }).click();
   await page.getByLabel('Новая ветка').fill('Рабочий вариант');
-  await page.getByRole('button',{name:'Создать ветку'}).click();
-  await page.getByRole('button',{name:'Рабочий вариант'}).waitFor();
-  await page.locator('select').nth(0).selectOption({label:'Первая книга'});
-  await page.locator('select').nth(1).selectOption({label:'Начало'});
-  const branchTab=await page.context().newPage();
+  await page.getByRole('button', { name: 'Создать ветку' }).click();
+  await page.getByRole('button', { name: 'Рабочий вариант' }).waitFor();
+  await page.locator('select').nth(0).selectOption({ label: 'Первая книга' });
+  await page.locator('select').nth(1).selectOption({ label: 'Начало' });
+  const branchTab = await page.context().newPage();
   await branchTab.goto(page.url());
-  await branchTab.getByRole('button',{name:'Рабочий вариант'}).click();
-  await branchTab.locator('select').nth(0).selectOption({label:'Первая книга'});
-  await branchTab.locator('select').nth(1).selectOption({label:'Начало'});
+  await branchTab.getByRole('button', { name: 'Рабочий вариант' }).click();
+  await branchTab.locator('select').nth(0).selectOption({ label: 'Первая книга' });
+  await branchTab.locator('select').nth(1).selectOption({ label: 'Начало' });
   await branchTab.getByLabel('Текст варианта').fill('Вторая вкладка ветки.');
-  await branchTab.getByRole('button',{name:'Сохранить версию'}).click();
-  await expect(branchTab.getByRole('button',{name:'Сохранить версию'})).toBeDisabled();
+  await branchTab.getByRole('button', { name: 'Сохранить версию' }).click();
+  await expect(branchTab.getByRole('button', { name: 'Сохранить версию' })).toBeDisabled();
   await page.getByLabel('Текст варианта').fill('Мой вариант ветки.');
-  await page.getByRole('button',{name:'Сохранить версию'}).click();
-  await page.getByRole('heading',{name:'Конфликт версий'}).waitFor();
+  await page.getByRole('button', { name: 'Сохранить версию' }).click();
+  await page.getByRole('heading', { name: 'Конфликт версий' }).waitFor();
   await expect(page.getByLabel('Различия версий')).toContainText('Вторая вкладка ветки.');
-  await page.getByRole('button',{name:'Сохранить мой текст в отдельной ветке'}).click();
+  await page.getByRole('button', { name: 'Сохранить мой текст в отдельной ветке' }).click();
   await page.getByText('Ваша версия сохранена в отдельной ветке.').waitFor();
-  page.once('dialog',d=>void d.accept());
-  await page.getByRole('button',{name:'Загрузить последнюю версию'}).click();
+  page.once('dialog', (d) => void d.accept());
+  await page.getByRole('button', { name: 'Загрузить последнюю версию' }).click();
   await expect(page.getByLabel('Текст варианта')).toHaveText('Вторая вкладка ветки.');
   await branchTab.close();
   await page.getByLabel('Текст варианта').fill('Над заливом поднялся восточный ветер.');
-  await page.getByRole('button',{name:'Сохранить версию'}).click();
+  await page.getByRole('button', { name: 'Сохранить версию' }).click();
   await page.getByText('Изменённых сцен относительно исходного снимка: 1.').waitFor();
-  await expect(page.getByRole('button',{name:'Сохранить версию'})).toBeDisabled();
-  await page.getByRole('link',{name:'К проекту'}).click();
-  await page.getByRole('link',{name:'Главы',exact:true}).click();
-  await page.locator('select').first().selectOption({label:'Первая книга'});
+  await expect(page.getByRole('button', { name: 'Сохранить версию' })).toBeDisabled();
+  await page.getByRole('link', { name: 'К проекту' }).click();
+  await page.getByRole('link', { name: 'Главы', exact: true }).click();
+  await page.locator('select').first().selectOption({ label: 'Первая книга' });
   await page.getByLabel('Название новой главы').fill('Знакомство');
-  await page.getByRole('button',{name:'Создать главу'}).click();
-  await page.getByRole('button',{name:/Знакомство/}).click();
-  await page.getByLabel('Добавить сцену').selectOption({label:'Начало'});
-  await page.getByRole('button',{name:'Проверить главу'}).click();
+  await page.getByRole('button', { name: 'Создать главу' }).click();
+  await page.getByRole('button', { name: /Знакомство/ }).click();
+  await page.getByLabel('Добавить сцену').selectOption({ label: 'Начало' });
+  await page.getByRole('button', { name: 'Проверить главу' }).click();
   await page.getByText('Аудит: INCONCLUSIVE').waitFor();
-  await page.getByRole('checkbox',{name:'Начало'}).check();
-  await page.getByRole('button',{name:'Запустить кампанию'}).click();
+  await page.getByRole('checkbox', { name: 'Начало' }).check();
+  await page.getByRole('button', { name: 'Запустить кампанию' }).click();
   await page.getByText(/queued · обработано 0 из 1/).waitFor();
   await page.request.post(`http://127.0.0.1:${apiPort}/test/tick`);
-  await page.getByText(/paused_provider · обработано 0 из 1/).waitFor({timeout:10000});
-  await page.getByRole('link',{name:'К проекту'}).click();
-  await page.getByRole('link',{name:'Мир и хронология'}).click();
+  await page.getByText(/paused_provider · обработано 0 из 1/).waitFor({ timeout: 10000 });
+  await page.getByRole('link', { name: 'К проекту' }).click();
+  await page.getByRole('link', { name: 'Мир и хронология' }).click();
   await page.getByLabel('Имя или название').fill('Лина');
-  await page.getByRole('button',{name:'Добавить карточку'}).click();
-  await page.getByText('Лина',{exact:true}).first().waitFor();
-  await page.getByRole('link',{name:'Задачи',exact:true}).click();
-  const override=page.locator('details').filter({has:page.getByText('Модель для этого запуска',{exact:true})});
+  await page.getByRole('button', { name: 'Добавить карточку' }).click();
+  await page.getByText('Лина', { exact: true }).first().waitFor();
+  await page.getByRole('link', { name: 'Задачи', exact: true }).click();
+  const override = page
+    .locator('details')
+    .filter({ has: page.getByText('Модель для этого запуска', { exact: true }) });
   await override.locator('summary').click();
-  await expect(override).toHaveAttribute('open','');
-  await override.locator('select').first().selectOption('writer');
-  await expect(page.getByRole('button',{name:'Запустить',exact:true})).toBeDisabled();
-  await override.locator('select').first().selectOption('');
-  await expect(page.getByRole('button',{name:'Запустить',exact:true})).toBeEnabled();
-  await page.setViewportSize({width:390,height:844});
+  await expect(override).toHaveAttribute('open', '');
+  await override.getByLabel('Роль для запуска').selectOption('writer');
+  await expect(page.getByRole('button', { name: 'Запустить', exact: true })).toBeDisabled();
+  await override.getByLabel('Роль для запуска').selectOption('');
+  await expect(page.getByRole('button', { name: 'Запустить', exact: true })).toBeEnabled();
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel('Открыть меню').click();
-  await page.getByRole('link',{name:'Библиотека'}).first().click();
-  await page.getByRole('heading',{name:'Библиотека'}).waitFor();
-  await page.getByText('Импортировать архив проекта',{exact:true}).click();
-  await page.getByLabel('Архив BookFactory').setInputFiles({name:'project.zip',mimeType:'application/zip',buffer:archiveBytes});
-  await page.getByRole('button',{name:'Импортировать архив'}).click();
-  await page.getByRole('link',{name:'Открыть «Песок и море» →'}).waitFor();
-  for(const width of [320,390,768,1024,1440]){
-    await page.setViewportSize({width,height:844});
-    const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth);
-    if(overflow>1){const bad=await page.evaluate(()=>[...document.querySelectorAll('body *')].filter(el=>el.getBoundingClientRect().right>innerWidth+1).slice(0,8).map(el=>`${el.tagName}.${el.className} ${Math.round(el.getBoundingClientRect().right)}`));throw new Error(`Горизонтальное переполнение на ширине ${width}: ${overflow}px (${bad.join(', ')})`)}
+  await page.getByRole('link', { name: 'Библиотека' }).first().click();
+  await page.getByRole('heading', { name: 'Библиотека' }).waitFor();
+  await page.getByText('Импортировать архив проекта', { exact: true }).click();
+  await page
+    .getByLabel('Архив BookFactory')
+    .setInputFiles({ name: 'project.zip', mimeType: 'application/zip', buffer: archiveBytes });
+  await page.getByRole('button', { name: 'Импортировать архив' }).click();
+  await page.getByRole('link', { name: 'Открыть «Песок и море» →' }).waitFor();
+  for (const width of [320, 390, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+    if (overflow > 1) {
+      const bad = await page.evaluate(() =>
+        [...document.querySelectorAll('body *')]
+          .filter((el) => el.getBoundingClientRect().right > innerWidth + 1)
+          .slice(0, 8)
+          .map((el) => `${el.tagName}.${el.className} ${Math.round(el.getBoundingClientRect().right)}`),
+      );
+      throw new Error(`Горизонтальное переполнение на ширине ${width}: ${overflow}px (${bad.join(', ')})`);
+    }
   }
-  await page.setViewportSize({width:390,height:844});
-  if(await page.locator('.sidebar').evaluate(el=>getComputedStyle(el).visibility)!=='hidden')throw new Error('Закрытое мобильное меню остаётся доступным фокусу');
-  console.log('E2E: вход, мастер, сцена, сохранение, импорт, экспорт, план, ветка, глава, безопасная остановка кампании и мобильная навигация прошли.');
+  await page.setViewportSize({ width: 390, height: 844 });
+  if ((await page.locator('.sidebar').evaluate((el) => getComputedStyle(el).visibility)) !== 'hidden')
+    throw new Error('Закрытое мобильное меню остаётся доступным фокусу');
+  console.log(
+    'E2E: вход, мастер, сцена, сохранение, импорт, экспорт, план, ветка, глава, безопасная остановка кампании и мобильная навигация прошли.',
+  );
 } finally {
-  if(browser) await browser.close();
-  server.kill(); vite.kill();
+  if (browser) await browser.close();
+  server.kill();
+  vite.kill();
   await delay(500);
-  await rm(dir,{recursive:true,force:true});
+  await rm(dir, { recursive: true, force: true });
 }

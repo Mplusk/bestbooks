@@ -1,72 +1,118 @@
 """Model capability evidence and profile revisions, separate from model discovery."""
-from typing import Literal
-from fastapi import APIRouter,Depends,HTTPException
-from pydantic import BaseModel,Field
-from sqlalchemy import JSON,ForeignKey,String,select
-from sqlalchemy.orm import Mapped,Session,mapped_column
-from .db import Base,get_db
-from .providers import Catalog,get_binding,now
 
-router=APIRouter(tags=["Возможности моделей"])
+from typing import Literal
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import JSON, ForeignKey, String, select
+from sqlalchemy.orm import Mapped, Session, mapped_column
+from .db import Base, get_db
+from .providers import Catalog, get_binding, now
+
+router = APIRouter(tags=["Возможности моделей"])
+
 
 class Capability(Base):
-    __tablename__="capability_revisions"
-    id:Mapped[int]=mapped_column(primary_key=True)
-    connection_id:Mapped[str]=mapped_column(ForeignKey("provider_connections.id"),index=True)
-    model:Mapped[str]=mapped_column(String(512))
-    family:Mapped[str]=mapped_column(String(30))
-    source:Mapped[str]=mapped_column(String(30))
-    flags:Mapped[dict]=mapped_column(JSON)
-    note:Mapped[str]=mapped_column(String(1000))
-    at:Mapped[int]=mapped_column(default=now)
+    __tablename__ = "capability_revisions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    connection_id: Mapped[str] = mapped_column(ForeignKey("provider_connections.id"), index=True)
+    model: Mapped[str] = mapped_column(String(512))
+    family: Mapped[str] = mapped_column(String(30))
+    source: Mapped[str] = mapped_column(String(30))
+    flags: Mapped[dict] = mapped_column(JSON)
+    note: Mapped[str] = mapped_column(String(1000))
+    at: Mapped[int] = mapped_column(default=now)
+
 
 class CapabilityInput(BaseModel):
-    model:str=Field(max_length=512)
-    family:Literal["interactions","generateContent","responses"]
-    input_limit:int|None=Field(default=None,ge=512,le=5000000)
-    output_limit:int|None=Field(default=None,ge=128,le=250000)
-    shared_window:int|None=Field(default=None,ge=512,le=5000000)
-    note:str=Field(min_length=1,max_length=1000)
+    model: str = Field(max_length=512)
+    family: Literal["interactions", "generateContent", "responses"]
+    input_limit: int | None = Field(default=None, ge=512, le=5000000)
+    output_limit: int | None = Field(default=None, ge=128, le=250000)
+    shared_window: int | None = Field(default=None, ge=512, le=5000000)
+    note: str = Field(min_length=1, max_length=1000)
 
-def add(db,conn,model,family,source,flags,note):
-    row=Capability(connection_id=conn,model=model,family=family,source=source,flags=flags,note=note)
+
+def add(db, conn, model, family, source, flags, note):
+    row = Capability(
+        connection_id=conn, model=model, family=family, source=source, flags=flags, note=note
+    )
     db.add(row)
     db.flush()
     return row
 
-def manual(db,conn,model,family):
-    return db.scalar(select(Capability).where(Capability.connection_id==conn,Capability.model==model,Capability.family==family,
-                                             Capability.source=="manual").order_by(Capability.id.desc()).limit(1))
+
+def manual(db, conn, model, family):
+    return db.scalar(
+        select(Capability)
+        .where(
+            Capability.connection_id == conn,
+            Capability.model == model,
+            Capability.family == family,
+            Capability.source == "manual",
+        )
+        .order_by(Capability.id.desc())
+        .limit(1)
+    )
+
 
 @router.post("/providers/{id}/capabilities")
-def set_capability(id:str,body:CapabilityInput,db:Session=Depends(get_db)):
-    get_binding(db,dict(connection_id=id,model=body.model,family=body.family))
-    flags=body.model_dump(include={"input_limit","output_limit","shared_window"},exclude_none=True)
+def set_capability(id: str, body: CapabilityInput, db: Session = Depends(get_db)):
+    get_binding(db, dict(connection_id=id, model=body.model, family=body.family))
+    flags = body.model_dump(
+        include={"input_limit", "output_limit", "shared_window"}, exclude_none=True
+    )
     if not flags:
-        raise HTTPException(422,"Укажите хотя бы один подтверждённый предел модели")
-    row=add(db,id,body.model,body.family,"manual",flags,body.note)
+        raise HTTPException(422, "Укажите хотя бы один подтверждённый предел модели")
+    row = add(db, id, body.model, body.family, "manual", flags, body.note)
     db.commit()
-    return {"version":row.id,"values":row.flags}
+    return {"version": row.id, "values": row.flags}
+
 
 @router.get("/providers/{id}/capabilities")
-def capabilities(id:str,model:str,db:Session=Depends(get_db)):
-    rows=db.scalars(select(Capability).where(Capability.connection_id==id,Capability.model==model).order_by(Capability.id.desc()).limit(50))
-    return [{"version":r.id,"family":r.family,"source":r.source,"values":r.flags,"at":r.at,"note":r.note} for r in rows]
+def capabilities(id: str, model: str, db: Session = Depends(get_db)):
+    rows = db.scalars(
+        select(Capability)
+        .where(Capability.connection_id == id, Capability.model == model)
+        .order_by(Capability.id.desc())
+        .limit(50)
+    )
+    return [
+        {
+            "version": r.id,
+            "family": r.family,
+            "source": r.source,
+            "values": r.flags,
+            "at": r.at,
+            "note": r.note,
+        }
+        for r in rows
+    ]
 
-def observe(db,connection_id,model,family,resolved):
+
+def observe(db, connection_id, model, family, resolved):
     if not resolved:
         return
-    m=db.scalar(select(Catalog).where(Catalog.connection_id==connection_id,Catalog.model==model).with_for_update())
+    m = db.scalar(
+        select(Catalog)
+        .where(Catalog.connection_id == connection_id, Catalog.model == model)
+        .with_for_update()
+    )
     if not m:
         return
-    probes=dict(m.probes)
-    old=probes.get("resolved/"+family)
-    if old!=resolved:
-        add(db,connection_id,model,family,"provider",{"resolved_version":resolved,"previous":old},
-            "Фактическая версия изменилась" if old else "Версия из ответа модели")
-        probes["resolved/"+family]=resolved
+    probes = dict(m.probes)
+    old = probes.get("resolved/" + family)
+    if old != resolved:
+        add(
+            db,
+            connection_id,
+            model,
+            family,
+            "provider",
+            {"resolved_version": resolved, "previous": old},
+            "Фактическая версия изменилась" if old else "Версия из ответа модели",
+        )
+        probes["resolved/" + family] = resolved
         if old:
-            probes={k:v for k,v in probes.items() if not k.startswith(family+"/")}
-            probes["qualification"]="unverified"
-        m.probes=probes
-
+            probes = {k: v for k, v in probes.items() if not k.startswith(family + "/")}
+            probes["qualification"] = "unverified"
+        m.probes = probes

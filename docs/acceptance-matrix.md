@@ -1,6 +1,6 @@
 # Матрица приёмки BookFactory
 
-Статус отражает доступные проверки реализации на 3 декабря 2026 г., а не подтверждение production. «Доказан тестом» относится к указанному контролируемому сценарию; fixture провайдера не доказывает качество реального ИИ. PostgreSQL/Redis сценарии требуют соответствующего тестового окружения. Live означает реальный провайдер или проверку инфраструктуры. Частично включает незавершённые и не полностью проверенные критерии.
+Статус отражает доступные проверки реализации на 3 декабря 2026 г., а не подтверждение production. «Доказан тестом» относится к указанному контролируемому сценарию; fixture провайдера не доказывает качество реального ИИ. PostgreSQL/Redis сценарии требуют соответствующего тестового окружения. Live означает реальный провайдер или проверку инфраструктуры. «Не реализовано полностью» обозначает обнаруженный функциональный пробел; «Частично» — частичную реализацию или не полностью охваченный проверками сценарий, с уточнением в строке.
 
 | ID | Исходный сценарий | Статус | Факт и ограничение |
 |---|---|---|---|
@@ -38,7 +38,7 @@
 | AC-32 | Исчерпаны две итерации исправлений | Частично | Лимит repair_rounds в jobs; отдельного интеграционного сценария двух исчерпанных попыток нет. |
 | AC-33 | Обязательный контекст не помещается | Частично | context_overflow_required останавливает стадию; полное сохранение hard facts требует отдельного теста. |
 | AC-34 | Ручная правка во время AI-generation | Частично | test_ai_draft_transaction_and_review_do_not_accept предотвращает overwrite; автоматического отдельного AI-варианта при гонке нет. |
-| AC-35 | Две вкладки сохраняют разные revision | Доказан тестом | e2e/smoke.mjs проверяет конфликт двух вкладок в основном и веточном редакторе, сравнение строк и сохранение варианта; отличие форматирования не выделяется в diff. |
+| AC-35 | Две вкладки сохраняют разные revision | Доказан тестом | e2e/smoke.mjs: две вкладки, 409, построчное сравнение и сохранение в отдельной ветке для основного и веточного редакторов. Различия форматирования в diff не выделены. |
 | AC-36 | Изменение канона во время проверки | Частично | test_hidden_world_source_changes_invalidate_scene_context и проверка хеша; сквозной accept во время AI требует проверки. |
 | AC-37 | Штатный accept создаёт собственный commit | Частично | test_complete_scoped_validation_accepts_atomically проверяет commit; отдельная повторная проверка собственного commit не доказана. |
 | AC-38 | Позже появился новый затрагивающий факт | Частично | Хеш полного source и очередь revalidation ограничивают устаревание; полнота query-scope не доказана. |
@@ -51,29 +51,29 @@
 | AC-45 | Изменён факт книги 1, используемый в книге 3 | Частично | test_approved_change_creates_durable_task_and_missing_binding_pauses; end-to-end трёх книг не проверен. |
 | AC-46 | Линия намеренно открыта до книги 3 | Доказан тестом | test_storyline_is_due_only_at_and_after_deadline проверяет границу срока. |
 | AC-47 | Изменена выпущенная книга | Частично | test_multiscene_book_audit_and_release_are_bound_to_frozen_inputs сохраняет immutable manifest; полноценная новая редакция требует проверки. |
-| AC-48 | Два worker получают один job | Частично | test_duplicate_delivery_and_late_completion_are_fenced требует PostgreSQL; конкурентное acceptance не покрыто полностью. |
+| AC-48 | Два worker получают один job | Частично | test_duplicate_delivery_and_late_completion_are_fenced прошёл на PostgreSQL: повтор доставки не породил второй вызов; гонка двух операций приёма текста и канона не проверена. |
 | AC-49 | Publisher упал после publish до DB mark | Частично | Повторная доставка guarded состоянием; отдельная авария между publish и mark не доказана. |
-| AC-50 | Redis очищен | Частично | Dispatcher ищет queued в PostgreSQL; test_actual_redis_worker_and_watchdog требует PostgreSQL/Redis и полный reset не доказан. |
-| AC-51 | Worker погиб после возможной отправки AI request | Частично | watchdog переводит потерянный lease в unknown_remote_outcome; end-to-end краш провайдера требует проверки. |
-| AC-52 | Старый worker вернулся после нового lease | Частично | test_duplicate_delivery_and_late_completion_are_fenced на PostgreSQL; локально PostgreSQL-тесты могут пропускаться. |
-| AC-53 | Три calls одновременно претендуют на два permits | Частично | test_global_permits_and_release_after_error на PostgreSQL; нужны результаты именно этой среды. |
+| AC-50 | Redis очищен | Частично | test_actual_redis_worker_and_watchdog прошёл на PostgreSQL/Redis: удалена отдельная тестовая очередь, dispatcher восстановил ожидающий run из БД. Полный flush всей Redis отдельно не проверен. |
+| AC-51 | Worker погиб после возможной отправки AI request | Частично | На PostgreSQL проверен просроченный lease и перевод в unknown_remote_outcome без фиксации ответа. Физическое убийство worker во время реального внешнего запроса не воспроизведено. |
+| AC-52 | Старый worker вернулся после нового lease | Доказан тестом | test_duplicate_delivery_and_late_completion_are_fenced: старый отложенный worker не записал результат после смены fence; PostgreSQL, fixture-вызов. |
+| AC-53 | Три calls одновременно претендуют на два permits | Частично | test_global_permits_and_release_after_error прошёл на PostgreSQL: третий permit возвращает local_capacity, после освобождения permits доступны; отдельный end-to-end тест ожидания и повторной доставки третьего AI-вызова отсутствует. |
 | AC-54 | Полный terminal ответ получен без usage | Частично | test_interactions_controlled_continuation использует usage=None; остальные terminal варианты требуют проверки. |
 | AC-55 | Cancel конкурирует с accept | Частично | Транзакционные блокировки есть; гонка cancel/accept и аудит действий отдельно не доказаны. |
 | AC-56 | Ошибка после записи части acceptance | Частично | test_chapter_acceptance_promotes_all_only_after_audits проверяет отказ до записи; инъекция ошибки посреди записи не покрыта. |
 | AC-57 | Индекс отстал/сломался | Частично | Retrieval проверяет идентичность индекса; актуальный SQL fallback и все аварии индекса требуют теста. |
 | AC-58 | Refresh/SSE reconnect | Частично | JobPreview.test проверяет replay без дублей и закрытие; настоящий SSE reconnect и долгий run отдельно не проверены. |
-| AC-59 | Viewer/чужой пользователь пытается читать API/SSE/export | Частично | test_closed_auth_and_single_use проверяет API auth; чужой viewer/SSE/export отдельно не доказан. |
+| AC-59 | Viewer/чужой пользователь пытается читать API/SSE/export | Частично | test_closed_auth_and_single_use проверяет 401 без сессии для API, SSE, архивов и export. Роль viewer не реализована: по решению владельца инсталляция ограничена одним аккаунтом. |
 | AC-60 | XSS, zip-slip, zip bomb, prompt injection в документе | Частично | test_draft_export_import_and_zip_traversal и React экранирование; zip bomb/XSS/prompt injection не полностью проверены. |
 | AC-61 | Проверить JS bundle/logs/export на секреты | Частично | test_catalog_routing_and_durable_jobs проверяет отсутствие ключа в ответе/БД; полный аудит bundle/log/export не выполнен. |
 | AC-62 | Импортировать обычную рукопись | Частично | e2e/smoke и test_draft_export_import_and_zip_traversal проверяют draft; предложения канона не проверены полностью. |
-| AC-63 | Экспортировать проект и импортировать в пустую среду | Частично | test_original_blob_style_and_source_link_survive_portable_archive; чистая отдельная среда и все связи требуют проверки. |
+| AC-63 | Экспортировать проект и импортировать в пустую среду | Частично | examples/verification.json: две книги импортированы в отдельную SQLite с проверкой content hash; e2e проверяет архив через UI, test_archive_history — историю без повторного запуска. Другая production-среда и все типы связей отдельно не проверены. |
 | AC-64 | Final export при устаревших проверках | Частично | test_multiscene_book_audit_and_release_are_bound_to_frozen_inputs блокирует устаревший релиз; draft export доступен. |
-| AC-65 | Проверить PDF/DOCX/EPUB | Частично | Форматы реализованы; сравнение кириллицы, оглавлений и отсутствия потерь для всех трёх не доказано. |
-| AC-66 | Восстановить offsite backup на чистом VPS | Требует live | Есть скрипты backup/restore; восстановление offsite на чистом VPS и измерения RPO/RTO не подтверждены. |
-| AC-67 | Обновить приложение с миграцией | Частично | Есть миграции и инструкция rollback; полный upgrade/rollback на production объёмах не проверен. |
+| AC-65 | Проверить PDF/DOCX/EPUB | Частично | examples/verification.json: две синтетические книги, DOCX перечитан, PDF проверен извлечением текста и порядком, оба EPUB прошли EPUBCheck 5.4.0 без ошибок/предупреждений. Визуальная проверка каждой PDF-страницы и всех особенностей форматирования не зафиксирована. |
+| AC-66 | Восстановить offsite backup на чистом VPS | Частично | recovery.json: внешняя копия Windows, расшифровка и восстановление в изолированную временную PostgreSQL 17 — 59,9 с, возраст снимка 335,9 с, миграция 0017, 0 blobs. Это проверка конкретной точки, не полный запуск сервиса на чистом VPS; для расшифровки использован VPS-ключ, совпадение с Windows-ключом проверено по хешу. |
+| AC-67 | Обновить приложение с миграцией | Частично | По отчёту staging проверены свежая схема и upgrade 0017→0023/0024; релиз 572e20f/0017 развёрнут после зелёного CI. Финальный CI для 0025 выполняется; полный rollback и восстановление на новом VPS не подтверждены. |
 | AC-68 | Пройти мастер/редактор/проверку клавиатурой | Частично | Browser smoke проверяет клавиатуру входа, видимый focus и основные ширины; весь мастер/редактор/проверка клавиатурой не пройдены. |
-| AC-69 | Архивировать проект с активным run | Частично | test_hash_and_check_are_honest_and_archive_blocks_writes; гонка с активным run отдельно не подтверждена. |
-| AC-70 | Изменить профиль модели/prompts | Частично | Версионирование настроек и test_no_qualified_path_for_stale_profile_or_fallback; старые runs требуют полного регрессионного сценария. |
+| AC-69 | Архивировать проект с активным run | Частично | test_hash_and_check_are_honest_and_archive_blocks_writes подтверждает блокировку записи; archive_work отменяет известную активную работу и ограждает fence. Полная конкурентная гонка архивирования и принятия результата не проверена. |
+| AC-70 | Изменить профиль модели/prompts | Частично | settings и routing сохраняют версии, test_no_qualified_path_for_stale_profile_or_fallback блокирует устаревшую квалификацию; полный прогон изменения prompt/profile посреди активного run отдельно не проверен. |
 | AC-71 | Добавить подключения OpenAI и Gemini с корректными ключами | Требует live | test_catalog_routing_and_durable_jobs применяет fixture transport; оба реальных ключа и live каталоги не проверены. |
 | AC-72 | Каталог возвращает несколько страниц, включая повторный ID на границе страниц | Доказан тестом | test_full_catalog_publication_missing_and_reappearance покрывает повтор ID и атомарную публикацию. |
 | AC-73 | Одновременно сработали расписание, открытие устаревшего каталога и «Обновить сейчас» | Частично | sync uses lease/interval; одновременные триггеры и мгновенный показ кеша не проверены вместе. |
@@ -82,25 +82,31 @@
 | AC-76 | В следующем полном sync появилась новая модель | Частично | test_full_catalog_publication_missing_and_reappearance проверяет появление; сохранение bindings и qualification отдельно. |
 | AC-77 | Выбранная модель отсутствует в последовательных успешных полных sync | Доказан тестом | test_full_catalog_publication_missing_and_reappearance проверяет оба перехода и возврат. |
 | AC-78 | Два подключения видят разные наборы моделей, а ID моделей могут совпасть | Доказан тестом | test_five_presets_are_explicit_and_models_are_scoped проверяет совпадающие ID в разных подключениях. |
-| AC-79 | Каталог содержит embedding/image/audio-модель или неизвестную текстовую модель | Частично | UI ограничивает unavailable и явные probe-ошибки; надёжная классификация image/audio/unknown ещё неполная. |
-| AC-80 | Выполнить пресеты «OpenAI пишет — Gemini проверяет» и «Gemini пишет — OpenAI проверяет» | Требует live | test_catalog_routing_and_durable_jobs проверяет fixture смешанного профиля; оба реальных native цикла не выполнялись. |
-| AC-81 | Задать Workspace default, Series override, Book override и разрешённый Run override | Частично | UI scopes и routing_override существуют; полный тест четырёх уровней и изоляции соседней книги нужен. |
+| AC-79 | Каталог содержит embedding/image/audio-модель или неизвестную текстовую модель | Не реализовано полностью | Селектор показывает неизвестную probe-квалификацию и блокирует unavailable/явные ошибки, но не распознаёт надёжно все embedding/image/audio модели по назначению роли. Сервер требует успешную пробу нужной операции до запуска; подбор модели остаётся ручным. |
+| AC-80 | Выполнить пресеты «OpenAI пишет — Gemini проверяет» и «Gemini пишет — OpenAI проверяет» | Требует live | test_catalog_routing_and_durable_jobs параметризован для обоих смешанных профилей с fixture provider; фактическое происхождение шагов проверяется. Реальные модели, ветка правки Editor и полный mixed live-cycle не проверены. |
+| AC-81 | Задать Workspace default, Series override, Book override и разрешённый Run override | Частично | Реализованы workspace/series/book scopes, run override и метки источника. test_five_presets_are_explicit_and_models_are_scoped проверяет изоляцию подключений; общий тест четырёх уровней и соседних книг отсутствует. |
 | AC-82 | Каталог обновился после начала run, включая новую рекомендованную модель | Частично | jobs сохраняет routing snapshot; специально вызванный refresh во время run не покрыт. |
 | AC-83 | Gemini reviewer недоступен при require_different_provider_for_review и тексте OpenAI | Частично | Смешанный профиль ограничивает провайдера проверяющего; live восстановление и отказ Gemini требуют проверки. |
 | AC-84 | Fallback Writer на другой провайдер сделал бы строгую проверку другим провайдером невозможной | Частично | test_five_presets_are_explicit_and_models_are_scoped отклоняет несовместимый fallback; проверка всех policy требует отдельного сценария. |
 | AC-85 | Два reviewer дали противоречивые выводы по одной версии текста | Частично | Оба отчёта сохраняются, major блокирует; противоречивые reviewers и ограниченное уточнение не проверены полностью. |
 | AC-86 | Одну внутреннюю Pydantic-схему отправить через оба native adapters | Частично | test_openai_responses_native_strict_and_no_sdk_retries; эквивалентность обеих native схем требует дополнительных fixtures. |
-| AC-87 | Gemini вернул requires_continuation в завершившемся native event | Частично | test_interactions_controlled_continuation покрывает разрешённый hop; исчерпание лимита отдельно не доказано. |
+| AC-87 | Gemini вернул requires_continuation в завершившемся native event | Частично | test_interactions_controlled_continuation и test_retry_after_retries_same_continuation_without_replaying_initial проверяют контролируемое продолжение; код ограничивает три hops и возвращает incomplete. Отдельная fixture исчерпания лимита и live Gemini не проверены. |
 | AC-88 | Модель не поддерживает параметры другого провайдера или нужное сочетание tools/schema | Частично | Ошибки нормализуются; все сочетания чужих параметров/tools/schema не проверены. |
 | AC-89 | У Writer и Reviewer разные правила подсчёта токенов и лимиты контекста | Частично | Лимиты назначаются из модели роли; независимые счётчики и сохранение обязательного контекста требуют проверки. |
 | AC-90 | Переключить embedding-провайдер при одинаковой размерности векторов | Частично | Идентичность векторного индекса включает поставщика/модель; переключение при одинаковой размерности не проверено end-to-end. |
-| AC-91 | Один API возвращает rate limit или quota_exhausted, второй доступен | Частично | test_failure_categories и ограничение concurrency; Retry-After и независимые задания двух провайдеров вместе не доказаны. |
+| AC-91 | Один API возвращает rate limit или quota_exhausted, второй доступен | Частично | test_failure_categories проверяет нормализацию 429, test_retry_after_retries_same_continuation_without_replaying_initial — Retry-After, PG-тест — общий лимит permits. Независимая одновременная работа второго реального провайдера при исчерпанной квоте первого не проверена. |
 | AC-92 | Проверить поставку на наличие финансового функционала | Частично | В модели нет заявленного денежного функционала; формальный полный аудит всей поставки не проводился. |
 | AC-93 | Повторить одинаковую задачу с другим provider/model/API family или routing snapshot | Частично | Run сохраняет routing snapshot; повторное использование результата в разных назначениях отдельно не проверено. |
 | AC-94 | Выбрать совместимую доступную модель, для которой приложение не знает цены | Частично | Маршрутизация не требует цены; реальный live запуск с незнакомой моделью не проверен. |
 | AC-95 | Ключ заменён, пока старый catalog sync ещё выполняется | Доказан тестом | test_rotated_key_discards_old_generation отвергает публикацию со старым ключом. |
-| AC-96 | Transport fixtures провоцируют разрешённые сетевые повторы и continuation | Частично | test_retry_after_retries_same_continuation_without_replaying_initial и test_partial_stream_cannot_retry; полный счётчик native HTTP calls требует аудита. |
+| AC-96 | Transport fixtures провоцируют разрешённые сетевые повторы и continuation | Частично | test_retry_after_retries_same_continuation_without_replaying_initial сверяет три конкретных native вызова и попытки; test_partial_stream_cannot_retry блокирует повтор частичного потока. Подсчёт всех сетевых режимов и live не проверен. |
 | AC-97 | Продолжить Gemini Interactions при store=false | Частично | test_interactions_controlled_continuation; store=false и точный payload требуют отдельной transport fixture. |
 | AC-98 | Embedding-модель агрегирует список inputs в один вектор | Доказан тестом | test_embeddings_validate_single_result_per_input проверяет cardinality. |
 | AC-99 | Provider сообщил другую resolved version у выбранного alias | Частично | observe сохраняет resolved version и снимает qualification; полный автоматический сценарий не проверен. |
-| AC-100 | Настроен только OpenAI либо только Gemini | Требует live | Одиночные presets есть; ручной цикл каждого реального провайдера без второго ключа не выполнялся. |
+| AC-100 | Настроен только OpenAI либо только Gemini | Требует live | test_catalog_routing_and_durable_jobs отдельно выполняет single-provider openai и gemini с fixture transport; реальные single-provider циклы отмечены SKIPPED_NOT_CONFIGURED в live-preflight.json. |
+
+## Реализация и непроверенные условия
+
+Подтверждённый функциональный пробел в рассмотренных критериях: классификация неподходящих image/audio/embedding моделей для роли (AC-79) не полная. Модель viewer из исходного ТЗ не реализована; текущая однопользовательская схема установлена по отдельному решению владельца (AC-59). Автоматическая очистка старых локальных резервных копий пока не реализована, что требует контроля свободного места.
+
+Отдельно остаются непроверенными реальные вызовы OpenAI/Gemini и mixed workflow, полное восстановление сайта на новом VPS и некоторые конкурентные сценарии; отсутствие этих прогонов само по себе не доказывает ошибку реализации.

@@ -13,4 +13,4 @@ tmp="$(mktemp -d /run/bestbooks-offsite.XXXXXXXX)"
 trap 'rm -rf -- "$tmp"' EXIT
 recipient="$(age-keygen -y "$root/shared/backup-age.key")"
 age -r "$recipient" < "$root/shared/.env" > "$tmp/runtime.env.age"
-tar -C "$root/backups" -cf - "$(basename "$snapshot")" -C "$root/shared" backup-age.key -C "$tmp" runtime.env.age
+tar -C "$root/backups" -cf - "$(basename "$snapshot")" -C "$tmp" runtime.env.age

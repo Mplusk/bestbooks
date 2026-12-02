@@ -1,6 +1,8 @@
 name: CI
 on:
   push:
+    branches-ignore:
+      - deploy-ready
   pull_request:
   workflow_dispatch:
 permissions:

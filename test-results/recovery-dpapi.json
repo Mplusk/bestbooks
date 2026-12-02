@@ -1,0 +1,21 @@
+{
+  "status": "passed",
+  "started_utc": "2026-12-02T23:46:07.5418602+00:00",
+  "completed_utc": "2026-12-02T23:47:06.5682895+00:00",
+  "snapshot": "auto-20261202T232637Z-cyTHLpxy",
+  "snapshot_utc": "2026-12-02T23:26:37.0000000+00:00",
+  "rpo_seconds": 1229.6,
+  "rto_seconds": 59.0,
+  "projects": 2,
+  "books": 2,
+  "revisions": 12,
+  "migration": "0017",
+  "blobs": 0,
+  "key_storage": "Windows DPAPI CurrentUser",
+  "key_hash_matches": true,
+  "encrypted_archive_checksums": true,
+  "age_decryption": true,
+  "restored_db_blob_manifest_matches": true,
+  "database": "temporary network-isolated postgres 17",
+  "note": "The DPAPI-unprotected Windows key hash matched the VPS key; matching VPS key decrypted the Windows snapshot. This does not measure full site recovery."
+}
