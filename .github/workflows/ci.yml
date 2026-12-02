@@ -44,6 +44,7 @@ jobs:
       - name: Run backend tests
         run: |
           docker compose --env-file .env.ci up -d --wait postgres redis
+          docker compose --env-file .env.ci --profile tools run --rm migrate
           docker build --target test -f deploy/Dockerfile.api -t bestbooks-test .
           docker run --rm --network bestbooks_private \
             -e BOOKFACTORY_TEST_POSTGRES=postgresql+psycopg://bestbooks:ci-test-only-not-for-production@postgres:5432/bestbooks \
@@ -52,7 +53,6 @@ jobs:
       - name: Exercise clean database and app readiness
         run: |
           set -euo pipefail
-          docker compose --env-file .env.ci --profile tools run --rm migrate
           docker compose --env-file .env.ci --profile tools run --rm migrate alembic check
           docker compose --env-file .env.ci up -d --wait api web
           curl --fail --silent --show-error http://127.0.0.1:18837/health/ready

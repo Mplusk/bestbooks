@@ -10,6 +10,13 @@ identity="$root/shared/backup-age.key"
 test -s "$identity"
 mkdir -p "$state"
 chmod 0755 "$state"
+drill_failed() {
+  tmp="$(mktemp "$state/.restore-drill.XXXXXXXX")"
+  printf '{"status":"failed","timestamp":"%s"}\n' "$(date -u +%FT%TZ)" > "$tmp"
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "$state/restore-drill.json"
+}
+trap drill_failed ERR
 exec 9>"$root/shared/deploy.lock"
 flock -w 120 9
 snapshot="$(find "$root/backups" -mindepth 1 -maxdepth 1 -type d -name 'auto-*' | sort | tail -1)"
