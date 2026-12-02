@@ -44,6 +44,7 @@ class CanonCommit(Base):
     revision_id: Mapped[str] = mapped_column(ForeignKey("literature_revisions.id"))
     validation_id: Mapped[str] = mapped_column(ForeignKey("literature_validations.id"))
     snapshot: Mapped[dict] = mapped_column(JSON)
+    fact_ids: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 

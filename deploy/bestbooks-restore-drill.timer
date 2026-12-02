@@ -1,0 +1,10 @@
+[Unit]
+Description=Exercise bestbooks restore monthly
+
+[Timer]
+OnCalendar=monthly
+Persistent=true
+Unit=bestbooks-restore-drill.service
+
+[Install]
+WantedBy=timers.target

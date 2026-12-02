@@ -27,8 +27,8 @@ class SeedSeries(BaseModel):
 
 
 def load_fixture() -> SeedSeries:
-    default = Path(__file__).resolve().parents[4] / "fixtures" / "demo" / "series.json"
-    path = Path(os.getenv("BOOKFACTORY_DEMO_FIXTURE", str(default)))
+    configured = os.getenv("BOOKFACTORY_DEMO_FIXTURE")
+    path = Path(configured) if configured else Path(__file__).resolve().parents[4] / "fixtures" / "demo" / "series.json"
     return SeedSeries.model_validate_json(path.read_bytes())
 
 

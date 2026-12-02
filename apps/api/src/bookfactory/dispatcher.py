@@ -3,10 +3,14 @@ import time
 from sqlalchemy import select
 from .db import SessionLocal
 from .jobs import Run,execute,log
+from .retrieval import IndexBuild,index_one
 from .providers import Connection,configured,now,sync_one
 
 def dispatch():
+    from .audit_worker import audit_book
+    from .book_audits import BookAudit
     jobs=[]
+    audits=[]
     with SessionLocal.begin() as db:
         for r in db.scalars(select(Run).where(Run.status.in_(["running","pause_requested","cancel_requested"]),
                                               Run.lease<now()).with_for_update(skip_locked=True)):
@@ -16,6 +20,13 @@ def dispatch():
                                            .limit(16).with_for_update(skip_locked=True)):
             jobs.append(r.id)
             r.due=now()+30
+        for audit in db.scalars(select(BookAudit).where(BookAudit.status=="running",BookAudit.lease<now()).with_for_update(skip_locked=True)):
+            audit.status,audit.error,audit.fence="unknown_remote_outcome","Потеряна связь с исполнителем",audit.fence+1
+        for audit in db.scalars(select(BookAudit).where(BookAudit.status=="queued",BookAudit.due<=now()).limit(4).with_for_update(skip_locked=True)):
+            audits.append(audit.id)
+            audit.due=now()+30
+    for id in audits:
+        audit_book.apply_async(args=[id],retry=False)
     for id in jobs:
         execute.apply_async(args=[id],retry=False)
 
@@ -26,9 +37,19 @@ def main():
         active={}
         while True:
             try:
+                from .campaigns import tick_campaigns
+                with SessionLocal() as db:
+                    tick_campaigns(db)
                 dispatch()
                 active={id:f for id,f in active.items() if not f.done()}
                 with SessionLocal() as db:
+                    expired=db.scalars(select(IndexBuild).where(IndexBuild.status=="running",IndexBuild.updated_at<now()-600))
+                    for build in expired:
+                        build.status,build.error="failed","unknown_remote_outcome"
+                    db.commit()
+                    build_id=db.scalar(select(IndexBuild.id).where(IndexBuild.status=="queued").limit(1))
+                    if build_id and build_id not in active and len(active)<2:
+                        active[build_id]=pool.submit(index_one,build_id)
                     ids=list(db.scalars(select(Connection.id).where(Connection.enabled,Connection.due<=now()).limit(20)))
                 for id in ids:
                     if id not in active and len(active)<2:

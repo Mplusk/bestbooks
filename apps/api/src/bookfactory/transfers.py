@@ -86,10 +86,14 @@ def epub_bytes(title: str, parts: list[tuple[str, str]]) -> bytes:
 @router.get("/projects/{project_id}/books/{book_id}/export")
 def export_book(project_id: str, book_id: str, format: str = "txt", db: Session = Depends(get_db)):
     obj, parts = manuscript(db, project_id, book_id)
+    return render_book(obj.title, parts, format)
+
+
+def render_book(title: str, parts: list[tuple[str, str]], format: str):
     if format == "txt":
-        return file_response((obj.title + "\n\n" + "\n\n".join(name + "\n\n" + text for name, text in parts)).encode("utf-8"), "text/plain; charset=utf-8", "txt")
+        return file_response((title + "\n\n" + "\n\n".join(name + "\n\n" + text for name, text in parts)).encode("utf-8"), "text/plain; charset=utf-8", "txt")
     if format == "md":
-        return file_response(("# " + obj.title + "\n\n" + "\n\n".join("## " + name + "\n\n" + text for name, text in parts)).encode("utf-8"), "text/markdown; charset=utf-8", "md")
+        return file_response(("# " + title + "\n\n" + "\n\n".join("## " + name + "\n\n" + text for name, text in parts)).encode("utf-8"), "text/markdown; charset=utf-8", "md")
     if format == "docx":
         from docx import Document
         from docx.shared import Mm, Pt
@@ -97,20 +101,20 @@ def export_book(project_id: str, book_id: str, format: str = "txt", db: Session 
         section.page_width = Mm(148); section.page_height = Mm(210)
         section.left_margin = section.right_margin = section.top_margin = section.bottom_margin = Mm(18)
         doc.styles["Normal"].font.size = Pt(11); doc.styles["Normal"].paragraph_format.line_spacing = 1.15
-        doc.add_heading(obj.title, 0)
+        doc.add_heading(title, 0)
         for title, text in parts:
             doc.add_heading(title, 1)
             for line in text.splitlines(): doc.add_paragraph(line)
         out = io.BytesIO(); doc.save(out)
         return file_response(out.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx")
     if format == "epub":
-        return file_response(epub_bytes(obj.title, parts), "application/epub+zip", "epub")
+        return file_response(epub_bytes(title, parts), "application/epub+zip", "epub")
     if format == "pdf":
         try:
             from weasyprint import HTML, CSS
         except ImportError as exc:
             raise HTTPException(503, "PDF-рендерер не установлен") from exc
-        html = "<html lang='ru'><meta charset='utf-8'><body><h1>" + escape(obj.title) + "</h1>" + "".join("<h2>" + escape(title) + "</h2>" + "".join("<p>" + escape(line) + "</p>" for line in text.splitlines()) for title, text in parts) + "</body></html>"
+        html = "<html lang='ru'><meta charset='utf-8'><body><h1>" + escape(title) + "</h1>" + "".join("<h2>" + escape(scene_title) + "</h2>" + "".join("<p>" + escape(line) + "</p>" for line in text.splitlines()) for scene_title, text in parts) + "</body></html>"
         def no_network(url, *args, **kwargs):
             raise ValueError("Внешние ресурсы запрещены")
         pdf = HTML(string=html, url_fetcher=no_network).write_pdf(stylesheets=[CSS(string="@page {size:A5; margin:18mm} body {font:11pt sans-serif; line-height:1.15}")])

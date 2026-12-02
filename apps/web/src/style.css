@@ -10,3 +10,11 @@
 .reports{margin:22px 0;border-top:1px solid #eee;padding-top:20px;font-size:12px}.reports details{padding:10px 0;border-bottom:1px solid #eee}.reports summary{cursor:pointer}.reports p{margin:7px 0}.finding{padding:12px 0;border-top:1px solid #eee}.finding blockquote{margin:8px 0;border-left:2px solid #bbc9bb;padding-left:9px}
 
 .grid-two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:20px 0}.grid-two + .panel{margin-top:18px}@media(max-width:900px){.grid-two{grid-template-columns:1fr}}
+.login-copy{display:grid;place-items:center}.login-book{width:min(100%,300px);aspect-ratio:3 / 4.15;background:#edf0e8;color:#344b3e;padding:27px 27px 23px 38px;display:flex;flex-direction:column;justify-content:space-between;border-left:8px solid #becbbc;box-shadow:10px 10px 0 #273b31;position:relative}.login-book:before{content:'';position:absolute;top:16px;bottom:16px;left:10px;width:1px;background:#a2b4a4}.login-book span{font-family:Literata,Georgia,serif;font-size:42px;line-height:1.04;letter-spacing:-.05em}.login-book small{font-size:10px;letter-spacing:.09em}.book-symbol{align-self:flex-end;border:1px solid #a4b5a5;padding:10px;border-radius:50%;display:grid;place-items:center}
+.wizard-progress{display:flex;flex-wrap:wrap;gap:12px;margin:18px 0;color:#7a7771;font-size:12px}.wizard-progress .current{font-weight:700;color:#20221f}.wizard-progress+div>label{margin-top:16px}.wizard-progress+div>.muted{font-size:12px;margin-top:12px}.wizard-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:24px}
+
+.chapter-scene{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #eee;padding:10px 0;font-size:13px}.chapter-scene .button{min-height:30px}.campaign-form{border-top:1px solid #eee;margin-top:25px;padding-top:20px}.campaign-form>p{font-size:12px;margin:9px 0}.campaign-form>label:not(.check-line){margin-top:15px}.campaign-form>.button{margin-top:18px}.check-line{display:flex;gap:8px;align-items:center;margin:10px 0;font-weight:400}.check-line input{width:auto;min-height:auto;margin:0}.campaign-history{margin-top:18px}.campaign-history .row-actions{margin-top:12px}
+
+.search-panel{margin-top:18px}
+
+.report-json{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 system-ui;background:#f7f7f5;padding:12px}

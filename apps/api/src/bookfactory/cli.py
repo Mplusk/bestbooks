@@ -64,9 +64,14 @@ def test_live(mode):
 
 def run():
     parser=argparse.ArgumentParser(description="Служебные команды BookFactory")
-    parser.add_argument("command",choices=["doctor","seed-demo","sync-models","test-live","revoke-sessions"])
+    parser.add_argument("command",choices=["doctor","seed-demo","sync-models","test-live","revoke-sessions","evals"])
     parser.add_argument("--provider",choices=["openai","gemini","mixed"],default="mixed")
+    parser.add_argument("--group",choices=["formal","development","holdout","correct","english"],default="formal")
     args=parser.parse_args()
+    if args.command=="evals":
+        from .evaluation import formal,evaluate
+        print(json.dumps(formal() if args.group=="formal" else evaluate(args.group),ensure_ascii=False))
+        return 0
     if args.command=="doctor":
         return doctor()
     if args.command=="test-live":

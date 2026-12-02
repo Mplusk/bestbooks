@@ -43,18 +43,42 @@ jobs:
         run: docker compose --env-file .env.ci build api web
       - name: Run backend tests
         run: |
+          docker compose --env-file .env.ci up -d --wait postgres redis
           docker build --target test -f deploy/Dockerfile.api -t bestbooks-test .
-          docker run --rm bestbooks-test python -m pytest -q
+          docker run --rm --network bestbooks_private \
+            -e BOOKFACTORY_TEST_POSTGRES=postgresql+psycopg://bestbooks:ci-test-only-not-for-production@postgres:5432/bestbooks \
+            -e BOOKFACTORY_TEST_REDIS=redis://redis:6379/0 \
+            bestbooks-test python -m pytest -q
       - name: Exercise clean database and app readiness
         run: |
           set -euo pipefail
-          docker compose --env-file .env.ci up -d --wait postgres redis
           docker compose --env-file .env.ci --profile tools run --rm migrate
           docker compose --env-file .env.ci --profile tools run --rm migrate alembic check
           docker compose --env-file .env.ci up -d --wait api web
           curl --fail --silent --show-error http://127.0.0.1:18837/health/ready
+  browser-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.14.0'
+      - name: Install locked backend dependencies
+        run: |
+          python3 -m venv /tmp/bookfactory-uv
+          /tmp/bookfactory-uv/bin/pip install uv==0.13.12
+          /tmp/bookfactory-uv/bin/uv sync --frozen --extra test --directory apps/api
+      - name: Install locked frontend dependencies and verify
+        working-directory: apps/web
+        run: |
+          npm install --global pnpm@11.25.0
+          pnpm install --frozen-lockfile
+          pnpm test
+          pnpm build
+          node e2e/smoke.mjs
   deploy:
-    needs: validate
+    needs: [validate, browser-e2e]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:

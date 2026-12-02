@@ -33,11 +33,16 @@ def digest(text: str) -> str:
     return hashlib.sha256(normalized(text).encode("utf-8")).hexdigest()
 
 
+def manifest_hash(source: dict) -> str:
+    return hashlib.sha256(json.dumps(source, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
 class Project(Base):
     __tablename__ = "literature_projects"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     title: Mapped[str] = mapped_column(String(300))
     description: Mapped[str] = mapped_column(Text, default="")
+    wizard_config: Mapped[dict] = mapped_column(JSON, default=dict)
     status: Mapped[str] = mapped_column(String(20), default="active")
     restored_unverified: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
@@ -117,17 +122,31 @@ class Validation(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
+class WizardConfig(BaseModel):
+    model_config = {"extra": "forbid"}
+    genre: str = Field(default="", max_length=500)
+    subgenre: str = Field(default="", max_length=500)
+    audience: str = Field(default="", max_length=500)
+    structure: str = Field(default="", max_length=2000)
+    pov: str = Field(default="", max_length=500)
+    mode: str = Field(default="", max_length=100)
+
+
 class ProjectCreate(BaseModel):
     title: str = Field(min_length=1, max_length=300)
     description: str = ""
+    wizard_config: WizardConfig = Field(default_factory=WizardConfig)
 
 
 class ProjectUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=300)
     description: str | None = None
+    wizard_config: WizardConfig | None = None
 
 
-class BookCreate(ProjectCreate):
+class BookCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    description: str = ""
     order: int = 0
 
 
@@ -195,7 +214,7 @@ def scene(db: Session, project_id: str, scene_id: str) -> Scene:
 
 
 def project_json(obj: Project) -> dict:
-    return {"id": obj.id, "title": obj.title, "description": obj.description, "status": obj.status, "created_at": obj.created_at, "restored_unverified": obj.restored_unverified}
+    return {"id": obj.id, "title": obj.title, "description": obj.description, "wizard_config": obj.wizard_config, "status": obj.status, "created_at": obj.created_at, "restored_unverified": obj.restored_unverified}
 
 
 def book_json(obj: Book) -> dict:
@@ -231,7 +250,7 @@ def list_projects(db: Session = Depends(get_db)):
 
 @router.post("/projects", status_code=201)
 def create_project(body: ProjectCreate, db: Session = Depends(get_db)):
-    obj = Project(title=body.title, description=body.description)
+    obj = Project(title=body.title, description=body.description, wizard_config=body.wizard_config.model_dump())
     db.add(obj); db.flush()
     from .branches import main_branch
     main_branch(db, obj.id)
@@ -437,8 +456,11 @@ def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Dep
     current = scene_context(db, project_id, scene_id)
     if report.coverage.get("source_manifest_hash") != manifest_hash(current): raise HTTPException(409, "STALE_VALIDATION")
     if any(i.get("severity") in ("major", "blocker") for i in report.issues): raise HTTPException(409, "Остаются существенные замечания")
-    if db.scalar(select(Fact.id).where(Fact.project_id == project_id, Fact.status == "proposal", Fact.source_revision_id == obj.revision_id).limit(1)):
-        raise HTTPException(409, "Предложения канона требуют рассмотрения")
+    proposed = db.scalars(select(Fact).where(Fact.project_id == project_id, Fact.status == "proposal",
+                          Fact.source_revision_id == obj.revision_id, Fact.modality == "narrated_observation")).all()
+    allowed = set(report.coverage.get("canon_fact_ids", []))
+    if any(f.id not in allowed for f in proposed): raise HTTPException(409, "Предложения канона требуют рассмотрения")
+    for fact in proposed: fact.status = "accepted"
     head = db.get(BranchHead, (main.id, scene_id))
     if head is None or head.draft_revision_id != obj.revision_id: raise HTTPException(409, "STALE_VALIDATION")
     head.accepted_revision_id = obj.revision_id
@@ -447,7 +469,8 @@ def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Dep
     heads = db.scalars(select(BranchHead).where(BranchHead.branch_id == main.id)).all()
     snapshot = {h.scene_id: {"draft_revision_id": h.draft_revision_id, "accepted_revision_id": h.accepted_revision_id} for h in heads}
     commit = CanonCommit(id=uid(), project_id=project_id, branch_id=main.id, parent_id=main.canon_head_id,
-                         scene_id=scene_id, revision_id=obj.revision_id, validation_id=report.id, snapshot=snapshot)
+                         scene_id=scene_id, revision_id=obj.revision_id, validation_id=report.id, snapshot=snapshot,
+                         fact_ids=[f.id for f in proposed])
     db.add(commit); main.canon_head_id = commit.id
     db.commit(); db.refresh(obj)
     return scene_json(db, obj)
@@ -491,7 +514,8 @@ def build_scene_context(db: Session, project_id: str, scene_id: str) -> dict:
     style = db.scalar(select(PlanningDocument).where(PlanningDocument.project_id == project_id,
                       PlanningDocument.kind == "style", PlanningDocument.approved_at.is_not(None))
                       .order_by(PlanningDocument.approved_at.desc()))
-    return {"project_id": project_id, "project_title": proj.title, "scene_id": scene_id,
+    return {"project_id": project_id, "project_title": proj.title, "project_description": proj.description,
+            "wizard_config": proj.wizard_config, "scene_id": scene_id,
             "scene_revision_id": rev.id, "scene_title": obj.title, "text": rev.text, "provider": rev.provider,
             "canon": [{"subject": f.subject, "predicate": f.predicate, "value": f.value} for f in facts],
             "plan": None, "style": document_json(style) if style else None,
@@ -574,7 +598,117 @@ def save_ai_extractions(db: Session, project_id: str, scene_id: str, revision_id
     return {"ids": saved, "rejected": rejected, "status": "INCONCLUSIVE" if rejected else "PROPOSED"}
 
 
+def final_validate(db: Session, project_id: str, scene_id: str, revision_id: str, source: dict, steps: list[dict]) -> dict:
+    """Record exact coverage; incomplete formal checks cannot yield an accepting PASS."""
+    from .branches import main_branch
+    from .jobs import scene_context
+    from .semantic import Entity, WorldEvent, project_state
+    project(db, project_id, True)
+    obj = scene(db, project_id, scene_id)
+    rev = db.get(Revision, revision_id)
+    if not rev or rev.scene_id != scene_id: raise HTTPException(404, "Ревизия не найдена")
+    current = scene_context(db, project_id, scene_id)
+    wanted_hash = manifest_hash(source)
+    issues = []
+    incomplete = []
+    covered = []
+    stale = obj.revision_id != revision_id or manifest_hash(current) != wanted_hash
+    if not source.get("plan") or not source.get("style"): incomplete.append("approved_plan_and_style")
+    scoped = source.get("world", {}).get("frame")
+    roles = ("extractor", "continuity_reviewer", "style_reviewer")
+    selected = {}
+    for role in roles:
+        candidates = [s for s in steps if s.get("role") == role and s.get("status") == "succeeded" and s.get("target_revision_id") == revision_id and s.get("source_manifest_hash") == wanted_hash]
+        if not candidates: incomplete.append(role); continue
+        selected[role] = candidates[-1]
+        covered.append(role)
+    extracted = selected.get("extractor", {})
+    evidence = extracted.get("extraction", {})
+    if extracted and (evidence.get("rejected") or len(evidence.get("ids", [])) != len(extracted.get("output", {}).get("facts", []))):
+        incomplete.append("extraction_evidence")
+    for role in ("continuity_reviewer", "style_reviewer"):
+        record = selected.get(role)
+        if not record: continue
+        for finding in record.get("output", {}).get("findings", []):
+            quote = finding.get("quote", "")
+            position = rev.text.find(quote) if quote else -1
+            valid = position >= 0 and rev.text.find(quote, position + 1) < 0
+            if not valid: incomplete.append(role + "_evidence")
+            issues.append({**finding, "evidence_status": "verified_quote" if valid else "INVALID_EVIDENCE"})
+    continuity = selected.get("continuity_reviewer", {}).get("output", {})
+    plan = continuity.get("plan_compliance", {})
+    if plan.get("status") != "PASS" or not plan.get("reason") or not plan.get("quote") or plan.get("quote") not in rev.text:
+        incomplete.append("scene_contract")
+    extraction_coverage = continuity.get("extraction_coverage", {})
+    if extraction_coverage.get("status") != "PASS" or not extraction_coverage.get("reason"):
+        incomplete.append("independent_extraction_coverage")
+    entities = db.scalars(select(Entity).where(Entity.project_id == project_id)).all()
+    events = db.scalars(select(WorldEvent).where(WorldEvent.project_id == project_id)).all()
+    # Free-text world rules cannot be applied deterministically without a formal rule schema.
+    if any(e.kind == "rule" for e in entities): incomplete.append("uncompiled_hard_rules")
+    entity_names = {}
+    for entity in entities: entity_names.setdefault(normalized(entity.name).casefold(), []).append(entity)
+    accepted_candidates = []
+    candidate_ids = evidence.get("ids", []) if extracted else []
+    proposals = {f.id: f for f in db.scalars(select(Fact).where(Fact.project_id == project_id, Fact.id.in_(candidate_ids))).all()}
+    if len(set(candidate_ids)) != len(candidate_ids) or len(proposals) != len(candidate_ids): incomplete.append("extraction_evidence")
+    allowed_predicates = {"status", "health", "location", "owner", "holder", "lost", "holds_clue", "knows", "inferred", "revealed", "belief", "opened", "resolved", "exception", "ability"}
+    extracted_facts = extracted.get("output", {}).get("facts", [])
+    for fact_id, item in zip(candidate_ids, extracted_facts):
+        fact = proposals.get(fact_id)
+        if not isinstance(item, dict) or fact is None or any(item.get(k) != getattr(fact, k) for k in ("subject", "predicate", "value", "quote", "modality")):
+            incomplete.append("extraction_evidence")
+    for fact_id in candidate_ids:
+        fact = proposals.get(fact_id)
+        if fact is None: continue
+        if fact.source_revision_id != revision_id or fact.quote is None or fact.start_offset is None or fact.end_offset is None or rev.text[fact.start_offset:fact.end_offset] != fact.quote or hashlib.sha256(fact.quote.encode("utf-8")).hexdigest() != fact.quote_sha256:
+            incomplete.append("extraction_evidence"); continue
+        if fact.modality != "narrated_observation":
+            continue  # Speech, beliefs, hypothetical events and plans are not facts of the world.
+        subjects = entity_names.get(normalized(fact.subject).casefold(), [])
+        if len(subjects) != 1:
+            incomplete.append("ambiguous_or_unknown_entity"); continue
+        predicate = fact.predicate.strip().casefold()
+        if predicate not in allowed_predicates:
+            incomplete.append("unsupported_formal_predicate"); continue
+        if predicate in {"knows", "holds_clue", "inferred", "belief", "revealed"}:
+            # A simple textual assertion does not identify a holder and reading clock.
+            incomplete.append("knowledge_holder_or_reader_scope"); continue
+        if not scoped or scoped.get("at") is None:
+            incomplete.append("scene_time_scope"); continue
+        relevant = [e for e in events if e.entity_id == subjects[0].id and e.layer == scoped.get("layer", "reality")]
+        state = project_state(relevant, scoped["at"], scoped.get("layer", "reality"), scoped.get("reading_order"))
+        if state["uncertain"]:
+            incomplete.append("world_state_conflicts_or_unknown_time"); continue
+        matching = [e for e in state["items"] if e["predicate"] == predicate]
+        if not matching:
+            # Open-world default: a new fact is a proposal, not automatically true.
+            incomplete.append("new_fact_requires_review"); continue
+        known_values = {normalized(e["value"]).casefold().strip() for e in matching}
+        if len(known_values) > 1:
+            incomplete.append("conflicting_recorded_values"); continue
+        if normalized(fact.value).casefold().strip() not in known_values:
+            issues.append({"category": "FORMAL_CANON", "severity": "major", "description": "Утверждение противоречит зарегистрированному состоянию", "quote": fact.quote, "fact_id": fact.id, "source_ids": [e["id"] for e in matching]})
+            continue
+        accepted_candidates.append(fact.id)
+    if extracted and not evidence.get("rejected") and len(proposals) == len(candidate_ids): covered.append("registered_formal_state")
+    if not rev.text.strip(): issues.append({"category": "MISSING_COVERAGE", "severity": "blocker", "description": "Пустая сцена"})
+    status = "STALE" if stale else "FAIL" if any(i.get("severity") in ("major", "blocker") for i in issues) else "INCONCLUSIVE" if incomplete else "PASS"
+    main = main_branch(db, project_id)
+    coverage = {"kind": "final_validation", "source_manifest_hash": wanted_hash, "base_canon_head_id": main.canon_head_id,
+                "revision_id": revision_id, "completed": covered, "not_run": sorted(set(incomplete)), "checked_characters": len(rev.text),
+                "canon_fact_ids": accepted_candidates,
+                "source_manifest": source,
+                "limitations": ["Проверка опирается на зарегистрированные данные и вероятностные отзывы моделей; она не гарантирует литературное качество или отсутствие пропусков."]}
+    report = Validation(id=uid(), project_id=project_id, scene_id=scene_id, revision_id=revision_id,
+                        status=status, coverage=coverage, issues=issues)
+    db.add(report); db.flush()
+    return validation_json(report)
+
+
 from .branches import router as branches_router
 router.include_router(branches_router)
+from .releases import router as releases_router
+router.include_router(releases_router)
 from .transfers import router as transfers_router  # imported after models to avoid circular initialization
 router.include_router(transfers_router)

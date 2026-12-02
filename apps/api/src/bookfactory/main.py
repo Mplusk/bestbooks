@@ -5,12 +5,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from redis import Redis
-from . import auth, jobs, literature, providers, semantic
+from . import auth, jobs, literature, providers, semantic, campaigns, retrieval, book_audits
 from .db import engine
 
 app=FastAPI(title="BookFactory",docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(auth.router,prefix="/api/v1")
-for module in (literature,providers,jobs,semantic):
+for module in (literature,providers,jobs,semantic,campaigns,retrieval,book_audits):
     app.include_router(module.router,prefix="/api/v1",dependencies=[Depends(auth.owner)])
 
 @app.exception_handler(RequestValidationError)

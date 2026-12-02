@@ -75,13 +75,20 @@ class Connect(Input):
 class Rotate(Input):
     api_key: SecretStr=Field(min_length=8,max_length=1000)
 
-class Binding(Input):
+class Target(Input):
     connection_id: str
     model: str=Field(min_length=1,max_length=512)
     family: Literal["responses","interactions","generateContent"]|None=None
     output_limit: int|None=Field(default=None,ge=16,le=64000)
 
+class Alternate(Target):
+    reasons:list[Literal["rate_limit","quota_exhausted","model_unavailable","permission","schema_unsupported"]]=Field(min_length=1,max_length=5)
+
+class Binding(Target):
+    fallbacks:list[Alternate]=Field(default_factory=list,max_length=4)
+
 class RoutingInput(Input):
+    book_id:str|None=None
     project_id: str|None=None
     preset: Literal["openai","gemini","openai_gemini","gemini_openai","custom"]
     bindings: dict[str,Binding]
@@ -274,36 +281,51 @@ def probe(id:str,data:Probe,db:Session=Depends(get_db)):
     db.commit()
     return {"result":status,"qualification":"unverified"}
 
-def effective(db,scope=None):
+def effective(db,scope=None,book_id=None):
     if scope:
         from .literature import project
         project(db,scope)
+    if book_id:
+        if not scope:
+            raise HTTPException(422,"Укажите проект книги")
+        from .literature import book
+        book(db,scope,book_id)
     def latest(key):
         return db.scalar(select(Profile).where(Profile.scope==key).order_by(Profile.id.desc()).limit(1))
     base=latest("workspace")
     override=latest(scope) if scope else None
-    item=override or base
+    book_profile=latest("book:"+book_id) if book_id else None
+    item=book_profile or override or base
     return {"version":item.id if item else None,"preset":item.preset if item else "custom",
-            "bindings":{**(base.bindings if base else {}),**(override.bindings if override else {})},
+            "bindings":{**(base.bindings if base else {}),**(override.bindings if override else {}),**(book_profile.bindings if book_profile else {})},
             "roles":ROLES,"presets":PRESETS}
 
 @router.get("/routing")
-def routing(project_id:str|None=None,db:Session=Depends(get_db)):
-    return effective(db,project_id)
+def routing(project_id:str|None=None,book_id:str|None=None,db:Session=Depends(get_db)):
+    return effective(db,project_id,book_id)
 
 @router.put("/routing")
 def set_routing(data:RoutingInput,db:Session=Depends(get_db)):
-    effective(db,data.project_id)
+    effective(db,data.project_id,data.book_id)
     if set(data.bindings)-set(ROLES):
         raise HTTPException(422,"Неизвестная роль")
     for role,bind in data.bindings.items():
         c,_,_=get_binding(db,bind.model_dump())
+        seen={(bind.connection_id,bind.model,bind.family)}
+        for fallback in bind.fallbacks:
+            alt,_,_=get_binding(db,fallback.model_dump())
+            key=(fallback.connection_id,fallback.model,fallback.family)
+            if key in seen:
+                raise HTTPException(422,"Резервная модель повторяется")
+            seen.add(key)
+            if data.preset in {"openai_gemini","gemini_openai"} and role in (*REVIEWERS,"writer","editor") and alt.provider!=c.provider:
+                raise HTTPException(422,"Резервный маршрут нарушает независимость проверки")
         if data.preset!="custom" and role!="embeddings":
             pair=data.preset.split("_")
             expected=pair[-1] if role in (*REVIEWERS,"extractor") else pair[0]
             if c.provider!=expected:
                 raise HTTPException(422,"Подключение не соответствует выбранному профилю")
-    db.add(Profile(scope=data.project_id or "workspace",preset=data.preset,bindings={k:v.model_dump() for k,v in data.bindings.items()}))
+    db.add(Profile(scope=("book:"+data.book_id) if data.book_id else (data.project_id or "workspace"),preset=data.preset,bindings={k:v.model_dump() for k,v in data.bindings.items()}))
     db.commit()
-    return effective(db,data.project_id)
+    return effective(db,data.project_id,data.book_id)
 

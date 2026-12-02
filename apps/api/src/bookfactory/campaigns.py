@@ -1,0 +1,247 @@
+"""Bounded chapter campaigns; unfinished acceptance gates always stop progression."""
+import hashlib
+import json
+from datetime import datetime
+from typing import Literal
+from fastapi import APIRouter, Depends, Header, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, UniqueConstraint, select
+from sqlalchemy.orm import Mapped, Session, mapped_column
+from .db import Base, get_db
+from .literature import Book, Scene, book, now, project, uid
+from . import jobs
+
+router = APIRouter(tags=['chapters', 'campaigns'])
+
+class Chapter(Base):
+    __tablename__ = 'literature_chapters'
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey('literature_projects.id'), index=True)
+    book_id: Mapped[str] = mapped_column(ForeignKey('literature_books.id'), index=True)
+    title: Mapped[str] = mapped_column(String(300))
+    order: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+class ChapterScene(Base):
+    __tablename__ = 'literature_chapter_scenes'
+    __table_args__ = (UniqueConstraint('scene_id'),)
+    chapter_id: Mapped[str] = mapped_column(ForeignKey('literature_chapters.id'), primary_key=True)
+    scene_id: Mapped[str] = mapped_column(ForeignKey('literature_scenes.id'), primary_key=True)
+    order: Mapped[int] = mapped_column(Integer, default=0)
+
+class Campaign(Base):
+    __tablename__ = 'literature_campaigns'
+    __table_args__ = (UniqueConstraint('project_id', 'request_key'),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey('literature_projects.id'), index=True)
+    chapter_id: Mapped[str] = mapped_column(ForeignKey('literature_chapters.id'), index=True)
+    request_key: Mapped[str] = mapped_column(String(128))
+    body_hash: Mapped[str] = mapped_column(String(64))
+    scene_ids: Mapped[list] = mapped_column(JSON)
+    kind: Mapped[str] = mapped_column(String(16))
+    instructions: Mapped[str] = mapped_column(String(8000), default='')
+    cursor: Mapped[int] = mapped_column(Integer, default=0)
+    job_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default='queued', index=True)
+    reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+class ChapterInput(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    order: int = 0
+
+class SceneInput(BaseModel):
+    scene_id: str
+    order: int = 0
+
+class CampaignInput(BaseModel):
+    project_id: str
+    chapter_id: str
+    scene_ids: list[str] = Field(min_length=1, max_length=20)
+    kind: Literal['write', 'review'] = 'write'
+    instructions: str = Field(default='', max_length=8000)
+
+def chapter(db, project_id, chapter_id):
+    obj = db.get(Chapter, chapter_id)
+    if obj is None or obj.project_id != project_id:
+        raise HTTPException(404, 'Глава не найдена')
+    return obj
+
+def chapter_json(db, obj):
+    links = db.scalars(select(ChapterScene).where(ChapterScene.chapter_id == obj.id).order_by(ChapterScene.order, ChapterScene.scene_id)).all()
+    return {'id': obj.id, 'project_id': obj.project_id, 'book_id': obj.book_id, 'title': obj.title, 'order': obj.order,
+            'scene_ids': [link.scene_id for link in links], 'created_at': obj.created_at}
+
+def show(obj):
+    return {'id': obj.id, 'project_id': obj.project_id, 'chapter_id': obj.chapter_id, 'scene_ids': obj.scene_ids,
+            'kind': obj.kind, 'cursor': obj.cursor, 'job_id': obj.job_id, 'status': obj.status,
+            'reason': obj.reason, 'created_at': obj.created_at}
+
+@router.get('/projects/{project_id}/books/{book_id}/chapters')
+def list_chapters(project_id: str, book_id: str, db: Session = Depends(get_db)):
+    project(db, project_id); book(db, project_id, book_id)
+    return [chapter_json(db, x) for x in db.scalars(select(Chapter).where(Chapter.project_id == project_id, Chapter.book_id == book_id).order_by(Chapter.order, Chapter.id)).all()]
+
+@router.post('/projects/{project_id}/books/{book_id}/chapters', status_code=201)
+def create_chapter(project_id: str, book_id: str, body: ChapterInput, db: Session = Depends(get_db)):
+    project(db, project_id, True); book(db, project_id, book_id)
+    obj = Chapter(project_id=project_id, book_id=book_id, **body.model_dump()); db.add(obj); db.commit(); db.refresh(obj)
+    return chapter_json(db, obj)
+
+@router.patch('/projects/{project_id}/chapters/{chapter_id}')
+def update_chapter(project_id: str, chapter_id: str, body: ChapterInput, db: Session = Depends(get_db)):
+    project(db, project_id, True); obj = chapter(db, project_id, chapter_id)
+    obj.title, obj.order = body.title, body.order; db.commit(); return chapter_json(db, obj)
+
+@router.post('/projects/{project_id}/chapters/{chapter_id}/scenes', status_code=201)
+def attach_scene(project_id: str, chapter_id: str, body: SceneInput, db: Session = Depends(get_db)):
+    project(db, project_id, True); obj = chapter(db, project_id, chapter_id)
+    target = db.get(Scene, body.scene_id)
+    if target is None or target.project_id != project_id or target.book_id != obj.book_id:
+        raise HTTPException(404, 'Сцена этой книги не найдена')
+    existing = db.scalar(select(ChapterScene).where(ChapterScene.scene_id == body.scene_id))
+    if existing:
+        raise HTTPException(409, 'Сцена уже находится в главе')
+    db.add(ChapterScene(chapter_id=chapter_id, scene_id=body.scene_id, order=body.order))
+    from sqlalchemy.exc import IntegrityError
+    try: db.commit()
+    except IntegrityError:
+        db.rollback(); raise HTTPException(409, 'Сцена уже находится в главе')
+    return chapter_json(db, obj)
+
+@router.delete('/projects/{project_id}/chapters/{chapter_id}/scenes/{scene_id}')
+def detach_scene(project_id: str, chapter_id: str, scene_id: str, db: Session = Depends(get_db)):
+    project(db, project_id, True); obj=chapter(db, project_id, chapter_id); link=db.get(ChapterScene, (chapter_id, scene_id))
+    if not link: raise HTTPException(404, 'Сцена не найдена в главе')
+    db.delete(link); db.commit(); return chapter_json(db, obj)
+
+@router.delete('/projects/{project_id}/chapters/{chapter_id}')
+def delete_chapter(project_id: str, chapter_id: str, db: Session = Depends(get_db)):
+    project(db, project_id, True); obj=chapter(db, project_id, chapter_id)
+    if db.scalar(select(ChapterScene.scene_id).where(ChapterScene.chapter_id == chapter_id).limit(1)) or db.scalar(select(Campaign.id).where(Campaign.chapter_id == chapter_id).limit(1)):
+        raise HTTPException(409, 'Удалить можно только пустую главу без запусков')
+    db.delete(obj); db.commit(); return {'ok': True}
+
+@router.post('/projects/{project_id}/chapters/{chapter_id}/audit')
+def audit_chapter(project_id: str, chapter_id: str, db: Session = Depends(get_db)):
+    project(db, project_id); obj=chapter(db, project_id, chapter_id); links=chapter_json(db, obj)['scene_ids']
+    scenes=[db.get(Scene, sid) for sid in links]
+    unaccepted=[s.id for s in scenes if s and (not s.revision_id or s.accepted_revision_id != s.revision_id)]
+    return {'status': 'INCONCLUSIVE', 'scene_count': len(scenes), 'unaccepted_scene_ids': unaccepted,
+            'not_run': ['стыки', 'повторения', 'темп', 'раскрытия', 'итоговые состояния', 'контракт плана'],
+            'reason': 'Содержательный аудит главы ещё не выполнен; глава не готова к выпуску.'}
+
+@router.post('/campaigns', status_code=202)
+def create_campaign(body: CampaignInput, idempotency_key: str = Header(min_length=1, max_length=128), db: Session = Depends(get_db)):
+    project(db, body.project_id, True); chapter(db, body.project_id, body.chapter_id)
+    payload=body.model_dump(); digest=hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    old=db.scalar(select(Campaign).where(Campaign.project_id == body.project_id, Campaign.request_key == idempotency_key))
+    if old:
+        if old.body_hash != digest: raise HTTPException(409, 'Ключ запроса уже использован для другой кампании')
+        return show(old)
+    if len(set(body.scene_ids)) != len(body.scene_ids): raise HTTPException(422, 'Повторяющиеся сцены недопустимы')
+    linked=chapter_json(db, chapter(db, body.project_id, body.chapter_id))['scene_ids']
+    if any(s not in linked for s in body.scene_ids): raise HTTPException(422, 'Все сцены должны входить в выбранную главу')
+    if [s for s in linked if s in body.scene_ids] != body.scene_ids: raise HTTPException(422, 'Сцены должны идти в порядке главы')
+    indices=[linked.index(s) for s in body.scene_ids]
+    if indices != list(range(indices[0], indices[0]+len(indices))):
+        raise HTTPException(422, 'Диапазон сцен должен быть непрерывным')
+    obj=Campaign(id=uid(), request_key=idempotency_key, body_hash=digest, **payload); db.add(obj)
+    from sqlalchemy.exc import IntegrityError
+    try: db.commit()
+    except IntegrityError:
+        db.rollback(); old=db.scalar(select(Campaign).where(Campaign.project_id==body.project_id,Campaign.request_key==idempotency_key))
+        if old and old.body_hash==digest: return show(old)
+        raise HTTPException(409, 'Ключ запроса уже использован для другой кампании')
+    return show(obj)
+
+@router.get('/campaigns')
+def list_campaigns(project_id: str, db: Session = Depends(get_db)):
+    project(db, project_id)
+    return [show(x) for x in db.scalars(select(Campaign).where(Campaign.project_id==project_id).order_by(Campaign.created_at.desc())).all()]
+
+@router.get('/campaigns/{campaign_id}')
+def get_campaign(campaign_id: str, db: Session = Depends(get_db)):
+    obj=db.get(Campaign,campaign_id)
+    if not obj: raise HTTPException(404,'Кампания не найдена')
+    return show(obj)
+
+@router.post('/campaigns/{campaign_id}/{action}')
+def campaign_action(campaign_id: str, action: Literal['pause','resume','cancel'], db: Session = Depends(get_db)):
+    obj=db.scalar(select(Campaign).where(Campaign.id==campaign_id).with_for_update())
+    if not obj: raise HTTPException(404,'Кампания не найдена')
+    if action=='pause' and obj.status in ('queued','running'):
+        obj.status='pause_requested' if obj.job_id else 'paused_user'
+    elif action=='resume' and obj.status in ('paused_user','paused_provider','paused_review'):
+        if obj.status=='paused_review':
+            scene=db.get(Scene,obj.scene_ids[obj.cursor])
+            if not scene or not scene.revision_id or scene.accepted_revision_id != scene.revision_id:
+                raise HTTPException(409,'Следующая сцена недоступна: текущая версия ещё не принята')
+            obj.cursor+=1; obj.job_id=None
+        elif obj.job_id:
+            run=db.scalar(select(jobs.Run).where(jobs.Run.id==obj.job_id).with_for_update())
+            if not run: raise HTTPException(409,'Запуск не найден')
+            if run.status=='succeeded':
+                obj.status='paused_review'; obj.reason='Примите текущую сцену перед переходом к следующей.'
+                db.commit(); return show(obj)
+            if run.status not in ('paused_user','paused_provider'):
+                raise HTTPException(409,'Этот запуск нельзя продолжить автоматически')
+            run.status,run.error,run.due='queued',None,0
+            jobs.log(db,run)
+        obj.status=('running' if obj.job_id else 'queued') if obj.cursor<len(obj.scene_ids) else 'needs_audit'; obj.reason=None
+    elif action=='cancel' and obj.status not in ('cancelled','needs_audit'):
+        obj.status='cancel_requested' if obj.job_id else 'cancelled'
+    else: raise HTTPException(409,'Команда недоступна в текущем состоянии')
+    db.commit(); return show(obj)
+
+def tick_campaigns(db: Session):
+    """Called by the durable dispatcher. A row lock serializes actions and job creation."""
+    ids=db.scalars(select(Campaign.id).where(Campaign.status.in_(['queued','running','pause_requested','cancel_requested']))).all()
+    for campaign_id in ids:
+        obj=db.scalar(select(Campaign).where(Campaign.id==campaign_id).with_for_update(skip_locked=True))
+        if obj is None: continue
+        if obj.status=='queued' and obj.job_id is None:
+            if obj.cursor >= len(obj.scene_ids):
+                obj.status='needs_audit'; db.commit(); continue
+            previous=[db.scalar(select(Scene).where(Scene.id==sid).with_for_update()) for sid in obj.scene_ids[:obj.cursor]]
+            invalid=next((i for i, s in enumerate(previous) if not s or not s.revision_id or s.accepted_revision_id != s.revision_id), None)
+            if invalid is not None:
+                obj.cursor=invalid; obj.status='paused_review'; obj.reason='Ранее принятая сцена изменилась и требует повторной проверки.'
+                db.commit(); continue
+            try:
+                run=jobs.start(db,jobs.TaskInput(project_id=obj.project_id,scene_id=obj.scene_ids[obj.cursor],kind=obj.kind,instructions=obj.instructions),key=f'campaign:{obj.id}:{obj.cursor}',commit=False)
+                obj.job_id=run.id; obj.status='running'; obj.reason=None
+            except HTTPException as exc:
+                obj.status='paused_provider'; obj.reason=str(exc.detail)
+            except Exception:
+                # Do not expose internal configuration or keep retrying an unknown error.
+                db.rollback()
+                obj=db.scalar(select(Campaign).where(Campaign.id==campaign_id).with_for_update(skip_locked=True))
+                if obj and obj.status=='queued' and obj.job_id is None:
+                    obj.status='paused_provider'; obj.reason='Не удалось подготовить запуск. Проверьте конфигурацию и журнал сервера.'
+                else:
+                    continue
+        elif obj.job_id:
+            run=db.scalar(select(jobs.Run).where(jobs.Run.id==obj.job_id).with_for_update())
+            if not run:
+                obj.status='paused_provider'; obj.reason='Запуск не найден'
+            elif obj.status=='cancel_requested':
+                before=run.status
+                if run.status in ('running','pause_requested'): run.status='cancel_requested'
+                elif run.status not in ('succeeded','failed','cancelled'): run.status='cancelled'
+                if before!=run.status: jobs.log(db,run)
+                if run.status in ('succeeded','failed','cancelled'): obj.status='cancelled'
+            elif obj.status=='pause_requested':
+                before=run.status
+                if run.status=='running': run.status='pause_requested'
+                elif run.status=='queued': run.status='paused_user'; obj.status='paused_user'
+                elif run.status=='succeeded': obj.status='paused_review'; obj.reason='Примите текущую сцену перед переходом к следующей.'
+                elif run.status=='paused_user': obj.status='paused_user'
+                elif run.status in ('paused_provider','paused_stale','unknown_remote_outcome','failed','cancelled'):
+                    obj.status='paused_provider'; obj.reason=run.error or run.status
+                if before!=run.status: jobs.log(db,run)
+            elif run.status=='succeeded':
+                obj.status='paused_review'; obj.reason='Примите текущую сцену перед переходом к следующей.'
+            elif run.status in ('failed','cancelled','paused_provider','paused_stale','unknown_remote_outcome'):
+                obj.status='paused_provider'; obj.reason=run.error or run.status
+        db.commit()

@@ -1,0 +1,81 @@
+"""Immutable, scope-labelled book release manifests."""
+from __future__ import annotations
+
+from datetime import datetime
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import JSON, DateTime, ForeignKey, String, select
+from sqlalchemy.orm import Mapped, Session, mapped_column
+
+from .db import Base, get_db
+from .literature import Book, Fact, Revision, Scene, Validation, book, manifest_hash, now, project, uid
+from .branches import CanonCommit, main_branch
+
+router = APIRouter(tags=["releases"])
+
+
+class BookRelease(Base):
+    __tablename__ = "literature_book_releases"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("literature_projects.id"), index=True)
+    book_id: Mapped[str] = mapped_column(ForeignKey("literature_books.id"), index=True)
+    canon_commit_id: Mapped[str] = mapped_column(ForeignKey("literature_canon_commits.id"))
+    manifest: Mapped[dict] = mapped_column(JSON)
+    manifest_sha256: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+def encoded(obj):
+    return {"id": obj.id, "project_id": obj.project_id, "book_id": obj.book_id,
+            "canon_commit_id": obj.canon_commit_id, "manifest": obj.manifest,
+            "manifest_sha256": obj.manifest_sha256, "created_at": obj.created_at}
+
+
+class ReleaseRequest(BaseModel):
+    audit_id: str
+
+
+@router.get("/projects/{project_id}/books/{book_id}/releases")
+def list_releases(project_id: str, book_id: str, db: Session = Depends(get_db)):
+    project(db, project_id); book(db, project_id, book_id)
+    return [encoded(x) for x in db.scalars(select(BookRelease).where(BookRelease.project_id == project_id, BookRelease.book_id == book_id).order_by(BookRelease.created_at.desc())).all()]
+
+
+@router.post("/projects/{project_id}/books/{book_id}/releases", status_code=201)
+def create_release(project_id: str, book_id: str, body: ReleaseRequest, db: Session = Depends(get_db)):
+    from .book_audits import BookAudit, build_book_manifest
+    p = project(db, project_id, True); b = book(db, project_id, book_id)
+    if p.restored_unverified: raise HTTPException(409, "Восстановленный проект требует повторной проверки")
+    audit = db.get(BookAudit, body.audit_id)
+    if not audit or audit.project_id != project_id or audit.book_id != book_id: raise HTTPException(404, "Аудит не найден")
+    if audit.status != "PASS" or not audit.report or audit.report.get("problems") or audit.report.get("manifest_sha256") != audit.manifest_sha256:
+        raise HTTPException(409, "Аудит книги не пройден")
+    current = build_book_manifest(db, project_id, book_id, audit.manifest)
+    if manifest_hash(current) != audit.manifest_sha256: raise HTTPException(409, "После аудита изменился снимок книги")
+    branch = main_branch(db, project_id)
+    if not branch.canon_head_id: raise HTTPException(409, "Отсутствует канон")
+    manifest = {"format": 2, "title": b.title, "book_id": b.id, "canon_commit_id": branch.canon_head_id,
+                "scenes": [{key: scene[key] for key in ("scene_id", "title", "revision_id", "sha256", "text")} for scene in audit.manifest["scenes"]],
+                "chapters": audit.manifest["chapters"],
+                "previous_releases": [{key: previous[key] for key in ("book_id", "release_id", "sha256")} for previous in audit.manifest["previous_releases"]],
+                "report_ids": [scene["report_id"] for scene in audit.manifest["scenes"]],
+                "book_audit_id": audit.id, "audit_manifest_sha256": audit.manifest_sha256,
+                "audit_report": audit.report, "scope": "book_and_prior_releases",
+                "limitations": ["Проверки относятся к зарегистрированным данным и выполненным AI-стадиям; они не гарантируют отсутствие смысловых ошибок."]}
+    release = BookRelease(id=uid(), project_id=project_id, book_id=book_id, canon_commit_id=branch.canon_head_id,
+                          manifest=manifest, manifest_sha256=manifest_hash(manifest))
+    db.add(release); db.commit(); db.refresh(release)
+    return encoded(release)
+
+
+@router.get("/projects/{project_id}/books/{book_id}/releases/{release_id}/export")
+def export_release(project_id: str, book_id: str, release_id: str, format: str = "txt", db: Session = Depends(get_db)):
+    from .transfers import render_book
+    p = project(db, project_id); book(db, project_id, book_id)
+    release = db.get(BookRelease, release_id)
+    if not release or release.project_id != project_id or release.book_id != book_id: raise HTTPException(404, "Релиз не найден")
+    if manifest_hash(release.manifest) != release.manifest_sha256: raise HTTPException(409, "Контрольная сумма релиза не совпадает")
+    response = render_book(release.manifest["title"], [(x["title"], x["text"]) for x in release.manifest["scenes"]], format)
+    response.headers["X-BookFactory-Quality"] = "restored-unverified" if p.restored_unverified else "validated-book-and-series-snapshot"
+    response.headers["Content-Disposition"] = f'attachment; filename="bookfactory-release.{format}"'
+    return response

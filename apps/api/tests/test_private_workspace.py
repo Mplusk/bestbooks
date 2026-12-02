@@ -130,9 +130,10 @@ def test_catalog_routing_and_durable_jobs(site,monkeypatch):
         jobs.execute.run(run)
     result=client.get(P+"/jobs/"+run).json()
     assert result["status"]=="succeeded",result
-    assert [s["provider"] for s in result["steps"]]==["openai","gemini","gemini","gemini"]
+    assert [s["provider"] for s in result["steps"] if "provider" in s]==["openai","gemini","gemini","gemini"]
     assert result["steps"][0]["output"] in client.get(P+f"/projects/{project}/scenes/{scene}").json()["text"]
-    assert len(result["steps"])==4
+    assert result["steps"][-1]["status"]=="PASS"
+    assert len(result["steps"])==5
 
 def test_interactions_controlled_continuation():
     responses=iter([SimpleNamespace(output_text="Бу",status="requires_continuation",continuation_token="next",

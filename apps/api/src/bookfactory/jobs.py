@@ -22,7 +22,7 @@ from .db import Base, SessionLocal, get_db
 from .providers import REVIEWERS, adapter, effective, get_binding, now, uid
 
 router=APIRouter(tags=["Редакционные задания"])
-celery=Celery("bookfactory",broker=os.environ.get("REDIS_URL","redis://localhost:6379/0"))
+celery=Celery("bookfactory",include=["bookfactory.audit_worker"],broker=os.environ.get("REDIS_URL","redis://localhost:6379/0"))
 celery.conf.update(worker_prefetch_multiplier=1,task_acks_late=True,task_ignore_result=True,
                    broker_transport_options={"visibility_timeout":3600},task_reject_on_worker_lost=True,
                    worker_concurrency=2,broker_connection_retry_on_startup=True)
@@ -144,9 +144,13 @@ def scene_context(db,project_id,scene_id):
         plan=db.get(literature.PlanningDocument,frame["plan_id"])
         if plan and plan.project_id==project_id and plan.approved_at:
             snapshot["plan"]=literature.document_json(plan)
+    if frame and snapshot["plan"] and frame.get("reading_order") is not None and frame.get("at") is not None:
+        from .retrieval import matched,selected_branch
+        terms=snapshot["scene_title"][:200]
+        snapshot["references"]=matched(db,project_id,selected_branch(db,project_id).id,terms,clock=frame["at"],reader=frame["reading_order"])
     return jsonable_encoder(snapshot)
 
-def start(db,data,key=None,retry_of=None):
+def start(db,data,key=None,retry_of=None,commit=True):
     from sqlalchemy.exc import IntegrityError
     h=hashlib.sha256(data.model_dump_json().encode()).hexdigest()
     def existing():
@@ -159,15 +163,17 @@ def start(db,data,key=None,retry_of=None):
     source=scene_context(db,data.project_id,data.scene_id)
     if data.kind=="write" and (not source["plan"] or not source["style"]):
         raise HTTPException(409,"Для написания утвердите стиль проекта и назначьте сцене утверждённый план")
-    routing=effective(db,data.project_id)
+    routing=effective(db,data.project_id,literature.scene(db,data.project_id,data.scene_id).book_id)
     routing["sequence"]=list(PIPELINES[data.kind])
     roles=PIPELINES[data.kind]
     for role in roles+(["editor"] if data.kind=="write" and "editor" in routing["bindings"] else []):
         if role not in routing["bindings"]:
             raise HTTPException(409,"Не настроена роль: "+role)
-        c,m,family=get_binding(db,routing["bindings"][role])
-        routing["bindings"][role].update(provider=c.provider,family=family,input_limit=m.input_limit,
-                        credential_generation=c.generation,catalog_output_limit=m.output_limit)
+        target=routing["bindings"][role]
+        for selected in [target,*target.get("fallbacks",[])]:
+            c,m,family=get_binding(db,selected)
+            selected.update(provider=c.provider,family=family,input_limit=m.input_limit,
+                            credential_generation=c.generation,catalog_output_limit=m.output_limit)
     if routing["preset"] in ("openai_gemini","gemini_openai"):
         authors={source["provider"]} if source.get("provider") else set()
         if data.kind=="write" or not authors:
@@ -179,6 +185,18 @@ def start(db,data,key=None,retry_of=None):
             raise HTTPException(409,"Профиль требует другого провайдера для проверки этого текста")
     r=Run(id=uid(),project_id=data.project_id,scene_id=data.scene_id,kind=data.kind,request_key=key,
           body_hash=h,status="queued",stage=0,source=source,routing=routing,instructions=data.instructions,retry_of=retry_of)
+    if not commit:
+        try:
+            with db.begin_nested():
+                db.add(r)
+                db.flush()
+                log(db, r)
+                db.flush()
+        except IntegrityError:
+            if key and (old := existing()):
+                return old
+            raise
+        return r
     db.add(r)
     try:
         db.flush()
@@ -249,12 +267,12 @@ def events(id:str,request:Request,last_event_id:int=Header(default=0),db:Session
     return StreamingResponse(stream(),media_type="text/event-stream",headers={"X-Accel-Buffering":"no"})
 
 @contextmanager
-def heartbeat(id,fence):
+def heartbeat(id,fence,model=Run):
     stop=ThreadEvent()
     def beat():
         while not stop.wait(10):
             with SessionLocal.begin() as db:
-                db.execute(update(Run).where(Run.id==id,Run.fence==fence).values(lease=now()+90))
+                db.execute(update(model).where(model.id==id,model.fence==fence,model.status.in_(["running","pause_requested","cancel_requested"])).values(lease=now()+99))
     thread=Thread(target=beat,daemon=True)
     thread.start()
     try:
@@ -314,7 +332,10 @@ def execute(id):
             r.due=now()+5
             return
         role=r.routing.get("sequence",PIPELINES[r.kind])[r.stage]
-        binding=r.routing["bindings"][role]
+        primary=r.routing["bindings"][role]
+        prior=[s for s in r.steps if s.get("stage_index")==r.stage and s.get("status")=="failed"]
+        next_index=prior[-1].get("next_fallback") if prior else None
+        binding=primary["fallbacks"][next_index] if next_index is not None else primary
         try:
             c,_,_=get_binding(db,binding)
             current=scene_context(db,r.project_id,r.scene_id)
@@ -342,6 +363,8 @@ def execute(id):
         if r.fence!=fence or r.status not in {"running","pause_requested","cancel_requested"}:
             return
         pending=r.status
+        record["stage_index"]=r.stage
+        record["fallback_index"]=next_index
         record["revision_id"]=r.source["scene_revision_id"]
         record["target_revision_id"]=r.source["scene_revision_id"]
         record["source_manifest_hash"]=hashlib.sha256(json.dumps(r.source,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
@@ -349,6 +372,18 @@ def execute(id):
         if error:
             r.status="unknown_remote_outcome" if error=="unknown_remote_outcome" else "paused_provider"
             r.error=error
+            if pending=="cancel_requested":
+                r.status="cancelled"
+            elif pending=="pause_requested" and error!="unknown_remote_outcome":
+                r.status="paused_user"
+            elif error!="unknown_remote_outcome":
+                start_index=(next_index+1) if next_index is not None else 0
+                for index,choice in enumerate(primary.get("fallbacks",[])):
+                    if index>=start_index and error in choice["reasons"]:
+                        record["next_fallback"]=index
+                        r.steps=[*r.steps[:-1],dict(record)]
+                        r.status,r.error="queued",None
+                        break
         elif pending=="cancel_requested":
             r.status="cancelled"
         else:
@@ -394,6 +429,11 @@ def execute(id):
                         r.status,r.error="paused_review","Остаются существенные замечания"
                     else:
                         r.status="succeeded"
+                    if r.status in {"succeeded","paused_review"} and r.kind in {"write","review"}:
+                        report=literature.final_validate(db,r.project_id,r.scene_id,r.source["scene_revision_id"],r.source,r.steps)
+                        r.steps=[*r.steps,{"role":"final_validate","status":report["status"],"output":jsonable_encoder(report)}]
+                        if report["status"]!="PASS":
+                            r.status,r.error="paused_review","Нужна проверка автора: "+report["status"]
                 else:
                     r.status="paused_user" if pending=="pause_requested" else "queued"
             except HTTPException:
