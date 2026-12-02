@@ -1,16 +1,18 @@
+import json
 import os
+from pathlib import Path
 import shutil
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from redis import Redis
-from . import auth, jobs, literature, providers, semantic, campaigns, retrieval, book_audits
+from . import auth, jobs, literature, providers, semantic, campaigns, retrieval, book_audits, editor, changes, settings, style, files, capabilities, chapter_audits
 from .db import engine
 
 app=FastAPI(title="BookFactory",docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(auth.router,prefix="/api/v1")
-for module in (literature,providers,jobs,semantic,campaigns,retrieval,book_audits):
+for module in (literature,providers,jobs,semantic,campaigns,retrieval,book_audits,editor,changes,settings,style,files,capabilities,chapter_audits):
     app.include_router(module.router,prefix="/api/v1",dependencies=[Depends(auth.owner)])
 
 @app.exception_handler(RequestValidationError)
@@ -49,5 +51,13 @@ def ready():
 @app.get("/api/v1/system/status",dependencies=[Depends(auth.owner)])
 def system_status():
     total,used,free=shutil.disk_usage("/")
-    return {"disk_free":free,"disk_total":total,"health":"/health/ready"}
+    def status_file(name,keys):
+        try:
+            values=json.loads((Path(os.getenv("STATE_DIR","/run/bookfactory-state"))/name).read_text(encoding="utf-8"))
+            return {k:values[k] for k in keys if k in values}
+        except (OSError,ValueError,TypeError):
+            return {"status":"not_recorded"}
+    return {"disk_free":free,"disk_total":total,"health":"/health/ready",
+            "backup":status_file("backup-status.json",("local_status","offsite_status","timestamp")),
+            "restore_drill":status_file("restore-drill.json",("status","timestamp","tables","projects","revisions"))}
 

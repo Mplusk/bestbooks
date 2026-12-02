@@ -1,15 +1,21 @@
 name: bestbooks
 
+x-runtime-env: &runtime-env
+  DATABASE_URL: ${DATABASE_URL:?required}
+  REDIS_URL: ${REDIS_URL:?required}
+  APP_SECRET: ${APP_SECRET:?required}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  BOOKFACTORY_DEMO_FIXTURE: /opt/bookfactory/fixtures/demo/series.json
+  BOOKFACTORY_DEMO_ENABLED: ${BOOKFACTORY_DEMO_ENABLED:-false}
+
 x-app: &app
   image: bestbooks-app:${APP_VERSION:-local}
   build:
     context: .
     dockerfile: deploy/Dockerfile.api
     target: runtime
-  env_file: ${BOOKFACTORY_ENV_FILE:-.env}
-  environment:
-    BOOKFACTORY_DEMO_FIXTURE: /opt/bookfactory/fixtures/demo/series.json
-    BOOKFACTORY_DEMO_ENABLED: ${BOOKFACTORY_DEMO_ENABLED:-false}
+  environment: *runtime-env
   restart: unless-stopped
   init: true
   read_only: true
@@ -57,6 +63,14 @@ services:
     mem_limit: 256m
   api:
     <<: *app
+    environment:
+      <<: *runtime-env
+      PUBLIC_URL: ${PUBLIC_URL:?required}
+      OWNER_EMAIL: ${OWNER_EMAIL:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
     volumes:
       - blobs:/data/blobs
       - ${BOOKFACTORY_STATE_DIR:-/opt/bestbooks/shared/state}:/run/bookfactory-state:ro
@@ -86,11 +100,22 @@ services:
     profiles: [tools]
     restart: 'no'
     working_dir: /app
+    environment:
+      DATABASE_URL: ${MIGRATION_DATABASE_URL:?required}
+      REDIS_URL: ${REDIS_URL:?required}
     command: [alembic, upgrade, head]
   cli:
     <<: *app
     profiles: [tools]
     restart: 'no'
+    environment:
+      <<: *runtime-env
+      PUBLIC_URL: ${PUBLIC_URL:?required}
+      OWNER_EMAIL: ${OWNER_EMAIL:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
     entrypoint: [python, -m, bookfactory.cli]
   web:
     image: bestbooks-web:${APP_VERSION:-local}

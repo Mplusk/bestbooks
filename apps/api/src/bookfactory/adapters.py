@@ -51,8 +51,9 @@ class OpenAIAdapter:
             args["text"]={"format":{"type":"json_schema","name":"editorial_result","strict":True,"schema":schema}}
         if stream:
             with self.client.responses.stream(**args) as events:
-                for _ in events:
-                    pass
+                for event in events:
+                    if event.type=="response.output_text.delta" and getattr(self,"on_delta",None):
+                        self.on_delta(event.delta)
                 response=events.get_final_response()
         else:
             response=self.client.responses.create(**args)
@@ -122,6 +123,8 @@ class GeminiAdapter:
                 for part in getattr(candidate.content,"parts",[]) or []:
                     if part.text and not part.thought:
                         text.append(part.text)
+                        if stream and getattr(self,"on_delta",None):
+                            self.on_delta(part.text)
         if finish != types.FinishReason.STOP:
             raise ProviderError("safety_block" if str(finish).split(".")[-1] in {"SAFETY","BLOCKLIST","PROHIBITED_CONTENT"} else "incomplete")
         if not "".join(text).strip():
@@ -146,6 +149,8 @@ class GeminiAdapter:
                     delta=getattr(event,"delta",None)
                     if getattr(delta,"type",None)=="text":
                         current.append(delta.text)
+                        if getattr(self,"on_delta",None):
+                            self.on_delta(delta.text)
                     if getattr(event,"event_type",None)=="interaction.completed":
                         response=event.interaction
                 if response is None:

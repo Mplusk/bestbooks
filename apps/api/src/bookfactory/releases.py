@@ -55,7 +55,7 @@ def create_release(project_id: str, book_id: str, body: ReleaseRequest, db: Sess
     branch = main_branch(db, project_id)
     if not branch.canon_head_id: raise HTTPException(409, "Отсутствует канон")
     manifest = {"format": 2, "title": b.title, "book_id": b.id, "canon_commit_id": branch.canon_head_id,
-                "scenes": [{key: scene[key] for key in ("scene_id", "title", "revision_id", "sha256", "text")} for scene in audit.manifest["scenes"]],
+                "scenes": [{key: scene[key] for key in ("scene_id", "title", "revision_id", "sha256", "text", "document", "document_sha256")} for scene in audit.manifest["scenes"]],
                 "chapters": audit.manifest["chapters"],
                 "previous_releases": [{key: previous[key] for key in ("book_id", "release_id", "sha256")} for previous in audit.manifest["previous_releases"]],
                 "report_ids": [scene["report_id"] for scene in audit.manifest["scenes"]],
@@ -75,7 +75,8 @@ def export_release(project_id: str, book_id: str, release_id: str, format: str =
     release = db.get(BookRelease, release_id)
     if not release or release.project_id != project_id or release.book_id != book_id: raise HTTPException(404, "Релиз не найден")
     if manifest_hash(release.manifest) != release.manifest_sha256: raise HTTPException(409, "Контрольная сумма релиза не совпадает")
-    response = render_book(release.manifest["title"], [(x["title"], x["text"]) for x in release.manifest["scenes"]], format)
+    response = render_book(release.manifest["title"], [(x["title"], x["text"]) for x in release.manifest["scenes"]], format,
+                           [x.get("document") for x in release.manifest["scenes"]])
     response.headers["X-BookFactory-Quality"] = "restored-unverified" if p.restored_unverified else "validated-book-and-series-snapshot"
     response.headers["Content-Disposition"] = f'attachment; filename="bookfactory-release.{format}"'
     return response

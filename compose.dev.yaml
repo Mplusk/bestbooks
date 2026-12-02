@@ -1,0 +1,15 @@
+name: bestbooks-dev
+services:
+  dev-tls:
+    image: ${BOOKFACTORY_LOCAL_CADDY_IMAGE:-caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0}
+    command: [caddy, run, --config, /etc/caddy/LocalCaddyfile, --adapter, caddyfile]
+    ports:
+      - "127.0.0.1:8443:8443"
+    volumes:
+      - ./deploy/LocalCaddyfile:/etc/caddy/LocalCaddyfile:ro
+      - dev-ca:/data
+    networks: [app]
+    depends_on: [web]
+volumes:
+  dev-ca: {}
+

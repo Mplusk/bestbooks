@@ -13,6 +13,7 @@ from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Tex
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .db import Base, get_db
+from .editor import text_doc, validate_document
 
 router = APIRouter(tags=["literature"])
 
@@ -69,6 +70,8 @@ class Scene(Base):
 
 
 class Revision(Base):
+    source_file_id: Mapped[str | None] = mapped_column(ForeignKey("file_objects.id"), nullable=True)
+    document: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     __tablename__ = "literature_revisions"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     scene_id: Mapped[str] = mapped_column(ForeignKey("literature_scenes.id"), index=True)
@@ -95,6 +98,8 @@ class Fact(Base):
     start_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
     end_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
     modality: Mapped[str] = mapped_column(String(50), default="narrated_observation")
+    holder: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    basis_event_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
 class PlanningDocument(Base):
@@ -151,12 +156,14 @@ class BookCreate(BaseModel):
 
 
 class SceneCreate(BaseModel):
+    source_file_id: str | None = None
     title: str = Field(min_length=1, max_length=300)
     text: str = ""
     order: int = 0
 
 
 class SceneUpdate(BaseModel):
+    document: dict | None = None
     text: str
     title: str | None = Field(default=None, min_length=1, max_length=300)
     expected_revision_id: str
@@ -222,7 +229,7 @@ def book_json(obj: Book) -> dict:
 
 
 def revision_json(obj: Revision) -> dict:
-    return {"id": obj.id, "scene_id": obj.scene_id, "parent_id": obj.parent_id, "text": obj.text, "sha256": obj.sha256, "source": obj.source, "provider": obj.provider, "created_at": obj.created_at}
+    return {"id": obj.id, "scene_id": obj.scene_id, "parent_id": obj.parent_id, "text": obj.text, "sha256": obj.sha256, "document": obj.document or text_doc(obj.text,obj.id), "source": obj.source, "provider": obj.provider, "created_at": obj.created_at}
 
 
 def scene_json(db: Session, obj: Scene) -> dict:
@@ -230,7 +237,7 @@ def scene_json(db: Session, obj: Scene) -> dict:
     owner = db.get(Project, obj.project_id)
     status = "accepted" if obj.accepted_revision_id == obj.revision_id and obj.revision_id else "draft"
     if owner and owner.restored_unverified and status == "accepted": status = "historical_unverified"
-    return {"id": obj.id, "project_id": obj.project_id, "book_id": obj.book_id, "title": obj.title, "order": obj.order, "text": revision.text if revision else "", "revision_id": obj.revision_id, "accepted_revision_id": obj.accepted_revision_id, "status": status}
+    return {"id": obj.id, "project_id": obj.project_id, "book_id": obj.book_id, "title": obj.title, "order": obj.order, "text": revision.text if revision else "", "document": (revision.document or text_doc(revision.text,revision.id)) if revision else None, "revision_id": obj.revision_id, "accepted_revision_id": obj.accepted_revision_id, "status": status}
 
 
 def validation_json(obj: Validation) -> dict:
@@ -321,6 +328,13 @@ def create_scene(project_id: str, book_id: str, body: SceneCreate, db: Session =
     main = main_branch(db, project_id)
     obj = Scene(id=uid(), project_id=project_id, book_id=book_id, title=body.title, order=body.order)
     rev = Revision(id=uid(), scene_id=obj.id, text=body.text, sha256=digest(body.text), source="human")
+    if body.source_file_id:
+        from .files import scoped_file
+        ref=scoped_file(db,project_id,body.source_file_id)
+        if ref.kind!="import_source":
+            raise HTTPException(422,"Требуется исходный файл импорта")
+        rev.source_file_id=ref.id
+        rev.source="import"
     obj.revision_id = rev.id
     db.add(obj); db.flush(); db.add(rev)
     db.add(BranchHead(branch_id=main.id, scene_id=obj.id, draft_revision_id=rev.id))
@@ -334,10 +348,12 @@ def get_scene(project_id: str, scene_id: str, db: Session = Depends(get_db)):
     return scene_json(db, scene(db, project_id, scene_id))
 
 
-def save_revision(db: Session, obj: Scene, expected: str, text: str, source: str, title: str | None = None, provider: str | None = None, inherit_provider: bool = True):
+def save_revision(db: Session, obj: Scene, expected: str, text: str, source: str, title: str | None = None, provider: str | None = None, inherit_provider: bool = True, document: dict | None = None):
     parent = db.get(Revision, expected)
     rev = Revision(id=uid(), scene_id=obj.id, parent_id=expected, text=text, sha256=digest(text), source=source,
                    provider=(parent.provider if parent else None) if inherit_provider else provider)
+    if document is not None:
+        rev.document=validate_document(document,text)
     values = {"revision_id": rev.id}
     if title is not None: values["title"] = title
     result = db.execute(update(Scene).where(Scene.id == obj.id, Scene.project_id == obj.project_id, Scene.revision_id == expected).values(**values))
@@ -356,7 +372,7 @@ def save_revision(db: Session, obj: Scene, expected: str, text: str, source: str
 @router.put("/projects/{project_id}/scenes/{scene_id}")
 def update_scene(project_id: str, scene_id: str, body: SceneUpdate, db: Session = Depends(get_db)):
     project(db, project_id, True); obj = scene(db, project_id, scene_id)
-    return save_revision(db, obj, body.expected_revision_id, body.text, "human", body.title)
+    return save_revision(db, obj, body.expected_revision_id, body.text, "human", body.title, document=body.document)
 
 
 @router.get("/projects/{project_id}/scenes/{scene_id}/revisions")
@@ -370,7 +386,7 @@ def restore_revision(project_id: str, scene_id: str, body: Restore, db: Session 
     project(db, project_id, True); obj = scene(db, project_id, scene_id)
     rev = db.get(Revision, body.revision_id)
     if rev is None or rev.scene_id != scene_id: raise HTTPException(404, "Ревизия не найдена")
-    return save_revision(db, obj, body.expected_revision_id, rev.text, "restore", provider=rev.provider, inherit_provider=False)
+    return save_revision(db, obj, body.expected_revision_id, rev.text, "restore", provider=rev.provider, inherit_provider=False, document=rev.document)
 
 
 @router.get("/projects/{project_id}/facts")
@@ -446,7 +462,7 @@ def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Dep
     report = db.get(Validation, body.check_id)
     if obj.revision_id != body.expected_revision_id or report is None or report.scene_id != scene_id or report.project_id != project_id or report.revision_id != obj.revision_id:
         raise HTTPException(409, "STALE_VALIDATION")
-    if report.status != "PASS" or report.coverage.get("kind") != "final_validation" or report.coverage.get("not_run"):
+    if report.status != "PASS" or report.coverage.get("branch_id") or report.coverage.get("kind") != "final_validation" or report.coverage.get("not_run"):
         raise HTTPException(409, "Обязательные проверки не завершены")
     from .branches import BranchHead, CanonCommit, main_branch
     from .jobs import scene_context
@@ -456,11 +472,31 @@ def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Dep
     current = scene_context(db, project_id, scene_id)
     if report.coverage.get("source_manifest_hash") != manifest_hash(current): raise HTTPException(409, "STALE_VALIDATION")
     if any(i.get("severity") in ("major", "blocker") for i in report.issues): raise HTTPException(409, "Остаются существенные замечания")
-    proposed = db.scalars(select(Fact).where(Fact.project_id == project_id, Fact.status == "proposal",
-                          Fact.source_revision_id == obj.revision_id, Fact.modality == "narrated_observation")).all()
     allowed = set(report.coverage.get("canon_fact_ids", []))
-    if any(f.id not in allowed for f in proposed): raise HTTPException(409, "Предложения канона требуют рассмотрения")
-    for fact in proposed: fact.status = "accepted"
+    proposed = db.scalars(select(Fact).where(Fact.project_id == project_id, Fact.status == "proposal",
+                          Fact.source_revision_id == obj.revision_id, Fact.modality == "narrated_observation", Fact.id.in_(allowed))).all()
+    if {f.id for f in proposed} != allowed: raise HTTPException(409, "Предложения канона требуют рассмотрения")
+    def fact_key(f):
+        return (normalized(f.subject).casefold().strip(), normalized(f.predicate).casefold().strip(),
+                normalized(f.value).casefold().strip(), f.modality, normalized(f.holder or "").casefold().strip(), f.basis_event_id)
+    # Revision replacement cannot silently retain an effect which disappeared
+    # from the scene. Require a reviewed canon change for removed/altered effects.
+    if obj.accepted_revision_id and obj.accepted_revision_id != obj.revision_id:
+        previous = db.scalars(select(Fact).where(Fact.project_id == project_id, Fact.status == "accepted",
+                               Fact.source_revision_id == obj.accepted_revision_id)).all()
+        remaining = {fact_key(f) for f in proposed}
+        if any(fact_key(f) not in remaining for f in previous):
+            raise HTTPException(409, "Изменённые или удалённые факты принятой сцены требуют отдельного изменения канона")
+        for old in previous:
+            old.status = "superseded"
+    unique = {}
+    for fact in sorted(proposed, key=lambda f: f.id):
+        if fact_key(fact) in unique:
+            fact.status = "superseded"
+        else:
+            unique[fact_key(fact)] = fact
+            fact.status = "accepted"
+    proposed = list(unique.values())
     head = db.get(BranchHead, (main.id, scene_id))
     if head is None or head.draft_revision_id != obj.revision_id: raise HTTPException(409, "STALE_VALIDATION")
     head.accepted_revision_id = obj.revision_id
@@ -503,31 +539,62 @@ def create_demo(db: Session = Depends(get_db)):
     return {"project_ids": ids, "notice": "Демонстрационные тексты являются черновиками; автоматическая литературная проверка не выполнялась."}
 
 
-def build_scene_context(db: Session, project_id: str, scene_id: str) -> dict:
+def scoped_revision(db, project_id, obj, branch_id=None):
+    if branch_id is None:
+        return obj.revision_id
+    from .branches import BranchHead, get_branch
+    branch = get_branch(db, project_id, branch_id, writable=True)
+    head = db.get(BranchHead, (branch.id, obj.id))
+    if head is None or not head.draft_revision_id:
+        raise HTTPException(409, "Сцена отсутствует в снимке ветки")
+    return head.draft_revision_id
+
+
+def build_scene_context(db: Session, project_id: str, scene_id: str, branch_id: str | None = None) -> dict:
     """Return scoped source text and accepted facts; unapproved proposals are not canon."""
     obj = scene(db, project_id, scene_id)
     proj = project(db, project_id, True)
-    rev = db.get(Revision, obj.revision_id) if obj.revision_id else None
+    rev_id = scoped_revision(db, project_id, obj, branch_id)
+    rev = db.get(Revision, rev_id) if rev_id else None
     if rev is None:
         raise HTTPException(409, "Ревизия отсутствует")
-    facts = [] if proj.restored_unverified else db.scalars(select(Fact).where(Fact.project_id == project_id, Fact.status == "accepted")).all()
+    from .context_facts import visible_facts
+    facts = [] if proj.restored_unverified else visible_facts(db, project_id, scene_id, branch_id)
     style = db.scalar(select(PlanningDocument).where(PlanningDocument.project_id == project_id,
                       PlanningDocument.kind == "style", PlanningDocument.approved_at.is_not(None))
                       .order_by(PlanningDocument.approved_at.desc()))
-    return {"project_id": project_id, "project_title": proj.title, "project_description": proj.description,
+    scope = {}
+    if branch_id:
+        from .branches import get_branch
+        branch = get_branch(db, project_id, branch_id, writable=True)
+        if not branch.is_main:
+            scope = {"branch_id": branch.id, "base_canon_head_id": branch.canon_head_id}
+    return {**scope, "project_id": project_id, "project_title": proj.title, "project_description": proj.description,
             "wizard_config": proj.wizard_config, "scene_id": scene_id,
             "scene_revision_id": rev.id, "scene_title": obj.title, "text": rev.text, "provider": rev.provider,
-            "canon": [{"subject": f.subject, "predicate": f.predicate, "value": f.value} for f in facts],
+            "canon": facts,
             "plan": None, "style": document_json(style) if style else None,
-            "limitations": ["План сцены и ограничения раскрытия ещё не реализованы"] + (["Канон восстановленного проекта не проверен"] if proj.restored_unverified else [])}
+            "limitations": ["Канон восстановленного проекта ещё не подтверждён"] if proj.restored_unverified else []}
 
 
-def save_ai_draft(db: Session, project_id: str, scene_id: str, expected_revision_id: str, text: str, provider: str) -> str:
+def save_ai_draft(db: Session, project_id: str, scene_id: str, expected_revision_id: str, text: str, provider: str, branch_id: str | None = None) -> str:
     """Store a draft in the caller's transaction; accepted head stays unchanged."""
     project(db, project_id, True)
     obj = scene(db, project_id, scene_id)
     revision = Revision(id=uid(), scene_id=scene_id, parent_id=expected_revision_id,
                         text=text, sha256=digest(text), source="ai", provider=provider)
+    if branch_id:
+        from .branches import BranchHead, get_branch
+        branch = get_branch(db, project_id, branch_id, writable=True)
+        if not branch.is_main:
+            result = db.execute(update(BranchHead).where(BranchHead.branch_id == branch.id,
+                BranchHead.scene_id == scene_id, BranchHead.draft_revision_id == expected_revision_id
+            ).values(draft_revision_id=revision.id))
+            if result.rowcount != 1:
+                raise HTTPException(409, "STALE_REVISION")
+            db.add(revision)
+            db.flush()
+            return revision.id
     result = db.execute(update(Scene).where(Scene.id == scene_id, Scene.project_id == project_id,
                         Scene.revision_id == expected_revision_id).values(revision_id=revision.id))
     if result.rowcount != 1:
@@ -542,14 +609,14 @@ def save_ai_draft(db: Session, project_id: str, scene_id: str, expected_revision
     return revision.id
 
 
-def save_ai_review(db: Session, project_id: str, scene_id: str, revision_id: str, role: str, report: dict) -> str:
+def save_ai_review(db: Session, project_id: str, scene_id: str, revision_id: str, role: str, report: dict, branch_id: str | None = None) -> str:
     """Persist a review without treating model output as verified canon or final acceptance."""
     project(db, project_id, True)
     obj = scene(db, project_id, scene_id)
     revision = db.get(Revision, revision_id)
     if not revision or revision.scene_id != scene_id:
         raise HTTPException(404, "Ревизия не найдена")
-    if obj.revision_id != revision_id:
+    if scoped_revision(db, project_id, obj, branch_id) != revision_id:
         raise HTTPException(409, "STALE_VALIDATION")
     findings = report.get("findings", [])
     if not isinstance(findings, list):
@@ -563,20 +630,20 @@ def save_ai_review(db: Session, project_id: str, scene_id: str, revision_id: str
         issues.append({**finding, "evidence_status": "verified_quote" if verified else "INVALID_EVIDENCE"})
     validation = Validation(id=uid(), project_id=project_id, scene_id=scene_id, revision_id=revision_id,
                             status="INCONCLUSIVE", issues=issues,
-                            coverage={"role": role, "summary": str(report.get("summary", "")),
+                            coverage={"role": role, "branch_id": branch_id, "summary": str(report.get("summary", "")),
                                       "reason": "Обязательные стадии и проверка evidence не завершены"})
     db.add(validation)
     db.flush()
     return validation.id
 
 
-def save_ai_extractions(db: Session, project_id: str, scene_id: str, revision_id: str, proposals: list[dict]) -> dict:
+def save_ai_extractions(db: Session, project_id: str, scene_id: str, revision_id: str, proposals: list[dict], branch_id: str | None = None) -> dict:
     """Store separately scoped, quote-backed proposals, never accepted canon."""
     project(db, project_id, True)
     obj = scene(db, project_id, scene_id)
     revision = db.get(Revision, revision_id)
     if not revision or revision.scene_id != scene_id: raise HTTPException(404, "Ревизия не найдена")
-    if obj.revision_id != revision_id: raise HTTPException(409, "STALE_VALIDATION")
+    if scoped_revision(db, project_id, obj, branch_id) != revision_id: raise HTTPException(409, "STALE_VALIDATION")
     if not isinstance(proposals, list) or len(proposals) > 5000: raise HTTPException(422, "Некорректный список извлечений")
     allowed = {"author_declaration", "narrated_observation", "character_statement", "inference", "uncertain_memory", "hypothetical", "belief", "dialogue", "plan"}
     saved = []; rejected = []
@@ -584,15 +651,24 @@ def save_ai_extractions(db: Session, project_id: str, scene_id: str, revision_id
         if not isinstance(item, dict): rejected.append({"index": index, "reason": "INVALID_PROPOSAL"}); continue
         subject, predicate, value, quote = (item.get(k) for k in ("subject", "predicate", "value", "quote"))
         modality = item.get("modality", "narrated_observation")
+        holder, basis_event_id = item.get("holder"), item.get("basis_event_id")
         if not all(isinstance(v, str) and v.strip() for v in (subject, predicate, value, quote)) or len(subject) > 300 or len(predicate) > 300 or modality not in allowed:
             rejected.append({"index": index, "reason": "INVALID_PROPOSAL"}); continue
+        if (holder is not None and (not isinstance(holder, str) or not holder.strip() or len(holder) > 300)) or (basis_event_id is not None and (not isinstance(basis_event_id, str) or not basis_event_id.strip() or len(basis_event_id) > 36)):
+            rejected.append({"index": index, "reason": "INVALID_KNOWLEDGE_PROVENANCE"}); continue
+        if basis_event_id:
+            from .semantic import WorldEvent
+            basis = db.get(WorldEvent, basis_event_id)
+            if not basis or basis.project_id != project_id:
+                rejected.append({"index": index, "reason": "UNKNOWN_KNOWLEDGE_SOURCE"}); continue
         start = revision.text.find(quote)
         if start < 0 or revision.text.find(quote, start + 1) >= 0:
             rejected.append({"index": index, "reason": "INVALID_OR_AMBIGUOUS_EVIDENCE"}); continue
         fact = Fact(id=uid(), project_id=project_id, subject=subject, predicate=predicate, value=value,
                     source_type="model_extraction", status="proposal", source_revision_id=revision_id,
                     quote=quote, quote_sha256=hashlib.sha256(quote.encode("utf-8")).hexdigest(),
-                    start_offset=start, end_offset=start + len(quote), modality=modality)
+                    start_offset=start, end_offset=start + len(quote), modality=modality,
+                    holder=holder, basis_event_id=basis_event_id)
         db.add(fact); saved.append(fact.id)
     db.flush()
     return {"ids": saved, "rejected": rejected, "status": "INCONCLUSIVE" if rejected else "PROPOSED"}
@@ -603,16 +679,18 @@ def final_validate(db: Session, project_id: str, scene_id: str, revision_id: str
     from .branches import main_branch
     from .jobs import scene_context
     from .semantic import Entity, WorldEvent, project_state
+    from .formal_rules import evaluate_rules
     project(db, project_id, True)
     obj = scene(db, project_id, scene_id)
     rev = db.get(Revision, revision_id)
     if not rev or rev.scene_id != scene_id: raise HTTPException(404, "Ревизия не найдена")
-    current = scene_context(db, project_id, scene_id)
+    branch_id = source.get("branch_id")
+    current = scene_context(db, project_id, scene_id, branch_id) if branch_id else scene_context(db, project_id, scene_id)
     wanted_hash = manifest_hash(source)
     issues = []
     incomplete = []
     covered = []
-    stale = obj.revision_id != revision_id or manifest_hash(current) != wanted_hash
+    stale = current["scene_revision_id"] != revision_id or manifest_hash(current) != wanted_hash
     if not source.get("plan") or not source.get("style"): incomplete.append("approved_plan_and_style")
     scoped = source.get("world", {}).get("frame")
     roles = ("extractor", "continuity_reviewer", "style_reviewer")
@@ -636,16 +714,21 @@ def final_validate(db: Session, project_id: str, scene_id: str, revision_id: str
             if not valid: incomplete.append(role + "_evidence")
             issues.append({**finding, "evidence_status": "verified_quote" if valid else "INVALID_EVIDENCE"})
     continuity = selected.get("continuity_reviewer", {}).get("output", {})
+    for protected in source.get("protected", []):
+        quote = protected.get("quote", "")
+        if not quote or rev.text.count(quote) != 1 or hashlib.sha256(quote.encode("utf-8")).hexdigest() != protected.get("sha256"):
+            issues.append({"category": "PROTECTED_SPAN", "severity": "blocker", "description": "Защищённый фрагмент изменён или неоднозначен"})
     plan = continuity.get("plan_compliance", {})
-    if plan.get("status") != "PASS" or not plan.get("reason") or not plan.get("quote") or plan.get("quote") not in rev.text:
+    if plan.get("status") != "PASS" or not plan.get("reason") or not plan.get("quote") or rev.text.count(plan.get("quote", "")) != 1:
         incomplete.append("scene_contract")
     extraction_coverage = continuity.get("extraction_coverage", {})
     if extraction_coverage.get("status") != "PASS" or not extraction_coverage.get("reason"):
         incomplete.append("independent_extraction_coverage")
     entities = db.scalars(select(Entity).where(Entity.project_id == project_id)).all()
     events = db.scalars(select(WorldEvent).where(WorldEvent.project_id == project_id)).all()
-    # Free-text world rules cannot be applied deterministically without a formal rule schema.
-    if any(e.kind == "rule" for e in entities): incomplete.append("uncompiled_hard_rules")
+    # Uncompiled rules are never silently treated as satisfied, including empty scenes.
+    _, rule_incomplete = evaluate_rules(entities, events, "", "", "", scoped.get("at") if scoped else None, scoped.get("layer", "reality") if scoped else "reality")
+    incomplete.extend(rule_incomplete)
     entity_names = {}
     for entity in entities: entity_names.setdefault(normalized(entity.name).casefold(), []).append(entity)
     accepted_candidates = []
@@ -656,7 +739,7 @@ def final_validate(db: Session, project_id: str, scene_id: str, revision_id: str
     extracted_facts = extracted.get("output", {}).get("facts", [])
     for fact_id, item in zip(candidate_ids, extracted_facts):
         fact = proposals.get(fact_id)
-        if not isinstance(item, dict) or fact is None or any(item.get(k) != getattr(fact, k) for k in ("subject", "predicate", "value", "quote", "modality")):
+        if not isinstance(item, dict) or fact is None or any(item.get(k) != getattr(fact, k) for k in ("subject", "predicate", "value", "quote", "modality", "holder", "basis_event_id")):
             incomplete.append("extraction_evidence")
     for fact_id in candidate_ids:
         fact = proposals.get(fact_id)
@@ -671,31 +754,82 @@ def final_validate(db: Session, project_id: str, scene_id: str, revision_id: str
         predicate = fact.predicate.strip().casefold()
         if predicate not in allowed_predicates:
             incomplete.append("unsupported_formal_predicate"); continue
-        if predicate in {"knows", "holds_clue", "inferred", "belief", "revealed"}:
-            # A simple textual assertion does not identify a holder and reading clock.
+        violations, rule_incomplete = evaluate_rules(entities, events, subjects[0].name, predicate, fact.value,
+                                                       scoped.get("at") if scoped else None,
+                                                       scoped.get("layer", "reality") if scoped else "reality")
+        incomplete.extend(rule_incomplete)
+        if violations:
+            issues.append({"category": "FORMAL_RULE", "severity": "major", "description": "Утверждение нарушает зарегистрированное правило мира", "quote": fact.quote, "fact_id": fact.id, "source_ids": violations})
+            continue
+        if predicate in {"belief", "revealed"}:
             incomplete.append("knowledge_holder_or_reader_scope"); continue
         if not scoped or scoped.get("at") is None:
             incomplete.append("scene_time_scope"); continue
-        relevant = [e for e in events if e.entity_id == subjects[0].id and e.layer == scoped.get("layer", "reality")]
+        if predicate in {"knows", "holds_clue", "inferred"}:
+            holders = entity_names.get(normalized(fact.holder or "").casefold(), [])
+            if len(holders) != 1 or holders[0].kind != "character":
+                incomplete.append("knowledge_holder_ambiguous_or_missing"); continue
+            knowledge_events = [e for e in events if e.entity_id == subjects[0].id and e.holder_id == holders[0].id
+                                and e.layer == scoped.get("layer", "reality") and e.predicate in ({"knows", "inferred"} if predicate in {"knows", "inferred"} else {"holds_clue"})]
+            state = project_state(knowledge_events, scoped["at"], scoped.get("layer", "reality"), scoped.get("reading_order"))
+            if state["uncertain"]:
+                incomplete.append("knowledge_time_or_state_uncertain"); continue
+            matching = [e for e in state["items"] if normalized(e["value"]).casefold().strip() == normalized(fact.value).casefold().strip()]
+            if len(matching) != 1 or not matching[0].get("source"):
+                incomplete.append("knowledge_source_missing"); continue
+            entry = matching[0]
+            if predicate == "inferred" or entry["predicate"] == "inferred":
+                basis = next((e for e in events if e.id == entry.get("basis_id")), None)
+                if (not basis or fact.basis_event_id != basis.id or basis.project_id != project_id
+                        or basis.holder_id != holders[0].id or basis.predicate not in {"holds_clue", "knows", "inferred"}
+                        or basis.layer != "reality" or basis.at is None or entry.get("at") is None
+                        or basis.at > entry["at"] or not basis.source):
+                    incomplete.append("knowledge_inference_basis_missing"); continue
+            elif fact.basis_event_id:
+                incomplete.append("unexpected_knowledge_basis"); continue
+            accepted_candidates.append(fact.id)
+            continue
+        # Unrelated uncertain properties must not contaminate this predicate. Loss
+        # and holder share a physical-possession timeline; ownership stays separate.
+        relevant_predicates = {"holder", "lost"} if predicate in {"holder", "lost"} else {predicate}
+        relevant = [e for e in events if e.entity_id == subjects[0].id and e.layer == scoped.get("layer", "reality") and e.predicate in relevant_predicates]
         state = project_state(relevant, scoped["at"], scoped.get("layer", "reality"), scoped.get("reading_order"))
         if state["uncertain"]:
             incomplete.append("world_state_conflicts_or_unknown_time"); continue
         matching = [e for e in state["items"] if e["predicate"] == predicate]
         if not matching:
-            # Open-world default: a new fact is a proposal, not automatically true.
+            declarations = db.scalars(select(Fact).where(Fact.project_id == project_id, Fact.status == "accepted",
+                                       Fact.source_type == "author_declaration", Fact.modality == "author_declaration")).all()
+            declarations = [d for d in declarations if normalized(d.subject).casefold().strip() == normalized(fact.subject).casefold().strip()
+                            and normalized(d.predicate).casefold().strip() == predicate]
+            declared_values = {normalized(d.value).casefold().strip() for d in declarations}
+            if declared_values == {normalized(fact.value).casefold().strip()}:
+                accepted_candidates.append(fact.id)
+                continue
+            # Open-world default: an unclassified fact is a proposal, not automatically true.
             incomplete.append("new_fact_requires_review"); continue
         known_values = {normalized(e["value"]).casefold().strip() for e in matching}
         if len(known_values) > 1:
             incomplete.append("conflicting_recorded_values"); continue
-        if normalized(fact.value).casefold().strip() not in known_values:
-            issues.append({"category": "FORMAL_CANON", "severity": "major", "description": "Утверждение противоречит зарегистрированному состоянию", "quote": fact.quote, "fact_id": fact.id, "source_ids": [e["id"] for e in matching]})
+        value = normalized(fact.value).casefold().strip()
+        if value not in known_values:
+            prior = next(iter(known_values))
+            alive = {"жив", "жива", "живой", "живая", "alive"}
+            dead = {"мертв", "мёртв", "мертва", "мёртвый", "мёртвая", "погиб", "погибла", "dead"}
+            definite = (predicate == "status" and ((value in alive and prior in dead) or (value in dead and prior in alive)))
+            definite = definite or (predicate in {"holder", "owner"} and subjects[0].kind == "item" and value != "неизвестно" and prior != "неизвестно")
+            if definite:
+                issues.append({"category": "FORMAL_CANON", "severity": "major", "description": "Утверждение противоречит зарегистрированному состоянию", "quote": fact.quote, "fact_id": fact.id, "source_ids": [e["id"] for e in matching]})
+            else:
+                incomplete.append("unresolved_value_difference")
             continue
         accepted_candidates.append(fact.id)
     if extracted and not evidence.get("rejected") and len(proposals) == len(candidate_ids): covered.append("registered_formal_state")
     if not rev.text.strip(): issues.append({"category": "MISSING_COVERAGE", "severity": "blocker", "description": "Пустая сцена"})
     status = "STALE" if stale else "FAIL" if any(i.get("severity") in ("major", "blocker") for i in issues) else "INCONCLUSIVE" if incomplete else "PASS"
-    main = main_branch(db, project_id)
-    coverage = {"kind": "final_validation", "source_manifest_hash": wanted_hash, "base_canon_head_id": main.canon_head_id,
+    from .branches import get_branch
+    target = get_branch(db, project_id, branch_id, writable=True) if branch_id else main_branch(db, project_id)
+    coverage = {"kind": "final_validation", "source_manifest_hash": wanted_hash, "branch_id": branch_id, "base_canon_head_id": target.canon_head_id,
                 "revision_id": revision_id, "completed": covered, "not_run": sorted(set(incomplete)), "checked_characters": len(rev.text),
                 "canon_fact_ids": accepted_candidates,
                 "source_manifest": source,

@@ -46,6 +46,7 @@ def build_book_manifest(db: Session, project_id: str, book_id: str, frozen: dict
     from .campaigns import Chapter, ChapterScene
     from .jobs import scene_context
     from .semantic import Entity, WorldEvent
+    from .editor import text_doc
     p = project(db, project_id, True); b = book(db, project_id, book_id)
     if p.restored_unverified: raise HTTPException(409, "Восстановленный проект требует проверки канона")
     branch = main_branch(db, project_id)
@@ -80,7 +81,9 @@ def build_book_manifest(db: Session, project_id: str, book_id: str, frozen: dict
         report = next((r for r in candidates if r.coverage.get("kind") == "final_validation" and not r.coverage.get("not_run")
                        and r.coverage.get("source_manifest_hash") == source_hash and (not expected_report_id or r.id == expected_report_id)), None)
         if report is None: raise HTTPException(409, "Нужна актуальная проверка принятой сцены на текущем снимке")
+        document = rev.document or text_doc(rev.text, rev.id)
         items.append({"scene_id": s.id, "title": s.title, "revision_id": rev.id, "sha256": rev.sha256,
+                      "document": document, "document_sha256": manifest_hash(document),
                       "text": rev.text, "report_id": report.id, "source": source, "source_hash": source_hash})
     prior = db.scalars(select(Book).where(Book.project_id == project_id, Book.order < b.order).order_by(Book.order, Book.id)).all()
     if db.scalar(select(Book.id).where(Book.project_id == project_id, Book.id != b.id, Book.order == b.order).limit(1)):
@@ -183,6 +186,8 @@ def complete_book_audit(db: Session, audit_id: str, fence: int, report: dict | N
     item.report = {"summary": report.get("summary", ""), "findings": report["findings"],
                    "chapter_coverage": report.get("chapter_coverage"), "series_coverage": report.get("series_coverage"),
                    "problems": problems, "manifest_sha256": item.manifest_sha256,
+                   "method": report.get("method"), "calls": report.get("calls", []),
+                   "provider": item.binding.get("provider"), "model": item.binding.get("model"),
                    "limitations": ["Проверка основана на зарегистрированных данных и вероятностном анализе; отсутствие замечаний не гарантирует отсутствие ошибок."]}
     item.lease = 0
     coverage_failed = any(isinstance(report.get(k), dict) and report[k].get("status") == "FAIL" for k in ("chapter_coverage", "series_coverage"))

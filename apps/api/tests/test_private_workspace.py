@@ -14,11 +14,10 @@ from bookfactory.adapters import Result, GeminiAdapter, ProviderError
 from bookfactory.main import app
 
 @pytest.fixture
-def site(tmp_path,monkeypatch):
+def site(isolated_engine,monkeypatch):
     monkeypatch.setenv("APP_SECRET",base64.urlsafe_b64encode(os.urandom(32)).decode())
     monkeypatch.setenv("PUBLIC_URL","https://testserver")
-    engine=create_engine("sqlite:///"+str(tmp_path/"auth.db"),connect_args={"check_same_thread":False})
-    db.Base.metadata.create_all(engine)
+    engine=isolated_engine
     factory=sessionmaker(engine,expire_on_commit=False)
     def sessions():
         with factory() as session:

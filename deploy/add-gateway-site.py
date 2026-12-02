@@ -16,6 +16,9 @@ zapdf.ru {
     encode zstd gzip
     reverse_proxy 172.20.0.1:18837
 }
+www.zapdf.ru {
+    redir https://zapdf.ru{uri} 308
+}
 # bestbooks-zapdf-end
 '''
 def caddy(*args, data=None):

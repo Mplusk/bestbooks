@@ -35,11 +35,13 @@ class Campaign(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     project_id: Mapped[str] = mapped_column(ForeignKey('literature_projects.id'), index=True)
     chapter_id: Mapped[str] = mapped_column(ForeignKey('literature_chapters.id'), index=True)
+    branch_id: Mapped[str | None] = mapped_column(ForeignKey('literature_branches.id'), nullable=True)
     request_key: Mapped[str] = mapped_column(String(128))
     body_hash: Mapped[str] = mapped_column(String(64))
     scene_ids: Mapped[list] = mapped_column(JSON)
     kind: Mapped[str] = mapped_column(String(16))
     instructions: Mapped[str] = mapped_column(String(8000), default='')
+    config_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
     cursor: Mapped[int] = mapped_column(Integer, default=0)
     job_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     status: Mapped[str] = mapped_column(String(32), default='queued', index=True)
@@ -54,9 +56,17 @@ class SceneInput(BaseModel):
     scene_id: str
     order: int = 0
 
+class ChapterAcceptInput(BaseModel):
+    branch_id: str
+    expected_canon_head_id: str | None
+    expected_revisions: dict[str, str]
+    audit_id: str
+    validation_ids: dict[str, str]
+
 class CampaignInput(BaseModel):
     project_id: str
     chapter_id: str
+    branch_id: str | None = None
     scene_ids: list[str] = Field(min_length=1, max_length=20)
     kind: Literal['write', 'review'] = 'write'
     instructions: str = Field(default='', max_length=8000)
@@ -74,7 +84,7 @@ def chapter_json(db, obj):
 
 def show(obj):
     return {'id': obj.id, 'project_id': obj.project_id, 'chapter_id': obj.chapter_id, 'scene_ids': obj.scene_ids,
-            'kind': obj.kind, 'cursor': obj.cursor, 'job_id': obj.job_id, 'status': obj.status,
+            'branch_id':obj.branch_id, 'kind': obj.kind, 'cursor': obj.cursor, 'job_id': obj.job_id, 'status': obj.status, 'config_snapshot':obj.config_snapshot,
             'reason': obj.reason, 'created_at': obj.created_at}
 
 @router.get('/projects/{project_id}/books/{book_id}/chapters')
@@ -131,6 +141,83 @@ def audit_chapter(project_id: str, chapter_id: str, db: Session = Depends(get_db
             'not_run': ['стыки', 'повторения', 'темп', 'раскрытия', 'итоговые состояния', 'контракт плана'],
             'reason': 'Содержательный аудит главы ещё не выполнен; глава не готова к выпуску.'}
 
+@router.post('/projects/{project_id}/chapters/{chapter_id}/accept')
+def accept_chapter(project_id: str, chapter_id: str, body: ChapterAcceptInput, db: Session = Depends(get_db)):
+    """Validate the frozen chapter and promote all scene heads in one transaction."""
+    from .branches import Branch, BranchHead, CanonCommit, get_branch
+    from .chapter_audits import ChapterAudit, build_manifest
+    from .literature import Fact, Validation, manifest_hash
+    project(db, project_id, True)
+    obj=chapter(db, project_id, chapter_id)
+    branch=get_branch(db, project_id, body.branch_id, True)
+    if branch.is_main or not branch.parent_id:
+        raise HTTPException(409, 'Нужна рабочая ветка с зафиксированным родителем')
+    parent=db.scalar(select(Branch).where(Branch.id==branch.parent_id, Branch.project_id==project_id).with_for_update())
+    if not parent or parent.archived or not parent.is_main:
+        raise HTTPException(409, 'Родительская ветка недоступна')
+    if parent.canon_head_id != branch.canon_head_id or parent.canon_head_id != body.expected_canon_head_id:
+        raise HTTPException(409, 'Канон изменился после создания ветки')
+    parent_heads=db.scalars(select(BranchHead).where(BranchHead.branch_id==parent.id).with_for_update()).all()
+    current={h.scene_id:{'draft_revision_id':h.draft_revision_id,'accepted_revision_id':h.accepted_revision_id} for h in parent_heads}
+    if current != branch.parent_snapshot:
+        raise HTTPException(409, 'Родительский снимок изменился после создания ветки')
+    ids=chapter_json(db,obj)['scene_ids']
+    if not ids or set(ids) != set(body.expected_revisions):
+        raise HTTPException(409, 'Состав главы изменился или ожидания неполны')
+    heads=db.scalars(select(BranchHead).where(BranchHead.branch_id==branch.id,BranchHead.scene_id.in_(ids)).with_for_update()).all()
+    actual={h.scene_id:h.draft_revision_id for h in heads}
+    if actual != body.expected_revisions:
+        raise HTTPException(409, 'Версии сцен рабочей ветки изменились')
+    audit=db.get(ChapterAudit,body.audit_id)
+    if not audit or audit.project_id!=project_id or audit.chapter_id!=chapter_id or audit.branch_id!=branch.id:
+        raise HTTPException(404,'Аудит главы не найден')
+    if audit.status!='PASS' or not audit.report or audit.report.get('problems') or audit.report.get('manifest_sha256')!=audit.manifest_sha256:
+        raise HTTPException(409,'Аудит главы не пройден')
+    current_manifest=build_manifest(db,project_id,chapter_id,branch.id)
+    if manifest_hash(current_manifest)!=audit.manifest_sha256 or manifest_hash(audit.manifest)!=audit.manifest_sha256:
+        raise HTTPException(409,'После аудита изменился снимок главы')
+    if set(body.validation_ids)!=set(ids):
+        raise HTTPException(409,'Нужны проверки всех сцен главы')
+    evidence={item['scene_id']:item for item in current_manifest['scenes']}
+    reports={}; facts_by_scene={}; assertions={}
+    for sid in ids:
+        report=db.get(Validation,body.validation_ids[sid]); source=evidence[sid]
+        if not report or report.project_id!=project_id or report.scene_id!=sid or report.revision_id!=actual[sid]:
+            raise HTTPException(409,'Проверка сцены не соответствует снимку')
+        c=report.coverage
+        if (report.status!='PASS' or c.get('kind')!='final_validation' or c.get('not_run') or
+            c.get('branch_id')!=branch.id or c.get('base_canon_head_id')!=parent.canon_head_id or
+            c.get('source_manifest_hash')!=source['source_hash'] or any(i.get('severity') in ('major','blocker') for i in report.issues)):
+            raise HTTPException(409,'Проверка сцены устарела или не пройдена')
+        proposed=db.scalars(select(Fact).where(Fact.project_id==project_id,Fact.status=='proposal',
+                            Fact.source_revision_id==actual[sid],Fact.modality=='narrated_observation')).all()
+        if any(f.id not in set(c.get('canon_fact_ids',[])) for f in proposed):
+            raise HTTPException(409,'Предложения канона требуют рассмотрения')
+        for fact in proposed:
+            key=(fact.subject.casefold().strip(),fact.predicate.casefold().strip())
+            if key in assertions and assertions[key]!=fact.value:
+                raise HTTPException(409,'Утверждения сцен требуют отдельного согласования в хронологии')
+            assertions[key]=fact.value
+        reports[sid]=report;facts_by_scene[sid]=proposed
+    parent_by_id={h.scene_id:h for h in parent_heads}
+    for sid in ids:
+        source=db.get(Scene,sid); ph=parent_by_id.get(sid); bh=next(h for h in heads if h.scene_id==sid)
+        if not source or not ph or source.revision_id!=ph.draft_revision_id:
+            raise HTTPException(409,'Основная версия сцены изменилась')
+        source.revision_id=actual[sid];source.accepted_revision_id=actual[sid]
+        ph.draft_revision_id=actual[sid];ph.accepted_revision_id=actual[sid];bh.accepted_revision_id=actual[sid]
+        for fact in facts_by_scene[sid]:fact.status='accepted'
+    db.flush()
+    snapshot={h.scene_id:{'draft_revision_id':h.draft_revision_id,'accepted_revision_id':h.accepted_revision_id} for h in parent_heads}
+    commit_ids=[]
+    for sid in ids:
+        commit=CanonCommit(id=uid(),project_id=project_id,branch_id=parent.id,parent_id=parent.canon_head_id,
+              scene_id=sid,revision_id=actual[sid],validation_id=reports[sid].id,snapshot=snapshot,
+              fact_ids=[f.id for f in facts_by_scene[sid]])
+        db.add(commit);parent.canon_head_id=commit.id;commit_ids.append(commit.id)
+    db.commit()
+    return {'chapter_id':chapter_id,'branch_id':branch.id,'scene_ids':ids,'canon_head_id':parent.canon_head_id,'commit_ids':commit_ids,'audit_id':audit.id}
+
 @router.post('/campaigns', status_code=202)
 def create_campaign(body: CampaignInput, idempotency_key: str = Header(min_length=1, max_length=128), db: Session = Depends(get_db)):
     project(db, body.project_id, True); chapter(db, body.project_id, body.chapter_id)
@@ -146,7 +233,29 @@ def create_campaign(body: CampaignInput, idempotency_key: str = Header(min_lengt
     indices=[linked.index(s) for s in body.scene_ids]
     if indices != list(range(indices[0], indices[0]+len(indices))):
         raise HTTPException(422, 'Диапазон сцен должен быть непрерывным')
-    obj=Campaign(id=uid(), request_key=idempotency_key, body_hash=digest, **payload); db.add(obj)
+    if body.branch_id:
+        from .branches import BranchHead, get_branch
+        from .semantic import SceneScope
+        branch=get_branch(db,body.project_id,body.branch_id,True)
+        if branch.is_main or not branch.parent_id: raise HTTPException(409,'Выберите рабочую ветку')
+        scopes=[db.get(SceneScope,sid) for sid in body.scene_ids]
+        if any(not sc or sc.at is None or sc.reading_order is None for sc in scopes):
+            raise HTTPException(409,'Для каждой сцены укажите время и порядок чтения')
+        if any(scopes[i].reading_order>=scopes[i+1].reading_order for i in range(len(scopes)-1)):
+            raise HTTPException(409,'Порядок чтения сцен должен возрастать')
+        if len({sc.layer for sc in scopes})!=1:
+            raise HTTPException(409,'Сцены кампании должны находиться в одном слое мира')
+        if any(db.get(BranchHead,(branch.id,sid)) is None for sid in body.scene_ids):
+            raise HTTPException(409,'Сцена отсутствует в снимке ветки')
+    from .settings import snapshot
+    from .providers import effective
+    config=snapshot(db); config['routing']=effective(db,body.project_id)
+    policy=config['policies']['values']; limits=config['limits']['values']
+    if len(body.scene_ids)>limits['max_scenes']: raise HTTPException(422,'Превышено настроенное ограничение сцен')
+    if policy['mode']=='manual' and len(body.scene_ids)>1: raise HTTPException(409,'Ручной режим разрешает только одну сцену в кампании')
+    # Campaigns do not span chapters: requiring an audit at every chapter end is
+    # stricter than the configured maximum audit interval and cannot skip a gate.
+    obj=Campaign(id=uid(), request_key=idempotency_key, body_hash=digest, config_snapshot=config, **payload); db.add(obj)
     from sqlalchemy.exc import IntegrityError
     try: db.commit()
     except IntegrityError:
@@ -203,6 +312,12 @@ def tick_campaigns(db: Session):
         if obj.status=='queued' and obj.job_id is None:
             if obj.cursor >= len(obj.scene_ids):
                 obj.status='needs_audit'; db.commit(); continue
+            from .settings import snapshot
+            from .providers import effective
+            current=snapshot(db); current['routing']=effective(db,obj.project_id)
+            if any(current[k]['version']!=obj.config_snapshot.get(k,{}).get('version') for k in ('policies','limits','prompts','routing')):
+                obj.status='paused_stale'; obj.reason='Настройки изменились после создания кампании. Создайте новый запуск.'
+                db.commit(); continue
             previous=[db.scalar(select(Scene).where(Scene.id==sid).with_for_update()) for sid in obj.scene_ids[:obj.cursor]]
             invalid=next((i for i, s in enumerate(previous) if not s or not s.revision_id or s.accepted_revision_id != s.revision_id), None)
             if invalid is not None:

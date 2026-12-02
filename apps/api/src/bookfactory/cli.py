@@ -1,5 +1,6 @@
 """Operator commands for a self-hosted BookFactory installation."""
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -16,12 +17,26 @@ def doctor():
     with SessionLocal() as db:
         db.execute(text("SELECT 1"))
         missing=sorted(set(Base.metadata.tables)-set(inspect(db.get_bind()).get_table_names()))
+        damaged=0
+        checked=0
+        if "file_objects" not in missing:
+            from .files import FileObject, storage_path
+            for checksum,size in db.execute(select(FileObject.sha256,FileObject.size).distinct()):
+                checked+=1
+                try:
+                    path=storage_path(checksum)
+                    with path.open("rb") as file:
+                        if path.stat().st_size != size or hashlib.file_digest(file,"sha256").hexdigest() != checksum:
+                            damaged+=1
+                except (OSError,ValueError):
+                    damaged+=1
         result={"missing_tables":missing,"migrations":db.scalars(text("SELECT version_num FROM alembic_version")).all(),
                 "owner":"maksim@kuchermg.ru","smtp_configured":all(os.getenv(k) for k in ("SMTP_HOST","SMTP_USER","SMTP_PASSWORD")),
                 "master_key_configured":bool(os.getenv("APP_SECRET")),
+                "blob_objects_checked":checked,"blob_objects_damaged":damaged,
                 "model_connections":db.scalars(select(Connection.provider).where(Connection.enabled)).all()}
         print(json.dumps(result,ensure_ascii=False))
-        return 1 if missing else 0
+        return 1 if missing or damaged else 0
 
 def test_live(mode):
     configured()

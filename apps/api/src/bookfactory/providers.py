@@ -238,7 +238,7 @@ def models(id:str,limit:int=Query(200,ge=1,le=200),offset:int=Query(0,ge=0),db:S
         c.status,c.due="pending",0
         db.commit()
     items=list(db.scalars(select(Catalog).where(Catalog.connection_id==id).order_by(Catalog.model).offset(offset).limit(limit+1)))
-    return {**summary(c),"items":[dict(id=m.model,name=m.name,state=m.state,methods=m.methods,input_limit=m.input_limit,
+    return {**summary(c),"items":[dict(id=m.model,name=m.name,state=m.state,methods=m.methods,first_seen=m.first_seen,last_seen=m.last_seen,input_limit=m.input_limit,
                     output_limit=m.output_limit,probes=m.probes) for m in items[:limit]],
             "next_cursor":offset+limit if len(items)>limit else None,"is_stale":now()-c.last_success>21600}
 
@@ -260,13 +260,15 @@ def probe(id:str,data:Probe,db:Session=Depends(get_db)):
     api=adapter(c)
     db.commit()
     try:
-        if data.operation=="embeddings":
-            api.embed(m.model,"Литературная проба")
-        else:
-            schema={"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":False} if data.operation=="structured" else None
-            result=api.generate(m.model,family,"Ответьте кратко.","Подтвердите готовность.",256 if schema else 128,schema,data.operation=="stream")
-            if schema and json.loads(result.text)!={"ok":True}:
-                raise ValueError("invalid output")
+        from .permits import permit
+        with permit():
+            if data.operation=="embeddings":
+                api.embed(m.model,"Литературная проба")
+            else:
+                schema={"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":False} if data.operation=="structured" else None
+                result=api.generate(m.model,family,"Ответьте кратко.","Подтвердите готовность.",256 if schema else 128,schema,data.operation=="stream")
+                if schema and json.loads(result.text)!={"ok":True}:
+                    raise ValueError("invalid output")
         status="supported"
     except Exception as exc:
         status=normalize_error(exc)
@@ -277,6 +279,8 @@ def probe(id:str,data:Probe,db:Session=Depends(get_db)):
     m=db.get(Catalog,(id,data.model))
     if c.generation!=generation:
         raise HTTPException(409,"Ключ изменился в ходе проверки")
+    from .capabilities import add
+    add(db,id,data.model,family,"probe",{data.operation:status},"Результат пробного запроса")
     m.probes={**m.probes,f"{family}/{data.operation}":{"result":status,"at":now()}}
     db.commit()
     return {"result":status,"qualification":"unverified"}

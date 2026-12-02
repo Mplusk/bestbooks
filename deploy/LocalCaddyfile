@@ -1,0 +1,5 @@
+https://localhost:8443 {
+    tls internal
+    reverse_proxy web:8080
+}
+

@@ -9,8 +9,10 @@ from .providers import Connection,configured,now,sync_one
 def dispatch():
     from .audit_worker import audit_book
     from .book_audits import BookAudit
+    from .chapter_audits import ChapterAudit, audit_chapter
     jobs=[]
     audits=[]
+    chapter_audits=[]
     with SessionLocal.begin() as db:
         for r in db.scalars(select(Run).where(Run.status.in_(["running","pause_requested","cancel_requested"]),
                                               Run.lease<now()).with_for_update(skip_locked=True)):
@@ -25,8 +27,15 @@ def dispatch():
         for audit in db.scalars(select(BookAudit).where(BookAudit.status=="queued",BookAudit.due<=now()).limit(4).with_for_update(skip_locked=True)):
             audits.append(audit.id)
             audit.due=now()+30
+        for audit in db.scalars(select(ChapterAudit).where(ChapterAudit.status=="running",ChapterAudit.lease<now()).with_for_update(skip_locked=True)):
+            audit.status,audit.error,audit.fence="unknown_remote_outcome","Потеряна связь с исполнителем",audit.fence+1
+        for audit in db.scalars(select(ChapterAudit).where(ChapterAudit.status=="queued",ChapterAudit.due<=now()).limit(4).with_for_update(skip_locked=True)):
+            chapter_audits.append(audit.id)
+            audit.due=now()+30
     for id in audits:
         audit_book.apply_async(args=[id],retry=False)
+    for id in chapter_audits:
+        audit_chapter.apply_async(args=[id],retry=False)
     for id in jobs:
         execute.apply_async(args=[id],retry=False)
 

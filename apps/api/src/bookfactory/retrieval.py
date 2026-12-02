@@ -4,7 +4,7 @@ import math
 from typing import Literal
 from fastapi import APIRouter,Depends,HTTPException,Query
 from pydantic import BaseModel
-from sqlalchemy import JSON,ForeignKey,String,Text,Index,func,select,text
+from sqlalchemy import JSON,ForeignKey,String,Text,DDL,event,func,literal_column,select,text
 from sqlalchemy.types import UserDefinedType
 from sqlalchemy.dialects.postgresql.base import ischema_names
 from sqlalchemy.orm import Mapped,Session,mapped_column
@@ -54,7 +54,12 @@ class StoredVector(Base):
     chunk_id:Mapped[str]=mapped_column(ForeignKey("retrieval_chunks.id",ondelete="CASCADE"),primary_key=True)
     embedding:Mapped[str]=mapped_column(Vector().with_variant(Text(),"sqlite"))
 
-Index("ix_revision_fts_ru",func.to_tsvector(text("'russian'::regconfig"),Revision.text),postgresql_using="gin").ddl_if(dialect="postgresql")
+event.listen(Revision.__table__,"after_create",DDL(
+    "ALTER TABLE literature_revisions ADD COLUMN search_vector tsvector GENERATED ALWAYS AS (to_tsvector('russian'::regconfig,text)) STORED"
+).execute_if(dialect="postgresql"))
+event.listen(Revision.__table__,"after_create",DDL(
+    "CREATE INDEX ix_revision_search_vector ON literature_revisions USING gin(search_vector)"
+).execute_if(dialect="postgresql"))
 
 def snapshot(db,branch):
     return dict(db.execute(select(BranchHead.scene_id,BranchHead.accepted_revision_id)
@@ -75,9 +80,9 @@ def matched(db,project_id,branch_id,q,limit=12,clock=None,reader=None):
             return []
         query=query.join(SceneScope,SceneScope.scene_id==Scene.id).where(SceneScope.at<=clock,SceneScope.reading_order<reader)
     if db.get_bind().dialect.name=="postgresql":
-        lexical=func.to_tsvector(text("'russian'::regconfig"),Revision.text)
+        lexical=literal_column("literature_revisions.search_vector")
         tsquery=func.websearch_to_tsquery(text("'russian'::regconfig"),q)
-        query=query.where(lexical.op("@@")(tsquery) | Revision.text.contains(q,autoescape=True)).order_by(
+        query=query.where(lexical.op("@@")(tsquery)).order_by(
             func.ts_rank_cd(lexical,tsquery).desc(),Scene.id)
     else:
         query=query.where(Revision.text.contains(q,autoescape=True)).order_by(Scene.id)
@@ -143,7 +148,9 @@ def index_one(id):
                 content=rev.text
             for pos in range(0,len(content),900):
                 chunk=content[pos:pos+1000]
-                values=api.embed(bind["model"],chunk)
+                from .permits import permit
+                with permit():
+                    values=api.embed(bind["model"],chunk)
                 vector=valid_vector(values,dim)
                 dim=len(values)
                 with SessionLocal.begin() as db:
@@ -183,7 +190,9 @@ def retrieve(project_id:str,q:str=Query(min_length=1,max_length=200),branch_id:s
     c,_,_=get_binding(db,bind)
     api=adapter(c)
     try:
-        vector=valid_vector(api.embed(bind["model"],q),b.dimensions)
+        from .permits import permit
+        with permit():
+            vector=valid_vector(api.embed(bind["model"],q),b.dimensions)
     except Exception:
         return {"items":lexical,"mode":"full_text","warning":"Модель поиска недоступна"}
     finally:

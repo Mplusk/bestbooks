@@ -56,6 +56,7 @@ class CreateBranch(BaseModel):
 class BranchEdit(BaseModel):
     expected_revision_id: str
     text: str
+    document: dict | None = None
 
 
 def main_branch(db: Session, project_id: str) -> Branch:
@@ -105,12 +106,14 @@ def create_branch(project_id: str, body: CreateBranch, db: Session = Depends(get
 
 @router.get("/projects/{project_id}/branches/{branch_id}/scenes/{scene_id}")
 def get_branch_scene(project_id: str, branch_id: str, scene_id: str, db: Session = Depends(get_db)):
+    from .editor import text_doc
     project(db, project_id); get_branch(db, project_id, branch_id); obj = scene(db, project_id, scene_id)
     head = db.get(BranchHead, (branch_id, scene_id))
     if head is None: raise HTTPException(404, "Сцена отсутствует в снимке ветки")
     rev = db.get(Revision, head.draft_revision_id) if head.draft_revision_id else None
     return {"id": scene_id, "title": obj.title, "branch_id": branch_id, "revision_id": head.draft_revision_id,
-            "accepted_revision_id": head.accepted_revision_id, "text": rev.text if rev else ""}
+            "accepted_revision_id": head.accepted_revision_id, "text": rev.text if rev else "",
+            "document": (rev.document or text_doc(rev.text, rev.id)) if rev else None}
 
 
 @router.put("/projects/{project_id}/branches/{branch_id}/scenes/{scene_id}")
@@ -118,17 +121,20 @@ def edit_branch_scene(project_id: str, branch_id: str, scene_id: str, body: Bran
     project(db, project_id, True); branch = get_branch(db, project_id, branch_id, True); obj = scene(db, project_id, scene_id)
     if branch.is_main:
         from .literature import save_revision
-        return save_revision(db, obj, body.expected_revision_id, body.text, "human")
+        return save_revision(db, obj, body.expected_revision_id, body.text, "human", document=body.document)
+    from .editor import text_doc, validate_document
     old = db.get(Revision, body.expected_revision_id)
     new = Revision(id=uid(), scene_id=scene_id, parent_id=body.expected_revision_id, text=body.text,
                    sha256=digest(body.text), source="human", provider=old.provider if old else None)
+    if body.document is not None: new.document = validate_document(body.document, body.text)
     result = db.execute(update(BranchHead).where(BranchHead.branch_id == branch_id, BranchHead.scene_id == scene_id,
                         BranchHead.draft_revision_id == body.expected_revision_id).values(draft_revision_id=new.id))
     if result.rowcount != 1:
         db.rollback(); raise HTTPException(409, "STALE_REVISION")
     db.add(new); db.commit()
     return {"id": scene_id, "title": obj.title, "branch_id": branch_id, "revision_id": new.id,
-            "accepted_revision_id": db.get(BranchHead, (branch_id, scene_id)).accepted_revision_id, "text": new.text}
+            "accepted_revision_id": db.get(BranchHead, (branch_id, scene_id)).accepted_revision_id, "text": new.text,
+            "document": new.document or text_doc(new.text, new.id)}
 
 
 @router.get("/projects/{project_id}/branches/{branch_id}/changes")

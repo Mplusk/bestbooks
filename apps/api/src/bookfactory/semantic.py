@@ -1,4 +1,6 @@
 """Author-declared world events, independent story and reading clocks, and POV memory."""
+import hashlib
+import json
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -184,16 +186,22 @@ def set_scope(project_id:str,scene_id:str,body:ScopeBody,db:Session=Depends(get_
 
 def scene_memory(db,project_id,scene_id):
     frame=db.get(SceneScope,scene_id)
-    if not frame:
-        return {"frame":None,"states":[]}
     rows=db.scalars(select(WorldEvent).where(WorldEvent.project_id==project_id)).all()
+    entity_rows=db.scalars(select(Entity).where(Entity.project_id==project_id)).all()
+    # Bind validation to concealed as well as visible source data without
+    # disclosing private canon to the writer's context.
+    source={"entities": sorted((record(e) for e in entity_rows),key=lambda e:e["id"]),
+            "events": sorted((record(e) for e in rows),key=lambda e:e["id"])}
+    source_hash=hashlib.sha256(json.dumps(source,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode("utf-8")).hexdigest()
+    if not frame:
+        return {"frame":None,"states":[],"source_hash":source_hash}
     states=project_state(rows,frame.at,frame.layer,frame.reading_order)
     # Concealed information about a secret does not enter the writer context through author notes.
     visible=[e for e in states["items"] if e["predicate"]!="revealed" and
              (e["predicate"] not in {"knows","holds_clue","inferred","belief"} or e["holder_id"]==frame.pov_id)]
-    entities={e.id:e for e in db.scalars(select(Entity).where(Entity.project_id==project_id))}
+    entities={e.id:e for e in entity_rows}
     visible=[e for e in visible if entities[e["entity_id"]].kind!="secret" or
              (frame.pov_id and e["holder_id"]==frame.pov_id)]
-    return {"frame":record(frame),"states":[{"id":e["id"],"entity":entities[e["entity_id"]].name,
+    return {"frame":record(frame),"source_hash":source_hash,"states":[{"id":e["id"],"entity":entities[e["entity_id"]].name,
             "predicate":e["predicate"],"value":e["value"],"at":e["at"]} for e in visible]}
 

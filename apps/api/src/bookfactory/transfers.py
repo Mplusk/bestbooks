@@ -62,7 +62,46 @@ def manuscript(db: Session, project_id: str, book_id: str) -> tuple[Book, list[t
     return obj, parts
 
 
-def epub_bytes(title: str, parts: list[tuple[str, str]]) -> bytes:
+def document_html(document: dict | None, text: str) -> str:
+    if not document:
+        return "".join("<p>" + escape(line) + "</p>" for line in text.split("\n"))
+    blocks = []
+    for block in document.get("content", []):
+        kind = block.get("type")
+        if kind == "horizontalRule": blocks.append("<hr/>"); continue
+        tag = "h" + str(block.get("attrs", {}).get("level", 1)) if kind == "heading" else "p"
+        nodes = []
+        for node in block.get("content", []):
+            if node.get("type") == "hardBreak": nodes.append("<br/>"); continue
+            content = escape(node.get("text", ""))
+            marks = {m.get("type") for m in node.get("marks", [])}
+            if "bold" in marks: content = "<strong>" + content + "</strong>"
+            if "italic" in marks: content = "<em>" + content + "</em>"
+            nodes.append(content)
+        blocks.append("<" + tag + ">" + "".join(nodes) + "</" + tag + ">")
+    return "".join(blocks)
+
+
+def document_markdown(document: dict | None, text: str) -> str:
+    if not document: return text
+    blocks = []
+    for block in document.get("content", []):
+        kind = block.get("type")
+        if kind == "horizontalRule": blocks.append("---"); continue
+        content = []
+        for node in block.get("content", []):
+            if node.get("type") == "hardBreak": content.append("  \n"); continue
+            part = re.sub(r"([\\`*_\[\]<>])", r"\\\1", node.get("text", ""))
+            marks = {m.get("type") for m in node.get("marks", [])}
+            if "bold" in marks: part = "**" + part + "**"
+            if "italic" in marks: part = "*" + part + "*"
+            content.append(part)
+        prefix = "#" * (block.get("attrs", {}).get("level", 1) + 2) + " " if kind == "heading" else ""
+        blocks.append(prefix + "".join(content))
+    return "\n\n".join(blocks)
+
+
+def epub_bytes(title: str, parts: list[tuple[str, str]], documents: list[dict | None] | None = None) -> bytes:
     def page(body: str) -> str:
         return '<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml" lang="ru"><head><title>' + escape(title) + '</title></head><body>' + body + '</body></html>'
     entries = []
@@ -73,7 +112,8 @@ def epub_bytes(title: str, parts: list[tuple[str, str]]) -> bytes:
         z.writestr("META-INF/container.xml", '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
         for index, (name, text) in enumerate(parts):
             filename = f"scene-{index}.xhtml"
-            body = "<h1>" + escape(name) + "</h1>" + "".join("<p>" + escape(p) + "</p>" for p in text.split("\n") if p.strip())
+            document = documents[index] if documents else None
+            body = "<h1>" + escape(name) + "</h1>" + document_html(document, text)
             z.writestr("OEBPS/" + filename, page(body))
             entries.append((f"s{index}", filename)); nav.append(f'<li><a href="{filename}">{escape(name)}</a></li>')
         z.writestr("OEBPS/nav.xhtml", page('<nav xmlns:epub="http://www.idpf.org/2007/ops" epub:type="toc"><ol>' + "".join(nav) + '</ol></nav>'))
@@ -86,14 +126,17 @@ def epub_bytes(title: str, parts: list[tuple[str, str]]) -> bytes:
 @router.get("/projects/{project_id}/books/{book_id}/export")
 def export_book(project_id: str, book_id: str, format: str = "txt", db: Session = Depends(get_db)):
     obj, parts = manuscript(db, project_id, book_id)
-    return render_book(obj.title, parts, format)
+    scenes = db.scalars(select(Scene).where(Scene.project_id == project_id, Scene.book_id == book_id).order_by(Scene.order, Scene.id)).all()
+    revisions = [db.get(Revision, s.revision_id) for s in scenes if s.revision_id]
+    documents = [r.document for r in revisions if r]
+    return render_book(obj.title, parts, format, documents)
 
 
-def render_book(title: str, parts: list[tuple[str, str]], format: str):
+def render_book(title: str, parts: list[tuple[str, str]], format: str, documents: list[dict | None] | None = None):
     if format == "txt":
         return file_response((title + "\n\n" + "\n\n".join(name + "\n\n" + text for name, text in parts)).encode("utf-8"), "text/plain; charset=utf-8", "txt")
     if format == "md":
-        return file_response(("# " + title + "\n\n" + "\n\n".join("## " + name + "\n\n" + text for name, text in parts)).encode("utf-8"), "text/markdown; charset=utf-8", "md")
+        return file_response(("# " + title + "\n\n" + "\n\n".join("## " + name + "\n\n" + document_markdown(documents[i] if documents else None, text) for i, (name, text) in enumerate(parts))).encode("utf-8"), "text/markdown; charset=utf-8", "md")
     if format == "docx":
         from docx import Document
         from docx.shared import Mm, Pt
@@ -102,19 +145,30 @@ def render_book(title: str, parts: list[tuple[str, str]], format: str):
         section.left_margin = section.right_margin = section.top_margin = section.bottom_margin = Mm(18)
         doc.styles["Normal"].font.size = Pt(11); doc.styles["Normal"].paragraph_format.line_spacing = 1.15
         doc.add_heading(title, 0)
-        for title, text in parts:
-            doc.add_heading(title, 1)
-            for line in text.splitlines(): doc.add_paragraph(line)
+        for index, (scene_title, text) in enumerate(parts):
+            doc.add_heading(scene_title, 1)
+            document = documents[index] if documents else None
+            if not document:
+                for line in text.split("\n"): doc.add_paragraph(line)
+                continue
+            for block in document.get("content", []):
+                kind = block.get("type")
+                paragraph = doc.add_heading(level=block.get("attrs", {}).get("level", 1)) if kind == "heading" else doc.add_paragraph()
+                for node in block.get("content", []):
+                    if node.get("type") == "hardBreak": paragraph.add_run().add_break(); continue
+                    run = paragraph.add_run(node.get("text", ""))
+                    marks = {m.get("type") for m in node.get("marks", [])}
+                    run.bold, run.italic = "bold" in marks, "italic" in marks
         out = io.BytesIO(); doc.save(out)
         return file_response(out.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx")
     if format == "epub":
-        return file_response(epub_bytes(title, parts), "application/epub+zip", "epub")
+        return file_response(epub_bytes(title, parts, documents), "application/epub+zip", "epub")
     if format == "pdf":
         try:
             from weasyprint import HTML, CSS
         except ImportError as exc:
             raise HTTPException(503, "PDF-рендерер не установлен") from exc
-        html = "<html lang='ru'><meta charset='utf-8'><body><h1>" + escape(title) + "</h1>" + "".join("<h2>" + escape(scene_title) + "</h2>" + "".join("<p>" + escape(line) + "</p>" for line in text.splitlines()) for scene_title, text in parts) + "</body></html>"
+        html = "<html lang='ru'><meta charset='utf-8'><body><h1>" + escape(title) + "</h1>" + "".join("<h2>" + escape(scene_title) + "</h2>" + document_html(documents[i] if documents else None, text) for i, (scene_title, text) in enumerate(parts)) + "</body></html>"
         def no_network(url, *args, **kwargs):
             raise ValueError("Внешние ресурсы запрещены")
         pdf = HTML(string=html, url_fetcher=no_network).write_pdf(stylesheets=[CSS(string="@page {size:A5; margin:18mm} body {font:11pt sans-serif; line-height:1.15}")])
@@ -123,6 +177,7 @@ def render_book(title: str, parts: list[tuple[str, str]], format: str):
 
 
 class ImportedText(BaseModel):
+    source_file_id: str | None = None
     title: str = Field(min_length=1, max_length=300)
     text: str = Field(max_length=25 * 1024 * 1024)
 
@@ -161,7 +216,7 @@ async def preview_import(file: UploadFile = File(...)):
 @router.post("/projects/{project_id}/books/{book_id}/import", status_code=201)
 def import_text(project_id: str, book_id: str, body: ImportedText, db: Session = Depends(get_db)):
     from .literature import SceneCreate, create_scene
-    return create_scene(project_id, book_id, SceneCreate(title=body.title, text=body.text), db)
+    return create_scene(project_id, book_id, SceneCreate(title=body.title, text=body.text, source_file_id=body.source_file_id), db)
 
 
 def export_project_drafts(project_id: str, db: Session = Depends(get_db)):

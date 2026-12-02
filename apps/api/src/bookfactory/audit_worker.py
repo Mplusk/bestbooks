@@ -87,12 +87,19 @@ def audit_book(id):
     try:
         with heartbeat(id,work["fence"],BookAudit):
             api=adapter(c)
-            report=review_book(api,work["binding"],work["context"],m.input_limit,m.output_limit)
+            from .permits import permit
+            with permit():
+                report=review_book(api,work["binding"],work["context"],m.input_limit,m.output_limit)
     except Exception as exc:
         error=normalize_error(exc)
     finally:
         if api:
             api.close()
     with SessionLocal.begin() as db:
-        complete_book_audit(db,id,work["fence"],report=report,error=error)
+        if error=="local_capacity":
+            row=db.get(BookAudit,id)
+            if row.fence==work["fence"] and row.status=="running":
+                row.status,row.lease,row.due="queued",0,int(time.time())+5
+        else:
+            complete_book_audit(db,id,work["fence"],report=report,error=error)
 

@@ -10,16 +10,12 @@ from sqlalchemy.orm import sessionmaker
 from bookfactory.db import Base, get_db
 from bookfactory.literature import router, digest, build_scene_context, save_ai_draft, save_ai_review, save_ai_extractions
 from bookfactory import semantic  # register semantic models before test schema creation
-from bookfactory import campaigns, book_audits  # register chapter, job and audit models
+from bookfactory import campaigns, book_audits, changes, files, style  # register all referenced models
 
 
 @pytest.fixture
-def client(tmp_path):
-    engine = create_engine(f"sqlite:///{tmp_path / 'test.db'}", connect_args={"check_same_thread": False})
-    @event.listens_for(engine, "connect")
-    def enable_foreign_keys(connection, _record):
-        connection.execute("PRAGMA foreign_keys=ON")
-    Base.metadata.create_all(engine)
+def client(isolated_engine):
+    engine=isolated_engine
     factory = sessionmaker(engine, expire_on_commit=False)
     app = FastAPI()
     app.include_router(router, prefix="/api/v1")
@@ -118,7 +114,14 @@ def test_draft_export_import_and_zip_traversal(client):
     archive = client.get(f"/api/v1/projects/{p['id']}/archive-export")
     imported = client.post("/api/v1/archives/import", files={"file": ("draft.zip", archive.content, "application/zip")})
     assert imported.status_code == 201
+    assert imported.json()["content_hash_verified"] is True
     new_id = imported.json()["id"]
+    restoration = client.get(f"/api/v1/projects/{new_id}/restoration").json()
+    assert restoration["restored_unverified"] is True
+    attest_path = f"/api/v1/projects/{new_id}/restoration/attest"
+    assert client.post(attest_path, json={"content_sha256": "0" * 64, "confirm": True}).status_code == 409
+    assert client.post(attest_path, json={"content_sha256": restoration["content_sha256"], "confirm": False}).status_code == 422
+    assert client.post(attest_path, json={"content_sha256": restoration["content_sha256"], "confirm": True}).status_code == 200
     books = client.get(f"/api/v1/projects/{new_id}/books").json()
     restored_scene = client.get(f"/api/v1/projects/{new_id}/books/{books[0]['id']}/scenes").json()[0]
     assert restored_scene["text"] == update["text"]
@@ -159,8 +162,11 @@ def test_branch_isolated_and_archive_restores_branch_heads(client):
     edit = client.put(main_path, json={"text": "Главная ветка", "expected_revision_id": s["revision_id"]})
     assert edit.status_code == 200
     assert client.get(branch_path).json()["text"] == "Ёж 🦔"
-    changed = client.put(branch_path, json={"text": "Альтернативный вариант", "expected_revision_id": s["revision_id"]})
+    from uuid import uuid4
+    rich = {"type":"doc", "content":[{"type":"paragraph", "attrs":{"blockId":str(uuid4())}, "content":[{"type":"text", "text":"Альтернативный вариант", "marks":[{"type":"bold"}]}]}]}
+    changed = client.put(branch_path, json={"text": "Альтернативный вариант", "document": rich, "expected_revision_id": s["revision_id"]})
     assert changed.status_code == 200
+    assert changed.json()["document"] == rich
     assert client.get(main_path).json()["text"] == "Главная ветка"
     assert client.put(branch_path, json={"text": "Конфликт", "expected_revision_id": s["revision_id"]}).status_code == 409
     assert len(client.get(prefix + f"/branches/{branch['id']}/changes").json()) == 1
@@ -175,6 +181,84 @@ def test_branch_isolated_and_archive_restores_branch_heads(client):
     sid = restored_scenes[0]["id"]
     restored = client.get(f"/api/v1/projects/{new_id}/branches/{restored_branch['id']}/scenes/{sid}")
     assert restored.status_code == 200 and restored.json()["text"] == "Альтернативный вариант"
+    assert restored.json()["document"] == rich
+
+
+def test_rich_text_survives_transfer_and_keeps_protected_anchor(client):
+    import io
+    import zipfile
+    from docx import Document
+    from uuid import uuid4
+    p, b, s = make_scene(client)
+    path=f"/api/v1/projects/{p['id']}/scenes/{s['id']}"
+    doc={"type":"doc", "content":[{"type":"paragraph", "attrs":{"blockId":str(uuid4())}, "content":[{"type":"text","text":"Ёж", "marks":[{"type":"bold"}]},{"type":"text","text":" 🦔"}]}]}
+    updated=client.put(path,json={"text":"Ёж 🦔","document":doc,"expected_revision_id":s["revision_id"]}).json()
+    from bookfactory.editor import ProtectedSpan
+    import hashlib
+    with client.factory.begin() as db:
+        db.add(ProtectedSpan(id=str(uuid4()), project_id=p["id"], scene_id=s["id"], revision_id=updated["revision_id"], quote="Ёж", sha256=hashlib.sha256("Ёж".encode()).hexdigest(), start_offset=0, active=True))
+    base=f"/api/v1/projects/{p['id']}/books/{b['id']}"
+    docx=Document(io.BytesIO(client.get(base+"/export",params={"format":"docx"}).content))
+    assert any(run.text == "Ёж" and run.bold for paragraph in docx.paragraphs for run in paragraph.runs)
+    epub=zipfile.ZipFile(io.BytesIO(client.get(base+"/export",params={"format":"epub"}).content))
+    assert b"<strong>" in epub.read("OEBPS/scene-0.xhtml")
+    original_text_export = client.get(base+"/export",params={"format":"txt"}).content
+    archive=client.get(f"/api/v1/projects/{p['id']}/archive-export")
+    result=client.post("/api/v1/archives/import", files={"file": ("project.zip",archive.content,"application/zip")})
+    assert result.status_code == 201 and result.json()["content_hash_verified"]
+    newp=result.json()["id"]; newb=client.get(f"/api/v1/projects/{newp}/books").json()[0]
+    news=client.get(f"/api/v1/projects/{newp}/books/{newb['id']}/scenes").json()[0]
+    assert news["document"] == doc
+    assert client.get(f"/api/v1/projects/{newp}/books/{newb['id']}/export",params={"format":"txt"}).content == original_text_export
+    with client.factory.begin() as db:
+        from sqlalchemy import select
+        spans=db.scalars(select(ProtectedSpan).where(ProtectedSpan.project_id==newp)).all()
+        assert len(spans)==1 and spans[0].quote=="Ёж" and spans[0].revision_id==news["revision_id"]
+
+
+def test_original_blob_style_and_source_link_survive_portable_archive(client, tmp_path, monkeypatch):
+    import io
+    import zipfile
+    from sqlalchemy import select
+    from bookfactory.files import FileObject, save, storage_path
+    from bookfactory.style import StyleCard
+    from bookfactory.literature import Revision
+    p, b, s=make_scene(client)
+    monkeypatch.setenv("BLOB_DIR", str(tmp_path / "source-blobs"))
+    original="Рукопись ёж 🦔".encode("utf-8")
+    from docx import Document
+    doc = Document(); doc.add_paragraph("Оригинал DOCX")
+    docx_buffer=io.BytesIO(); doc.save(docx_buffer); original_docx=docx_buffer.getvalue()
+    with client.factory.begin() as db:
+        obj=save(db,p["id"],original,"источник.txt","text/plain","import_source")
+        docx_file=save(db,p["id"],original_docx,"источник.docx","application/vnd.openxmlformats-officedocument.wordprocessingml.document","import_source")
+        db.get(Revision,s["revision_id"]).source_file_id=obj.id
+        db.add(StyleCard(project_id=p["id"],scope="author",target_id=p["id"],title="Голос",fields={"tone":"спокойный"},locks=["tone"],samples=[],created_at=1,approved_at=2))
+        docx_id=docx_file.id
+    assert client.post(f"/api/v1/projects/{p['id']}/books/{b['id']}/scenes",json={"title":"DOCX", "text":"Оригинал DOCX", "source_file_id":docx_id}).status_code == 201
+    archive=client.get(f"/api/v1/projects/{p['id']}/archive-export")
+    assert archive.status_code == 200
+    zipped=zipfile.ZipFile(io.BytesIO(archive.content))
+    assert any(name.startswith("blobs/") for name in zipped.namelist())
+    corrupted=io.BytesIO()
+    with zipfile.ZipFile(corrupted,"w") as broken:
+        for name in zipped.namelist():
+            value=zipped.read(name)
+            if name.startswith("blobs/") and value: value=bytes([value[0] ^ 1])+value[1:]
+            broken.writestr(name,value)
+    count_before=len(client.get("/api/v1/projects").json())
+    failed=client.post("/api/v1/archives/import",files={"file":("corrupt.zip",corrupted.getvalue(),"application/zip")})
+    assert failed.status_code==422 and len(client.get("/api/v1/projects").json())==count_before
+    monkeypatch.setenv("BLOB_DIR", str(tmp_path / "destination-blobs"))
+    restored=client.post("/api/v1/archives/import",files={"file":("project.zip",archive.content,"application/zip")})
+    assert restored.status_code == 201 and restored.json()["content_hash_verified"], restored.text
+    newp=restored.json()["id"]
+    with client.factory.begin() as db:
+        sources=db.scalars(select(FileObject).where(FileObject.project_id==newp)).all()
+        assert {storage_path(source.sha256).read_bytes() for source in sources} == {original, original_docx}
+        assert all(db.scalar(select(Revision).where(Revision.source_file_id==source.id)) is not None for source in sources)
+        cards=db.scalars(select(StyleCard).where(StyleCard.project_id==newp)).all()
+        assert len(cards)==1 and cards[0].target_id==newp and cards[0].fields["tone"]=="спокойный"
 
 
 def test_demo_seed_is_explicit_and_scoped(client, monkeypatch):
@@ -188,8 +272,20 @@ def test_demo_seed_is_explicit_and_scoped(client, monkeypatch):
     result = client.post("/api/v1/demo/seed")
     assert result.status_code == 201
     one, two = result.json()["project_ids"]
-    assert len(client.get(f"/api/v1/projects/{one}/books").json()) == 2
+    seeded_books = client.get(f"/api/v1/projects/{one}/books").json()
+    assert len(seeded_books) == 2
     assert client.get(f"/api/v1/projects/{two}/facts").json()[0]["value"] == "картограф"
+    from sqlalchemy import select
+    from bookfactory.campaigns import Chapter, ChapterScene
+    from bookfactory.semantic import WorldEvent, SceneScope
+    with client.factory.begin() as db:
+        chapters = db.scalars(select(Chapter).where(Chapter.project_id == one)).all()
+        assert len(chapters) == 6
+        assert sum(len(db.scalars(select(ChapterScene).where(ChapterScene.chapter_id == c.id)).all()) for c in chapters) == 12
+        assert len(db.scalars(select(SceneScope).where(SceneScope.project_id == one)).all()) == 12
+        events = db.scalars(select(WorldEvent).where(WorldEvent.project_id == one)).all()
+        assert any(e.predicate == "health" and "правого" in e.value for e in events)
+        assert sum(e.predicate == "holder" for e in events) >= 4
 
 
 def test_final_validation_is_explicitly_inconclusive_without_all_formal_checks(client, monkeypatch):
@@ -293,3 +389,202 @@ def test_formal_fact_is_compared_to_scoped_world(client, monkeypatch, claim, exp
         report = final_validate(db, p["id"], s["id"], s["revision_id"], source, steps)
         assert report["status"] == expected
         if expected == "FAIL": assert report["issues"][0]["category"] == "FORMAL_CANON"
+
+
+def test_multiscene_book_audit_and_release_are_bound_to_frozen_inputs(client, monkeypatch):
+    import sys
+    from types import ModuleType, SimpleNamespace
+    from bookfactory.book_audits import BookAudit, build_book_manifest, claim_book_audit, complete_book_audit
+    from bookfactory.branches import BranchHead, CanonCommit, main_branch
+    from bookfactory.campaigns import Chapter, ChapterScene
+    from bookfactory.literature import Scene, Validation, manifest_hash, uid
+    p, b, first = make_scene(client)
+    second = client.post(f"/api/v1/projects/{p['id']}/books/{b['id']}/scenes", json={"title": "Вторая", "text": "В порту дождь", "order": 1}).json()
+    sources = {s["id"]: {"scene_revision_id": s["revision_id"], "text": s["text"], "provider": None, "plan": {"id": "p"}, "style": {"id": "s"}, "world": {"frame": {"at": 1, "layer": "reality"}}} for s in (first, second)}
+    fake_jobs = ModuleType("bookfactory.jobs"); fake_jobs.scene_context = lambda _db, _p, sid: sources[sid]
+    monkeypatch.setitem(sys.modules, "bookfactory.jobs", fake_jobs)
+    monkeypatch.setattr("bookfactory.book_audits.get_binding", lambda *_: (SimpleNamespace(generation=1, provider="openai"), SimpleNamespace(), "responses"))
+    with client.factory.begin() as db:
+        branch = main_branch(db, p["id"])
+        chapter = Chapter(id=uid(), project_id=p["id"], book_id=b["id"], title="Глава", order=0)
+        db.add(chapter); db.flush()
+        for order, s in enumerate((first, second)):
+            db.add(ChapterScene(chapter_id=chapter.id, scene_id=s["id"], order=order))
+            obj = db.get(Scene, s["id"]); obj.accepted_revision_id = s["revision_id"]
+            db.get(BranchHead, (branch.id, s["id"])).accepted_revision_id = s["revision_id"]
+            db.add(Validation(id="report-" + str(order), project_id=p["id"], scene_id=s["id"], revision_id=s["revision_id"], status="PASS", issues=[], coverage={"kind": "final_validation", "not_run": [], "source_manifest_hash": manifest_hash(sources[s["id"]])}))
+        db.flush()
+        commit = CanonCommit(id=uid(), project_id=p["id"], branch_id=branch.id, scene_id=second["id"], revision_id=second["revision_id"], validation_id="report-1", snapshot={}, fact_ids=[])
+        db.add(commit); branch.canon_head_id=commit.id; db.flush()
+        manifest=build_book_manifest(db,p["id"],b["id"])
+        binding={"credential_generation":1,"provider":"openai","family":"responses","model":"test"}
+        for key in ("invalid-audit", "valid-audit"):
+            db.add(BookAudit(id=key, project_id=p["id"], book_id=b["id"], status="queued", manifest=manifest, manifest_sha256=manifest_hash(manifest), binding=binding))
+    with client.factory.begin() as db:
+        work = claim_book_audit(db, "invalid-audit")
+        assert work and len(work["context"]["scenes"]) == 2
+        fence = work["fence"]
+    coverage = {"status": "PASS", "reason": "Все сцены проверены"}
+    with client.factory.begin() as db:
+        bad = complete_book_audit(db,"invalid-audit",fence,{"summary":"", "findings":[{"revision_id": first["revision_id"], "quote":"несуществующая цитата", "severity":"major"}], "chapter_coverage":coverage,"series_coverage":coverage})
+        assert bad["status"] == "INCONCLUSIVE"
+    with client.factory.begin() as db:
+        work = claim_book_audit(db, "valid-audit")
+        fence = work["fence"]
+    with client.factory.begin() as db:
+        completed = complete_book_audit(db,"valid-audit",fence,{"summary":"Готово", "findings":[], "chapter_coverage":coverage,"series_coverage":coverage})
+        assert completed["status"] == "PASS"
+    route=f"/api/v1/projects/{p['id']}/books/{b['id']}/releases"
+    release=client.post(route,json={"audit_id":"valid-audit"})
+    assert release.status_code == 201, release.text
+    response=client.get(route+f"/{release.json()['id']}/export")
+    assert "Ёж 🦔" in response.text and "В порту дождь" in response.text
+    archive=client.get(f"/api/v1/projects/{p['id']}/archive-export")
+    restored=client.post("/api/v1/archives/import", files={"file": ("project.zip", archive.content, "application/zip")})
+    assert restored.status_code == 201 and restored.json()["content_hash_verified"], restored.text
+    newp=restored.json()["id"]; newb=client.get(f"/api/v1/projects/{newp}/books").json()[0]
+    assert len(client.get(f"/api/v1/projects/{newp}/books/{newb['id']}/releases").json()) == 1
+    with client.factory.begin() as db:
+        from sqlalchemy import select
+        restored_audits=db.scalars(select(BookAudit).where(BookAudit.project_id==newp)).all()
+        assert len(restored_audits)==2 and all(a.status=="restored_unverified" for a in restored_audits)
+
+
+def test_formal_rule_blocks_unless_scoped_exception_exists(client, monkeypatch):
+    import json, sys
+    from types import ModuleType
+    from bookfactory.literature import final_validate, manifest_hash
+    from bookfactory.semantic import Entity, WorldEvent
+    p, _, s = make_scene(client)
+    source = {"scene_revision_id": s["revision_id"], "text": s["text"], "plan": {"id": "p"}, "style": {"id": "s"}, "world": {"frame": {"at": 4, "layer": "reality"}}}
+    fake_jobs = ModuleType("bookfactory.jobs"); fake_jobs.scene_context = lambda *_: source
+    monkeypatch.setitem(sys.modules, "bookfactory.jobs", fake_jobs)
+    with client.factory.begin() as db:
+        character = Entity(project_id=p["id"], name="Ёж", kind="character", description="")
+        rule = Entity(project_id=p["id"], name="Запрет", kind="rule", description="")
+        db.add_all([character, rule]); db.flush()
+        state = WorldEvent(project_id=p["id"], entity_id=character.id, predicate="ability", value="телепортация", at=1, layer="reality", source="Прежняя декларация")
+        rule_event = WorldEvent(project_id=p["id"], entity_id=rule.id, predicate="ability", value=json.dumps({"type":"forbidden_values","subject":"Ёж","predicate":"ability","values":["телепортация"]}), at=2, layer="reality", source="Правило мира")
+        db.add_all([state,rule_event]); db.flush()
+        assertion = {"subject":"Ёж", "predicate":"ability", "value":"телепортация", "quote":"Ёж", "modality":"narrated_observation"}
+        result = save_ai_extractions(db, p["id"], s["id"], s["revision_id"], [assertion]); h = manifest_hash(source)
+        steps = [
+            {"role":"extractor", "status":"succeeded", "target_revision_id":s["revision_id"], "source_manifest_hash":h, "output":{"facts":[assertion]}, "extraction":result},
+            {"role":"continuity_reviewer", "status":"succeeded", "target_revision_id":s["revision_id"], "source_manifest_hash":h, "output":{"findings":[], "plan_compliance":{"status":"PASS","reason":"Да","quote":"Ёж"}, "extraction_coverage":{"status":"PASS","reason":"Проверено"}}},
+            {"role":"style_reviewer", "status":"succeeded", "target_revision_id":s["revision_id"], "source_manifest_hash":h, "output":{"findings":[]}},
+        ]
+        blocked = final_validate(db, p["id"], s["id"], s["revision_id"], source, steps)
+        assert blocked["status"] == "FAIL" and any(i["category"] == "FORMAL_RULE" for i in blocked["issues"])
+        exception = WorldEvent(project_id=p["id"], entity_id=rule.id, predicate="exception", value=json.dumps({"subject":"Ёж","predicate":"ability","until":5}), at=3, layer="reality", source="Разрешённое событие", basis_id=rule_event.id)
+        db.add(exception); db.flush()
+        permitted = final_validate(db, p["id"], s["id"], s["revision_id"], source, steps)
+        assert permitted["status"] == "PASS"
+
+
+def test_hidden_world_source_changes_invalidate_scene_context(client):
+    from bookfactory.semantic import Entity, WorldEvent, SceneScope, scene_memory
+    p, _, s = make_scene(client)
+    with client.factory.begin() as db:
+        hero = Entity(project_id=p["id"], name="Герой", kind="character", description="")
+        secret = Entity(project_id=p["id"], name="Тайна", kind="secret", description="Секрет")
+        db.add_all([hero, secret]); db.flush()
+        db.add(SceneScope(project_id=p["id"], scene_id=s["id"], at=10, reading_order=1, layer="reality", pov_id=hero.id))
+        hidden = WorldEvent(project_id=p["id"], entity_id=secret.id, predicate="revealed", value="секретное", at=1, reading_order=10, layer="reality", source="Автор")
+        db.add(hidden); db.flush()
+        before = scene_memory(db,p["id"],s["id"])
+        assert "секретное" not in str(before) and not before["states"]
+        hidden.value = "другая тайна"; db.flush()
+        after = scene_memory(db,p["id"],s["id"])
+        assert after["source_hash"] != before["source_hash"] and not after["states"]
+
+
+def test_knowledge_resolution_requires_unique_holder_and_registered_basis(client, monkeypatch):
+    import sys
+    from types import ModuleType
+    from bookfactory.literature import final_validate, manifest_hash
+    from bookfactory.semantic import Entity, WorldEvent
+    p, _, s = make_scene(client)
+    source = {"scene_revision_id":s["revision_id"], "text":s["text"], "plan":{"id":"p"}, "style":{"id":"s"}, "world":{"frame":{"at":10,"layer":"reality"}}}
+    fake_jobs = ModuleType("bookfactory.jobs"); fake_jobs.scene_context=lambda *_:source
+    monkeypatch.setitem(sys.modules,"bookfactory.jobs",fake_jobs)
+    with client.factory.begin() as db:
+        secret=Entity(project_id=p["id"],name="Тайна",kind="secret",description="")
+        clue=Entity(project_id=p["id"],name="Улика",kind="other",description="")
+        nora=Entity(project_id=p["id"],name="Нора",kind="character",description="")
+        lina=Entity(project_id=p["id"],name="Лина",kind="character",description="")
+        db.add_all([secret,clue,nora,lina]); db.flush()
+        basis=WorldEvent(project_id=p["id"],entity_id=clue.id,predicate="holds_clue",value="письмо",at=2,layer="reality",holder_id=nora.id,source="Письмо")
+        db.add(basis); db.flush()
+        learned=WorldEvent(project_id=p["id"],entity_id=secret.id,predicate="inferred",value="истина",at=3,layer="reality",holder_id=nora.id,source="Вывод по письму",basis_id=basis.id)
+        db.add(learned); db.flush()
+        def validate(holder,basis_id):
+            fact={"subject":"Тайна","predicate":"inferred","value":"истина","quote":"Ёж","modality":"narrated_observation","holder":holder,"basis_event_id":basis_id}
+            extraction=save_ai_extractions(db,p["id"],s["id"],s["revision_id"],[fact]); h=manifest_hash(source)
+            steps=[{"role":"extractor","status":"succeeded","target_revision_id":s["revision_id"],"source_manifest_hash":h,"output":{"facts":[fact]},"extraction":extraction},
+                {"role":"continuity_reviewer","status":"succeeded","target_revision_id":s["revision_id"],"source_manifest_hash":h,"output":{"findings":[],"plan_compliance":{"status":"PASS","reason":"Да","quote":"Ёж"},"extraction_coverage":{"status":"PASS","reason":"Проверено"}}},
+                {"role":"style_reviewer","status":"succeeded","target_revision_id":s["revision_id"],"source_manifest_hash":h,"output":{"findings":[]}}]
+            return final_validate(db,p["id"],s["id"],s["revision_id"],source,steps)
+        assert validate("Нора",basis.id)["status"] == "PASS"
+        assert validate("Лина",basis.id)["status"] == "INCONCLUSIVE"
+        assert validate("Нора",None)["status"] == "INCONCLUSIVE"
+        assert validate(None,basis.id)["status"] == "INCONCLUSIVE"
+        db.add(Entity(project_id=p["id"],name="Нора",kind="character",description="Другая")); db.flush()
+        assert validate("Нора",basis.id)["status"] == "INCONCLUSIVE"
+
+
+def test_knowledge_provenance_survives_archive_with_remapped_event(client):
+    from sqlalchemy import select
+    from bookfactory.literature import Fact
+    from bookfactory.semantic import Entity, WorldEvent
+    p, _, s = make_scene(client)
+    with client.factory.begin() as db:
+        secret=Entity(project_id=p["id"],name="Тайна",kind="secret",description="")
+        nora=Entity(project_id=p["id"],name="Нора",kind="character",description="")
+        db.add_all([secret,nora]); db.flush()
+        basis=WorldEvent(project_id=p["id"],entity_id=secret.id,predicate="holds_clue",value="письмо",at=1,layer="reality",holder_id=nora.id,source="Источник")
+        db.add(basis); db.flush()
+        old_basis=basis.id
+        db.add(Fact(project_id=p["id"],subject="Тайна",predicate="inferred",value="истина",source_type="author_declaration",status="proposal",holder="Нора",basis_event_id=old_basis))
+    archive=client.get(f"/api/v1/projects/{p['id']}/archive-export")
+    restored=client.post("/api/v1/archives/import", files={"file":("project.zip",archive.content,"application/zip")})
+    assert restored.status_code == 201, restored.text
+    with client.factory.begin() as db:
+        fact=db.scalar(select(Fact).where(Fact.project_id==restored.json()["id"]))
+        assert fact.holder == "Нора" and fact.basis_event_id != old_basis
+        assert db.get(WorldEvent,fact.basis_event_id).source == "Источник"
+
+
+def test_replacing_accepted_scene_requires_review_for_removed_facts_and_deduplicates(client, monkeypatch):
+    import sys
+    from types import ModuleType
+    from sqlalchemy import select
+    from bookfactory.branches import BranchHead, main_branch
+    from bookfactory.literature import Fact, Scene, Validation, manifest_hash, uid
+    p, _, s=make_scene(client)
+    with client.factory.begin() as db:
+        scene=db.get(Scene,s["id"]); scene.accepted_revision_id=s["revision_id"]
+        head=db.get(BranchHead,(main_branch(db,p["id"]).id,s["id"])); head.accepted_revision_id=s["revision_id"]
+        old=Fact(id=uid(),project_id=p["id"],subject="Ключ",predicate="holder",value="Нора",source_type="model_extraction",status="accepted",source_revision_id=s["revision_id"],modality="narrated_observation")
+        db.add(old); old_id=old.id
+    revised=client.put(f"/api/v1/projects/{p['id']}/scenes/{s['id']}",json={"text":"Новая редакция","expected_revision_id":s["revision_id"]}).json()
+    source={"scene_revision_id":revised["revision_id"],"text":"Новая редакция"}
+    fake_jobs=ModuleType("bookfactory.jobs"); fake_jobs.scene_context=lambda *_:source
+    monkeypatch.setitem(sys.modules,"bookfactory.jobs",fake_jobs)
+    report_id=uid()
+    with client.factory.begin() as db:
+        db.add(Validation(id=report_id,project_id=p["id"],scene_id=s["id"],revision_id=revised["revision_id"],status="PASS",issues=[],coverage={"kind":"final_validation","not_run":[],"base_canon_head_id":None,"source_manifest_hash":manifest_hash(source),"canon_fact_ids":[]}))
+    url=f"/api/v1/projects/{p['id']}/scenes/{s['id']}/accept"
+    body={"expected_revision_id":revised["revision_id"],"check_id":report_id,"expected_canon_head_id":None}
+    denied=client.post(url,json=body)
+    assert denied.status_code == 409 and "изменения канона" in denied.json()["detail"]
+    with client.factory.begin() as db:
+        assert db.get(Fact,old_id).status == "accepted"
+        a=Fact(id=uid(),project_id=p["id"],subject="Ключ",predicate="holder",value="Нора",source_type="model_extraction",status="proposal",source_revision_id=revised["revision_id"],modality="narrated_observation")
+        b=Fact(id=uid(),project_id=p["id"],subject="Ключ",predicate="holder",value="Нора",source_type="model_extraction",status="proposal",source_revision_id=revised["revision_id"],modality="narrated_observation")
+        db.add_all([a,b]); db.get(Validation,report_id).coverage={"kind":"final_validation","not_run":[],"base_canon_head_id":None,"source_manifest_hash":manifest_hash(source),"canon_fact_ids":[a.id,b.id]}
+    accepted=client.post(url,json=body)
+    assert accepted.status_code == 200, accepted.text
+    with client.factory.begin() as db:
+        facts=db.scalars(select(Fact).where(Fact.project_id==p["id"])).all()
+        assert db.get(Fact,old_id).status == "superseded"
+        assert sum(f.status == "accepted" for f in facts) == 1

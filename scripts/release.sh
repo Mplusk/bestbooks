@@ -41,30 +41,16 @@ for service in scheduler api worker; do
     exit 1
   fi
 done
-backup_dir="$(mktemp -d "$backups/.staging.XXXXXXXX")"
 trap 'echo "Release failed; maintenance remains active. Inspect logs and restore plan." >&2' ERR
-postgres_id="$("${compose[@]}" ps -q postgres)"
 identity="$deployment_root/shared/backup-age.key"
 if [[ ! -s "$identity" ]]; then
   age-keygen -o "$identity" >/dev/null 2>&1
   chmod 0600 "$identity"
 fi
-recipient="$(age-keygen -y "$identity")"
-docker exec "$postgres_id" sh -c 'exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' | age -r "$recipient" > "$backup_dir/database.pgdump.age"
-test -s "$backup_dir/database.pgdump.age"
-age -d -i "$identity" "$backup_dir/database.pgdump.age" | docker exec -i "$postgres_id" pg_restore --list >/dev/null
-docker run --rm --network none -v "$blob_volume:/source:ro" --entrypoint tar \
-  pgvector/pgvector:0.8.2-pg17@sha256:feb68f4f15446397d8cac7f4fe48fe4586de83160d1fc48b46283312d1a33966 \
-  -C /source -czf - . | age -r "$recipient" > "$backup_dir/blobs.tar.gz.age"
-age -d -i "$identity" "$backup_dir/blobs.tar.gz.age" | gzip -t
-(cd "$backup_dir" && sha256sum database.pgdump.age blobs.tar.gz.age > SHA256SUMS)
-previous_version=none
-if [[ -L "$deployment_root/current" ]]; then
-  previous_version="$(basename "$(readlink -f "$deployment_root/current")")"
-fi
-printf '%s\n' "$previous_version" > "$backup_dir/app-version"
-mv "$backup_dir" "$backups/$(date -u +%Y%m%dT%H%M%SZ)-${APP_VERSION:-unknown}"
+BOOKFACTORY_LOCK_HELD=1 BOOKFACTORY_ROOT="$deployment_root" bash "$root/scripts/backup.sh"
+"${compose[@]}" --profile tools run --rm --no-deps --entrypoint python migrate /opt/bookfactory/scripts/verify-db-migration.py
 "${compose[@]}" --profile tools run --rm migrate
+"${compose[@]}" run --rm --no-deps --entrypoint python api /opt/bookfactory/scripts/verify-db-runtime.py
 "${compose[@]}" up -d --wait api web
 api_id="$("${compose[@]}" ps -q api)"
 docker exec "$api_id" python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready',timeout=5)"

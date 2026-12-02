@@ -19,11 +19,9 @@ drill_failed() {
 trap drill_failed ERR
 exec 9>"$root/shared/deploy.lock"
 flock -w 120 9
-snapshot="$(find "$root/backups" -mindepth 1 -maxdepth 1 -type d -name 'auto-*' | sort | tail -1)"
-[[ -n "$snapshot" ]] && test -f "$snapshot/manifest.json"
+snapshot="$(find "${BOOKFACTORY_BACKUP_DIR:-$root/backups}" -mindepth 1 -maxdepth 1 -type d -name 'auto-*' | sort | tail -1)"
+[[ -n "$snapshot" ]] && { test -f "$snapshot/manifest.json" || test -f "$snapshot/manifest.json.age"; }
 (cd "$snapshot" && sha256sum -c SHA256SUMS)
-python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d == {"blob_count":0,"mode":"postgres_dump_empty_blobs","version":1}' "$snapshot/manifest.json"
-age -d -i "$identity" "$snapshot/blobs.tar.gz.age" | tar -tzf - | awk '$0 != "./" { bad=1 } END { exit bad }'
 postgres_id="$(docker ps --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=postgres --format '{{.ID}}')"
 [[ "$postgres_id" =~ ^[a-f0-9]{12,64}$ ]]
 database="bf_drill_$(date -u +%Y%m%d%H%M%S)"
@@ -32,6 +30,7 @@ docker exec "$postgres_id" sh -c 'createdb -U "$POSTGRES_USER" "$1"' _ "$databas
 cleanup() { docker exec "$postgres_id" sh -c 'dropdb -U "$POSTGRES_USER" --if-exists "$1"' _ "$database" >/dev/null; }
 trap cleanup EXIT
 age -d -i "$identity" "$snapshot/database.pgdump.age" | docker exec -i "$postgres_id" sh -c 'pg_restore --exit-on-error --no-owner --no-acl -U "$POSTGRES_USER" -d "$1"' _ "$database"
+python3 "$(dirname "${BASH_SOURCE[0]}")/verify_backup.py" "$snapshot" "$identity" "$postgres_id" "$database"
 tables="$(docker exec "$postgres_id" sh -c 'psql -U "$POSTGRES_USER" -d "$1" -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema = '\''public'\''"' _ "$database")"
 [[ "$tables" =~ ^[0-9]+$ ]] && (( tables > 1 ))
 version="$(docker exec "$postgres_id" sh -c 'psql -U "$POSTGRES_USER" -d "$1" -Atc "SELECT version_num FROM alembic_version"' _ "$database")"
