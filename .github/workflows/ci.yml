@@ -13,18 +13,46 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      BOOKFACTORY_ENV_FILE: .env.example
+      BOOKFACTORY_ENV_FILE: .env.ci
+      BOOKFACTORY_STATE_DIR: /tmp/bestbooks-ci-state
+      BOOKFACTORY_GATEWAY_BIND: 127.0.0.1
+      APP_VERSION: ci
       POSTGRES_PASSWORD: ci-test-only-not-for-production
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Prepare isolated test configuration
+        run: |
+          mkdir -p "$BOOKFACTORY_STATE_DIR"
+          cat > .env.ci <<'EOF'
+          POSTGRES_DB=bestbooks
+          POSTGRES_USER=bestbooks
+          POSTGRES_PASSWORD=ci-test-only-not-for-production
+          DATABASE_URL=postgresql+psycopg://bestbooks:ci-test-only-not-for-production@postgres:5432/bestbooks
+          REDIS_URL=redis://redis:6379/0
+          APP_SECRET=MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=
+          PUBLIC_URL=http://127.0.0.1:18837
+          OWNER_EMAIL=test@example.invalid
+          SMTP_HOST=localhost
+          SMTP_PORT=587
+          SMTP_USER=test
+          SMTP_PASSWORD=test
+          EOF
       - name: Validate compose
-        run: docker compose --env-file .env.example config --quiet
+        run: docker compose --env-file .env.ci config --quiet
       - name: Build application images
-        run: docker compose --env-file .env.example build api web
+        run: docker compose --env-file .env.ci build api web
       - name: Run backend tests
         run: |
           docker build --target test -f deploy/Dockerfile.api -t bestbooks-test .
           docker run --rm bestbooks-test python -m pytest -q
+      - name: Exercise clean database and app readiness
+        run: |
+          set -euo pipefail
+          docker compose --env-file .env.ci up -d --wait postgres redis
+          docker compose --env-file .env.ci --profile tools run --rm migrate
+          docker compose --env-file .env.ci --profile tools run --rm migrate alembic check
+          docker compose --env-file .env.ci up -d --wait api web
+          curl --fail --silent --show-error http://127.0.0.1:18837/health/ready
   deploy:
     needs: validate
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

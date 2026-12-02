@@ -22,6 +22,7 @@ class Branch(Base):
     archived: Mapped[bool] = mapped_column(Boolean, default=False)
     parent_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     parent_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
+    canon_head_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
@@ -31,6 +32,19 @@ class BranchHead(Base):
     scene_id: Mapped[str] = mapped_column(ForeignKey("literature_scenes.id"), primary_key=True)
     draft_revision_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     accepted_revision_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
+class CanonCommit(Base):
+    __tablename__ = "literature_canon_commits"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("literature_projects.id"), index=True)
+    branch_id: Mapped[str] = mapped_column(ForeignKey("literature_branches.id"), index=True)
+    parent_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    scene_id: Mapped[str] = mapped_column(ForeignKey("literature_scenes.id"))
+    revision_id: Mapped[str] = mapped_column(ForeignKey("literature_revisions.id"))
+    validation_id: Mapped[str] = mapped_column(ForeignKey("literature_validations.id"))
+    snapshot: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
 class CreateBranch(BaseModel):
@@ -63,7 +77,8 @@ def get_branch(db: Session, project_id: str, branch_id: str, writable=False) -> 
 
 def encode_branch(obj: Branch) -> dict:
     return {"id": obj.id, "project_id": obj.project_id, "title": obj.title, "is_main": obj.is_main,
-            "archived": obj.archived, "parent_id": obj.parent_id, "parent_snapshot": obj.parent_snapshot, "created_at": obj.created_at}
+            "archived": obj.archived, "parent_id": obj.parent_id, "parent_snapshot": obj.parent_snapshot,
+            "canon_head_id": obj.canon_head_id, "created_at": obj.created_at}
 
 
 @router.get("/projects/{project_id}/branches")
@@ -79,7 +94,7 @@ def create_branch(project_id: str, body: CreateBranch, db: Session = Depends(get
     parent = get_branch(db, project_id, body.parent_id, True) if body.parent_id else main_branch(db, project_id)
     heads = db.scalars(select(BranchHead).where(BranchHead.branch_id == parent.id)).all()
     snapshot = {h.scene_id: {"draft_revision_id": h.draft_revision_id, "accepted_revision_id": h.accepted_revision_id} for h in heads}
-    obj = Branch(id=uid(), project_id=project_id, title=body.title, is_main=False, parent_id=parent.id, parent_snapshot=snapshot)
+    obj = Branch(id=uid(), project_id=project_id, title=body.title, is_main=False, parent_id=parent.id, parent_snapshot=snapshot, canon_head_id=parent.canon_head_id)
     db.add(obj); db.flush()
     for head in heads:
         db.add(BranchHead(branch_id=obj.id, scene_id=head.scene_id, draft_revision_id=head.draft_revision_id, accepted_revision_id=head.accepted_revision_id))

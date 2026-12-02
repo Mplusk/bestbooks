@@ -124,6 +124,7 @@ class ScopeRecord(BaseModel):
     reading_order: int | None
     layer: str
     pov_id: str | None
+    plan_id: str | None = None
 
 
 class Archive(BaseModel):
@@ -181,7 +182,7 @@ def export_archive(project_id: str, db: Session = Depends(get_db)):
         branch_heads=[values(x, ("branch_id", "scene_id", "draft_revision_id", "accepted_revision_id")) for x in heads],
         entities=[values(x, ("id", "name", "kind", "description")) for x in entities],
         world_events=[values(x, ("id", "entity_id", "predicate", "value", "at", "reading_order", "layer", "holder_id", "source", "basis_id")) for x in events],
-        scene_scopes=[values(x, ("scene_id", "at", "reading_order", "layer", "pov_id")) for x in scopes])
+        scene_scopes=[values(x, ("scene_id", "at", "reading_order", "layer", "pov_id", "plan_id")) for x in scopes])
     payload = data.model_dump_json().encode("utf-8")
     manifest = {"format": "bookfactory-implemented-data", "version": 2,
                 "sha256": hashlib.sha256(payload).hexdigest(), "files": ["project.json"],
@@ -238,6 +239,7 @@ def validate_archive(data: Archive):
     scope_ids = set()
     for scope in data.scene_scopes:
         if scope.scene_id not in scenes or scope.scene_id in scope_ids or scope.pov_id is not None and scope.pov_id not in entities: raise ValueError("Некорректная область сцены")
+        if scope.plan_id is not None and (scope.plan_id not in docs or docs[scope.plan_id].kind != "plan" or docs[scope.plan_id].approved_at is None): raise ValueError("Некорректный план сцены")
         scope_ids.add(scope.scene_id)
     for f in data.facts:
         if f.status not in ("proposal", "accepted", "rejected") or f.source_type not in ("author_declaration", "model_extraction"): raise ValueError("Источник или статус факта не поддерживается")
@@ -318,7 +320,7 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
         for event, original in imported_events: event.basis_id = ids.get(original.basis_id)
         for x in data.scene_scopes:
             db.add(SceneScope(project_id=p.id, scene_id=ids[x.scene_id], at=x.at, reading_order=x.reading_order,
-                              layer=x.layer, pov_id=ids.get(x.pov_id)))
+                              layer=x.layer, pov_id=ids.get(x.pov_id), plan_id=ids.get(x.plan_id)))
         db.commit()
         return {"id": p.id, "title": p.title, "status": p.status, "restored_unverified": True,
                 "warnings": ["Восстановлены данные реализованных модулей; импортированный канон требует проверки."]}

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import unicodedata
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -157,6 +158,7 @@ class FactCreate(BaseModel):
 class Accept(BaseModel):
     expected_revision_id: str
     check_id: str
+    expected_canon_head_id: str | None = None
 
 
 class PlanningCreate(BaseModel):
@@ -425,8 +427,30 @@ def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Dep
     report = db.get(Validation, body.check_id)
     if obj.revision_id != body.expected_revision_id or report is None or report.scene_id != scene_id or report.project_id != project_id or report.revision_id != obj.revision_id:
         raise HTTPException(409, "STALE_VALIDATION")
-    # Never accept partial checks as a complete editorial workflow.
-    raise HTTPException(409, "Обязательные проверки и транзакция канона ещё не реализованы")
+    if report.status != "PASS" or report.coverage.get("kind") != "final_validation" or report.coverage.get("not_run"):
+        raise HTTPException(409, "Обязательные проверки не завершены")
+    from .branches import BranchHead, CanonCommit, main_branch
+    from .jobs import scene_context
+    main = main_branch(db, project_id)
+    if main.canon_head_id != body.expected_canon_head_id or report.coverage.get("base_canon_head_id") != main.canon_head_id:
+        raise HTTPException(409, "STALE_VALIDATION")
+    current = scene_context(db, project_id, scene_id)
+    if report.coverage.get("source_manifest_hash") != manifest_hash(current): raise HTTPException(409, "STALE_VALIDATION")
+    if any(i.get("severity") in ("major", "blocker") for i in report.issues): raise HTTPException(409, "Остаются существенные замечания")
+    if db.scalar(select(Fact.id).where(Fact.project_id == project_id, Fact.status == "proposal", Fact.source_revision_id == obj.revision_id).limit(1)):
+        raise HTTPException(409, "Предложения канона требуют рассмотрения")
+    head = db.get(BranchHead, (main.id, scene_id))
+    if head is None or head.draft_revision_id != obj.revision_id: raise HTTPException(409, "STALE_VALIDATION")
+    head.accepted_revision_id = obj.revision_id
+    obj.accepted_revision_id = obj.revision_id
+    db.flush()
+    heads = db.scalars(select(BranchHead).where(BranchHead.branch_id == main.id)).all()
+    snapshot = {h.scene_id: {"draft_revision_id": h.draft_revision_id, "accepted_revision_id": h.accepted_revision_id} for h in heads}
+    commit = CanonCommit(id=uid(), project_id=project_id, branch_id=main.id, parent_id=main.canon_head_id,
+                         scene_id=scene_id, revision_id=obj.revision_id, validation_id=report.id, snapshot=snapshot)
+    db.add(commit); main.canon_head_id = commit.id
+    db.commit(); db.refresh(obj)
+    return scene_json(db, obj)
 
 
 @router.get("/projects/{project_id}/search")

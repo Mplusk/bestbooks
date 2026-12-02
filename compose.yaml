@@ -7,6 +7,9 @@ x-app: &app
     dockerfile: deploy/Dockerfile.api
     target: runtime
   env_file: ${BOOKFACTORY_ENV_FILE:-.env}
+  environment:
+    BOOKFACTORY_DEMO_FIXTURE: /app/fixtures/demo/series.json
+    BOOKFACTORY_DEMO_ENABLED: ${BOOKFACTORY_DEMO_ENABLED:-false}
   restart: unless-stopped
   init: true
   read_only: true

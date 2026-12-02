@@ -87,7 +87,11 @@ def test_catalog_routing_and_durable_jobs(site,monkeypatch):
             elif "facts" in schema["properties"]:
                 content=json.dumps({"facts":[]})
             else:
-                content=json.dumps({"findings":[],"summary":"Тест транспорта"})
+                output={"findings":[],"summary":"Тест транспорта"}
+                if "plan_compliance" in schema["properties"]:
+                    output["extraction_coverage"]={"status":"PASS","reason":"Проверка фикстуры"}
+                    output["plan_compliance"]={"status":"PASS","reason":"Проверка фикстуры","quote":"серебряная нить"}
+                content=json.dumps(output)
             return Result(content,"version","response",{"fixture":True})
     factory_adapter=lambda c:Transport(c.provider)
     monkeypatch.setattr(providers,"adapter",factory_adapter)
