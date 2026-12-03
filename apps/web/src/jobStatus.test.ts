@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { jobStatus } from './jobStatus';
+import { availableJobActions, jobStatus } from './jobStatus';
 
 describe('jobStatus', () => {
   it('explains the statuses shown in the task list', () => {
@@ -11,5 +11,13 @@ describe('jobStatus', () => {
 
   it('provides a readable fallback for new server statuses', () => {
     expect(jobStatus('future_status')).toBe('Неизвестный статус (future_status)');
+  });
+
+  it('only offers commands allowed for the current state', () => {
+    expect(availableJobActions('paused_review')).toEqual(['cancel']);
+    expect(availableJobActions('running')).toEqual(['pause', 'cancel']);
+    expect(availableJobActions('unknown_remote_outcome')).toEqual(['cancel', 'retry']);
+    expect(availableJobActions('paused_provider', 'attempt_budget_exhausted')).toEqual(['cancel', 'retry']);
+    expect(availableJobActions('succeeded')).toEqual(['retry']);
   });
 });

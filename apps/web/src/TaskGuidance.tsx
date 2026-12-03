@@ -1,0 +1,92 @@
+import { Link } from 'react-router-dom';
+import type { Job } from './api';
+
+type Issue = { severity?: string; description?: string; message?: string; quote?: string; suggestion?: string };
+type Report = { status?: string; issues?: Issue[]; coverage?: { not_run?: string[] } };
+
+const missing: Record<string, string> = {
+  approved_plan_and_style: 'Нужны утверждённые план и стиль сцены.',
+  independent_extraction_coverage: 'Проверяющий не подтвердил полноту извлечения фактов.',
+  extraction_evidence: 'Нужно проверить цитаты и происхождение извлечённых фактов.',
+  ambiguous_or_unknown_entity: 'Нужно уточнить, к каким карточкам мира относятся упоминания.',
+  new_fact_requires_review: 'Новые факты требуют авторского рассмотрения.',
+  fact_time_anchor_missing: 'Для событий нужно уточнить время по цитатам.',
+  unsupported_formal_predicate: 'Некоторые утверждения нужно уточнить или разобрать отдельно.',
+  unresolved_value_difference: 'Остались расхождения со сведениями мира.',
+  conflicting_recorded_values: 'Есть противоречивые сведения о мире.',
+  world_state_conflicts_or_unknown_time: 'Состояние мира или время события неоднозначны.',
+  knowledge_source_missing: 'Не указан источник знания персонажа.',
+  knowledge_holder_ambiguous_or_missing: 'Нужно уточнить, кто владеет знанием.',
+  knowledge_holder_or_reader_scope: 'Нужно уточнить, кому и когда известно это сведение.',
+  knowledge_time_or_state_uncertain: 'Время или состояние знания не подтверждено.',
+  knowledge_inference_basis_missing: 'Не указано основание вывода персонажа.',
+  unexpected_knowledge_basis: 'Нужно проверить основание знания.',
+  author_decision_on_new_detail: 'Новая деталь требует решения автора.',
+  creative_detail_review: 'Нужно подтвердить роль художественной детали.',
+  scene_contract: 'Не завершена проверка действий сцены.',
+  scene_time_scope: 'Нужно уточнить время действия сцены.',
+  decision_scope_unresolved: 'Нужно уточнить область действия авторского решения.',
+  decision_canon_not_supported: 'Авторское решение ещё не подтверждено проверкой канона.',
+  identity_resolution_unverified: 'Не подтверждены связи упоминаний с карточками мира.',
+  future_impact_change_request: 'Возможное изменение последующих событий требует отдельного разбора.',
+};
+
+function finalReport(job: Job): Report | null {
+  const step = job.steps?.slice().reverse().find((s) => s.role === 'final_validate');
+  if (!step?.output) return null;
+  try {
+    const data: unknown = typeof step.output === 'string' ? JSON.parse(step.output) : step.output;
+    return data && typeof data === 'object' && !Array.isArray(data) ? data as Report : null;
+  } catch { return null; }
+}
+
+export function TaskGuidance({ job }: { job: Job }) {
+  const report = finalReport(job);
+  const issues = Array.isArray(report?.issues) ? report.issues : [];
+  const notRun = Array.isArray(report?.coverage?.not_run) ? report.coverage.not_run : [];
+  const important = issues.filter((i) => i && (i.severity === 'major' || i.severity === 'blocker'));
+  const sceneLink = job.project_id && job.scene_id
+    ? `/projects/${encodeURIComponent(job.project_id)}/scenes/${encodeURIComponent(job.scene_id)}` : null;
+  const extraction = job.steps?.filter((s) => s.role === 'extractor' && ['succeeded', 'reused'].includes(s.status)) ?? [];
+  const canRecheck = job.kind === 'review' && !job.branch_id && sceneLink && ['paused_review', 'succeeded'].includes(job.status)
+    && extraction.length === 1 && !!extraction[0].target_revision_id && !!extraction[0].extraction?.ids?.length
+    && !extraction[0].extraction?.rejected?.length && (extraction[0].status !== 'reused' || !!extraction[0].origin_run_id);
+  const titles: Record<string, string> = {
+    PASS: 'Итоговая проверка пройдена', FAIL: 'Есть существенные замечания',
+    INCONCLUSIVE: 'Проверка не завершена', STALE: 'Результат устарел',
+  };
+  const state = report?.status ? titles[report.status] : null;
+  return (
+    <section className="quality-report" aria-label="Что делать с задачей">
+      <h4>Что делать дальше</h4>
+      {['queued', 'running', 'waiting_retry', 'pause_requested', 'cancel_requested'].includes(job.status) &&
+        <p>Задача ещё выполняется или ожидает своей очереди. Дождитесь результата.</p>}
+      {job.status === 'unknown_remote_outcome' && <p>Ответ от провайдера не получен. Неизвестно, завершился ли запрос и был ли он тарифицирован. Проверьте состояние у провайдера перед повторной отправкой.</p>}
+      {job.status === 'paused_stale' && <p>После запуска изменились исходные данные. Откройте актуальную сцену и при необходимости запустите новую проверку.</p>}
+      {job.status === 'paused_provider' && <p>Проверка остановилась из-за проблемы с моделью или подключением. Изучите причину ниже и проверьте настройки ИИ. После устранения причины выберите доступное действие задачи.</p>}
+      {job.status === 'paused_user' && <p>Задача приостановлена. Её можно продолжить или отменить кнопками ниже.</p>}
+      {job.status === 'failed' && <p>Задача завершилась с ошибкой. Изучите причину ниже перед повторной попыткой.</p>}
+      {job.status === 'cancelled' && <p>Задача отменена. Для новой проверки потребуется отдельный запуск.</p>}
+      {job.kind === 'review' && ['paused_review', 'succeeded'].includes(job.status) && <>
+        <p><strong>{state || 'Итоговый отчёт не подтверждён'}</strong></p>
+        {report && <p>Результат относится к версии текста и контексту на момент проверки.</p>}
+        {!report && <p>Итоговый этап отсутствует. Изучите этапы ниже и запустите новую проверку после устранения причины остановки.</p>}
+        {!!notRun.length && <><p>Осталось проверить</p><ul>{[...new Set(notRun.map((code) => missing[code] || 'Нужна дополнительная проверка в отчёте.'))].map((s) => <li key={s}>{s}</li>)}</ul></>}
+        {!!important.length && <><p>Существенные замечания</p><ul>{important.slice(0, 5).map((issue, i) => <li key={i}>
+          {issue.description || issue.message || 'Откройте отчёт для подробностей.'}
+          {issue.quote && <blockquote>{issue.quote}</blockquote>}
+          {issue.suggestion && <p>{issue.suggestion}</p>}
+        </li>)}</ul>{important.length > 5 && <p>Остальные замечания находятся в полном отчёте ниже.</p>}</>}
+        {report?.status === 'PASS'
+          ? job.branch_id
+            ? <p>Проверка относится к варианту в отдельной ветке. Откройте ветку, чтобы проверить дальнейшие действия.</p>
+            : <p>Откройте сцену, найдите этот отчёт в разделе «Отчёты и замечания» и проверьте условия принятия. Сервер повторно сверит текущую версию и канон.</p>
+          : <p>Изучите замечания и цитаты ниже. После исправления или разбора фактов запустите проверку заново. Сцена не принимается автоматически.</p>}
+        {canRecheck && <p>Если текст и настройки извлечения не изменились, доступна кнопка «Проверить заново с этим извлечением» ниже.</p>}
+      </>}
+      {job.kind !== 'review' && job.status === 'paused_review' && <p>Откройте результаты этапов ниже и разберите замечания. Предложенные изменения требуют отдельного решения автора.</p>}
+      {job.kind !== 'review' && job.status === 'succeeded' && <p>Задача завершилась. Ознакомьтесь с отчётом и предложениями ниже. Готовность книги проверяется отдельно.</p>}
+      {sceneLink && !job.branch_id && <Link className="button" to={sceneLink}>Открыть сцену и её отчёты</Link>}
+    </section>
+  );
+}

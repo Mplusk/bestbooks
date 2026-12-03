@@ -12,7 +12,8 @@ import { RegressionReport, QualityReport } from './RegressionReport';
 import { ExtractionDecisions } from './ExtractionDecisions';
 import { WorldObservations } from './WorldObservations';
 import { TextSuggestions } from './TextSuggestions';
-import { jobStatus } from './jobStatus';
+import { availableJobActions, jobStatus } from './jobStatus';
+import { TaskGuidance } from './TaskGuidance';
 import { BookProgress } from './BookProgress';
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
@@ -1006,12 +1007,12 @@ function RunsPage() {
     refetchInterval: 5000,
   });
   useEffect(() => {
-    if (route.hash === '#task-details' && selected && details.data?.id === selected) {
+    if (route.hash === '#task-details' && selected && (details.data?.id === selected || details.isError)) {
       const heading = document.getElementById('task-details');
       heading?.scrollIntoView?.({ block: 'start' });
       heading?.focus({ preventScroll: true });
     }
-  }, [route.key, route.hash, selected, details.data?.id]);
+  }, [route.key, route.hash, selected, details.data?.id, details.isError]);
   async function command(path: string, body: unknown) {
     if (busy) return;
     setBusy(true);
@@ -1208,15 +1209,20 @@ function RunsPage() {
           ) : (
             <Empty title="Задач пока нет" text="Запущенные операции появятся здесь." />
           )}
+          {selected && details.isLoading && <p role="status">Загружаем выбранную задачу…</p>}
+          {selected && details.error && (
+            <div role="alert" id={details.data ? undefined : 'task-details'} tabIndex={details.data ? undefined : -1}>
+              <p>Не удалось открыть задачу. Проверьте подключение и повторите загрузку.</p>
+              <button type="button" className="button" onClick={() => void details.refetch()}>Загрузить задачу заново</button>
+            </div>
+          )}
           {details.data && (
             <div className="job-detail">
-              <h3 id="task-details" tabIndex={-1}>Этапы задачи</h3>
+              <h3 id="task-details" tabIndex={-1}>Результат задачи{details.data.scene_title ? `: ${details.data.scene_title}` : ''}</h3>
               <p>
                 {jobStatus(details.data.status)} · {details.data.stage === 'done' ? 'Завершено' : roleLabels[details.data.stage] || details.data.stage}
               </p>
-              {details.data.status === 'unknown_remote_outcome' && (
-                <p role="status">Ответ от провайдера не получен. Неизвестно, завершился ли запрос и был ли он тарифицирован.</p>
-              )}
+              <TaskGuidance job={details.data} />
               {details.data.status === 'waiting_retry' && (
                 <p role="status">
                   Следующая попытка:{' '}
@@ -1256,7 +1262,10 @@ function RunsPage() {
                     <details><summary>Предложенный текст сцены</summary><pre>{s.candidate}</pre></details>
                   )}
                   {s.output && !s.regression && !s.quality && (
-                    <pre>{typeof s.output === 'string' ? s.output : JSON.stringify(s.output, null, 2)}</pre>
+                    <details>
+                      <summary>Технические данные этапа</summary>
+                      <pre>{typeof s.output === 'string' ? s.output : JSON.stringify(s.output, null, 2)}</pre>
+                    </details>
                   )}
                   {s.output && (s.regression || s.quality) && (
                     <details>
@@ -1267,8 +1276,8 @@ function RunsPage() {
                 </div>
               ))}
               <div className="row-actions">
-                {['pause', 'resume', 'cancel', 'retry'].map((a) => (
-                  <Button key={a} onClick={() => void command(`/jobs/${urlId(selected)}/${a}`, {})}>
+                {availableJobActions(details.data.status, details.data.error).map((a) => (
+                  <Button key={a} disabled={busy} onClick={() => void command(`/jobs/${urlId(selected)}/${a}`, {})}>
                     {
                       (
                         {

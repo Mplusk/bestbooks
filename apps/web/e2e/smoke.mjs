@@ -205,6 +205,40 @@ try {
   await expect(taskHeading).toBeFocused();
   await expect(taskForm.locator('select').nth(2).locator('option:checked')).toHaveText('Начало');
   expect(taskPosts).toEqual([]);
+  // Synthetic review: clicking a board card must open the selected result and explain what remains.
+  let syntheticProject, syntheticScene;
+  const progressPattern = /\/api\/v1\/projects\/[^/]+\/books\/[^/]+\/progress$/;
+  const jobPattern = /\/api\/v1\/jobs\/synthetic-review$/;
+  await page.route(progressPattern, async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    syntheticProject = data.project_id;
+    syntheticScene = data.scenes[0].scene_id;
+    data.scenes[0] = { ...data.scenes[0], column: 'action', reason: 'Откройте задачу и разберите её результат и замечания.', run_id: 'synthetic-review', run_status: 'paused_review' };
+    await route.fulfill({ response, json: data });
+  });
+  await page.route(jobPattern, async (route) => route.fulfill({ json: {
+    id: 'synthetic-review', project_id: syntheticProject, scene_id: syntheticScene,
+    scene_title: 'Начало', kind: 'review', status: 'paused_review', stage: 'done',
+    created_at: '2026-01-01T00:00:00Z', error: null,
+    steps: [{ role: 'final_validate', status: 'INCONCLUSIVE', output: {
+      status: 'INCONCLUSIVE', coverage: { not_run: ['ambiguous_or_unknown_entity'] },
+      issues: [{ severity: 'major', description: 'Неясно, кто оставил письмо.', quote: 'Письмо лежало у окна.' }],
+    } }],
+  } }));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(projectUrl);
+  await page.getByRole('region', { name: 'Работа над книгой' }).getByRole('link', { name: 'Открыть задачу' }).click();
+  const detailHeading = page.getByRole('heading', { name: 'Результат задачи' });
+  await expect(detailHeading).toBeFocused();
+  await expect(detailHeading).toBeInViewport();
+  await expect(page.getByText('Проверка не завершена')).toBeVisible();
+  await expect(page.getByText('Нужно уточнить, к каким карточкам мира относятся упоминания.')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Что делать с задачей' }).getByText('Неясно, кто оставил письмо.')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Открыть сцену и её отчёты' })).toHaveAttribute('href', `/projects/${syntheticProject}/scenes/${syntheticScene}`);
+  expect(taskPosts).toEqual([]);
+  await page.unroute(progressPattern);
+  await page.unroute(jobPattern);
   page.off('request', trackTaskPost);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(projectUrl);

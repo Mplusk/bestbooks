@@ -15,8 +15,22 @@ const labels: Record<string, string> = {
   unknown_remote_outcome: 'Результат запроса неизвестен',
   deferred: 'Повтор отложен',
   reused: 'Использован прежний результат',
+  PASS: 'Проверка пройдена',
+  FAIL: 'Есть замечания',
+  INCONCLUSIVE: 'Недостаточно данных',
+  STALE: 'Результат устарел',
+  INCOMPLETE: 'Проверка не завершена',
 };
 
 export function jobStatus(status: string): string {
   return labels[status] ?? `Неизвестный статус (${status})`;
+}
+
+export function availableJobActions(status: string, error?: string | null): string[] {
+  return [
+    ...(['queued', 'running', 'waiting_retry'].includes(status) ? ['pause'] : []),
+    ...(['paused_user', 'paused_provider'].includes(status) && !['attempt_budget_exhausted', 'retry_after_unrepresentable'].includes(error || '') ? ['resume'] : []),
+    ...(!['cancelled', 'succeeded', 'failed'].includes(status) ? ['cancel'] : []),
+    ...(['failed', 'cancelled', 'unknown_remote_outcome', 'paused_stale', 'paused_provider', 'succeeded'].includes(status) ? ['retry'] : []),
+  ];
 }
