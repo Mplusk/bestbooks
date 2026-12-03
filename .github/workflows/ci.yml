@@ -47,6 +47,8 @@ jobs:
         run: docker compose --env-file .env.ci config --quiet
       - name: Verify server backup retention safety
         run: python3 scripts/tests/test_backup_retention.py
+      - name: Verify deployment checks
+        run: python3 scripts/tests/test_deployment.py
       - name: Build application images
         run: docker compose --env-file .env.ci build api web
       - name: Run backend tests
@@ -81,6 +83,12 @@ jobs:
           grep -Eiq "^content-security-policy:.*script-src 'self'.*frame-ancestors 'none'" "$RUNNER_TEMP/home-headers"
           grep -Eiq '^x-content-type-options: nosniff' "$RUNNER_TEMP/home-headers"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18837/api/v1/projects)" = 401
+          expected="$(printf %s "$APP_VERSION" | sha256sum | cut -d' ' -f1)"
+          curl -fsS -D - http://127.0.0.1:18837/health/ready | grep -i "X-Release: $expected"
+          sudo touch "$BOOKFACTORY_STATE_DIR/maintenance" "$BOOKFACTORY_STATE_DIR/phase-backup"
+          test "$(curl -s -D "$RUNNER_TEMP/stage" -o /dev/null -w '%{http_code}' http://127.0.0.1:18837/health/ready)" = 503
+          grep -i 'X-Release-Stage: /phase-backup' "$RUNNER_TEMP/stage"
+          sudo rm "$BOOKFACTORY_STATE_DIR/maintenance" "$BOOKFACTORY_STATE_DIR/phase-backup"
       - name: Upgrade the previously released 0017 schema
         run: |
           set -euo pipefail
@@ -163,3 +171,11 @@ jobs:
         run: |
           set -euo pipefail
           git push origin "$GITHUB_SHA:refs/heads/deploy-ready"
+  verify-production:
+    needs: deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Confirm the live revision, readiness and private access
+        run: python3 scripts/check-deployment.py

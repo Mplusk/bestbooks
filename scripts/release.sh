@@ -30,6 +30,19 @@ docker run --rm --network none --user 0:0 -v "$blob_volume:/data/blobs" \
   --entrypoint chown "bestbooks-app:${APP_VERSION:-local}" 10001:10001 /data/blobs
 printf 'maintenance\n' > "$state/maintenance"
 chmod 0644 "$state/maintenance"
+phase() {
+  local name
+  for name in stop backup migrate start check; do
+    rm -f "$state/phase-$name"
+  done
+  touch "$state/phase-$1"
+  chmod 0644 "$state/phase-$1"
+  printf 'Release phase %s\n' "$1"
+}
+phase stop
+# The public gateway continues serving only maintenance responses while writers stop.
+# Expose a fixed phase name, never logs, configuration, or manuscript data.
+"${compose[@]}" up -d --no-deps web
 # Stop every application writer before copying database and blobs. No task is
 # intentionally hard-killed: deployments abort if a graceful stop fails.
 "${compose[@]}" stop -t 180 scheduler api
@@ -42,21 +55,25 @@ for service in scheduler api worker; do
   fi
 done
 trap 'echo "Release failed; maintenance remains active. Inspect logs and restore plan." >&2' ERR
+phase backup
 identity="$deployment_root/shared/backup-age.key"
 if [[ ! -s "$identity" ]]; then
   age-keygen -o "$identity" >/dev/null 2>&1
   chmod 0600 "$identity"
 fi
 BOOKFACTORY_LOCK_HELD=1 BOOKFACTORY_ROOT="$deployment_root" bash "$root/scripts/backup.sh"
+phase migrate
 "${compose[@]}" --profile tools run --rm --no-deps --entrypoint python migrate /opt/bookfactory/scripts/verify-db-migration.py
 "${compose[@]}" --profile tools run --rm migrate
 "${compose[@]}" run --rm --no-deps --entrypoint python api /opt/bookfactory/scripts/verify-db-runtime.py
+phase start
 "${compose[@]}" up -d --wait api web
 api_id="$("${compose[@]}" ps -q api)"
 check_ready() {
   docker exec "$api_id" python -c "import json,urllib.request; body=json.load(urllib.request.urlopen('http://127.0.0.1:8000/health/ready',timeout=5)); assert body.get('status') == 'ok', 'Readiness is degraded'"
 }
 check_ready
+phase check
 "${compose[@]}" up -d --wait --wait-timeout 60 worker scheduler
 worker_id="$("${compose[@]}" ps -q worker)"
 scheduler_id="$("${compose[@]}" ps -q scheduler)"

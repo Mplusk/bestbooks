@@ -14,6 +14,14 @@
         }
     }
     handle @maintenance {
+        @phase {
+            file {
+                root /state
+                try_files /phase-stop /phase-backup /phase-migrate /phase-start /phase-check
+            }
+        }
+        header @phase X-Release-Stage "{file_match.relative}"
+        header Cache-Control "no-store"
         header Retry-After 120
         respond "Сервис временно обновляется. Повторите попытку позже." 503
     }

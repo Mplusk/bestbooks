@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -111,7 +112,8 @@ def ready():
             broker.ping()
     except Exception:
         return {"status": "degraded", "queue": "unavailable"}
-    return {"status": "ok"}
+    version = hashlib.sha256(os.getenv("APP_VERSION", "local").encode()).hexdigest()
+    return JSONResponse({"status": "ok"}, headers={"X-Release": version, "Cache-Control": "no-store"})
 
 
 @app.get("/api/v1/system/status", dependencies=[Depends(auth.owner)])
