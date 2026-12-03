@@ -7,6 +7,7 @@ type Report = { status?: string; issues?: Issue[]; coverage?: { not_run?: string
 const missing: Record<string, string> = {
   approved_plan_and_style: 'Нужны утверждённые план и стиль сцены.',
   independent_extraction_coverage: 'Проверяющий не подтвердил полноту извлечения фактов.',
+  independent_review: 'Нужна проверка результата другой фактической моделью; текущую модель или источник определить не удалось.',
   extraction_evidence: 'Нужно проверить цитаты и происхождение извлечённых фактов.',
   ambiguous_or_unknown_entity: 'Нужно уточнить, к каким карточкам мира относятся упоминания.',
   new_fact_requires_review: 'Новые факты требуют авторского рассмотрения.',

@@ -75,6 +75,9 @@ it.each([false, true])(
     expect(fetcher).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText('Разобрать события и время по цитатам'));
     await screen.findByText('Нужен разбор');
+    expect(screen.getAllByText('Анна вошла в сад.').length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Анна · Местоположение · Сад/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Карточка · Анна · Персонаж/).length).toBeGreaterThan(0);
     if (importing) {
       fireEvent.click(screen.getByLabelText(/Вставить редакторский/));
       fireEvent.change(screen.getByLabelText('Черновик решений JSON'), {
@@ -122,7 +125,7 @@ it('requires separate confirmation and sends the previous state shown for each t
   fireEvent.change(screen.getByLabelText('Общее основание'), { target: { value: row.reason } });
   fireEvent.click(screen.getByText('Проверить и показать перед записью'));
   const submit = await screen.findByText('Зарегистрировать показанные записи');
-  expect(screen.getByText(/Переход от location/)).toBeTruthy();
+  expect(screen.getByText(/Переход от Местоположение/)).toBeTruthy();
   fireEvent.click(submit);
   expect(fetcher).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByLabelText(/Подтверждаю каждый переход/));

@@ -36,6 +36,8 @@ def test_unaccepted_and_scope(client):  # noqa: F811
 
 
 def test_current_quality_and_audit_required(client, monkeypatch):  # noqa: F811
+    from bookfactory import independent_audits
+    monkeypatch.setattr(independent_audits, "current", lambda *_: True)
     p, b, s, path = setup(client)
     sid, rev = s["id"], s["revision_id"]
     binding = {
@@ -44,15 +46,18 @@ def test_current_quality_and_audit_required(client, monkeypatch):  # noqa: F811
         "family": "responses",
         "provider": "openai",
         "credential_generation": 1,
+        "resolved_model": "model",
     }
-    profile = {"bindings": {"series_auditor": binding, "style_reviewer": binding}}
+    independent_binding = {"connection_id": "test2", "model": "critic", "family": "responses", "provider": "gemini", "credential_generation": 1, "resolved_model": "critic"}
+    profile = {"bindings": {"series_auditor": binding, "style_reviewer": binding, "writer": independent_binding}}
+    resolved = {"model": "model", "critic": "critic"}
     monkeypatch.setattr(providers, "effective", lambda *_: profile)
     monkeypatch.setattr(
         providers,
         "get_binding",
-        lambda *_: (
-            SimpleNamespace(id="test", provider="openai", generation=1),
-            SimpleNamespace(model="model"),
+        lambda db, b: (
+            SimpleNamespace(id=b["connection_id"], provider=b["provider"], generation=1),
+                SimpleNamespace(model=b["model"], probes={"resolved/responses": resolved[b["model"]]}),
             "responses",
         ),
     )
@@ -94,6 +99,10 @@ def test_current_quality_and_audit_required(client, monkeypatch):  # noqa: F811
         manifest = book_audits.build_book_manifest(db, p, b)
         digest = literature.manifest_hash(manifest)
         coverage = {"status": "PASS", "reason": "Проверено"}
+        audit_report = {"summary": "Подтверждено", "manifest_sha256": digest, "problems": [], "findings": [],
+                        "chapter_coverage": coverage, "series_coverage": coverage,
+                        "anchor_coverage": [], "method": "complete_text", "calls": [{"model": "first"}]}
+        verification = {**audit_report, "calls": [{"model": "second"}]}
         db.add(
             book_audits.BookAudit(
                 id="audit",
@@ -103,13 +112,9 @@ def test_current_quality_and_audit_required(client, monkeypatch):  # noqa: F811
                 manifest=manifest,
                 manifest_sha256=digest,
                 binding=binding,
-                report={
-                    "manifest_sha256": digest,
-                    "problems": [],
-                    "findings": [],
-                    "chapter_coverage": coverage,
-                    "series_coverage": coverage,
-                },
+                audit_phase="complete", primary_status="PASS", verification_status="PASS",
+                verification_binding={"model": "second", "provider": "gemini"},
+                report=audit_report, primary_report=audit_report, verification_report=verification,
             )
         )
     assert client.get(path).json()["status"] == "BLOCKED"
@@ -143,7 +148,12 @@ def test_current_quality_and_audit_required(client, monkeypatch):  # noqa: F811
             "output": output,
             "provider": "openai",
             "model": "model",
+            "actual_model": "model",
         }
+        checker = {"role": "quality_verifier", "status": "succeeded", "target_revision_id": rev,
+                   "source_manifest_hash": literature.manifest_hash(source), "verification_quality": report,
+                   "verified_quality_hash": literature.manifest_hash(step), "output": output,
+                   "provider": "gemini", "model": "critic", "actual_model": "critic"}
         db.add(
             jobs.Run(
                 id="run",
@@ -153,13 +163,35 @@ def test_current_quality_and_audit_required(client, monkeypatch):  # noqa: F811
                 body_hash="test",
                 status="succeeded",
                 source=source,
-                routing={"configuration": config, "bindings": {"quality": binding}},
-                steps=[step],
+                routing={"configuration": config, "bindings": {"quality": binding, "quality_verifier": independent_binding}, "quality_verifier_role": "writer"},
+                steps=[step, checker],
             )
         )
     response = client.get(path).json()
     assert response["status"] == "READY", response
     assert response["book_audit_id"] == response["series_audit_id"] == "audit"
+    resolved["critic"] = "different-version"
+    assert client.get(path).json()["status"] == "BLOCKED"
+    resolved["critic"] = "critic"
+    with client.factory.begin() as db:
+        run = db.get(jobs.Run, "run")
+        saved = run.steps
+        run.steps = [saved[0]]
+    assert client.get(path).json()["status"] == "BLOCKED"
+    with client.factory.begin() as db:
+        db.get(jobs.Run, "run").steps = [saved[0], {**saved[1], "actual_model": "model", "provider": "openai"}]
+    assert client.get(path).json()["status"] == "BLOCKED"
+    with client.factory.begin() as db:
+        db.get(jobs.Run, "run").steps = saved
+    with client.factory.begin() as db:
+        audit = db.get(book_audits.BookAudit, "audit")
+        saved_verification = audit.verification_report
+        audit.verification_report = {"manifest_sha256": audit.manifest_sha256, "calls": [{"model": "second"}]}
+    assert client.get(path).json()["status"] == "BLOCKED"
+    releases = f"/api/v1/projects/{p}/books/{b}/releases"
+    assert client.post(releases, json={"audit_id": "audit"}).status_code == 409
+    with client.factory.begin() as db:
+        db.get(book_audits.BookAudit, "audit").verification_report = saved_verification
     releases = f"/api/v1/projects/{p}/books/{b}/releases"
     prepare = path + "/prepare"
     body = {"fingerprint": response["fingerprint"]}
@@ -192,6 +224,7 @@ def test_current_quality_and_audit_required(client, monkeypatch):  # noqa: F811
         status="succeeded",
         provider="openai",
         model="model",
+        actual_model="model",
         target_revision_id=rev,
         source_manifest_hash=literature.manifest_hash(source),
         output={
@@ -212,24 +245,23 @@ def test_current_quality_and_audit_required(client, monkeypatch):  # noqa: F811
                 profile["bindings"], jobs.strict_schema
             ),
         }
-        run.steps = [
-            expert,
-            {
+        combined = {
                 **step,
                 "reviewer_role": "style_reviewer",
                 "reviewer_output": output,
                 "specialist_hashes": [literature.manifest_hash(expert)],
-            },
-        ]
-    assert client.get(path).json()["status"] == "READY"
+            }
+        run.steps = [expert, combined, {**checker, "verified_quality_hash": literature.manifest_hash(combined)}]
+    state = client.get(path).json()
+    assert state["status"] == "READY", state
     with client.factory.begin() as db:
         run = db.get(jobs.Run, "run")
-        run.steps = [{**expert, "model": "changed"}, run.steps[-1]]
+        run.steps = [{**expert, "model": "changed"}, *run.steps[1:]]
     assert client.get(path).json()["status"] == "BLOCKED"
     del profile["bindings"]["dialogue_expert"]
     with client.factory.begin() as db:
         run = db.get(jobs.Run, "run")
-        run.routing, run.steps = original_routing, [step]
+        run.routing, run.steps = original_routing, [step, checker]
         audit = db.get(book_audits.BookAudit, "audit")
         audit.report = {
             **audit.report,

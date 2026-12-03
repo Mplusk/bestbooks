@@ -226,6 +226,7 @@ export function Chapters() {
                     ))}
                 </select>
               </label>
+              <p className="muted">Проверка главы отправляет её текст и контекст двум моделям. Возможны платные запросы.</p>
               <button
                 className="button"
                 disabled={busy}
@@ -238,9 +239,9 @@ export function Chapters() {
               </button>
               {audit && (
                 <div className="notice">
-                  <strong>Аудит: {audit.status}</strong>
+                  <strong>Аудит: {jobStatus(audit.status)}</strong>
                   <p>{audit.reason}</p>
-                  <p>Не выполнено: {audit.not_run.join(', ')}.</p>
+                  {!!audit.not_run.length && <details><summary>Что не удалось проверить</summary><p>{audit.not_run.join(', ')}</p></details>}
                 </div>
               )}
               <ChapterQuality key={current.id} base={base} chapterId={current.id} sceneIds={current.scene_ids} />

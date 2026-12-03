@@ -264,6 +264,7 @@ def test_chapter_acceptance_promotes_all_only_after_audits(client, monkeypatch):
     from types import SimpleNamespace
     from contextlib import nullcontext
     from bookfactory import permits
+    from bookfactory import independent_audits
 
     coverage = {k: {"status": "PASS", "reason": "Проверено"} for k in chapter_audits.DIMENSIONS}
 
@@ -274,7 +275,7 @@ def test_chapter_acceptance_promotes_all_only_after_audits(client, monkeypatch):
         def generate(self, *args):
             return SimpleNamespace(
                 text=json.dumps({"summary": "Глава проверена", "findings": [], **coverage}),
-                model="fixture",
+                model=args[0],
                 response_id="response",
             )
 
@@ -307,6 +308,8 @@ def test_chapter_acceptance_promotes_all_only_after_audits(client, monkeypatch):
         },
     )
     monkeypatch.setattr(chapter_audits, "adapter", lambda *_: FakeAdapter())
+    monkeypatch.setattr(independent_audits, "choose", lambda *_: {"connection_id": "critic", "model": "critic", "provider": "gemini", "family": "responses", "role": "style_reviewer"})
+    monkeypatch.setattr(independent_audits, "current", lambda *_: True)
     monkeypatch.setattr(chapter_audits, "heartbeat", lambda *_: nullcontext())
     monkeypatch.setattr(permits, "permit", lambda: nullcontext())
     scheduled = client.post(
@@ -314,6 +317,7 @@ def test_chapter_acceptance_promotes_all_only_after_audits(client, monkeypatch):
     )
     assert scheduled.status_code == 202, scheduled.text
     audit_id = scheduled.json()["id"]
+    chapter_audits.audit_chapter.run(audit_id)
     chapter_audits.audit_chapter.run(audit_id)
     with client.factory() as db:
         assert db.get(chapter_audits.ChapterAudit, audit_id).status == "PASS"
@@ -339,6 +343,19 @@ def test_chapter_acceptance_promotes_all_only_after_audits(client, monkeypatch):
         db.get(
             literature.Fact, old_fact_id
         ).status = "superseded"  # Simulate the separately reviewed canon change.
+    # A later failed or incomplete LQE review must block branch promotion even
+    # when each older canon validation and the chapter audit have passed.
+    import time
+    for status in ("failed", "paused_review"):
+        run_id = literature.uid()
+        with client.factory.begin() as db:
+            db.add(jobs.Run(id=run_id, project_id=p["id"], scene_id=scenes[0]["id"], kind="quality",
+                body_hash="test-branch-lqe", source=context(db, p["id"], scenes[0]["id"], br["id"]),
+                routing={}, status=status, steps=[], created_at=int(time.time()) + 2))
+        blocked = client.post(url, json=body)
+        assert blocked.status_code == 409 and "литературную проверку" in blocked.json()["detail"]
+        with client.factory.begin() as db:
+            db.delete(db.get(jobs.Run, run_id))
     result = client.post(url, json=body)
     assert result.status_code == 200, result.text
     assert len(result.json()["commit_ids"]) == 2
@@ -611,7 +628,7 @@ def test_branch_campaign_advances_only_after_branch_final_validation(client, mon
         def generate(self, *args):
             return SimpleNamespace(
                 text=json.dumps({"summary": "OK", "findings": [], **coverage}),
-                model="fixture",
+                model=args[0],
                 response_id="response",
             )
 
@@ -619,10 +636,14 @@ def test_branch_campaign_advances_only_after_branch_final_validation(client, mon
             pass
 
     monkeypatch.setattr(chapter_audits, "adapter", lambda *_: FakeAdapter())
+    from bookfactory import independent_audits
+    monkeypatch.setattr(independent_audits, "choose", lambda *_: {"connection_id": "critic", "model": "critic", "provider": "gemini", "family": "responses", "role": "style_reviewer"})
+    monkeypatch.setattr(independent_audits, "current", lambda *_: True)
     with client.factory.begin() as db:
         campaigns.begin_branch_audit(db, db.get(campaigns.Campaign, cid))
     auditing = client.get("/api/v1/campaigns/" + cid).json()
     assert auditing["status"] == "auditing"
+    chapter_audits.audit_chapter.run(auditing["audit_id"])
     chapter_audits.audit_chapter.run(auditing["audit_id"])
     with client.factory() as db:
         campaigns.tick_campaigns(db)

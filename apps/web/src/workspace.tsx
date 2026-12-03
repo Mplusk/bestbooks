@@ -15,6 +15,7 @@ import { TextSuggestions } from './TextSuggestions';
 import { availableJobActions, jobStatus } from './jobStatus';
 import { TaskGuidance } from './TaskGuidance';
 import { ProjectDescription } from './ProjectDescription';
+import { ProposalReport } from './ProposalReport';
 import { BookProgress } from './BookProgress';
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
@@ -710,6 +711,8 @@ const roleLabels: Record<string, string> = {
   extractor: 'Извлечение фактов',
   continuity_reviewer: 'Проверка канона',
   style_reviewer: 'Проверка стиля',
+  proposal_reviewer: 'Независимая проверка предложения',
+  quality_verifier: 'Независимая литературная проверка',
   editor: 'Редактура',
   summarizer: 'Краткое содержание',
   series_auditor: 'Аудит серии',
@@ -1149,13 +1152,13 @@ function RunsPage() {
               <p className="muted">
                 Для пустой сцены будет создан черновик. Если текст уже есть, сначала пройдёт
                 проверка. Редактор предложит правки только по подтверждённым замечаниям.
-                Результаты сравнения появятся в истории запуска.
+                Результаты сравнения и независимой проверки появятся в истории запуска.
               </p>
             )}
             {kind === 'quality' && (
               <p className="muted">
-                Модель оценит текущую сцену по десяти критериям. Текст сохранится без изменений.
-                Баллы, цитаты и рекомендации появятся в истории запуска.
+                Две разные модели оценят текущую сцену по десяти критериям. Текст сохранится без изменений.
+                Баллы, цитаты и рекомендации каждой модели появятся в истории запуска.
               </p>
             )}
             {kind === 'compare' && <div key={scene}>
@@ -1171,6 +1174,7 @@ function RunsPage() {
               Дополнительные указания
               <textarea rows={3} value={instructions} onChange={(e) => setInstructions(e.target.value)} />
             </label>}
+            <p className="muted">Запуск отправляет выбранный текст и контекст назначенным моделям. Дополнительные проверки и повторы могут увеличить стоимость.</p>
             <RunOverride
               key={kind}
               kind={kind}
@@ -1249,7 +1253,11 @@ function RunsPage() {
                   <strong>{roleLabels[s.role] || s.role}</strong> · {jobStatus(s.status)}
                   {s.reason && <p>{s.reason}</p>}
                   {s.retry_instruction && <p>Назначена одна повторная проверка с уточнением требований к цитатам.</p>}
+                  {s.role === 'proposal_reviewer' && s.output && <ProposalReport output={s.output} />}
                   {s.quality && <QualityReport report={s.quality} job={selected} step={i + 1}
+                    revision={s.revision_id} provider={s.provider} model={s.actual_model || s.model}
+                    created={details.data?.created_at} review={s.output} />}
+                  {s.verification_quality && <QualityReport report={s.verification_quality} job={selected} step={i + 1}
                     revision={s.revision_id} provider={s.provider} model={s.actual_model || s.model}
                     created={details.data?.created_at} review={s.output} />}
                   {s.regression && <RegressionReport report={s.regression} job={selected} step={i + 1} />}
@@ -1262,13 +1270,13 @@ function RunsPage() {
                   {s.candidate && (
                     <details><summary>Предложенный текст сцены</summary><pre>{s.candidate}</pre></details>
                   )}
-                  {s.output && !s.regression && !s.quality && (
+                  {s.output && !s.regression && !s.quality && !s.verification_quality && (
                     <details>
                       <summary>Технические данные этапа</summary>
                       <pre>{typeof s.output === 'string' ? s.output : JSON.stringify(s.output, null, 2)}</pre>
                     </details>
                   )}
-                  {s.output && (s.regression || s.quality) && (
+                  {s.output && (s.regression || s.quality || s.verification_quality) && (
                     <details>
                       <summary>Результат этапа</summary>
                       <pre>{typeof s.output === 'string' ? s.output : JSON.stringify(s.output, null, 2)}</pre>

@@ -1,7 +1,6 @@
 """An author-recognized import is an explicit unverified predecessor, never a release."""
 
-import os, sys
-from types import ModuleType
+import os
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 from fastapi import FastAPI
@@ -15,6 +14,7 @@ def test_original_pinned_predecessor_and_archive_roundtrip(isolated_engine, tmp_
     from bookfactory.files import save
     from bookfactory.branches import BranchHead, CanonCommit, main_branch
     from bookfactory.book_audits import BookAudit, build_book_manifest
+    from bookfactory import jobs, book_audits, lqe_publication
     from bookfactory.literature import Scene, Revision, Validation, manifest_hash, uid
 
     monkeypatch.setenv("BLOB_DIR", str(tmp_path / "blobs"))
@@ -69,9 +69,11 @@ def test_original_pinned_predecessor_and_archive_roundtrip(isolated_engine, tmp_
             "plan": {"id": "p"},
             "style": {"id": "s"},
         }
-        fake = ModuleType("bookfactory.jobs")
-        fake.scene_context = lambda *_: source
-        monkeypatch.setitem(sys.modules, "bookfactory.jobs", fake)
+        monkeypatch.setattr(jobs, "scene_context", lambda *_: source)
+        # This test exercises historical sources and archive remapping; separate
+        # audit tests validate the two-model release gate with complete reports.
+        monkeypatch.setattr(book_audits, "verified_book_audit", lambda *_: True)
+        monkeypatch.setattr(lqe_publication, "_route_current", lambda *_: True)
         with factory.begin() as db:
             branch = main_branch(db, p["id"])
             scene = db.get(Scene, s2["id"])
@@ -120,7 +122,9 @@ def test_original_pinned_predecessor_and_archive_roundtrip(isolated_engine, tmp_
                     project_id=p["id"],
                     book_id=b2["id"],
                     status="PASS",
-                    binding={},
+                    binding={"preset": "custom", "routing_version": None},
+                    verification_binding={},
+                    verification_report={},
                     manifest=manifest,
                     manifest_sha256=manifest_hash(manifest),
                     report={

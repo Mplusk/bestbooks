@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import {afterEach, expect, it} from 'vitest';
-import {cleanup, render, screen} from '@testing-library/react';
+import {cleanup, fireEvent, render, screen} from '@testing-library/react';
 import {ChapterResult} from './ChapterQuality';
 
 afterEach(cleanup);
@@ -16,4 +16,12 @@ it('keeps an old score historical and shows both transition quotes', () => {
   expect(screen.getByText('Пропущено решение')).toBeTruthy();
   expect(screen.getByText('Он остался.')).toBeTruthy();
   expect(screen.getByText('Он ушёл.')).toBeTruthy();
+});
+it('shows the independent second assessment separately', () => {
+  render(<ChapterResult title="Дорога" row={{ id:'a',current:true,status:'FAIL',created_at:'2026-12-03',provider:'one',model:'one',revisions:[],
+    primary_status:'PASS', verification_status:'FAIL', verification_report:{quality:{total:80,blockers:['Нарушена логика'],evidence:[]}} }} />);
+  expect(screen.getByText(/Первая оценка: Проверка пройдена/)).toBeTruthy();
+  fireEvent.click(screen.getByText('Результат второй модели'));
+  expect(screen.getByText('Оценка главы: 80 из 100.')).toBeTruthy();
+  expect(screen.getByText('Нарушена логика')).toBeTruthy();
 });

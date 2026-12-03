@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, json } from './api';
+import { worldCalendar, worldKind, worldLayer, worldPredicate } from './worldLabels';
 
 type Mode = 'anchor' | 'event' | 'transition';
 type Prior = { reference: string; predicate: string; value: string; at: string };
@@ -118,12 +119,12 @@ function Evidence({ fact: f }: { fact: Fact }) {
   return (
     <>
       <p>
-        {f.subject} · {f.predicate} · {f.value}
+        {f.subject} · {worldPredicate(f.predicate)} · {f.value}
       </p>
       <blockquote style={{ whiteSpace: 'pre-wrap' }}>{f.quote}</blockquote>
       {f.previous && (
         <p>
-          Последнее записанное состояние · {f.previous.at} · {f.previous.predicate} ·{' '}
+          Последнее записанное состояние · {f.previous.at} · {worldPredicate(f.previous.predicate)} ·{' '}
           {f.previous.value}
         </p>
       )}
@@ -132,7 +133,7 @@ function Evidence({ fact: f }: { fact: Fact }) {
       </p>
       {f.entities.map((e) => (
         <p key={e.id}>
-          Карточка · {e.name} · {e.kind} · <code>{e.id}</code>
+          Карточка · {e.name} · {worldKind(e.kind)} · <code>{e.id}</code>
         </p>
       ))}
     </>
@@ -184,6 +185,7 @@ export function WorldObservations({
             только время. Неоднозначные имена разберите отдельно в разделе «Авторский разбор
             извлечения». Не назначайте общее имя всей серии ради одной цитаты.
           </p>
+          <p>Порядок работы: сверьте цитату с карточкой мира, выберите время и объясните основание. Затем проверьте предпросмотр и подтвердите запись.</p>
           <button
             type="button"
             className="button"
@@ -309,10 +311,10 @@ function Editor({
         Снимок · <code>{s.snapshot}</code>
       </p>
       <p>
-        Календарь · {s.calendar_id || 'не задан'} · слой {s.layer || 'не задан'} · отметка сцены{' '}
+        Календарь · {s.calendar_id ? worldCalendar(s.calendar_id) : 'не задан'} · слой {s.layer ? worldLayer(s.layer) : 'не задан'} · отметка сцены{' '}
         {s.at ?? 'не задана'}
       </p>
-      {!s.rows.length && <p>Нет утверждений для разбора.</p>}
+      {!s.rows.length && <p>Для этой проверки нет утверждений для разбора. Изучите остальные результаты задачи или запустите новую проверку, если текст изменился.</p>}
       <div hidden={!!preview}>
         <label>
           <input
@@ -425,7 +427,7 @@ function Editor({
               <p>{r.reason}</p>
               {r.expected_prior && (
                 <p>
-                  Переход от {r.expected_prior.predicate} «{r.expected_prior.value}» в момент{' '}
+                  Переход от {worldPredicate(r.expected_prior.predicate)} «{r.expected_prior.value}» в момент{' '}
                   {r.expected_prior.at} ({r.expected_prior.reference}) к «
                   {s.rows.find((f) => f.fact_id === r.fact_id)!.value}» в момент {r.at}. История
                   сохранится.

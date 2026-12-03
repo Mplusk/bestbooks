@@ -1,7 +1,9 @@
 """Plan proposals are project documents and require separate author approval."""
 
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel
+from fastapi import HTTPException
+from pydantic import BaseModel, Field
+from typing import Literal
 from sqlalchemy import select
 from .literature import Book, Fact, PlanningDocument, digest, document_json, project, uid
 
@@ -67,6 +69,85 @@ class SeriesOutline(BaseModel):
     open_questions: list[str]
 
 
+class ProposalCriterion(BaseModel):
+    status: Literal["PASS", "FAIL", "INCONCLUSIVE"]
+    reason: str = Field(min_length=1, max_length=4000)
+
+
+class ProposalFinding(BaseModel):
+    severity: Literal["minor", "major", "blocker"]
+    description: str = Field(min_length=1, max_length=4000)
+    quote: str = Field(min_length=1, max_length=4000)
+
+
+class ProposalReview(BaseModel):
+    canon: ProposalCriterion
+    source_fidelity: ProposalCriterion
+    completeness: ProposalCriterion
+    findings: list[ProposalFinding]
+
+
+PROPOSAL_REVIEW_PROMPT = (
+    "Независимо проверь предложение против переданных источников и указаний. "
+    "Проверь соответствие канону, достоверность и полноту; не выдумывай факты. "
+    "Для каждого критерия верни PASS, FAIL или INCONCLUSIVE и конкретное основание. "
+    "При недостатке сведений используй INCONCLUSIVE. В каждом замечании дословно процитируй предложение."
+)
+
+
+def proposal_review_passes(proposal, review):
+    """Reject incomplete verdicts and findings unsupported by the exact proposal."""
+    import json
+    try:
+        value = ProposalReview.model_validate(review)
+    except Exception:
+        return False
+    text = json.dumps(proposal, sort_keys=True, ensure_ascii=False) if isinstance(proposal, dict) else proposal
+    return (isinstance(text, str) and all(getattr(value, key).status == "PASS" and getattr(value, key).reason.strip()
+            for key in ("canon", "source_fidelity", "completeness"))
+            and all(f.severity == "minor" and f.quote.strip() and f.quote in text and f.description.strip()
+                    for f in value.findings))
+
+
+def different_models(creator, critic):
+    def identity(record):
+        provider, model = record.get("provider"), record.get("actual_model")
+        if not isinstance(provider, str) or not provider.strip() or not isinstance(model, str) or not model.strip():
+            return None
+        return provider.strip().casefold(), model.strip().casefold().removeprefix("models/")
+    first, second = identity(creator), identity(critic)
+    return bool(first and second and first != second)
+
+
+def verify_document_review(db, document):
+    """Approval must recheck the exact review and still-current source under project lock."""
+    from .jobs import Run, scene_context
+    import hashlib
+    import json
+    evidence = document.review_evidence or {}
+    run_id = evidence.get("run_id")
+    run = db.get(Run, run_id) if run_id else None
+    if not run or run.project_id != document.project_id or run.status != "succeeded":
+        raise HTTPException(409, "Нет подтверждённой независимой проверки документа")
+    steps = run.steps or []
+    creators = [s for s in steps if s.get("role") in {"architect", "planner", "summarizer"} and s.get("status") == "succeeded"]
+    reviewers = [s for s in steps if s.get("role") == "proposal_reviewer" and s.get("status") == "succeeded"]
+    if len(creators) != 1 or len(reviewers) != 1:
+        raise HTTPException(409, "Проверка документа неполна")
+    creator, critic = creators[0], reviewers[0]
+    title, body = proposal_content(run, creator)
+    source_hash = hashlib.sha256(json.dumps(run.source, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+    if (critic.get("document_id") != document.id or document.sha256 != digest(document.content)
+            or evidence.get("document_sha256") != document.sha256
+            or document.title != title[:300] or document.content != body
+            or creator.get("source_manifest_hash") != source_hash or critic.get("source_manifest_hash") != source_hash
+            or critic.get("reviewed_proposal_hash") != literature_hash(creator.get("output"))
+            or not different_models(creator, critic)
+            or not proposal_review_passes(creator.get("output"), critic.get("output"))
+            or scene_context(db, run.project_id, run.scene_id, run.source.get("branch_id")) != run.source):
+        raise HTTPException(409, "Проверка устарела или независимость модели не подтверждена")
+
+
 def outline_context(db, project_id):
     p = project(db, project_id, True)
     books = db.scalars(select(Book).where(Book.project_id == p.id).order_by(Book.order, Book.id))
@@ -96,7 +177,12 @@ def outline_context(db, project_id):
     )
 
 
-def save_proposal(db, run, record):
+def literature_hash(value):
+    from .literature import manifest_hash
+    return manifest_hash(value)
+
+
+def proposal_content(run, record):
     output = record["output"]
     if isinstance(output, dict):
         plan = SeriesOutline.model_validate(output)
@@ -118,6 +204,11 @@ def save_proposal(db, run, record):
         body = output
     if not body.strip():
         raise ValueError("empty_plan")
+    return title, body
+
+
+def save_proposal(db, run, record):
+    title, body = proposal_content(run, record)
     kind = {"concept": "concept", "summarize": "summary"}.get(run.kind, "plan")
     doc = PlanningDocument(
         id=uid(),
@@ -126,6 +217,8 @@ def save_proposal(db, run, record):
         title=title[:300],
         content=body,
         sha256=digest(body),
+        origin="ai",
+        review_evidence={"run_id": run.id, "document_sha256": digest(body)},
     )
     db.add(doc)
     db.flush()

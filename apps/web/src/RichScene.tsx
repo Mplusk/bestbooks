@@ -485,6 +485,7 @@ export function RichScene({ projectId, initial }: { projectId: string; initial: 
         <aside className="panel editor-aside">
           <h2>Работа со сценой</h2>
           <p className="muted">Проверка относится к сохранённой версии текста.</p>
+          <p className="muted">Созданный ИИ черновик остаётся непринятым до завершения проверок.</p>
           <button className="button full" onClick={() => void verify()} disabled={dirty || saving}>
             Проверить сцену
           </button>

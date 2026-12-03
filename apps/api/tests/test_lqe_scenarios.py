@@ -36,6 +36,10 @@ def test_reopen_dispatch_and_preserve_good_chapter(client, monkeypatch):  # noqa
     dispatcher.dispatch()
     assert queue == [rid]
     audits.audit_chapter.run(queue.pop())
+    assert client.get(path).json()["reports"][0]["status"] == "queued"
+    dispatcher.dispatch()
+    assert queue == [rid]
+    audits.audit_chapter.run(queue.pop())
     assert client.get(path).json()["reports"][0]["status"] == "PASS"
     with client.factory() as db:
         assert versions(db, p) == original
@@ -78,7 +82,7 @@ def test_character_break_report_needs_evidence(client, monkeypatch):  # noqa: F8
             text,
             second["text"],
         ]
-        return NS(text=json.dumps(raw), model="fixture", response_id="fixture")
+        return NS(text=json.dumps(raw), model="fixture-" + model, response_id="fixture")
 
     monkeypatch.setattr(
         audits,
@@ -89,7 +93,9 @@ def test_character_break_report_needs_evidence(client, monkeypatch):  # noqa: F8
     )
     with client.factory() as db:
         original = versions(db, p)
-    audits.audit_chapter.run(client.post(path).json()["id"])
+    rid = client.post(path).json()["id"]
+    audits.audit_chapter.run(rid)
+    audits.audit_chapter.run(rid)
     row = client.get(path).json()["reports"][0]
     assert row["status"] == "FAIL"
     evidence = row["report"]["quality"]["evidence"][0]
@@ -100,6 +106,8 @@ def test_character_break_report_needs_evidence(client, monkeypatch):  # noqa: F8
     rid = client.post(path).json()["id"]
     audits.audit_chapter.run(rid)
     audits.audit_chapter.run(rid)
+    audits.audit_chapter.run(rid)
+    audits.audit_chapter.run(rid)
     assert client.get(path).json()["reports"][0]["status"] == "INCONCLUSIVE"
     with client.factory() as db:
         assert versions(db, p) == original
@@ -107,7 +115,9 @@ def test_character_break_report_needs_evidence(client, monkeypatch):  # noqa: F8
 
 def test_detector_ai_label_does_not_edit_or_enqueue(client, monkeypatch):  # noqa: F811
     _, path, _, _, _, p, b = setup(client, monkeypatch)
-    audits.audit_chapter.run(client.post(path).json()["id"])
+    rid = client.post(path).json()["id"]
+    audits.audit_chapter.run(rid)
+    audits.audit_chapter.run(rid)
     prior = client.get(path).json()
     assert prior["reports"][0]["status"] == "PASS"
     monkeypatch.setenv("GPTZERO_API_KEY", "fixture-key")

@@ -103,13 +103,11 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
         )
 
     connection = SimpleNamespace(id="fixture", provider="fixture", generation=1)
-    model = SimpleNamespace(model="offline", input_limit=16000, output_limit=8000)
-    binding = {"connection_id": "fixture", "model": "offline", "fallbacks": []}
     routing = {
         "preset": "custom",
         "version": 1,
         "bindings": {
-            k: copy.deepcopy(binding)
+            k: {"connection_id": "fixture", "model": "offline-" + k, "fallbacks": []}
             for k in ("extractor", "continuity_reviewer", "style_reviewer")
         },
         "sources": {},
@@ -117,7 +115,7 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
     monkeypatch.setattr(jobs, "SessionLocal", client.factory)
     monkeypatch.setattr(jobs, "effective", lambda *args: copy.deepcopy(routing))
     monkeypatch.setattr(
-        jobs, "get_binding", lambda *args: (connection, model, "fixture")
+        jobs, "get_binding", lambda _db, binding: (connection, SimpleNamespace(model=binding["model"], input_limit=16000, output_limit=8000), "fixture")
     )
     monkeypatch.setattr(providers, "require_operation", lambda *args, **kwargs: None)
     monkeypatch.setattr(
@@ -200,7 +198,7 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
                     roles.append("style_reviewer")
             return Result(
                 json.dumps(output, ensure_ascii=False),
-                "offline",
+                model,
                 "fixture-response",
                 {"fixture": True},
             )
@@ -471,6 +469,8 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
         build_book_manifest,
         complete_book_audit,
     )
+    from bookfactory import independent_audits, lqe_publication, lqe_chapters
+    monkeypatch.setattr(independent_audits, "current", lambda *_: True)
     from bookfactory.planning import outline_context
 
     with client.factory.begin() as db:
@@ -504,7 +504,7 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
                 }
                 return Result(
                     json.dumps(result, ensure_ascii=False),
-                    "offline",
+                    model,
                     "test-audit",
                     {"fixture": True},
                 )
@@ -522,18 +522,27 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
             book_id=s["book_id"],
             status="running",
             fence=1,
-            binding={"provider": "fixture", "model": "offline"},
+            binding={"provider": "fixture", "model": "offline", "routing_version": 1, "preset": "custom"},
+            verification_binding={"provider": "fixture", "model": "second"},
             manifest=manifest,
             manifest_sha256=literature.manifest_hash(manifest),
         )
         db.add(item)
         db.flush()
-        assert complete_book_audit(db, item.id, 1, report=report)["status"] == "PASS"
+        assert complete_book_audit(db, item.id, 1, report=report)["status"] == "queued"
+        item.status, item.fence = "running", 2
+        second_report = review_book(FixtureAudit(), {"model": "second", "family": "fixture"},
+                                    manifest, 16000, 8000, primary_report=item.primary_report)
+        assert complete_book_audit(db, item.id, 2, report=second_report)["status"] == "PASS"
         audit_id = item.id
 
-    release = client.post(
-        base + f"/books/{s['book_id']}/releases", json={"audit_id": audit_id}
-    )
+    with monkeypatch.context() as routing_context:
+        routing_context.setattr(providers, "effective", lambda *_: {"version": 1, "preset": "custom", "bindings": {"series_auditor": {}}})
+        routing_context.setattr(lqe_publication, "_route_current", lambda *_: True)
+        routing_context.setattr(lqe_chapters, "publication_blockers", lambda *_: [])
+        release = client.post(
+            base + f"/books/{s['book_id']}/releases", json={"audit_id": audit_id}
+        )
     assert release.status_code == 201, release.text
     assert len(release.json()["manifest"]["assertion_time_anchors"]) == len(expected)
 

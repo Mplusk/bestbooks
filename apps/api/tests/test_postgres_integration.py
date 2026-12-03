@@ -88,13 +88,15 @@ def test_actual_redis_worker_and_watchdog(postgres, monkeypatch):
     monkeypatch.setitem(jobs.celery.conf, "task_default_queue", queue)
     monkeypatch.setitem(jobs.celery.conf, "task_routes", {"bookfactory.execute": {"queue": queue}})
 
-    def fixture_call(*_):
+    def fixture_call(binding, connection, role, *_):
+        review = {k: {"status": "PASS", "reason": "Соответствует"} for k in ("canon", "source_fidelity", "completeness")}
         return {
-            "role": "planner",
+            "role": role,
             "status": "succeeded",
-            "output": "Авторский план",
+            "output": {**review, "findings": []} if role == "proposal_reviewer" else "Авторский план",
             "provider": "openai",
-            "model": "offline-test",
+            "model": binding["model"],
+            "actual_model": binding["model"],
         }
 
     monkeypatch.setattr(jobs, "call", fixture_call)
@@ -119,11 +121,14 @@ def test_actual_redis_worker_and_watchdog(postgres, monkeypatch):
                 probes={"responses/text": {"result": "supported", "generation": 1}},
             )
         )
+        db.add(providers.Catalog(connection_id=c.id, model="critic", name="critic", raw={}, methods=[],
+                                 probes={"responses/structured": {"result": "supported", "generation": 1}}))
         db.add(
             providers.Profile(
                 scope="workspace",
                 preset="openai",
-                bindings={"planner": {"connection_id": c.id, "model": "fixture"}},
+                bindings={"planner": {"connection_id": c.id, "model": "fixture"},
+                          "style_reviewer": {"connection_id": c.id, "model": "critic"}},
             )
         )
         db.commit()
@@ -153,6 +158,7 @@ def test_actual_redis_worker_and_watchdog(postgres, monkeypatch):
         dispatcher.dispatch()
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
+            dispatcher.dispatch()
             with postgres() as db:
                 if db.get(jobs.Run, id).status == "succeeded":
                     break
@@ -232,11 +238,14 @@ def test_duplicate_delivery_and_late_completion_are_fenced(postgres, monkeypatch
                 probes={"responses/text": {"result": "supported", "generation": 1}},
             )
         )
+        db.add(providers.Catalog(connection_id=c.id, model="critic", name="critic", raw={}, methods=[],
+                                 probes={"responses/structured": {"result": "supported", "generation": 1}}))
         db.add(
             providers.Profile(
                 scope="workspace",
                 preset="openai",
-                bindings={"planner": {"connection_id": c.id, "model": "offline"}},
+                bindings={"planner": {"connection_id": c.id, "model": "offline"},
+                          "style_reviewer": {"connection_id": c.id, "model": "critic"}},
             )
         )
         db.commit()

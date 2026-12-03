@@ -602,6 +602,10 @@ def test_final_validation_is_explicitly_inconclusive_without_all_formal_checks(c
 
 
 def test_complete_scoped_validation_accepts_atomically_and_rejects_reuse(client, monkeypatch):
+    from bookfactory import independent_audits, providers, lqe_publication
+    monkeypatch.setattr(independent_audits, 'current', lambda *_: True)
+    monkeypatch.setattr(providers, 'effective', lambda *_: {'version': 1, 'preset': 'custom', 'bindings': {'series_auditor': {}}})
+    monkeypatch.setattr(lqe_publication, '_route_current', lambda *_: True)
     from bookfactory.literature import final_validate, manifest_hash
 
     p, book, s = make_scene(client)
@@ -661,20 +665,22 @@ def test_complete_scoped_validation_accepts_atomically_and_rejects_reuse(client,
         from bookfactory.book_audits import BookAudit, build_book_manifest
 
         manifest = build_book_manifest(db, p["id"], book["id"])
+        cov = {"status": "PASS", "reason": "Подтверждено"}
+        report_data = {"manifest_sha256": manifest_hash(manifest), "problems": [], "summary": "OK",
+                       "findings": [], "chapter_coverage": cov, "series_coverage": cov,
+                       "anchor_coverage": [], "method": "complete_text", "calls": [{"model": "first"}]}
         audit = BookAudit(
             id="test-audit",
             project_id=p["id"],
             book_id=book["id"],
             status="PASS",
-            binding={},
+            binding={"routing_version": 1, "preset": "custom"},
+            audit_phase="complete", primary_status="PASS", verification_status="PASS",
+            verification_binding={"model": "second", "provider": "fixture"},
             manifest=manifest,
             manifest_sha256=manifest_hash(manifest),
-            report={
-                "manifest_sha256": manifest_hash(manifest),
-                "problems": [],
-                "summary": "OK",
-                "findings": [],
-            },
+            report=report_data, primary_report=report_data,
+            verification_report={**report_data, "calls": [{"model": "second"}]},
         )
         db.add(audit)
     released = client.post(release_path, json={"audit_id": "test-audit"})
@@ -783,6 +789,12 @@ def test_formal_fact_is_compared_to_scoped_world(client, monkeypatch, claim, exp
 
 
 def test_multiscene_book_audit_and_release_are_bound_to_frozen_inputs(client, monkeypatch):
+    from bookfactory import independent_audits, providers, lqe_publication, lqe_chapters
+    monkeypatch.setattr(independent_audits, 'current', lambda *_: True)
+    monkeypatch.setattr(providers, 'effective', lambda *_: {'version': 1, 'preset': 'custom', 'bindings': {'series_auditor': {}}})
+    monkeypatch.setattr(lqe_publication, '_route_current', lambda *_: True)
+    # Chapter quality is exercised separately; this scenario isolates the book snapshot.
+    monkeypatch.setattr(lqe_chapters, 'publication_blockers', lambda *_: [])
     from types import SimpleNamespace
     from bookfactory.book_audits import (
         BookAudit,
@@ -864,6 +876,7 @@ def test_multiscene_book_audit_and_release_are_bound_to_frozen_inputs(client, mo
             "provider": "openai",
             "family": "responses",
             "model": "test",
+            "routing_version": 1, "preset": "custom",
         }
         for key in ("invalid-audit", "valid-audit"):
             db.add(
@@ -875,6 +888,7 @@ def test_multiscene_book_audit_and_release_are_bound_to_frozen_inputs(client, mo
                     manifest=manifest,
                     manifest_sha256=manifest_hash(manifest),
                     binding=binding,
+                    verification_binding={"provider": "fixture", "model": "second"},
                 )
             )
     with client.factory.begin() as db:
@@ -898,9 +912,15 @@ def test_multiscene_book_audit_and_release_are_bound_to_frozen_inputs(client, mo
                 ],
                 "chapter_coverage": coverage,
                 "series_coverage": coverage,
+                "method": "complete_text", "calls": [{"model": "first"}],
             },
         )
-        assert bad["status"] == "INCONCLUSIVE"
+        assert bad["status"] == "queued"
+        item = db.get(BookAudit, "invalid-audit")
+        item.status, item.fence = "running", fence + 1
+        second_bad = {"summary": "Проверено", "findings": [], "chapter_coverage": coverage,
+                      "series_coverage": coverage, "method": "complete_text", "calls": [{"model": "second"}]}
+        assert complete_book_audit(db, "invalid-audit", fence + 1, second_bad)["status"] == "INCONCLUSIVE"
     with client.factory.begin() as db:
         work = claim_book_audit(db, "valid-audit")
         fence = work["fence"]
@@ -914,9 +934,15 @@ def test_multiscene_book_audit_and_release_are_bound_to_frozen_inputs(client, mo
                 "findings": [],
                 "chapter_coverage": coverage,
                 "series_coverage": coverage,
+                "method": "complete_text", "calls": [{"model": "first"}],
             },
         )
-        assert completed["status"] == "PASS"
+        assert completed["status"] == "queued"
+        item = db.get(BookAudit, "valid-audit")
+        item.status, item.fence = "running", fence + 1
+        second_report = {"summary": "Готово", "findings": [], "chapter_coverage": coverage,
+                         "series_coverage": coverage, "method": "complete_text", "calls": [{"model": "second"}]}
+        assert complete_book_audit(db, "valid-audit", fence + 1, second_report)["status"] == "PASS"
     route = f"/api/v1/projects/{p['id']}/books/{b['id']}/releases"
     release = client.post(route, json={"audit_id": "valid-audit"})
     assert release.status_code == 201, release.text

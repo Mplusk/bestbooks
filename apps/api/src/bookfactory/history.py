@@ -9,6 +9,29 @@ from .literature import project, uid
 
 router = APIRouter(tags=["archive-history"])
 
+_AUDIT_KEYS = frozenset({
+    "summary", "findings", "severity", "category", "quote", "message", "suggestion",
+    "revision_id", "scene_id", "criterion", "explanation", "recommendation", "reason", "status",
+    "coverage", "quality", "output", "segments", "synthesis", "assessment", "request_hash",
+    "first_invalid", "invalid_step", "retry_instruction", "manifest_sha256", "problems",
+    "spelling", "punctuation", "contradictions", "checks", "blockers", "evidence", "scope",
+    "total", "level", "text_sha256", "start", "end", "scene_start", "scene_end",
+    "transitions", "left_revision_id", "right_revision_id", "left_quote", "right_quote",
+    "_actual_model", "_response_id", "actual_model", "response_id", "provider", "model",
+    "continuity", "repetition", "pace", "reveals", "final_states", "plan_compliance",
+})
+
+def safe_audit_evidence(value, depth=0):
+    if depth > 16:
+        return None
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, list):
+        return [safe_audit_evidence(x, depth + 1) for x in value]
+    if isinstance(value, dict):
+        return {k: safe_audit_evidence(v, depth + 1) for k, v in value.items() if k in _AUDIT_KEYS}
+    return None
+
 
 class ArchiveHistory(Base):
     __tablename__ = "archive_history"
@@ -51,6 +74,8 @@ def safe_data(kind, data, include_payload):
             "manifest_sha256",
             "provider",
             "model",
+            "audit_phase", "primary_status", "primary_error", "verification_status",
+            "verification_provider", "verification_model",
         },
     }
     if kind not in fields or not isinstance(data, dict):
@@ -112,6 +137,8 @@ def safe_data(kind, data, include_payload):
                 ]
                 if isinstance(entries, list)
                 else [],
+                "primary_report": safe_audit_evidence(content.get("primary_report")),
+                "verification_report": safe_audit_evidence(content.get("verification_report")),
             }
     return result
 
@@ -190,10 +217,16 @@ def history_from_live(db, project_id, include_payload=False):
             "manifest_sha256": a.manifest_sha256,
             "provider": a.binding.get("provider"),
             "model": a.binding.get("model"),
+            "audit_phase": a.audit_phase,
+            "primary_status": a.primary_status,
+            "primary_error": a.primary_error,
+            "verification_status": a.verification_status,
+            "verification_provider": (a.verification_binding or {}).get("provider"),
+            "verification_model": (a.verification_binding or {}).get("model"),
         }
         if include_payload:
             # Report metadata is structured; pick the known content fields only.
-            report = a.report or {}
+            report = a.primary_report or a.report or {}
             data["content"] = {
                 "summary": report.get("summary"),
                 "findings": [
@@ -208,6 +241,8 @@ def history_from_live(db, project_id, include_payload=False):
                     for v in report.get("findings", [])
                     if isinstance(v, dict)
                 ],
+                "primary_report": safe_audit_evidence(report),
+                "verification_report": safe_audit_evidence(a.verification_report or (a.report if a.audit_phase == "verification" else None)),
             }
         rows.append({"id": uid(), "kind": "chapter_audit", "data": data})
     return jsonable_encoder(rows)

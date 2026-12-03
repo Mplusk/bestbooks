@@ -117,6 +117,8 @@ class PlanningDocument(Base):
     title: Mapped[str] = mapped_column(String(300))
     content: Mapped[str] = mapped_column(Text)
     sha256: Mapped[str] = mapped_column(String(64))
+    origin: Mapped[str] = mapped_column(String(16), nullable=False, default="unknown", server_default="unknown")
+    review_evidence: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     parent_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
@@ -337,6 +339,7 @@ def document_json(obj: PlanningDocument) -> dict:
         "title": obj.title,
         "content": obj.content,
         "sha256": obj.sha256,
+        "origin": obj.origin,
         "parent_id": obj.parent_id,
         "approved_at": obj.approved_at,
         "created_at": obj.created_at,
@@ -618,10 +621,15 @@ def list_documents(project_id: str, kind: str | None = None, db: Session = Depen
     stmt = select(PlanningDocument).where(PlanningDocument.project_id == project_id)
     if kind:
         stmt = stmt.where(PlanningDocument.kind == kind)
-    return [
-        document_json(x)
-        for x in db.scalars(stmt.order_by(PlanningDocument.created_at.desc())).all()
-    ]
+    docs = db.scalars(stmt.order_by(PlanningDocument.created_at.desc())).all()
+    legacy = {d.id for d in docs if d.origin == "unknown" and d.approved_at is None}
+    known_ai = set()
+    if legacy:
+        from .jobs import Run
+        runs = db.scalars(select(Run).where(Run.project_id == project_id)).all()
+        known_ai = {step.get("document_id") for run in runs for step in (run.steps or [])
+                    if isinstance(step, dict) and step.get("document_id") in legacy}
+    return [{**document_json(doc), "origin": "ai_unverified" if doc.id in known_ai or (doc.origin == "ai" and not doc.review_evidence) else doc.origin} for doc in docs]
 
 
 @router.post("/projects/{project_id}/documents", status_code=201)
@@ -639,6 +647,7 @@ def create_document(project_id: str, body: PlanningCreate, db: Session = Depends
         title=body.title,
         content=body.content,
         sha256=digest(body.content),
+        origin="manual",
         parent_id=body.parent_id,
     )
     db.add(obj)
@@ -649,11 +658,19 @@ def create_document(project_id: str, body: PlanningCreate, db: Session = Depends
 
 @router.post("/projects/{project_id}/documents/{document_id}/approve")
 def approve_document(project_id: str, document_id: str, db: Session = Depends(get_db)):
-    project(db, project_id, True)
+    project(db, project_id, True, lock=True)
     obj = db.get(PlanningDocument, document_id)
     if obj is None or obj.project_id != project_id:
         raise HTTPException(404, "Документ не найден")
     if obj.approved_at is None:
+        if obj.origin == "ai":
+            from .planning import verify_document_review
+            verify_document_review(db, obj)
+        elif obj.origin == "unknown":
+            from .jobs import Run
+            old_runs = db.scalars(select(Run).where(Run.project_id == project_id)).all()
+            if any(step.get("document_id") == obj.id for run in old_runs for step in (run.steps or []) if isinstance(step, dict)):
+                raise HTTPException(409, "Документ создан ИИ без подтверждённой независимой проверки. Создайте новое предложение с проверкой.")
         obj.approved_at = now()
     db.commit()
     db.refresh(obj)
@@ -733,6 +750,17 @@ def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Dep
         or report.coverage.get("not_run")
     ):
         raise HTTPException(409, "Обязательные проверки не завершены")
+    # Older custom-profile reports did not establish model independence.
+    if report.coverage.get("independent_review") != "PASS":
+        from .jobs import Run
+        runs = db.scalars(select(Run).where(Run.project_id == project_id, Run.scene_id == scene_id)).all()
+        if any(run.routing.get("preset") == "custom" and any(
+            s.get("role") == "final_validate" and isinstance(s.get("output"), dict)
+            and s["output"].get("id") == report.id for s in (run.steps or []) if isinstance(s, dict)
+        ) for run in runs):
+            raise HTTPException(409, "Для принятия нужна новая независимая проверка другой моделью")
+    from .lqe_independent import require_latest_for_acceptance
+    require_latest_for_acceptance(db, project_id, scene_id, obj.revision_id, report.created_at)
     from .branches import BranchHead, CanonCommit, main_branch
     from .jobs import scene_context
 
@@ -1159,6 +1187,36 @@ def save_ai_extractions(
     }
 
 
+def independent_scene_review(db, run, revision, selected, steps):
+    """Verify actual identities of each generated input and at least one reviewer."""
+    from .jobs import Run
+    from .planning import different_models
+
+    reviewers = [selected.get(role) or {} for role in ("continuity_reviewer", "style_reviewer")]
+    producer = selected.get("extractor") or {}
+    if not any(different_models(producer, reviewer) for reviewer in reviewers):
+        return False
+    if revision.source != "ai":
+        return True
+    # The writer records the exact resulting revision. Edits record that revision
+    # on the comparison step, with the producing editor immediately beforehand.
+    runs = [run, *db.scalars(select(Run).where(Run.project_id == run.project_id, Run.scene_id == run.scene_id)).all()]
+    candidates = []
+    for candidate in runs:
+        candidate_steps = steps if candidate is run else (candidate.steps or [])
+        for i, step in enumerate(candidate_steps):
+            if not isinstance(step, dict) or step.get("result_revision_id") != revision.id:
+                continue
+            if step.get("role") == "writer":
+                candidates.append(step)
+            elif step.get("role") in {"regression_previous", "regression_original"}:
+                editors = [s for s in candidate_steps[:i] if isinstance(s, dict) and s.get("role") == "editor" and s.get("status") == "succeeded"]
+                if editors:
+                    candidates.append(editors[-1])
+    return bool(candidates and all(any(different_models(candidate, reviewer) for reviewer in reviewers)
+                                   for candidate in candidates))
+
+
 def final_validate(
     db: Session, project_id: str, scene_id: str, revision_id: str, source: dict, steps: list[dict], run=None
 ) -> dict:
@@ -1217,6 +1275,11 @@ def final_validate(
             continue
         selected[role] = candidates[-1]
         covered.append(role)
+    independent_review = None
+    if run is not None and run.routing.get("preset") == "custom":
+        independent_review = "PASS" if independent_scene_review(db, run, rev, selected, steps) else "INCONCLUSIVE"
+        if independent_review != "PASS":
+            incomplete.append("independent_review")
     extracted = selected.get("extractor", {})
     evidence = extracted.get("extraction", {})
     all_decisions = source.get("extraction_decisions", [])
@@ -1705,6 +1768,8 @@ def final_validate(
             "Проверка опирается на зарегистрированные данные и вероятностные отзывы моделей; она не гарантирует литературное качество или отсутствие пропусков."
         ],
     }
+    if independent_review is not None:
+        coverage["independent_review"] = independent_review
     if all_decisions:
         coverage["decision_reviews"] = {
             role: (selected.get(role, {}).get("output") or {}).get("decision_assessments", [])

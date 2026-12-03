@@ -155,5 +155,7 @@
 | PUT | `/api/v1/settings/technical-limits` | Set Limits |
 | GET | `/api/v1/system/status` | System Status |
 | POST | `/api/v1/text-suggestions` | Suggest |
+| GET | `/api/v1/text-suggestions/by-key/{request_key}` | Get Suggestions By Key |
+| GET | `/api/v1/text-suggestions/{task_id}` | Get Suggestions |
 | GET | `/health/live` | Live |
 | GET | `/health/ready` | Ready |

@@ -1929,6 +1929,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/text-suggestions/by-key/{request_key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Suggestions By Key */
+        get: operations["get_suggestions_by_key_api_v1_text_suggestions_by_key__request_key__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/text-suggestions/{task_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Suggestions */
+        get: operations["get_suggestions_api_v1_text_suggestions__task_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/health/live": {
         parameters: {
             query?: never;
@@ -2855,17 +2889,6 @@ export interface components {
             /** Project Id */
             project_id?: string | null;
         };
-        /** Response */
-        Response: {
-            /** Model */
-            model: string;
-            /** Provider */
-            provider: string;
-            /** Transport */
-            transport: string;
-            /** Variants */
-            variants: string[];
-        };
         /** Restore */
         Restore: {
             /** Expected Revision Id */
@@ -3086,6 +3109,34 @@ export interface components {
             /** Scene Id */
             scene_id?: string | null;
         };
+        /** TaskView */
+        TaskView: {
+            /** Context Current */
+            context_current: boolean;
+            /** Error */
+            error?: string | null;
+            /** Id */
+            id: string;
+            input: components["schemas"]["Request"];
+            /** Model */
+            model?: string | null;
+            /** Phase */
+            phase: string;
+            /** Provider */
+            provider?: string | null;
+            /** Review Model */
+            review_model?: string | null;
+            /** Review Provider */
+            review_provider?: string | null;
+            /** Status */
+            status: string;
+            /** Transport */
+            transport?: string | null;
+            /** Variants */
+            variants?: string[] | null;
+            /** Verdicts */
+            verdicts?: components["schemas"]["Verdict"][] | null;
+        };
         /** Timing */
         Timing: {
             /** Anchor Event Id */
@@ -3154,6 +3205,18 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+        };
+        /** Verdict */
+        Verdict: {
+            /** Index */
+            index: number;
+            /** Reason */
+            reason: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "PASS" | "REJECT" | "INCONCLUSIVE";
         };
         /** WizardConfig */
         WizardConfig: {
@@ -8164,7 +8227,9 @@ export interface operations {
     suggest_api_v1_text_suggestions_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                "idempotency-key": string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -8175,12 +8240,74 @@ export interface operations {
         };
         responses: {
             /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_suggestions_by_key_api_v1_text_suggestions_by_key__request_key__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Response"];
+                    "application/json": components["schemas"]["TaskView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_suggestions_api_v1_text_suggestions__task_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskView"];
                 };
             };
             /** @description Validation Error */

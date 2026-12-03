@@ -95,3 +95,6 @@ def test_independent_reviews_are_required_after_each_generated_version():
     assert not q.independent_review_evidence([writer, extractor, *reviewers, editor, *[step(r) for r in ("regression_previous", "regression_original")], extractor, *reviewers])
     assert not q.independent_review_evidence([writer, extractor, reviewers[0], {**reviewers[1], "actual_model": None}])
     assert not q.independent_review_evidence([writer, extractor, reviewers[0], {**reviewers[1], "fallback_index": 0}])
+    gemini_source = step("extractor", "gemini", "models/Gemini-1")
+    gemini_review = [step(r, "gemini", "gemini-1") for r in ("continuity_reviewer", "style_reviewer")]
+    assert not q.independent_review_evidence([gemini_source, *gemini_review])

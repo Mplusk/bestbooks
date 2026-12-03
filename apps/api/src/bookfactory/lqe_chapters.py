@@ -268,25 +268,24 @@ def history(db, p, c):
 
 
 def ensure_current(db, row):
+    from .independent_audits import verified as independent_verified
     if (
         not row
         or row.status != "PASS"
         or not row.report
         or literature.manifest_hash(current_manifest(db, row)) != row.manifest_sha256
+        or not independent_verified(db, row, campaigns.chapter(db, row.project_id, row.chapter_id).book_id)
     ):
         return False
-    if "segments" in row.report:
-        from .lqe_segments import combine
-
-        verified = combine(row.manifest, row.report["segments"], row.report["synthesis"])
-        return verified == row.report and not verified["quality"]["blockers"]
-    verified = assess(row.manifest, row.report["output"])
-    saved = {
-        k: v
-        for k, v in row.report.items()
-        if k not in ("first_invalid", "retry_instruction")
-    }
-    return verified == saved and not verified["quality"]["blockers"]
+    def valid(report, primary=None):
+        if "segments" in report:
+            from .lqe_segments import combine
+            result = combine(row.manifest, report["segments"], report["synthesis"], primary)
+            return result == report and not result["quality"]["blockers"]
+        result = assess(row.manifest, report["output"])
+        saved = {k: v for k, v in report.items() if k not in ("first_invalid", "retry_instruction")}
+        return result == saved and not result["quality"]["blockers"]
+    return valid(row.report) and valid(row.verification_report, row.primary_report)
 
 
 def publication_blockers(db, p, b, evidence=None):
@@ -305,6 +304,7 @@ def publication_blockers(db, p, b, evidence=None):
                     "audit_id": audit.id,
                     "manifest_sha256": audit.manifest_sha256,
                     "report_sha256": literature.manifest_hash(audit.report),
+                    "verification_sha256": literature.manifest_hash({"binding": audit.verification_binding, "report": audit.verification_report}),
                 }
         except (HTTPException, ValueError, TypeError, KeyError, AttributeError):
             passed = False
@@ -328,11 +328,14 @@ def enqueue(db, p, c):
         and previous[0].status in ("running", "queued")
     ):
         return previous[0]
+    from .independent_audits import choose
+    verification_binding = choose(db, p, manifest["book_id"], manifest["binding"])
     row = ChapterAudit(
         project_id=p,
         chapter_id=c,
         branch_id=manifest["branch_id"],
         binding=manifest["binding"],
+        verification_binding=verification_binding,
         manifest=manifest,
         manifest_sha256=digest,
         status="queued",
@@ -440,7 +443,14 @@ def results(project_id: str, chapter_id: str, db: Database):
                 "provider": a.binding["provider"],
                 "manifest_sha256": a.manifest_sha256,
                 "current": a.manifest_sha256 == digest,
-                "report": a.report,
+                "report": a.report or a.primary_report,
+                "audit_phase": a.audit_phase,
+                "primary_status": a.primary_status,
+                "primary_error": a.primary_error,
+                "verification_status": a.verification_status,
+                "verification_report": a.verification_report,
+                "verification_model": (a.verification_binding or {}).get("model"),
+                "verification_provider": (a.verification_binding or {}).get("provider"),
                 "revisions": [
                     {k: s[k] for k in ("scene_id", "title", "revision_id")}
                     for s in a.manifest["scenes"]

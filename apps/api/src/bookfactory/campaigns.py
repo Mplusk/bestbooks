@@ -304,6 +304,9 @@ def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptI
         or audit.report.get("manifest_sha256") != audit.manifest_sha256
     ):
         raise HTTPException(409, "Аудит главы не пройден")
+    from .chapter_audits import verified_branch_audit
+    if not verified_branch_audit(db, audit, obj.book_id):
+        raise HTTPException(409, "Нужны две актуальные независимые проверки главы разными моделями")
     current_manifest = build_manifest(db, project_id, chapter_id, branch.id)
     if (
         manifest_hash(current_manifest) != audit.manifest_sha256
@@ -342,6 +345,15 @@ def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptI
             or any(i.get("severity") in ("major", "blocker") for i in report.issues)
         ):
             raise HTTPException(409, "Проверка сцены устарела или не пройдена")
+        from .lqe_independent import require_latest_for_acceptance
+        require_latest_for_acceptance(db, project_id, sid, actual[sid], report.created_at, branch_id=branch.id)
+        if c.get("independent_review") != "PASS":
+            runs = db.scalars(select(jobs.Run).where(jobs.Run.project_id == project_id, jobs.Run.scene_id == sid)).all()
+            if any(run.routing.get("preset") == "custom" and any(
+                s.get("role") == "final_validate" and isinstance(s.get("output"), dict)
+                and s["output"].get("id") == report.id for s in (run.steps or []) if isinstance(s, dict)
+            ) for run in runs):
+                raise HTTPException(409, "Для принятия нужна новая независимая проверка другой моделью")
         allowed = set(c.get("canon_fact_ids", []))
         proposed = db.scalars(
             select(Fact).where(

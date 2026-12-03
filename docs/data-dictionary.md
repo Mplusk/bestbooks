@@ -56,6 +56,7 @@ erDiagram
     storyline_deadlines
     style_card_revisions
     text_ru_checks
+    text_suggestion_tasks
     workspace_config_revisions
     world_assertion_time_anchors
     world_entities
@@ -458,6 +459,14 @@ erDiagram
 | `manifest` | JSON | нет | — |
 | `manifest_sha256` | VARCHAR(64) | нет | — |
 | `report` | JSON | да | — |
+| `audit_phase` | VARCHAR(16) | нет | — |
+| `verification_binding` | JSON | да | — |
+| `primary_report` | JSON | да | — |
+| `primary_status` | VARCHAR(32) | да | — |
+| `primary_error` | VARCHAR(500) | да | — |
+| `verification_report` | JSON | да | — |
+| `verification_status` | VARCHAR(32) | да | — |
+| `archived_original` | JSON | да | — |
 | `error` | VARCHAR(500) | да | — |
 | `fence` | INTEGER | нет | — |
 | `lease` | INTEGER | нет | — |
@@ -558,6 +567,14 @@ erDiagram
 | `manifest` | JSON | нет | — |
 | `manifest_sha256` | VARCHAR(64) | нет | — |
 | `report` | JSON | да | — |
+| `audit_phase` | VARCHAR(16) | нет | — |
+| `verification_binding` | JSON | да | — |
+| `primary_report` | JSON | да | — |
+| `primary_status` | VARCHAR(32) | да | — |
+| `primary_error` | VARCHAR(500) | да | — |
+| `verification_report` | JSON | да | — |
+| `verification_status` | VARCHAR(32) | да | — |
+| `archived_original` | JSON | да | — |
 | `error` | VARCHAR(500) | да | — |
 | `fence` | INTEGER | нет | — |
 | `lease` | INTEGER | нет | — |
@@ -613,6 +630,8 @@ erDiagram
 | `title` | VARCHAR(300) | нет | — |
 | `content` | TEXT | нет | — |
 | `sha256` | VARCHAR(64) | нет | — |
+| `origin` | VARCHAR(16) | нет | — |
+| `review_evidence` | JSON | да | — |
 | `parent_id` | VARCHAR(36) | да | — |
 | `approved_at` | TIMESTAMP WITH TIME ZONE | да | — |
 | `created_at` | TIMESTAMP WITH TIME ZONE | нет | — |
@@ -845,6 +864,24 @@ erDiagram
 | `created_at` | VARCHAR(48) | нет | — |
 | `remote_id` | VARCHAR(100) | да | — |
 | `report` | JSON | нет | — |
+
+## text_suggestion_tasks
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `request_key` | VARCHAR(128) | нет | — |
+| `body_hash` | VARCHAR(64) | нет | — |
+| `status` | VARCHAR(32) | нет | — |
+| `phase` | VARCHAR(16) | нет | — |
+| `snapshot` | JSON | нет | — |
+| `generated` | JSON | да | — |
+| `reviewed` | JSON | да | — |
+| `error` | VARCHAR(500) | да | — |
+| `due` | INTEGER | нет | — |
+| `lease` | INTEGER | нет | — |
+| `fence` | INTEGER | нет | — |
+| `created_at` | INTEGER | нет | — |
 
 ## workspace_config_revisions
 

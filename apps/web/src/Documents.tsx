@@ -12,6 +12,7 @@ type Document = {
   content: string;
   approved_at: string | null;
   created_at: string;
+  origin?: 'manual' | 'ai' | 'ai_unverified' | 'unknown';
 };
 
 function Approval({ project, doc }: { project: string; doc: Document }) {
@@ -27,6 +28,7 @@ function Approval({ project, doc }: { project: string; doc: Document }) {
     current.id === preview.id &&
     current.title === preview.title &&
     current.kind === preview.kind &&
+    current.origin === preview.origin &&
     current.created_at === preview.created_at &&
     current.content === preview.content;
   const stale = 'Документ изменился. Закройте просмотр и проверьте его заново.';
@@ -65,10 +67,12 @@ function Approval({ project, doc }: { project: string; doc: Document }) {
       {!preview && (
         <>
           <p>{doc.content}</p>
+          {doc.origin === 'ai_unverified' && <p role="status">Документ создан ИИ без подтверждённой независимой проверки. Создайте новое предложение с проверкой.</p>}
           <button
             ref={trigger}
             className="button"
             type="button"
+            disabled={doc.origin === 'ai_unverified'}
             onClick={() => {
               setError('');
               setPreview(doc);
@@ -85,6 +89,7 @@ function Approval({ project, doc }: { project: string; doc: Document }) {
             Версия от {new Date(preview.created_at).toLocaleString('ru-RU')} · {preview.id}
           </small>
           <p>{preview.content}</p>
+          {preview.origin === 'unknown' && <p role="status">Происхождение документа неизвестно, независимая проверка не подтверждена. Внимательно проверьте содержимое перед утверждением.</p>}
           {(!matches(doc) || error) && (
             <p className="error" role="alert">
               {matches(doc) ? error : stale}

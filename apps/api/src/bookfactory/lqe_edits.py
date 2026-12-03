@@ -98,14 +98,15 @@ def targets(run):
                 for f in step["output"]["findings"]
                 if f["severity"] in ("major", "blocker")
             )
-        if step["role"] == "quality":
+        if step["role"] in ("quality", "quality_verifier"):
+            quality = step.get("quality") or step.get("verification_quality") or {}
             issues.extend(
                 {
                     "quote": f["quote"],
                     "message": f["explanation"],
                     "suggestion": f["recommendation"],
                 }
-                for f in step["quality"]["evidence"]
+                for f in quality.get("evidence", [])
                 if f["severity"] in ("HIGH", "CRITICAL")
             )
     return list({(f["quote"], f["message"]): f for f in issues}.values())
@@ -321,12 +322,8 @@ def compare(db, run, record):
     local = role == "regression_previous"
     ref = report["previous_revision_id" if local else "baseline_revision_id"]
     values = policy(run)
-    if record["provider"] == edit.get("provider") and (
-        not record.get("actual_model")
-        or not edit.get("actual_model")
-        or record["actual_model"] == edit["actual_model"]
-        or record["model"] == edit["model"]
-    ):
+    from .planning import different_models
+    if edit.get("role") != "author_proposal" and not different_models(record, edit):
         report.update(status="REVIEW", reasons=["Нужна независимая модель проверки"])
         return report
     verdict = evaluate_pair(

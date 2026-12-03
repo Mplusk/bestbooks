@@ -13,7 +13,7 @@ it('confirms pinned quality checks and retries only unconfirmed submissions with
   const fetch = vi
     .fn()
     .mockResolvedValueOnce(
-      Response.json({ bindings: { final_reviewer: { model: 'judge' }, linguist: { model: 'grammar' } } }),
+      Response.json({ bindings: { final_reviewer: { model: 'judge' }, linguist: { model: 'grammar' }, writer: { model: 'different-verifier' } } }),
     )
     .mockResolvedValueOnce(Response.json({ id: 'job1' }))
     .mockRejectedValueOnce(new Error('Ответ потерян'))
@@ -40,7 +40,8 @@ it('confirms pinned quality checks and retries only unconfirmed submissions with
   fireEvent.change(screen.getByLabelText('Указания для «b»'), { target: { value: 'Особое' } });
   fireEvent.click(screen.getByText('Проверить параметры (2)'));
   expect(screen.getByText('version-b')).toBeTruthy();
-  await screen.findByText(/Плановых вызовов ИИ — 4/);
+  await screen.findByText(/Плановых вызовов ИИ — 6/);
+  expect(screen.getByText(/Дополнительная независимая оценка/).textContent).toContain('different-verifier');
   expect(fetch).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByText('Подтвердить и запустить'));
   await screen.findByText('Ответ потерян');

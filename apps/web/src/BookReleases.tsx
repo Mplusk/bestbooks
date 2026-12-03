@@ -4,7 +4,9 @@ import { api, json } from './api';
 import { BookQuality } from './BookQuality';
 import { Originality } from './Originality';
 import { LiteraryHistory } from './LiteraryHistory';
-type Audit = { id: string; status: string; error: string | null; created_at: string; report: unknown };
+type Audit = { id: string; status: string; error: string | null; created_at: string; report: unknown;
+  audit_phase?: string; primary_status?: string | null; verification_status?: string | null; verification_report?: unknown;
+  binding?: {provider?:string; model?:string}; verification_binding?: {provider?:string; model?:string} | null };
 const auditStatuses: Record<string, string> = {
   queued: 'Ожидает запуска', running: 'Аудит выполняется', waiting_retry: 'Ожидает повторного запроса',
   paused_review: 'Нужна проверка автора', paused_provider: 'Проблема с подключением к модели',
@@ -62,8 +64,7 @@ export function BookReleases({ projectId, bookId }: { projectId: string; bookId:
       <LiteraryHistory key={'history'+base} base={base} project={projectId}/>
       <h3>Аудит и выпуск книги</h3>
       <p className="muted">
-        Аудит использует модель аудитора серии. Выпуск фиксирует проверенный снимок и не публикуется на
-        внешних площадках.
+        Две разные модели проверят снимок книги и контекст. Для длинной книги могут потребоваться несколько платных запросов на каждый проход. Выпуск фиксирует проверенный снимок и не публикуется на внешних площадках.
       </p>
       <button className="button" disabled={busy} onClick={() => void post('/audits', {})}>
         Запустить аудит книги
@@ -89,6 +90,9 @@ export function BookReleases({ projectId, bookId }: { projectId: string; bookId:
           </strong>
           {a.error && <p>{a.error}</p>}
           {a.status === 'unknown_remote_outcome' && <p>Ответ от провайдера не получен. Неизвестно, завершился ли запрос и был ли он тарифицирован.</p>}
+          {a.audit_phase === 'verification' && <p>Повторная независимая проверка ещё не завершена. Первое заключение не подтверждает готовность книги.</p>}
+          {a.primary_status && <p>Первая оценка: {auditStatuses[a.primary_status] || a.primary_status}. Повторная оценка: {a.verification_status ? (auditStatuses[a.verification_status] || a.verification_status) : 'ещё нет результата'}.</p>}
+          {a.binding?.model && <p className="muted">Первая модель: {a.binding.model} · {a.binding.provider}. Вторая модель: {a.verification_binding?.model || 'не назначена'}{a.verification_binding?.provider ? ` · ${a.verification_binding.provider}` : ''}.</p>}
           {report && <>
             {text(report.summary) && <p>{text(report.summary)}</p>}
             {coverage.map(([label, item]) => {
@@ -114,6 +118,21 @@ export function BookReleases({ projectId, bookId }: { projectId: string; bookId:
               <pre className="report-json">{JSON.stringify(a.report, null, 2)}</pre>
             </details>
           )}
+          {a.verification_report != null && <details>
+            <summary>Отчёт второй модели</summary>
+            {(() => {
+              const verification = auditSummary(a.verification_report);
+              const findings = Array.isArray(verification?.findings) ? verification.findings : [];
+              return <>{text(verification?.summary) && <p>{text(verification?.summary)}</p>}
+                {findings.map((item, i) => {
+                  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+                  const f = item as { description?: unknown; message?: unknown; quote?: unknown };
+                  return <div key={i}><p>{text(f.description) || text(f.message)}</p>{text(f.quote) && <blockquote>«{text(f.quote)}»</blockquote>}</div>;
+                })}
+                <details><summary>Технические данные второй проверки</summary><pre className="report-json">{JSON.stringify(a.verification_report, null, 2)}</pre></details>
+              </>;
+            })()}
+          </details>}
           {a.status === 'PASS' && (
             <button
               className="button"

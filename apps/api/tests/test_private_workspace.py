@@ -148,6 +148,8 @@ def test_expiry_and_throttle(site, monkeypatch):
         ("openai_gemini", 1, "no_edits"),
         ("openai_gemini", 1, "protected"),
         ("openai_gemini", 1, "stale"),
+        ("openai_gemini", 0, "legacy_quality"),
+        ("openai_gemini", 0, "independent_blocker"),
     ],
 )
 def test_catalog_routing_and_durable_jobs(
@@ -184,7 +186,7 @@ def test_catalog_routing_and_durable_jobs(
             pass
 
         def list_models(self):
-            yield "fixture-model", "Test", {}, [], 16000, 1000
+            yield "fixture-model-" + self.provider, "Test", {}, [], 16000, 1000
 
         def count_tokens(self, *args):
             return 50
@@ -211,6 +213,10 @@ def test_catalog_routing_and_durable_jobs(
                     assert [x["role"] for x in json.loads(payload)["источники"]["specialist_reports"]] == [
                         "dialogue_expert","literary_critic"
                     ]
+                findings = list(review_findings)
+                if scenario == "independent_blocker" and "проверь приложенное первое заключение" in instructions.lower():
+                    findings.append(dict(criterion="style", severity="HIGH", quote=originals[0],
+                                         explanation="Тестовое существенное замечание", recommendation="Проверить"))
                 content = json.dumps(
                     {
                         "spelling": "CLEAR",
@@ -225,7 +231,7 @@ def test_catalog_routing_and_durable_jobs(
                             }
                             for key in KEYS
                         ],
-                        "findings": review_findings,
+                        "findings": findings,
                     }
                 )
             elif "edits" in schema["properties"]:
@@ -291,7 +297,7 @@ def test_catalog_routing_and_durable_jobs(
                         "quote": "серебряная нить",
                     }
                 content = json.dumps(output)
-            return Result(content, "version", "response", {"fixture": True})
+            return Result(content, "version-" + self.provider, "response", {"fixture": True})
 
     factory_adapter = lambda c: Transport(c.provider)
     monkeypatch.setattr(providers, "adapter", factory_adapter)
@@ -311,12 +317,12 @@ def test_catalog_routing_and_durable_jobs(
         providers.sync_one(id)
         assert (
             client.get(P + f"/providers/{id}/models").json()["items"][0]["id"]
-            == "fixture-model"
+            == "fixture-model-" + kind
         )
         for operation in ("stream", "structured"):
             checked = client.post(
                 P + f"/providers/{id}/probe",
-                json={"model": "fixture-model", "operation": operation},
+                json={"model": "fixture-model-" + kind, "operation": operation},
             )
             assert checked.json()["result"] == "supported"
     bindings = {
@@ -324,10 +330,12 @@ def test_catalog_routing_and_durable_jobs(
             "connection_id": ids[
                 sides[-1] if role in (*providers.REVIEWERS, "extractor", "regression_reviewer") else sides[0]
             ],
-            "model": "fixture-model",
+            "model": "fixture-model-" + (sides[-1] if role in (*providers.REVIEWERS, "extractor", "regression_reviewer") else sides[0]),
         }
         for role in providers.ROLES if role not in providers.SPECIALISTS
     }
+    if scenario == "independent_blocker":
+        bindings.pop("editor", None)
     if specialists:
         for role in ("dialogue_expert","literary_critic","final_reviewer"):
             bindings[role] = bindings["style_reviewer"]
@@ -367,8 +375,15 @@ def test_catalog_routing_and_durable_jobs(
         P + "/jobs", json=data, headers={"Idempotency-Key": "test-run"}
     )
     result = req(data)
+    if preset in {"openai", "gemini"}:
+        assert result.status_code == 409 and ("другую модель" in result.text or "разные модели" in result.text)
+        return
     assert result.status_code == 202, result.text
     run = result.json()["id"]
+    if scenario == "legacy_quality":
+        with factory.begin() as db:
+            obj = db.get(jobs.Run, run)
+            obj.routing = {**obj.routing, "sequence": [role for role in obj.routing["sequence"] if role != "quality_verifier"]}
     assert req(data).json()["id"] == run
     assert req({**data, "kind": "review"}).status_code == 409
     for _ in range(35):
@@ -385,6 +400,12 @@ def test_catalog_routing_and_durable_jobs(
     )
     steps = result["steps"]
     roles = [s["role"] for s in steps]
+    if scenario in {"legacy_quality", "independent_blocker"}:
+        assert "final_validate" not in roles
+        assert result["status"] == "paused_review"
+        if scenario == "independent_blocker":
+            assert next(s for s in steps if s["role"] == "quality_verifier")["verification_quality"]["blockers"]
+        return
     if specialists:
         assert roles.count("dialogue_expert") == roles.count("literary_critic") == 2
         for step in steps:
@@ -396,7 +417,7 @@ def test_catalog_routing_and_durable_jobs(
         if "provider" in step:
             assert (
                 step["provider"]
-                == sides[0 if step["role"] in {"writer", "editor"} else -1]
+                == sides[0 if step["role"] in {"writer", "editor", "quality_verifier"} else -1]
             )
     head = client.get(scene_url).json()
     assert head["accepted_revision_id"] is None
@@ -435,7 +456,7 @@ def test_catalog_routing_and_durable_jobs(
             for _ in range(3):
                 jobs.execute.run(check["id"])
             report = client.get(P + "/jobs/" + check["id"]).json()
-            assert len(report["steps"]) == 2
+            assert len(report["steps"]) == (3 if misses == 1 else 2)
             assert report["steps"][0]["status"] == "invalid_quote"
             assert report["steps"][0]["retry_instruction"]
             assert report["status"] == ("succeeded" if misses == 1 else "paused_review")
@@ -853,6 +874,11 @@ def test_long_retry_after_waits_in_queue_without_blocking_other_provider(site, m
                     probes={f"{family}/text": {"result": "supported", "generation": 1}},
                 )
             )
+        critic = providers.Connection(id=uid(), provider="deepseek", name="fixture reviewer", secret="fixture", generation=1, enabled=True, status="ready")
+        dbs.add(critic)
+        dbs.flush()
+        dbs.add(providers.Catalog(connection_id=critic.id, model="reviewer", name="fixture", raw={}, methods=[], state="available",
+                                  probes={"chatCompletions/structured": {"result": "supported", "generation": 1}}))
     calls = []
     force_limit = {"on": False}
 
@@ -869,6 +895,9 @@ def test_long_retry_after_waits_in_queue_without_blocking_other_provider(site, m
         def generate(self, model, family, instructions, payload, limit, schema=None, stream=False):
             def send():
                 calls.append(self.provider)
+                if self.provider == "deepseek":
+                    review = {k: {"status": "PASS", "reason": "Соответствует"} for k in ("canon", "source_fidelity", "completeness")}
+                    return Result(json.dumps({**review, "findings": []}), model, "response", {})
                 if self.provider == "openai" and (force_limit["on"] or calls.count("openai") <= 2):
                     exc = RuntimeError("synthetic 429")
                     exc.status_code = 429
@@ -898,7 +927,8 @@ def test_long_retry_after_waits_in_queue_without_blocking_other_provider(site, m
                 "project_id": project,
                 "book_id": book,
                 "preset": "custom",
-                "bindings": {"summarizer": {"connection_id": cid, "model": "fixture"}},
+                "bindings": {"summarizer": {"connection_id": cid, "model": "fixture"},
+                             "style_reviewer": {"connection_id": critic.id, "model": "reviewer"}},
             },
         )
         assert res.status_code == 200, res.text
@@ -917,10 +947,12 @@ def test_long_retry_after_waits_in_queue_without_blocking_other_provider(site, m
     with factory() as dbs:
         assert dbs.get(jobs.Run, runs[0]).due == clock["now"] + 120
     jobs.execute.run(runs[1])
-    assert client.get(P + "/jobs/" + runs[1]).json()["status"] == "succeeded" and calls == [
+    assert client.get(P + "/jobs/" + runs[1]).json()["status"] == "queued" and calls == [
         "openai",
         "gemini",
     ]
+    jobs.execute.run(runs[1])
+    assert client.get(P + "/jobs/" + runs[1]).json()["status"] == "succeeded"
     paused = client.post(P + f"/jobs/{runs[0]}/pause").json()
     assert (
         paused["status"] == "paused_user" and paused["next_attempt_at"] == first["next_attempt_at"]
@@ -949,11 +981,13 @@ def test_long_retry_after_waits_in_queue_without_blocking_other_provider(site, m
     clock["now"] += 120
     dispatcher.dispatch()
     jobs.execute.run(runs[0])
+    assert client.get(P + "/jobs/" + runs[0]).json()["status"] == "queued"
+    jobs.execute.run(runs[0])
     final = client.get(P + "/jobs/" + runs[0]).json()
     assert final["status"] == "succeeded" and calls.count("openai") == 3
-    assert [s["status"] for s in final["steps"]] == ["deferred", "deferred", "succeeded"]
-    assert sum(len(s.get("attempts", [])) for s in final["steps"]) == 3
-    assert [s["attempts"][0]["attempt"] for s in final["steps"]] == [1, 2, 3]
+    assert [s["status"] for s in final["steps"]] == ["deferred", "deferred", "succeeded", "succeeded"]
+    assert sum(len(s.get("attempts", [])) for s in final["steps"][:3]) == 3
+    assert [s["attempts"][0]["attempt"] for s in final["steps"][:3]] == [1, 2, 3]
     force_limit["on"] = True
 
     def new_waiting(key):

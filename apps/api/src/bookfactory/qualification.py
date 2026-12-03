@@ -140,6 +140,8 @@ def qualifies_for_automatic_acceptance(db, run, book_id):
                 return False
             continue
         role = step["role"]
+        if role == "quality_verifier":
+            role = run.routing.get("quality_verifier_role")
         if role == "quality" and step.get("reviewer_role"):
             role = step["reviewer_role"]
         if role in {"quality", "regression_previous", "regression_original"}:
@@ -177,7 +179,10 @@ def independent_review_evidence(steps):
             return None
         if not isinstance(model, str) or not model.strip():
             return None
-        return provider.strip().casefold(), model.strip().casefold()
+        provider, model = provider.strip().casefold(), model.strip().casefold()
+        if provider == "gemini" and model.startswith("models/"):
+            model = model[len("models/"):]
+        return provider, model
 
     found_extractor = False
     for index, step in enumerate(steps):

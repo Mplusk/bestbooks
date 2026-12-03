@@ -5,10 +5,11 @@ import io
 import json
 import zipfile
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import DateTime, ForeignKey, String, select
+from sqlalchemy import DateTime, ForeignKey, String, or_, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .db import Base, get_db
@@ -100,6 +101,7 @@ class DocumentRecord(BaseModel):
     title: str = Field(min_length=1, max_length=300)
     content: str
     sha256: str
+    origin: Literal["ai", "manual"] | None = None
     parent_id: str | None
     approved_at: datetime | None
     created_at: datetime
@@ -176,6 +178,13 @@ class AuditRecord(BaseModel):
     manifest: dict
     manifest_sha256: str
     report: dict
+    primary_status: str | None = None
+    primary_error: str | None = None
+    primary_report: dict | None = None
+    verification_binding: dict | None = None
+    verification_status: str | None = None
+    verification_report: dict | None = None
+    archived_original: dict | None = None
     created_at: datetime
 
 
@@ -591,6 +600,8 @@ def content_hash(data: Archive) -> str:
                 continue
             if name == "entities" and not row.get("aliases"):
                 row.pop("aliases", None)
+            if name == "documents" and row.get("origin") is None:
+                row.pop("origin", None)
             if name == "world_events" and row.get("timing") is None:
                 row.pop("timing", None)
             if name == "scene_scopes" and row.get("calendar_id") is None:
@@ -728,6 +739,9 @@ def export_archive(
         .where(PlanningDocument.project_id == project_id)
         .order_by(PlanningDocument.created_at, PlanningDocument.id)
     ).all()
+    from .jobs import Run
+    known_generated_documents = {step.get("document_id") for run in db.scalars(select(Run).where(Run.project_id == project_id)).all()
+                                 for step in (run.steps or []) if isinstance(step, dict) and step.get("document_id")}
     validations = db.scalars(
         select(Validation)
         .where(Validation.project_id == project_id)
@@ -755,7 +769,7 @@ def export_archive(
         select(ChapterScene).where(ChapterScene.chapter_id.in_([x.id for x in chapters]))
     ).all()
     audits = db.scalars(
-        select(BookAudit).where(BookAudit.project_id == project_id, BookAudit.report.is_not(None))
+        select(BookAudit).where(BookAudit.project_id == project_id, or_(BookAudit.report.is_not(None), BookAudit.primary_report.is_not(None)))
     ).all()
     entities = db.scalars(select(Entity).where(Entity.project_id == project_id)).all()
     events = db.scalars(select(WorldEvent).where(WorldEvent.project_id == project_id)).all()
@@ -839,7 +853,7 @@ def export_archive(
             for x in facts
         ],
         documents=[
-            values(
+            {**values(
                 x,
                 (
                     "id",
@@ -851,7 +865,7 @@ def export_archive(
                     "approved_at",
                     "created_at",
                 ),
-            )
+            ), "origin": "ai" if x.id in known_generated_documents or x.origin == "ai" else "manual" if x.origin == "manual" else None}
             for x in docs
         ],
         validations=[
@@ -916,14 +930,23 @@ def export_archive(
                         "manifest",
                         "manifest_sha256",
                         "report",
+                        "primary_status",
+                        "primary_error",
+                        "primary_report",
+                        "verification_status",
+                        "verification_report",
+                        "archived_original",
                         "created_at",
                     ),
                 ),
+                "report": x.report if x.report is not None else x.primary_report,
                 "binding": {
                     k: v
                     for k, v in x.binding.items()
                     if k in ("provider", "model", "family", "routing_version", "preset")
                 },
+                "verification_binding": {k: v for k, v in (x.verification_binding or {}).items()
+                    if k in ("provider", "model", "family", "routing_version")} or None,
             }
             for x in audits
         ],
@@ -1454,6 +1477,12 @@ def validate_archive(data: Archive):
             "manifest_sha256",
             "provider",
             "model",
+            "audit_phase",
+            "primary_status",
+            "primary_error",
+            "verification_status",
+            "verification_provider",
+            "verification_model",
             "content",
         },
     }
@@ -2013,6 +2042,7 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
                     title=x.title,
                     content=x.content,
                     sha256=x.sha256,
+                    origin=x.origin if x.origin in {"ai", "manual"} else "unknown",
                     parent_id=ids.get(x.parent_id),
                     approved_at=x.approved_at,
                     created_at=x.created_at,
@@ -2218,6 +2248,20 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
                     manifest=content,
                     manifest_sha256=new_hash,
                     report=report,
+                    primary_status=x.primary_status,
+                    primary_error=x.primary_error,
+                    primary_report=remap_refs(x.primary_report, ids) if x.primary_report else None,
+                    verification_binding=x.verification_binding,
+                    verification_status=x.verification_status,
+                    verification_report=remap_refs(x.verification_report, ids) if x.verification_report else None,
+                    archived_original=x.archived_original or {
+                        "manifest": x.manifest, "manifest_sha256": x.manifest_sha256,
+                        "report": x.report, "primary_report": x.primary_report,
+                        "primary_status": x.primary_status, "primary_error": x.primary_error,
+                        "verification_report": x.verification_report,
+                        "verification_status": x.verification_status,
+                        "binding": x.binding, "verification_binding": x.verification_binding,
+                    },
                     created_at=x.created_at,
                     fence=0,
                     lease=0,

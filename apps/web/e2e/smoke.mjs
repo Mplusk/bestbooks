@@ -353,7 +353,7 @@ try {
   await page.getByRole('button', { name: /Знакомство/ }).click();
   await page.getByLabel('Добавить сцену').selectOption({ label: 'Начало' });
   await page.getByRole('button', { name: 'Проверить главу' }).click();
-  await page.getByText('Аудит: INCONCLUSIVE').waitFor();
+  await page.getByText('Аудит: Недостаточно данных').waitFor();
   await page.getByRole('checkbox', { name: 'Начало' }).check();
   await page.getByRole('button', { name: 'Начать последовательную работу' }).click();
   await page.getByText(/В очереди · обработано 0 из 1/).waitFor();

@@ -145,6 +145,7 @@ jobs:
           test -n "$(find dist/assets -name '*.woff2' -print -quit)"
           if grep -Eq 'fonts\.(googleapis|gstatic)\.com' dist/assets/*.css; then exit 1; fi
           node e2e/smoke.mjs
+          node e2e/suggestions.mjs
       - name: Save browser unit test report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

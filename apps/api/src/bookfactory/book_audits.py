@@ -147,6 +147,14 @@ class BookAudit(Base):
     manifest: Mapped[dict] = mapped_column(JSON)
     manifest_sha256: Mapped[str] = mapped_column(String(64))
     report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    audit_phase: Mapped[str] = mapped_column(String(16), default="primary", server_default="primary")
+    verification_binding: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    primary_report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    primary_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    primary_error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    verification_report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    verification_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    archived_original: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     error: Mapped[str | None] = mapped_column(String(500), nullable=True)
     fence: Mapped[int] = mapped_column(Integer, default=0)
     lease: Mapped[int] = mapped_column(Integer, default=0)
@@ -165,8 +173,56 @@ def encoded(item: BookAudit, detailed=False):
         "manifest_sha256": item.manifest_sha256,
     }
     if detailed:
-        out.update(manifest=item.manifest, report=item.report, binding=item.binding)
+        out.update(manifest=item.manifest, report=item.report or item.primary_report, binding=item.binding,
+                   audit_phase=item.audit_phase, verification_binding=item.verification_binding,
+                   primary_report=item.primary_report, primary_status=item.primary_status, primary_error=item.primary_error, verification_report=item.verification_report, verification_status=item.verification_status)
     return out
+
+def verified_book_audit(db, item):
+    """Revalidate both stored reports against the exact frozen source and coverage."""
+    from .independent_audits import verified
+    from .release_anchors import require_coverage
+    from .audit_worker import AuditReport
+    if not item or not verified(db, item, item.book_id):
+        return False
+    try:
+        if manifest_hash(item.manifest) != item.manifest_sha256:
+            return False
+        revisions = {x["revision_id"]: x["text"] for x in item.manifest["scenes"]}
+        for previous in item.manifest["previous_releases"]:
+            revisions.update({x["revision_id"]: x["text"] for x in previous["manifest"].get("scenes", [])})
+        for report in (item.primary_report, item.verification_report):
+            parsed = AuditReport.model_validate(report)
+            if not parsed.summary.strip():
+                return False
+            if report.get("manifest_sha256") != item.manifest_sha256 or report.get("problems") != []:
+                return False
+            findings = report.get("findings")
+            if not isinstance(findings, list):
+                return False
+            count = len(item.manifest["scenes"]) + sum(len(p["manifest"].get("scenes", [])) for p in item.manifest["previous_releases"])
+            method = report.get("method")
+            calls = report.get("calls")
+            if not isinstance(calls, list) or not ((method == "complete_text" and len(calls) == 1) or
+                (method == "scene_reviews_and_series_synthesis" and len(calls) == count + 1)):
+                return False
+            for f in findings:
+                text = revisions.get(f.get("revision_id")) if isinstance(f, dict) else None
+                quote = f.get("quote") if isinstance(f, dict) else None
+                if (f.get("severity") not in ("minor", "info") or not isinstance(text, str) or
+                    not isinstance(quote, str) or not quote or text.count(quote) != 1):
+                    return False
+            for key in ("chapter_coverage", "series_coverage"):
+                coverage = report.get(key)
+                if not isinstance(coverage, dict) or coverage.get("status") != "PASS" or not isinstance(coverage.get("reason"), str) or not coverage["reason"].strip():
+                    return False
+            problems, failed = validate_anchor_coverage(manifest_anchors(item.manifest), report.get("anchor_coverage", []))
+            if problems or failed:
+                return False
+            require_coverage(item.manifest, report)
+        return True
+    except (ValueError, KeyError, TypeError, AttributeError, HTTPException):
+        return False
 
 
 def build_book_manifest(
@@ -441,12 +497,15 @@ def start_book_audit(project_id: str, book_id: str, db: Session = Depends(get_db
         }
         if conn.provider in authors:
             raise HTTPException(409, "Аудитор должен использовать другого провайдера")
+    from .independent_audits import choose
+    verification_binding = choose(db, project_id, book_id, binding)
     obj = BookAudit(
         id=uid(),
         project_id=project_id,
         book_id=book_id,
         status="queued",
         binding=binding,
+        verification_binding=verification_binding,
         manifest=manifest,
         manifest_sha256=manifest_hash(manifest),
     )
@@ -487,8 +546,15 @@ def claim_book_audit(db: Session, audit_id: str) -> dict | None:
             or family != item.binding["family"]
         ):
             raise HTTPException(409, "Подключение аудитора изменилось")
+        from .independent_audits import current as verifier_current
+        if not verifier_current(db, item.project_id, item.book_id, item.verification_binding, item.binding):
+            raise HTTPException(409, "Настройки независимого аудитора изменились")
+        if item.audit_phase not in ("primary", "verification"):
+            raise HTTPException(409, "Неизвестный этап аудита")
     except HTTPException as exc:
         item.status, item.error = "paused_stale", str(exc.detail)
+        from .independent_audits import preserve_primary
+        preserve_primary(item)
         return None
     item.status = "running"
     item.fence += 1
@@ -500,7 +566,8 @@ def claim_book_audit(db: Session, audit_id: str) -> dict | None:
         "book_id": item.book_id,
         "manifest": item.manifest,
         "context": item.manifest,
-        "binding": item.binding,
+        "binding": item.verification_binding if item.audit_phase == "verification" else item.binding,
+        "primary_report": item.primary_report if item.audit_phase == "verification" else None,
         "fence": item.fence,
     }
 
@@ -511,14 +578,19 @@ def complete_book_audit(
     item = db.scalar(select(BookAudit).where(BookAudit.id == audit_id).with_for_update())
     if item is None or item.status != "running" or item.fence != fence:
         return None
+    verifying = item.audit_phase == "verification"
     if manifest_hash(item.manifest) != item.manifest_sha256:
         item.status, item.error, item.lease = "paused_stale", "Сохранённый снимок книги повреждён", 0
+        from .independent_audits import preserve_primary
+        preserve_primary(item)
         return encoded(item, True)
     if error:
         item.status = (
             "unknown_remote_outcome" if error == "unknown_remote_outcome" else "paused_provider"
         )
         item.error, item.lease = error[:500], 0
+        from .independent_audits import preserve_primary
+        preserve_primary(item)
         return encoded(item, True)
     try:
         current = build_book_manifest(db, item.project_id, item.book_id, item.manifest)
@@ -526,9 +598,15 @@ def complete_book_audit(
             raise HTTPException(409, "Снимок книги изменился")
     except HTTPException as exc:
         item.status, item.error, item.lease = "paused_stale", str(exc.detail), 0
+        from .independent_audits import preserve_primary
+        preserve_primary(item)
         return encoded(item, True)
     if not isinstance(report, dict) or not isinstance(report.get("findings"), list):
         item.status, item.error, item.lease = "paused_review", "Некорректный отчёт аудитора", 0
+        if verifying:
+            item.report = {"invalid_response": report}
+        from .independent_audits import preserve_primary
+        preserve_primary(item)
         return encoded(item, True)
     revisions = {x["revision_id"]: x["text"] for x in item.manifest["scenes"]}
     for previous in item.manifest["previous_releases"]:
@@ -593,8 +671,8 @@ def complete_book_audit(
         "manifest_sha256": item.manifest_sha256,
         "method": report.get("method"),
         "calls": report.get("calls", []),
-        "provider": item.binding.get("provider"),
-        "model": item.binding.get("model"),
+        "provider": (item.verification_binding if verifying else item.binding).get("provider"),
+        "model": (item.verification_binding if verifying else item.binding).get("model"),
         "limitations": [
             "Проверка основана на зарегистрированных данных и вероятностном анализе; отсутствие замечаний не гарантирует отсутствие ошибок."
         ],
@@ -617,5 +695,9 @@ def complete_book_audit(
         else "PASS"
     )
     item.error = ", ".join(problems) if problems else None
+    from .independent_audits import finish_phase
+    finish_phase(db, item, item.book_id)
+    if item.status == "PASS" and item.audit_phase == "complete" and not verified_book_audit(db, item):
+        item.status, item.error = "INCONCLUSIVE", "Не удалось подтвердить оба полных отчёта аудиторов"
     db.flush()
     return encoded(item, True)

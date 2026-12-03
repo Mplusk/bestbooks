@@ -89,6 +89,22 @@ def stage_release(project_id: str, book_id: str, body: ReleaseRequest, db: Sessi
     audit = db.get(BookAudit, body.audit_id)
     if not audit or audit.project_id != project_id or audit.book_id != book_id:
         raise HTTPException(404, "Аудит не найден")
+    if not isinstance(audit.manifest, dict) or manifest_hash(audit.manifest) != audit.manifest_sha256:
+        raise HTTPException(409, "Сохранённый снимок аудита повреждён")
+    from .book_audits import verified_book_audit
+    if not verified_book_audit(db, audit):
+        raise HTTPException(409, "Нужны две актуальные независимые проверки книги разными моделями")
+    from .providers import effective
+    from .lqe_publication import _route_current
+    profile = effective(db, project_id, book_id)
+    if (audit.binding.get("routing_version") != profile.get("version") or
+        audit.binding.get("preset") != profile.get("preset") or
+        not _route_current(db, audit.binding, profile["bindings"].get("series_auditor"))):
+        raise HTTPException(409, "Настройки аудитора книги изменились")
+    from .lqe_chapters import publication_blockers
+    chapter_blockers = publication_blockers(db, project_id, book_id)
+    if chapter_blockers:
+        raise HTTPException(409, "; ".join(chapter_blockers))
     if (
         audit.status != "PASS"
         or not audit.report
@@ -96,8 +112,6 @@ def stage_release(project_id: str, book_id: str, body: ReleaseRequest, db: Sessi
         or audit.report.get("manifest_sha256") != audit.manifest_sha256
     ):
         raise HTTPException(409, "Аудит книги не пройден")
-    if not isinstance(audit.manifest, dict) or manifest_hash(audit.manifest) != audit.manifest_sha256:
-        raise HTTPException(409, "Сохранённый снимок аудита повреждён")
     try:
         require_coverage(audit.manifest, audit.report)
     except ValueError as exc:
@@ -143,6 +157,8 @@ def stage_release(project_id: str, book_id: str, body: ReleaseRequest, db: Sessi
         "book_audit_id": audit.id,
         "audit_manifest_sha256": audit.manifest_sha256,
         "audit_report": audit.report,
+        "independent_audit": {"binding": {k: v for k, v in audit.verification_binding.items() if k in ("provider", "model", "family", "routing_version")},
+                              "report": audit.verification_report},
         "scope": "book_and_prior_releases",
         "limitations": [
             "Проверки относятся к зарегистрированным данным и выполненным AI-стадиям; они не гарантируют отсутствие смысловых ошибок."

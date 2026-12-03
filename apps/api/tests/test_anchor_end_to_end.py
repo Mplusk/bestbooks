@@ -7,7 +7,9 @@ import json
 from test_assertion_anchors import client, make_assertion  # noqa: F401
 
 
-def test_anchored_review_then_revalidate_is_auditable(client):  # noqa: F811
+def test_anchored_review_then_revalidate_is_auditable(client, monkeypatch):  # noqa: F811
+    from bookfactory import independent_audits
+    monkeypatch.setattr(independent_audits, "current", lambda *_: True)
     from bookfactory import jobs, literature
     from bookfactory.branches import main_branch
     from bookfactory.providers import now
@@ -245,6 +247,7 @@ def test_anchored_review_then_revalidate_is_auditable(client):  # noqa: F811
                 status="running",
                 fence=1,
                 binding={"provider": "fixture", "model": "offline"},
+                verification_binding={"provider": "fixture", "model": "second"},
                 manifest=manifest,
                 manifest_sha256=literature.manifest_hash(manifest),
             )
@@ -256,8 +259,14 @@ def test_anchored_review_then_revalidate_is_auditable(client):  # noqa: F811
                 "anchor_coverage": coverage_value,
                 "chapter_coverage": {"status": "PASS", "reason": "Проверено"},
                 "series_coverage": {"status": "PASS", "reason": "Проверено"},
+                "method": "complete_text", "calls": [{"model": "first"}],
             }
-            return complete_book_audit(db, item.id, 1, report=report)
+            result = complete_book_audit(db, item.id, 1, report=report)
+            if result["status"] == "queued":
+                item.status, item.fence = "running", 2
+                report["calls"] = [{"model": "second"}]
+                result = complete_book_audit(db, item.id, 2, report=report)
+            return result
 
         assert audit([])["status"] == "INCONCLUSIVE"
         assert audit(coverage)["status"] == "PASS"

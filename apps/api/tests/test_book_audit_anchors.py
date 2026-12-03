@@ -57,7 +57,7 @@ def test_frozen_anchor_uses_current_accepted_fact_not_original_id(isolated_engin
 
 
 def anchor(id='a', revision='r', quote='Ключ лежал.'):
-    return {'id': id, 'revision_id': revision, 'at': '10', 'calendar_id': 'story',
+    return {'id': id, 'scene_id': 's', 'revision_id': revision, 'at': '10', 'calendar_id': 'story',
             'layer': 'reality', 'assertion': {'quote': quote}}
 
 
@@ -80,8 +80,10 @@ def test_anchor_coverage_failure_is_not_a_pass():
 
 
 def test_complete_audit_requires_current_evidence_for_every_anchor(isolated_engine, monkeypatch):
+    from bookfactory import independent_audits
+    monkeypatch.setattr(independent_audits, 'current', lambda *_: True)
     a = anchor()
-    manifest = {'book_id': 'b', 'scenes': [{'revision_id': 'r', 'text': 'Ключ лежал.'}],
+    manifest = {'book_id': 'b', 'scenes': [{'scene_id': 's', 'revision_id': 'r', 'text': 'Ключ лежал.'}],
                 'previous_releases': [], 'assertion_time_anchors': [a]}
     with Session(isolated_engine, expire_on_commit=False) as db:
         project = literature.create_project(literature.ProjectCreate(title='Мир'), db)['id']
@@ -90,13 +92,20 @@ def test_complete_audit_requires_current_evidence_for_every_anchor(isolated_engi
         def finish(covers, current_manifest=manifest):
             run = book_audits.BookAudit(id=literature.uid(), project_id=project, book_id=book,
                 status='running', fence=1, manifest=current_manifest,
-                manifest_sha256=literature.manifest_hash(current_manifest), binding={})
+                manifest_sha256=literature.manifest_hash(current_manifest), binding={},
+                verification_binding={'provider':'test', 'model':'second'})
             db.add(run)
             db.flush()
             report = {'summary': 'ok', 'findings': [], 'anchor_coverage': covers,
                       'chapter_coverage': {'status': 'PASS', 'reason': 'ok'},
-                      'series_coverage': {'status': 'PASS', 'reason': 'ok'}}
-            return book_audits.complete_book_audit(db, run.id, 1, report=report)
+                      'series_coverage': {'status': 'PASS', 'reason': 'ok'},
+                      'method': 'complete_text', 'calls': [{'model': 'first'}]}
+            result = book_audits.complete_book_audit(db, run.id, 1, report=report)
+            if result['status'] == 'queued':
+                run.status, run.fence = 'running', 2
+                report['calls'] = [{'model': 'second'}]
+                result = book_audits.complete_book_audit(db, run.id, 2, report=report)
+            return result
         assert finish([])['status'] == 'INCONCLUSIVE'
         assert finish([coverage(a)])['status'] == 'PASS'
         assert finish([coverage(a, 'FAIL')])['status'] == 'FAIL'

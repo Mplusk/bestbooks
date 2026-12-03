@@ -13,6 +13,8 @@ type Quality = {
 type Audit = {
   id:string; current:boolean; status:string; error?:string; created_at:string;
   provider:string; model:string; revisions:Scene[];
+  audit_phase?:string; primary_status?:string|null; verification_status?:string|null; verification_report?:unknown;
+  verification_model?:string|null; verification_provider?:string|null;
   report?:{quality?:Quality; segments?:unknown[]; synthesis?:unknown; output?:{transitions?:Transition[]; _actual_model?:string}};
 };
 type Data = {title:string; scenes:Scene[]; reports:Audit[]};
@@ -35,10 +37,15 @@ function download(title:string, row:Audit, markdown:boolean) {
 }
 export function ChapterResult({title,row}:{title:string;row:Audit}) {
   const q=row.report?.quality;
+  const second = row.verification_report && typeof row.verification_report === 'object' && !Array.isArray(row.verification_report)
+    ? row.verification_report as {quality?:Quality} : null;
   return <article className="quality-report">
     <strong>{labels[row.status]??row.status}</strong>
     {!row.current && <p className="notice">Историческая оценка. Актуальность не подтверждена.</p>}
     <p>{new Date(row.created_at).toLocaleString('ru-RU')} · {row.provider} · {row.report?.output?._actual_model||row.model}</p>
+    {row.audit_phase === 'verification' && <p>Повторная независимая проверка ещё не завершена.</p>}
+    {row.primary_status && <p>Первая оценка: {labels[row.primary_status] || row.primary_status}. Повторная оценка: {row.verification_status ? (labels[row.verification_status] || row.verification_status) : 'ещё нет результата'}.</p>}
+    {row.verification_model && <p>Вторая модель: {row.verification_model}{row.verification_provider ? ` · ${row.verification_provider}` : ''}.</p>}
     {row.error && <p className="error">{row.error}</p>}
     {row.report?.segments && <p>Проверка по целым сценам · {row.report.segments.length} из {row.revisions.length}.
       {' '}{row.report.synthesis ? 'Итоговая оценка учитывает отчёты всех сцен и отрывки на стыках.' : 'Итоговая оценка пока не подтверждена.'}</p>}
@@ -58,6 +65,13 @@ export function ChapterResult({title,row}:{title:string;row:Audit}) {
     <details><summary>Версии и доказательства</summary>
       {row.revisions.map(s=><p key={s.scene_id}>{s.title} · {s.revision_id}</p>)}
       <pre>{JSON.stringify(row.report,null,2)}</pre></details>
+    {row.verification_report != null && <details><summary>Результат второй модели</summary>
+      <p>Заключение относится к тому же снимку главы.</p>
+      {second?.quality && <><p>Оценка главы: {second.quality.total} из 100.</p>
+        {second.quality.blockers?.map((b, i) => <p key={i}>{b}</p>)}
+        {second.quality.evidence?.map((f, i) => <div key={i}><blockquote>{f.quote}</blockquote><p>{f.explanation}</p><p>{f.recommendation}</p></div>)}
+      </>}
+      <details><summary>Технические данные второй проверки</summary><pre>{JSON.stringify(row.verification_report,null,2)}</pre></details></details>}
     <div className="row-actions">
       <button className="button" onClick={()=>download(title,row,true)}>Отчёт главы в Markdown</button>
       <button className="button" onClick={()=>download(title,row,false)}>Отчёт главы в JSON</button>
@@ -82,7 +96,7 @@ export function ChapterQuality({base,chapterId,sceneIds}:{base:string;chapterId:
   }
   return <section className="campaign-form">
     <h3>Литературная оценка главы</h3>
-    <p>Критик проверит текущие версии основной ветки и переходы. Для длинной главы возможны отдельные платные запросы по каждой сцене и итоговая проверка по отчётам и отрывкам. Рукопись останется без изменений.</p>
+    <p>Две разные модели проверят текущие версии основной ветки и переходы. Обе получат текст главы и контекст. Для длинной главы возможны отдельные платные запросы по каждой сцене и итоговая проверка по отчётам и отрывкам. Рукопись останется без изменений.</p>
     {query.error && <p className="error">Не удалось получить свежую оценку.</p>}
     {error && <p role="alert" className="error">{error}</p>}
     <div className="row-actions">

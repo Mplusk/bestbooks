@@ -19,9 +19,9 @@ const draft = {
   approved_at: null,
 };
 const other = { ...draft, id: 'b', content: 'Другой план' };
-async function setup() {
+async function setup(documents: Array<typeof draft & {origin?: string}> = [draft, other], open = true) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const fetch = vi.fn().mockResolvedValueOnce(Response.json([draft, other]));
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json(documents));
   vi.stubGlobal('fetch', fetch);
   render(
     <QueryClientProvider client={client}>
@@ -32,7 +32,8 @@ async function setup() {
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  fireEvent.click((await screen.findAllByText('Утвердить'))[0]);
+  const buttons = await screen.findAllByText('Утвердить');
+  if (open) fireEvent.click(buttons[0]);
   return { client, fetch };
 }
 it('previews the exact draft, cancels without writing, and approves once even during a pending request', async () => {
@@ -65,4 +66,13 @@ it('keeps errors visible and blocks a preview whose content changed on refresh',
   expect(fetch).toHaveBeenCalledTimes(2);
   fireEvent.click(screen.getByText('Отмена'));
   expect(screen.getByText('Обновлённый план')).toBeTruthy();
+});
+it('warns before approving a document whose origin is unknown', async () => {
+  await setup([{ ...draft, origin: 'unknown' }, other]);
+  expect(screen.getByText(/Происхождение документа неизвестно/)).toBeTruthy();
+});
+it('explains why an unverified AI document cannot be approved', async () => {
+  await setup([{ ...draft, origin: 'ai_unverified' }, other], false);
+  expect(await screen.findByText(/создан ИИ без подтверждённой/)).toBeTruthy();
+  expect(screen.getAllByText('Утвердить')[0].hasAttribute('disabled')).toBe(true);
 });

@@ -77,21 +77,20 @@ def stage(db, p, b, s, anchored):
     manifest = book_audits.build_book_manifest(db, p, b)
     digest = literature.manifest_hash(manifest)
     coverage = {"status": "PASS", "reason": "Проверено"}
+    report = {"summary": "Подтверждено", "manifest_sha256": digest, "problems": [], "findings": [],
+              "chapter_coverage": coverage, "series_coverage": coverage, "anchor_coverage": [],
+              "method": "complete_text", "calls": [{"model": "first"}]}
     audit = book_audits.BookAudit(
         project_id=p,
         book_id=b,
         status="PASS",
-        binding={},
+        binding={"routing_version": 1, "preset": "custom"},
+        audit_phase="complete", primary_status="PASS", verification_status="PASS",
+        verification_binding={"model": "second", "provider": "fixture"},
         manifest=manifest,
         manifest_sha256=digest,
-        report={
-            "manifest_sha256": digest,
-            "problems": [],
-            "findings": [],
-            "chapter_coverage": coverage,
-            "series_coverage": coverage,
-            "anchor_coverage": [],
-        },
+        report=report, primary_report=report,
+        verification_report={**report, "calls": [{"model": "second"}]},
     )
     db.add(audit)
     db.flush()
@@ -123,6 +122,10 @@ def test_archive_preserves_reviewed_edit_source_and_rejects_unknown_source(clien
 
 
 def test_release_inherits_and_restores_checked_chronology(client, monkeypatch):
+    from bookfactory import independent_audits, providers, lqe_publication
+    monkeypatch.setattr(independent_audits, 'current', lambda *_: True)
+    monkeypatch.setattr(providers, 'effective', lambda *_: {'version': 1, 'preset': 'custom', 'bindings': {'series_auditor': {}}})
+    monkeypatch.setattr(lqe_publication, '_route_current', lambda *_: True)
     monkeypatch.setattr(jobs, "scene_context", lambda db, p, s: {"scene_id": s})
     project, first, scene = make_scene(client)
     p = project["id"]
@@ -156,6 +159,8 @@ def test_release_inherits_and_restores_checked_chronology(client, monkeypatch):
                     }
                 ],
             }
+            audit.primary_report = audit.report
+            audit.verification_report = {**audit.report, 'calls': [{'model': 'second'}]}
         result = client.post(path, json={"audit_id": audit_id})
         assert result.status_code == 201, result.text
     last = anchor["fingerprint"]

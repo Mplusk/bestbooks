@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BookReleases } from './BookReleases';
 
@@ -11,7 +11,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it('explains audit findings and limits while preserving the original report and release rules', async () => {
   const audits = [
-    { id: 'a', status: 'FAIL', error: null, created_at: '2026-01-01', report: {
+    { id: 'a', status: 'FAIL', error: null, created_at: '2026-01-01', primary_status: 'PASS', verification_status: 'FAIL', verification_report: { summary: 'Вторая модель нашла расхождение.' }, report: {
       summary: 'Есть противоречие.', chapter_coverage: { status: 'FAIL', reason: 'Порядок событий различается.' },
       findings: [{ severity: 'major', description: 'Письмо потеряно.', quote: 'Письмо лежало у окна.', suggestion: 'Уточните место.' }],
       limitations: ['Проверка не гарантирует отсутствия ошибок.'],
@@ -30,6 +30,9 @@ it('explains audit findings and limits while preserving the original report and 
   expect(within(failed).getByText('«Письмо лежало у окна.»')).toBeTruthy();
   expect(within(failed).getByText('Проверка не гарантирует отсутствия ошибок.')).toBeTruthy();
   expect(within(failed).getByText('Полные технические данные аудита')).toBeTruthy();
+  expect(within(failed).getByText(/Первая оценка: Аудит пройден/)).toBeTruthy();
+  fireEvent.click(within(failed).getByText('Отчёт второй модели'));
+  expect(within(failed).getByText('Вторая модель нашла расхождение.')).toBeTruthy();
   expect(within(failed).queryByRole('button', { name: /Зафиксировать/ })).toBeNull();
   expect(screen.getAllByRole('button', { name: 'Зафиксировать архивный выпуск' })).toHaveLength(1);
   expect(screen.getByText(/Неизвестно, завершился ли запрос и был ли он тарифицирован/)).toBeTruthy();

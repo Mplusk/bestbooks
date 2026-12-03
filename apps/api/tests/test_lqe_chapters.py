@@ -43,7 +43,9 @@ def setup(client, monkeypatch, *, requested=None, observed=None):  # noqa: F811
         "effective",
         lambda *_: {
             "preset": "custom",
-            "bindings": {"style_reviewer": {"model": "m", "connection_id": "c", "output_limit": requested}},
+            "version": 1,
+            "bindings": {"style_reviewer": {"model": "m", "connection_id": "c", "output_limit": requested},
+                         "continuity_reviewer": {"model": "v", "connection_id": "c"}},
         },
     )
     binding = (
@@ -97,7 +99,7 @@ def setup(client, monkeypatch, *, requested=None, observed=None):  # noqa: F811
             ]
             assert "connection_id" not in payload
             return SimpleNamespace(
-                text=json.dumps(raw), model="resolved", response_id="fixture"
+                text=json.dumps(raw), model="resolved-" + model, response_id="fixture"
             )
 
         def close(self):
@@ -116,14 +118,17 @@ def test_chapter_role_budget_and_shared_window(client, monkeypatch):  # noqa: F8
     monkeypatch.setattr(capabilities, "manual", lambda *_: SimpleNamespace(id=1, flags=flags))
 
     def run():
-        audits.audit_chapter.run(client.post(path).json()["id"])
+        rid = client.post(path).json()["id"]
+        audits.audit_chapter.run(rid)
+        if client.get(path).json()["reports"][0]["status"] == "queued":
+            audits.audit_chapter.run(rid)
         return client.get(path).json()["reports"][0]
 
     assert run()["status"] == "PASS"
-    assert observed == [24000]
+    assert observed == [24000, 8000]
     flags["shared_window"] = 26048
     assert run()["error"] == "context_overflow_required"
-    assert observed == [24000]
+    assert observed == [24000, 8000]
 
 
 def test_whole_chapter_and_freshness(client, monkeypatch):  # noqa: F811
@@ -147,26 +152,42 @@ def test_whole_chapter_and_freshness(client, monkeypatch):  # noqa: F811
     assert queue() == id
     audits.audit_chapter.run(id)
     row = latest()
+    assert row["status"] == "queued" and row["primary_status"] == "PASS"
+    audits.audit_chapter.run(id)
+    row = latest()
     assert row["status"] == "PASS", row
     assert row["report"]["quality"]["scope"] == "chapter"
     assert row["report"]["coverage"][0]["revision_id"] == first["revision_id"]
     assert not blocked()
+    with client.factory.begin() as db:
+        audit = db.get(audits.ChapterAudit, id)
+        verification = audit.verification_report
+        audit.verification_report = {**verification, "output": {**verification["output"], "coverage": []}}
+        db.flush()
+        assert chapters.publication_blockers(db, p, b)
+        audit.verification_report = verification
     batch = base + "/books/" + b + "/chapter-quality"
     assert client.post(batch).json()["chapters"][0]["id"] == id
     assert client.post(batch.replace(p, "another")).status_code == 404
     assert client.get(path.replace("/quality", "/branch-audits")).json() == []
     raw["transitions"][0]["status"] = "FAIL"
-    audits.audit_chapter.run(queue())
+    rid = queue()
+    audits.audit_chapter.run(rid)
+    audits.audit_chapter.run(rid)
     assert latest()["status"] == "FAIL" and blocked()
     raw["transitions"][0]["right_quote"] = "Выдумка"
     retry_id = queue()
     audits.audit_chapter.run(retry_id)
     assert latest()["status"] == "queued"
     audits.audit_chapter.run(retry_id)
+    audits.audit_chapter.run(retry_id)
+    audits.audit_chapter.run(retry_id)
     assert latest()["status"] == "INCONCLUSIVE"
     assert latest()["report"]["first_invalid"]
     raw["transitions"] = []
-    audits.audit_chapter.run(queue())
+    rid = queue()
+    audits.audit_chapter.run(rid)
+    audits.audit_chapter.run(rid)
     assert latest()["status"] == "INCONCLUSIVE"
     id = queue()
     with client.factory.begin() as db:
@@ -196,20 +217,84 @@ def test_protect_snapshot_atomic(client, monkeypatch):  # noqa: F811
         == 409
     )
     assert not any(s["locked"] for s in client.get(path).json()["scenes"])
-    assert client.post(
-        lock, json={"expected_revisions": revisions, "scene_id": first["id"]}
-    ).json() == {"protected": 1}
+    assert client.post(lock, json={"expected_revisions": revisions, "scene_id": first["id"]}).json() == {"protected": 1}
     for count in (1, 0):
-        assert client.post(lock, json={"expected_revisions": revisions}).json() == {
-            "protected": count
-        }
+        assert client.post(lock, json={"expected_revisions": revisions}).json() == {"protected": count}
     assert all(s["locked"] for s in client.get(path).json()["scenes"])
-    assert (
-        client.post(
-            lock.replace(p, "another"), json={"expected_revisions": revisions}
-        ).status_code
-        == 404
-    )
+    assert client.post(lock.replace(p, "another"), json={"expected_revisions": revisions}).status_code == 404
+
+
+def test_second_stage_unknown_preserves_primary_without_retry(client, monkeypatch):  # noqa: F811
+    from bookfactory.adapters import ProviderError
+
+    _, path, _, _, raw, p, b = setup(client, monkeypatch)
+    seen = []
+    class Transport:
+        def count_tokens(self, *_): return 100
+        def generate(self, model, family, system, payload, limit, schema):
+            seen.append((model, json.loads(payload)))
+            if model == 'v':
+                raise ProviderError('unknown_remote_outcome')
+            return SimpleNamespace(text=json.dumps(raw), model='first', response_id='first-response')
+        def close(self): pass
+    monkeypatch.setattr(audits, 'adapter', lambda _: Transport())
+    rid = client.post(path).json()['id']
+    audits.audit_chapter.run(rid)
+    waiting = client.get(path).json()['reports'][0]
+    assert waiting['status'] == 'queued' and waiting['primary_status'] == 'PASS'
+    assert waiting['report']['quality']['scope'] == 'chapter'
+    audits.audit_chapter.run(rid)
+    stopped = client.get(path).json()['reports'][0]
+    assert stopped['status'] == 'unknown_remote_outcome'
+    assert stopped['verification_status'] == 'unknown_remote_outcome'
+    assert stopped['report'] == waiting['report']
+    assert seen[-1][1]['previous_audit'] == waiting['report']
+    audits.audit_chapter.run(rid)
+    assert len(seen) == 2
+    with client.factory.begin() as db:
+        assert chapters.publication_blockers(db, p, b)
+
+
+def test_equal_actual_models_never_qualify_as_independent(client, monkeypatch):  # noqa: F811
+    _, path, _, _, raw, p, b = setup(client, monkeypatch)
+    class Transport:
+        def count_tokens(self, *_): return 100
+        def generate(self, *_): return SimpleNamespace(text=json.dumps(raw), model='same-actual', response_id='r')
+        def close(self): pass
+    monkeypatch.setattr(audits, 'adapter', lambda _: Transport())
+    rid = client.post(path).json()['id']
+    audits.audit_chapter.run(rid)
+    audits.audit_chapter.run(rid)
+    row = client.get(path).json()['reports'][0]
+    assert row['status'] == 'INCONCLUSIVE'
+    assert row['primary_status'] == row['verification_status'] == 'PASS'
+    assert row['report'] and row['verification_report']
+    with client.factory.begin() as db:
+        assert chapters.publication_blockers(db, p, b)
+
+
+def test_second_model_route_changes_before_claim_fail_closed(client, monkeypatch):  # noqa: F811
+    from bookfactory import independent_audits
+    _, path, _, _, _, _, _ = setup(client, monkeypatch)
+    rid = client.post(path).json()['id']
+    audits.audit_chapter.run(rid)
+    before = client.get(path).json()['reports'][0]
+    assert before['status'] == 'queued'
+    monkeypatch.setattr(independent_audits, 'current', lambda *_: False)
+    audits.audit_chapter.run(rid)
+    row = client.get(path).json()['reports'][0]
+    assert row['status'] == 'paused_stale' and row['report'] == before['report']
+
+
+def test_preflight_rejects_resolved_alias_of_same_model(client, monkeypatch):  # noqa: F811
+    _, path, _, _, _, _, _ = setup(client, monkeypatch)
+    binding = (SimpleNamespace(generation=1, provider='openai'),
+               SimpleNamespace(input_limit=64000, output_limit=8000, probes={'resolved/responses': 'same-model'}),
+               'responses')
+    monkeypatch.setattr(providers, 'get_binding', lambda *_: binding)
+    monkeypatch.setattr(audits, 'get_binding', lambda *_: binding)
+    response = client.post(path)
+    assert response.status_code == 409
 
 
 def test_segmented_chapter_queue_and_replay(client, monkeypatch):  # noqa: F811
@@ -223,7 +308,7 @@ def test_segmented_chapter_queue_and_replay(client, monkeypatch):  # noqa: F811
         def count_tokens(self, model, material):
             return (
                 100000
-                if first["text"] in material
+                if model != "v" and first["text"] in material
                 and second["text"] in material
                 and "opening" not in material
                 else 100
@@ -248,11 +333,11 @@ def test_segmented_chapter_queue_and_replay(client, monkeypatch):  # noqa: F811
                     ]
                 for item in out["coverage"]:
                     item["quote"] = "Выдумка" if len(calls) == 1 else scenes[0]["text"]
-            else:
+            elif "opening" in scenes[0]:
                 assert [s["opening"] for s in scenes] == [first["text"], second["text"]]
                 assert all(s["review"]["coverage"] for s in scenes)
             return SimpleNamespace(
-                text=json.dumps(out), model="resolved", response_id="fixture"
+                text=json.dumps(out), model="resolved-" + model, response_id="fixture"
             )
 
         def close(self):
@@ -260,11 +345,11 @@ def test_segmented_chapter_queue_and_replay(client, monkeypatch):  # noqa: F811
 
     monkeypatch.setattr(audits, "adapter", lambda _: Transport())
     rid = client.post(path).json()["id"]
-    for expected in ["queued", "queued", "queued", "PASS"]:
+    for expected in ["queued", "queued", "queued", "queued", "PASS"]:
         audits.audit_chapter.run(rid)
         row = client.get(path).json()["reports"][0]
         assert row["status"] == expected, row
-    assert len(calls) == 4
+    assert len(calls) == 5
     assert row["report"]["segments"][0]["first_invalid"]
     with client.factory.begin() as db:
         assert not chapters.publication_blockers(db, p, b)
@@ -274,7 +359,7 @@ def test_segmented_chapter_queue_and_replay(client, monkeypatch):  # noqa: F811
 
     block = True
     rid = client.post(path).json()["id"]
-    for _ in range(3):
+    for _ in range(4):
         audits.audit_chapter.run(rid)
     row = client.get(path).json()["reports"][0]
     assert row["status"] == "FAIL"
@@ -289,4 +374,4 @@ def test_segmented_chapter_queue_and_replay(client, monkeypatch):  # noqa: F811
     audits.audit_chapter.run(rid)
     row = client.get(path).json()["reports"][0]
     assert row["status"] == "paused_provider"
-    assert len(calls) == 7
+    assert len(calls) == 9

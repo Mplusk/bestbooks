@@ -11,6 +11,7 @@ def dispatch():
     from .audit_worker import audit_book
     from .book_audits import BookAudit
     from .chapter_audits import ChapterAudit, audit_chapter
+    from .independent_audits import preserve_primary
 
     jobs = []
     audits = []
@@ -58,6 +59,7 @@ def dispatch():
                 "Потеряна связь с исполнителем",
                 audit.fence + 1,
             )
+            preserve_primary(audit)
         for audit in db.scalars(
             select(BookAudit)
             .where(BookAudit.status == "queued", BookAudit.due <= now())
@@ -76,6 +78,7 @@ def dispatch():
                 "Потеряна связь с исполнителем",
                 audit.fence + 1,
             )
+            preserve_primary(audit)
         for audit in db.scalars(
             select(ChapterAudit)
             .where(ChapterAudit.status == "queued", ChapterAudit.due <= now())
@@ -108,6 +111,11 @@ def main():
                 active = {id: f for id, f in active.items() if not f.done()}
                 with SessionLocal() as db:
                     from .qualification import candidate, evaluate_one
+                    from .text_suggestions import candidate as suggestion_candidate, run_one as run_suggestion
+
+                    suggestion_id = suggestion_candidate(db)
+                    if suggestion_id and suggestion_id not in active and len(active) < 2:
+                        active[suggestion_id] = pool.submit(run_suggestion, suggestion_id)
 
                     quality_id = candidate(db)
                     if quality_id and quality_id not in active and len(active) < 2:

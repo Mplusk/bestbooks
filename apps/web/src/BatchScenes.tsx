@@ -39,6 +39,7 @@ export function BatchScenes({ project, book, scenes }: { project: string; book: 
     kind === 'review'
       ? Object.keys(reviewRoles)
       : [...experts, ...(bindings.final_reviewer || bindings.literary_critic ? [] : ['style_reviewer'])];
+  const verifierRoles = ['continuity_reviewer', 'style_reviewer', 'regression_reviewer', 'writer'].filter((role) => bindings[role]);
   const remaining = batch.filter((row) => !row.job);
   const missing = roles.some((role) => !bindings[role]);
   async function launch() {
@@ -167,8 +168,9 @@ export function BatchScenes({ project, book, scenes }: { project: string; book: 
                   </li>
                 ))}
               </ul>
+              {kind === 'quality' && <p>Дополнительная независимая оценка: система выберет подходящую другую модель из назначений {verifierRoles.map((role) => bindings[role].model).join(', ') || 'нет доступных назначений'}. Сервер проверит независимость перед запуском.</p>}
               <p>
-                Плановых вызовов ИИ — {roles.length * remaining.length} для оставшихся сцен при текущих
+                Плановых вызовов ИИ — {(roles.length + (kind === 'quality' ? 1 : 0)) * remaining.length} для оставшихся сцен при текущих
                 назначениях. Повторы и резервные модели могут увеличить расходы. Стоимость зависит от тарифов
                 и числа токенов, точная сумма недоступна.
               </p>

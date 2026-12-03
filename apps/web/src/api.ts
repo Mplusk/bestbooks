@@ -105,6 +105,7 @@ export type Job = {
     model?: string;
     actual_model?: string;
     quality?: import('./RegressionReport').Quality;
+    verification_quality?: import('./RegressionReport').Quality;
     regression?: import('./RegressionReport').Regression;
   }[];
 };

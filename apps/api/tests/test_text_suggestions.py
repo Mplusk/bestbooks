@@ -5,71 +5,157 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 from bookfactory import text_suggestions as subject
-from bookfactory.adapters import ProviderError, Result
-
-
-def db():
-    return SimpleNamespace(commit=lambda: None)
+from bookfactory.adapters import Result
 
 
 @pytest.fixture
-def fake(monkeypatch):
+def fake(monkeypatch, tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'suggestions.db'}")
+    subject.SuggestionTask.__table__.create(engine)
+    factory = sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr(subject, "SessionLocal", factory)
     calls = []
-    c = SimpleNamespace(id="connection", provider="deepseek")
-    m = SimpleNamespace(model="fake-model", input_limit=64000, output_limit=8000)
-    monkeypatch.setattr(subject.providers, "effective", lambda db, p, b: {"bindings": {"planner": {"connection_id": "connection", "model": "fake-model"}}})
-    monkeypatch.setattr(subject.providers, "get_binding", lambda db, binding: (c, m, "chatCompletions"))
-    monkeypatch.setattr(subject.providers, "require_operation", lambda *a, **k: calls.append(("probe", k)))
+    gen = {"connection_id": "a", "model": "author"}
+    rev = {"connection_id": "b", "model": "reviewer"}
+    monkeypatch.setattr(subject.providers, "effective", lambda *a: {"bindings": {"planner": gen, "style_reviewer": rev}})
+    def binding(db, b):
+        return (SimpleNamespace(id=b["connection_id"], provider=b["connection_id"], generation=1),
+                SimpleNamespace(model=b["model"], input_limit=64000, output_limit=8000), "test")
+    monkeypatch.setattr(subject.providers, "get_binding", binding)
+    monkeypatch.setattr(subject.providers, "require_operation", lambda *a, **k: None)
     monkeypatch.setattr(subject, "manual", lambda *a: None)
     monkeypatch.setattr(subject, "policies", lambda db: {"values": {}})
     monkeypatch.setattr(subject, "permit", lambda: nullcontext())
+    answers = {
+        "author": {"variants": ["Первый", "Второй"]},
+        "reviewer": {"verdicts": [{"index": 1, "status": "PASS", "reason": "Подходит"}, {"index": 2, "status": "REJECT", "reason": "Не соответствует теме"}]},
+    }
     class Adapter:
         network_attempts = 0
-        def count_tokens(self, model, text):
-            return 100
+        def count_tokens(self, model, text): return 100
         def generate(self, model, family, system, payload, limit, schema, stream=False):
-            calls.append(("generate", json.loads(payload), self.network_attempts, stream))
-            return Result(json.dumps({"variants": ["Первый", "Второй", "Третий"]}), model, None)
-        def close(self):
-            calls.append(("close",))
+            calls.append((model, json.loads(payload), self.network_attempts, stream))
+            return Result(json.dumps(answers[model], ensure_ascii=False), model, None)
+        def close(self): pass
     monkeypatch.setattr(subject.providers, "adapter", lambda c: Adapter())
-    return calls
+    yield factory, calls, answers, gen, rev
+    engine.dispose()
 
 
-def test_unsaved_workspace_suggestions_use_context_and_do_not_retry(fake):
-    req = subject.Request(field="Название книги", context="Сказка о коте", count=3)
-    out = subject.suggest(req, db())
-    assert out == {"variants": ["Первый", "Второй", "Третий"], "provider": "deepseek", "model": "fake-model", "transport": "provider"}
-    assert fake[0] == ("probe", {"operation": "structured"})
-    assert fake[1][1]["context"] == "Сказка о коте"
-    assert fake[1][2:] == (1, False)
-    assert fake[-1] == ("close",)
+def create(fake):
+    factory, _, _, _, _ = fake
+    with factory() as db:
+        return subject.suggest(subject.Request(field="Название", count=2), "stable-key", db)
 
 
-def test_cross_project_book_is_rejected_before_provider(fake, monkeypatch):
-    monkeypatch.setattr(subject.literature, "project", lambda db, p: SimpleNamespace(title="A", description="B"))
+def test_reviewed_variants_are_durable_idempotent_and_unsaved(fake):
+    factory, calls, _, _, _ = fake
+    initial = create(fake)
+    assert create(fake)["id"] == initial["id"]
+    with factory() as db:
+        with pytest.raises(HTTPException):
+            subject.suggest(subject.Request(field="Другое", count=2), "stable-key", db)
+    subject.run_one(initial["id"])
+    with factory() as db:
+        state = subject.get_suggestions(initial["id"], db)
+        assert state["status"] == "queued" and "variants" not in state
+    subject.run_one(initial["id"])
+    subject.run_one(initial["id"])
+    with factory() as db:
+        result = subject.get_suggestions(initial["id"], db)
+    assert result["variants"] == ["Первый"]
+    assert result["review_model"] == "reviewer" and len(calls) == 2
+    assert result["transport"] == "test"
+    assert all(call[2:] == (1, False) for call in calls)
+    assert calls[1][1]["variants"] == ["Первый", "Второй"]
+
+
+def test_incomplete_review_never_returns_variants(fake):
+    factory, _, answers, _, _ = fake
+    answers["reviewer"] = {"verdicts": [{"index": 1, "status": "PASS", "reason": "Да"}]}
+    task = create(fake)
+    subject.run_one(task["id"])
+    subject.run_one(task["id"])
+    with factory() as db:
+        result = subject.get_suggestions(task["id"], db)
+    assert result["status"] == "failed" and "variants" not in result
+
+
+def test_same_model_is_rejected_before_provider_request(fake):
+    factory, calls, _, gen, rev = fake
+    rev.update(gen)
+    with factory() as db:
+        with pytest.raises(HTTPException) as exc:
+            subject.suggest(subject.Request(field="Идея"), "same", db)
+    assert exc.value.status_code == 409 and calls == []
+
+
+def test_gemini_model_prefix_and_case_are_normalized():
+    assert subject.model_identity(" Gemini ", " MODELS/Gemini-1 ") == subject.model_identity("gemini", "gemini-1")
+
+
+def test_aliases_that_resolve_to_the_same_actual_model_are_blocked(fake, monkeypatch):
+    factory, _, answers, _, _ = fake
+    def binding(db, b):
+        return (SimpleNamespace(id=b["connection_id"], provider="same", generation=1),
+                SimpleNamespace(model=b["model"], input_limit=64000, output_limit=8000), "test")
+    monkeypatch.setattr(subject.providers, "get_binding", binding)
+    class SameModel:
+        def count_tokens(self, *a): return 100
+        def generate(self, model, *args, **kwargs):
+            return Result(json.dumps(answers[model], ensure_ascii=False), "underlying-model", None)
+        def close(self): pass
+    monkeypatch.setattr(subject.providers, "adapter", lambda c: SameModel())
+    task = create(fake)
+    subject.run_one(task["id"])
+    subject.run_one(task["id"])
+    with factory() as db:
+        result = subject.get_suggestions(task["id"], db)
+    assert result["status"] == "failed" and "variants" not in result
+
+
+def test_expired_running_task_is_unknown_and_never_resent(fake):
+    factory, calls, _, _, _ = fake
+    task = create(fake)
+    with factory.begin() as db:
+        obj = db.get(subject.SuggestionTask, task["id"])
+        obj.status, obj.lease = "running", 0
+    with factory() as db:
+        assert subject.candidate(db) is None
+        assert subject.get_suggestions(task["id"], db)["status"] == "unknown_remote_outcome"
+    subject.run_one(task["id"])
+    assert not calls
+
+
+def test_changed_project_context_invalidates_result(fake, monkeypatch):
+    factory, _, _, _, _ = fake
+    project = SimpleNamespace(title="До", description="Мир")
+    monkeypatch.setattr(subject.literature, "project", lambda *a: project)
+    with factory() as db:
+        task = subject.suggest(subject.Request(project_id="p", field="Имя", count=2), "project-key", db)
+    subject.run_one(task["id"])
+    subject.run_one(task["id"])
+    with factory() as db:
+        assert subject.get_suggestions_by_key("project-key", db)["context_current"]
+    project.title = "После"
+    with factory() as db:
+        assert not subject.get_suggestions_by_key("project-key", db)["context_current"]
+
+
+def test_book_from_another_project_is_rejected_before_provider_request(fake, monkeypatch):
+    factory, calls, _, _, _ = fake
+    monkeypatch.setattr(subject.literature, "project", lambda *a: SimpleNamespace(title="A", description="B"))
     def reject(*args):
         raise HTTPException(404, "Книга не найдена")
     monkeypatch.setattr(subject.literature, "book", reject)
-    with pytest.raises(HTTPException) as exc:
-        subject.suggest(subject.Request(project_id="p", book_id="other", field="Имя"), db())
-    assert exc.value.status_code == 404
-    assert fake == []
-
-
-def test_incomplete_variants_rejected(fake, monkeypatch):
-    class Partial:
-        def count_tokens(self, *a): return 1
-        def generate(self, *a, **k): return Result('{"variants":[" "]}', "m", None)
-        def close(self): pass
-    monkeypatch.setattr(subject.providers, "adapter", lambda c: Partial())
-    with pytest.raises(HTTPException) as exc:
-        subject.suggest(subject.Request(field="Идея"), db())
-    assert exc.value.status_code == 502
-    assert "invalid_structured_output" in exc.value.detail
+    with factory() as db, pytest.raises(HTTPException) as exc:
+        subject.suggest(subject.Request(project_id="p", book_id="other", field="Имя"), "wrong-book", db)
+    assert exc.value.status_code == 404 and calls == []
 
 
 def test_route_requires_owner():

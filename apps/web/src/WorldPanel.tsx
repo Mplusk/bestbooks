@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, json } from './api';
 import { TextSuggestions } from './TextSuggestions';
+import { worldKind, worldPredicate, worldLayer, worldCalendar } from './worldLabels';
 
 type Entity = { id: string; name: string; kind: string; description: string };
 type Entry = {
@@ -135,17 +136,17 @@ export function WorldPanel({ projectId }: { projectId: string }) {
     return (
       <article className="document-row" key={row.id}>
         <strong>
-          {name(row.entity_id)} · {predicates[row.predicate]}
+          {name(row.entity_id)} · {worldPredicate(row.predicate)}
         </strong>
         <p>
           {row.value}
           {row.holder_id ? ' · ' + name(row.holder_id) : ''}
         </p>
         <small>
-          {layers[row.layer]} ·{' '}
+          {worldLayer(row.layer)} ·{' '}
           {row.timing?.display_label ||
             (row.timing?.start_min
-              ? row.timing.calendar_id + ' · ' + row.timing.start_min + '…' + (row.timing.start_max || '?')
+              ? worldCalendar(row.timing.calendar_id) + ' · ' + row.timing.start_min + '…' + (row.timing.start_max || '?')
               : row.at === null
                 ? 'Время неизвестно'
                 : 'Момент ' + row.at)}{' '}
@@ -157,6 +158,7 @@ export function WorldPanel({ projectId }: { projectId: string }) {
   return (
     <section>
       <h2>Мир и хронология</h2>
+      <p>Сначала добавьте карточки персонажей, мест и предметов. Затем записывайте подтверждённые события и их время. Состояние ниже помогает увидеть, что известно в выбранный момент.</p>
       {error && (
         <p role="alert" className="error">
           {error}
@@ -165,10 +167,13 @@ export function WorldPanel({ projectId }: { projectId: string }) {
       <div className="grid-two">
         <section className="panel">
           <h3>Карточки мира</h3>
+          <p>Карточки связывают имена и сведения, чтобы проверки могли отличать объекты друг от друга.</p>
+          {entities.isLoading && <p role="status">Загружаем карточки…</p>}
           {entities.error && <p role="alert">Не удалось загрузить карточки</p>}
+          {entities.data && !list.length && <p>Карточек пока нет. Добавьте первую карточку персонажа, места или предмета.</p>}
           {list.map((e) => (
             <article key={e.id} className="document-row">
-              <small>{kinds[e.kind]}</small>
+              <small>{worldKind(e.kind)}</small>
               <strong>{e.name}</strong>
               {e.description && <p>{e.description}</p>}
             </article>
@@ -194,6 +199,7 @@ export function WorldPanel({ projectId }: { projectId: string }) {
         </section>
         <section className="panel">
           <h3>Событие мира</h3>
+          <p>Запишите изменение, его время и источник. Если время неизвестно, выберите соответствующий вариант.</p>
           {list.length ? (
             <form onSubmit={(e) => void submit(e, '/timeline')}>
               <label>
@@ -261,12 +267,13 @@ export function WorldPanel({ projectId }: { projectId: string }) {
               </button>
             </form>
           ) : (
-            <p>Создайте первую карточку мира.</p>
+            <p>{entities.isLoading ? 'Загружаем карточки…' : entities.error ? 'Сначала загрузите карточки мира.' : 'Сначала создайте карточку мира слева, затем добавьте связанное событие.'}</p>
           )}
         </section>
       </div>
       <section className="panel">
         <h3>Состояние в момент действия</h3>
+        <p>Выберите момент в мире и порядок чтения, чтобы увидеть уже записанные сведения. Неопределённые события перечислены отдельно.</p>
         <div className="inline-form">
           <label>
             Календарь
@@ -287,7 +294,9 @@ export function WorldPanel({ projectId }: { projectId: string }) {
             </select>
           </label>
         </div>
-        {state.error ? (
+        {state.isLoading ? (
+          <p role="status">Загружаем состояние…</p>
+        ) : state.error ? (
           <p role="alert">Не удалось восстановить состояние</p>
         ) : state.data?.items.length ? (
           state.data.items.map(entry)

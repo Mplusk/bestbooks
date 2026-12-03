@@ -55,6 +55,8 @@ def _route_current(db, frozen, selected):
         and frozen.get("provider") == connection.provider
         and frozen.get("family") == family
         and frozen.get("credential_generation") == connection.generation
+        and (not frozen.get("resolved_model") or
+             frozen["resolved_model"] == getattr(model, "probes", {}).get("resolved/" + family))
     )
 
 
@@ -146,8 +148,34 @@ def _quality(db, result, source, config, profile):
     if step.get("quality") != report:
         result.blockers.append("Сохранённые оценки не совпадают с повторным расчётом")
         return
+    from types import SimpleNamespace
+    from . import lqe_independent
+    verifier_index = next((i for i in range(len(run.steps) - 1, -1, -1)
+                           if run.steps[i].get("role") == "quality_verifier"), None)
+    if verifier_index is None:
+        result.blockers.append("Нет независимой перепроверки литературной оценки")
+        return
+    verifier = run.steps[verifier_index]
+    role = run.routing.get("quality_verifier_role")
+    verifier_route = run.routing.get("bindings", {}).get("quality_verifier")
+    try:
+        scoped = SimpleNamespace(steps=run.steps[:verifier_index + 1], source=run.source, routing=run.routing)
+        original, _, independent = lqe_independent.assess(scoped, verifier)
+        valid = (original == step and verifier.get("status") == "succeeded"
+                 and verifier.get("target_revision_id") == result.revision_id
+                 and verifier.get("source_manifest_hash") == literature.manifest_hash(source)
+                 and verifier.get("verified_quality_hash") == literature.manifest_hash(step)
+                 and verifier.get("verification_quality") == independent
+                 and verifier_route and role and _step_current(db, verifier, verifier_route, bindings.get(role)))
+    except (ValueError, KeyError, TypeError, AttributeError, HTTPException, IndexError):
+        valid = False
+    if not valid:
+        result.blockers.append("Независимая литературная проверка не подтверждена или устарела")
+        return
+    if independent.get("blockers"):
+        result.blockers.append("Независимая проверка выявила замечания")
     result.total = report["total"]
-    result.review_sha256 = literature.manifest_hash(step)
+    result.review_sha256 = literature.manifest_hash({"primary": step, "independent": verifier})
     if report["blockers"]:
         result.blockers.append(
             "Не пройдены критерии качества (" + ", ".join(report["blockers"]) + ")"
@@ -179,6 +207,9 @@ def _audit(db, project_id, book_id, profile, blockers):
         blockers.append(
             "Нужен успешный аудит всей книги и её связи с предыдущими книгами"
         )
+        return None
+    if not book_audits.verified_book_audit(db, audit):
+        blockers.append("Нужны две актуальные независимые проверки книги разными моделями")
         return None
     report = audit.report or {}
     current = book_audits.build_book_manifest(db, project_id, book_id)
@@ -325,7 +356,8 @@ def publication(
     if result.status == "READY" and audit_id:
         audit = db.get(book_audits.BookAudit, audit_id)
         result.audit_sha256 = literature.manifest_hash(
-            {"manifest": audit.manifest_sha256, "report": audit.report}
+            {"manifest": audit.manifest_sha256, "report": audit.report,
+             "verification_binding": audit.verification_binding, "verification_report": audit.verification_report}
         )
         result.fingerprint = literature.manifest_hash(result.model_dump(mode="json"))
     return result

@@ -2498,39 +2498,6 @@
         "title": "Request",
         "type": "object"
       },
-      "Response": {
-        "properties": {
-          "model": {
-            "title": "Model",
-            "type": "string"
-          },
-          "provider": {
-            "title": "Provider",
-            "type": "string"
-          },
-          "transport": {
-            "title": "Transport",
-            "type": "string"
-          },
-          "variants": {
-            "items": {
-              "type": "string"
-            },
-            "maxItems": 5,
-            "minItems": 1,
-            "title": "Variants",
-            "type": "array"
-          }
-        },
-        "required": [
-          "variants",
-          "model",
-          "provider",
-          "transport"
-        ],
-        "title": "Response",
-        "type": "object"
-      },
       "Restore": {
         "properties": {
           "expected_revision_id": {
@@ -3238,6 +3205,132 @@
         "title": "TaskInput",
         "type": "object"
       },
+      "TaskView": {
+        "properties": {
+          "context_current": {
+            "title": "Context Current",
+            "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "input": {
+            "$ref": "#/components/schemas/Request"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "phase": {
+            "title": "Phase",
+            "type": "string"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "review_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Model"
+          },
+          "review_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Provider"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "transport": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transport"
+          },
+          "variants": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Variants"
+          },
+          "verdicts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Verdict"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verdicts"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "phase",
+          "input",
+          "context_current"
+        ],
+        "title": "TaskView",
+        "type": "object"
+      },
       "Timing": {
         "additionalProperties": false,
         "properties": {
@@ -3447,6 +3540,39 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "Verdict": {
+        "additionalProperties": false,
+        "properties": {
+          "index": {
+            "maximum": 5.0,
+            "minimum": 1.0,
+            "title": "Index",
+            "type": "integer"
+          },
+          "reason": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "PASS",
+              "REJECT",
+              "INCONCLUSIVE"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "status",
+          "reason"
+        ],
+        "title": "Verdict",
         "type": "object"
       },
       "WizardConfig": {
@@ -11240,6 +11366,19 @@
     "/api/v1/text-suggestions": {
       "post": {
         "operationId": "suggest_api_v1_text_suggestions_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "idempotency-key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -11251,11 +11390,11 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Response"
+                  "$ref": "#/components/schemas/TaskView"
                 }
               }
             },
@@ -11273,6 +11412,90 @@
           }
         },
         "summary": "Suggest",
+        "tags": [
+          "Подсказки автору"
+        ]
+      }
+    },
+    "/api/v1/text-suggestions/by-key/{request_key}": {
+      "get": {
+        "operationId": "get_suggestions_by_key_api_v1_text_suggestions_by_key__request_key__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_key",
+            "required": true,
+            "schema": {
+              "title": "Request Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Suggestions By Key",
+        "tags": [
+          "Подсказки автору"
+        ]
+      }
+    },
+    "/api/v1/text-suggestions/{task_id}": {
+      "get": {
+        "operationId": "get_suggestions_api_v1_text_suggestions__task_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Suggestions",
         "tags": [
           "Подсказки автору"
         ]
