@@ -1,9 +1,10 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Literata:opsz,wght@7..72,400;7..72,500;7..72,600&display=swap');
+@import '@fontsource-variable/dm-sans/index.css';
+@import '@fontsource-variable/literata/standard.css';
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 :root {
-  font-family: 'DM Sans', system-ui, sans-serif;
+  font-family: 'DM Sans Variable', system-ui, sans-serif;
   color: #232323;
   background: #f4f3f1;
   font-synthesis: none;
@@ -410,7 +411,7 @@ form > .button {
   margin-bottom: 20px;
 }
 .aside-block h2 {
-  font-family: Literata, serif;
+  font-family: 'Literata Variable', serif;
   font-size: 20px;
   font-weight: 500;
 }
@@ -638,7 +639,7 @@ form > .button {
   margin: 0 auto;
   min-height: 560px;
   padding: 48px 45px;
-  font-family: Literata, Georgia, serif;
+  font-family: 'Literata Variable', Georgia, serif;
   font-size: 16px;
   line-height: 1.85;
   outline: none;
@@ -771,7 +772,7 @@ form > .button {
   margin-bottom: 26px;
 }
 .login-copy .login-statement {
-  font-family: Literata, Georgia, serif;
+  font-family: 'Literata Variable', Georgia, serif;
   font-size: clamp(34px, 4vw, 58px);
   font-weight: 400;
   line-height: 1.2;
@@ -1095,7 +1096,7 @@ form > .button {
   background: #a2b4a4;
 }
 .login-book span {
-  font-family: Literata, Georgia, serif;
+  font-family: 'Literata Variable', Georgia, serif;
   font-size: 42px;
   line-height: 1.04;
   letter-spacing: -0.05em;

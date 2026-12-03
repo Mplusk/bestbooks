@@ -126,6 +126,8 @@ jobs:
           pnpm exec openapi-typescript ../../schemas/http-api.json -o src/generated/http-api.d.ts --check
           pnpm exec vitest run --reporter=default --reporter=junit --outputFile.junit="$RUNNER_TEMP/frontend.xml"
           pnpm build
+          test -n "$(find dist/assets -name '*.woff2' -print -quit)"
+          if grep -Eq 'fonts\.(googleapis|gstatic)\.com' dist/assets/*.css; then exit 1; fi
           node e2e/smoke.mjs
       - name: Save browser unit test report
         if: always()
