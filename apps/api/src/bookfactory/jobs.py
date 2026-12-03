@@ -295,6 +295,8 @@ class TaskInput(BaseModel):
     routing_override: dict[str, Binding] | None = None
     reuse_extraction_run_id: str | None = None
     reuse_expected_revision_id: str | None = Field(default=None, min_length=1, max_length=36)
+    expected_book_id: str | None = Field(default=None, min_length=1, max_length=36)
+    expected_revision_id: str | None = Field(default=None, min_length=1, max_length=36)
 
 
 def locked(db, id):
@@ -457,6 +459,59 @@ def start(db, data, key=None, retry_of=None, commit=True):
     if (data.kind == "compare") != (data.comparison is not None):
         raise HTTPException(422, "Для сравнения укажите версию, цитату, замену и цель")
     series_level = data.kind in {"concept", "outline"}
+    pinned = data.expected_book_id is not None or data.expected_revision_id is not None
+    if pinned:
+        if (
+            not data.expected_book_id
+            or not data.expected_revision_id
+            or not data.scene_id
+            or data.kind not in {"review", "quality"}
+            or data.branch_id is not None
+            or data.reuse_extraction_run_id is not None
+            or not key
+        ):
+            raise HTTPException(
+                422,
+                "Для проверки основной ветки укажите книгу, сцену, версию и ключ запроса",
+            )
+        literature.project(db, data.project_id, True)
+        # Another submission with this key may have committed while we waited.
+        if old := existing():
+            return old
+        current = literature.scene(db, data.project_id, data.scene_id)
+        if (
+            current.book_id != data.expected_book_id
+            or current.revision_id != data.expected_revision_id
+        ):
+            raise HTTPException(
+                409,
+                "Книга или версия сцены изменилась. Обновите список и подтвердите выбор заново.",
+            )
+        pending = db.scalar(
+            select(Run.id)
+            .where(
+                Run.project_id == data.project_id,
+                Run.scene_id == data.scene_id,
+                Run.kind == data.kind,
+                Run.source["scene_revision_id"].as_string()
+                == data.expected_revision_id,
+                Run.source["branch_id"].as_string().is_(None),
+                Run.status.in_(
+                    (
+                        "queued",
+                        "running",
+                        "waiting_retry",
+                        "pause_requested",
+                        "cancel_requested",
+                        "paused_user",
+                        "paused_provider",
+                    )
+                ),
+            )
+            .limit(1)
+        )
+        if pending:
+            raise HTTPException(409, f"Эта проверка уже запущена. Откройте задачу {pending}.")
     if data.reuse_expected_revision_id is not None:
         if (not data.reuse_extraction_run_id or data.kind != "review" or data.branch_id is not None
                 or not data.scene_id or data.instructions or data.routing_override):
@@ -469,6 +524,8 @@ def start(db, data, key=None, retry_of=None, commit=True):
             422, "Укажите сцену для сценовой задачи или выберите планирование серии без сцены"
         )
     source = scene_context(db, data.project_id, data.scene_id, data.branch_id)
+    if pinned and (source.get("scene_revision_id") != data.expected_revision_id or not source["text"].strip()):
+        raise HTTPException(409, "Версия изменилась или сцена пуста")
     book_id = (
         literature.scene(db, data.project_id, data.scene_id).book_id if data.scene_id else None
     )
@@ -969,7 +1026,13 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     payload = extractor_payload(source, instructions) if role == "extractor" else json.dumps(payload_data, ensure_ascii=False)
     if role in PAIRS:
         payload = json.dumps(source, ensure_ascii=False)
-    cap = min(binding.get("input_limit") or 16000, limits.get("context_tokens", 64000))
+    from .capabilities import generation_limits
+
+    cap, limit = generation_limits(
+        binding,
+        limits.get("context_tokens", 64000),
+        limits.get("review_output", 8000) if cls else limits.get("writer_output", 16000),
+    )
     schema = None
     if cls:
         schema = configuration.get("output_schemas", {}).get(cls.__name__) or strict_schema(cls)
@@ -982,20 +1045,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
         # UTF-8 byte length is a conservative upper-bound approximation for prose.
         count = len(token_material.encode())
     try:
-        reserved = min(
-            binding.get("output_limit")
-            or (limits.get("review_output", 8000) if cls else limits.get("writer_output", 16000)),
-            binding.get("catalog_output_limit") or 16000,
-        )
-        if binding.get("shared_window"):
-            cap = min(cap, binding["shared_window"] - reserved - 2048)
         if count > cap * 0.9:
             raise ProviderError("context_overflow_required")
-        limit = min(
-            binding.get("output_limit")
-            or (limits.get("review_output", 8000) if cls else limits.get("writer_output", 16000)),
-            binding.get("catalog_output_limit") or 16000,
-        )
         result = api.generate(
             model,
             binding["family"],

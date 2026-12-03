@@ -11,6 +11,18 @@ from .providers import Catalog, get_binding, now
 router = APIRouter(tags=["Возможности моделей"])
 
 
+def generation_limits(binding, context, default_output, *, unknown_output=16000):
+    """Reserve exactly the output allowance sent to the provider."""
+    output = min(
+        binding.get("output_limit") or default_output,
+        binding.get("catalog_output_limit") or unknown_output,
+    )
+    cap = min(binding.get("input_limit") or 16000, context)
+    if binding.get("shared_window"):
+        cap = min(cap, binding["shared_window"] - output - 2048)
+    return cap, output
+
+
 class Capability(Base):
     __tablename__ = "capability_revisions"
     id: Mapped[int] = mapped_column(primary_key=True)

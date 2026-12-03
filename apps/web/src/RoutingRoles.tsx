@@ -244,6 +244,26 @@ function RoleEditor({
             )}
           </select>
         </label>
+        {role !== 'embeddings' && role !== 'series_auditor' && (
+          <label style={{ gridColumn: '1 / -1' }}>
+            Лимит ответа, токенов
+            <input
+              type="number"
+              min={16}
+              max={64000}
+              step={1}
+              placeholder="Общий лимит"
+              value={binding.output_limit ?? ''}
+              onChange={(e) =>
+                change({ ...binding, output_limit: e.target.value === '' ? null : e.target.valueAsNumber })
+              }
+            />
+            <small>
+              Для задач ИИ и литературной проверки глав. Действует предел модели. Большой ответ может
+              стоить дороже и оставлять меньше места для текста.
+            </small>
+          </label>
+        )}
         {binding.connection_id && loadErrors[binding.connection_id] && (
           <p role="alert" className="error">
             Каталог: {loadErrors[binding.connection_id]}
@@ -380,9 +400,15 @@ function RoleEditor({
                 ([role, v]) => v.connection_id && v.model && (!project || overridden.includes(role)),
               ),
             );
-            for (const b of Object.values(valid))
+            for (const b of Object.values(valid)) {
+              for (const target of [b, ...(b.fallbacks ?? [])]) {
+                const limit = target.output_limit;
+                if (limit != null && (!Number.isInteger(limit) || limit < 16 || limit > 64000))
+                  throw new Error('Укажите целое число токенов от 16 до 64 000 или оставьте поле пустым.');
+              }
               if (b.fallbacks?.some((f) => !f.connection_id || !f.model || !f.reasons.length))
                 throw new Error('Для каждой резервной модели выберите подключение, модель и причину.');
+            }
             await api(
               '/routing',
               json({ project_id: project || null, book_id: book || null, preset, bindings: valid }, 'PUT'),

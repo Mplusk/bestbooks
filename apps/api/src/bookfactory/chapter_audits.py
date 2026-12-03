@@ -321,12 +321,21 @@ def audit_chapter(audit_id):
             manifest = work["manifest"]
             literary = manifest.get("kind") == lqe_chapters.KIND
             data = manifest
-            limits = {}
+            cap = min(model.input_limit or 16000, 64000)
+            output_limit = min(model.output_limit or 8000, 8000)
             if literary:
+                from .capabilities import generation_limits
+
                 schema, system = manifest["schema"], manifest["system"]
                 if work["retry_instruction"]:
                     system += "\n" + work["retry_instruction"]
                 limits = manifest["limits"]["values"]
+                cap, output_limit = generation_limits(
+                    work["binding"],
+                    limits.get("context_tokens", 64000),
+                    limits.get("review_output", 8000),
+                    unknown_output=8000,
+                )
                 data = {"chapter_title": manifest["chapter_title"], "scenes": [
                     {"revision_id": s["revision_id"], "title": s["title"], **s["source"]}
                     for s in manifest["scenes"]
@@ -338,7 +347,7 @@ def audit_chapter(audit_id):
                     count = api.count_tokens(work["binding"]["model"], material)
                 except Exception:
                     count = len(material.encode())
-                return payload, count <= min(model.input_limit or 16000, limits.get("context_tokens",64000)) * 0.9
+                return payload, count <= cap * 0.9
 
             segmented = literary and work["segments"] is not None
             if not segmented:
@@ -357,8 +366,7 @@ def audit_chapter(audit_id):
                 work["binding"]["family"],
                 system,
                 payload,
-                min(model.output_limit or 8000, limits.get("review_output",8000),
-                    (work["binding"].get("output_limit") or 16000) if literary else 8000),
+                output_limit,
                 schema,
             )
             report = (lqe_chapters.ChapterQuality if literary else ChapterReport).model_validate_json(result.text).model_dump()

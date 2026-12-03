@@ -159,7 +159,7 @@ def test_stream_stops_at_continuation_limit_and_preserves_stateless_input():
 
     api = object.__new__(GeminiAdapter)
     api.client = SimpleNamespace(interactions=SimpleNamespace(create=create))
-    with pytest.raises(ProviderError, match="incomplete"):
+    with pytest.raises(ProviderError, match="incomplete/continuation_hops limit=256"):
         api.interact("model", "system", "Статический вход", 256, None, True)
     assert [call.get("continuation_token") for call in calls] == [None, "next-1", "next-2"]
     assert all(
@@ -192,3 +192,36 @@ def test_scene_reasoning_budget_keeps_comparison_default(model, field, level):
     config = calls[0]["generation_config"]
     assert config["max_output_tokens"] == 16000
     assert config.get("thinking_level") == level
+
+
+@pytest.mark.parametrize("status,reason", [
+    ("budget_exceeded", "provider_budget_exceeded"),
+    ("incomplete", "provider_incomplete"),
+    ("requires_continuation", "missing_continuation_token"),
+    ("private-status", "provider_unknown"),
+])
+def test_incomplete_interaction_reports_only_safe_diagnostics(status, reason):
+    result = response(status, None, "private draft")
+    result.errors = [{"message": "private error"}]
+    result.usage = SimpleNamespace(total_output_tokens=45, total_thought_tokens=123)
+    api = object.__new__(GeminiAdapter)
+    api.client = SimpleNamespace(interactions=SimpleNamespace(create=lambda **_: result))
+    with pytest.raises(ProviderError) as error:
+        api.interact("model", "system", "input", 256, None, False)
+    assert adapters.normalize_error(error.value) == f"incomplete/{reason} limit=256 output=45 thought=123"
+
+
+def test_interaction_deadline_prevents_another_paid_hop(monkeypatch):
+    elapsed = iter([0, 0, 721])
+    monkeypatch.setattr(adapters, "time", SimpleNamespace(monotonic=lambda: next(elapsed)))
+    calls = []
+
+    def create(**args):
+        calls.append(args)
+        return response("requires_continuation", "private-token", "partial")
+
+    api = object.__new__(GeminiAdapter)
+    api.client = SimpleNamespace(interactions=SimpleNamespace(create=create))
+    with pytest.raises(ProviderError, match="incomplete/continuation_deadline limit=256"):
+        api.interact("model", "system", "input", 256, None, False)
+    assert len(calls) == 1

@@ -20,7 +20,7 @@ from bookfactory import (
 from bookfactory.lqe_metrics import KEYS
 
 
-def setup(client, monkeypatch):  # noqa: F811
+def setup(client, monkeypatch, *, requested=None, observed=None):  # noqa: F811
     client.app.include_router(campaigns.router, prefix="/api/v1")
     client.app.include_router(audits.router, prefix="/api/v1")
     p, b, first = make_scene(client)
@@ -43,7 +43,7 @@ def setup(client, monkeypatch):  # noqa: F811
         "effective",
         lambda *_: {
             "preset": "custom",
-            "bindings": {"style_reviewer": {"model": "m", "connection_id": "c"}},
+            "bindings": {"style_reviewer": {"model": "m", "connection_id": "c", "output_limit": requested}},
         },
     )
     binding = (
@@ -88,6 +88,8 @@ def setup(client, monkeypatch):  # noqa: F811
             return 100
 
         def generate(self, model, family, system, payload, limit, schema):
+            if observed is not None:
+                observed.append(limit)
             assert "transitions" in schema["properties"]
             assert [s["text"] for s in json.loads(payload)["scenes"]] == [
                 first["text"],
@@ -103,6 +105,25 @@ def setup(client, monkeypatch):  # noqa: F811
 
     monkeypatch.setattr(audits, "adapter", lambda _: Transport())
     return base, path + "/quality", first, second, raw, p["id"], b["id"]
+
+
+def test_chapter_role_budget_and_shared_window(client, monkeypatch):  # noqa: F811
+    from bookfactory import capabilities
+
+    observed = []
+    _, path, *_ = setup(client, monkeypatch, requested=32000, observed=observed)
+    flags = {"output_limit": 24000, "shared_window": 64000}
+    monkeypatch.setattr(capabilities, "manual", lambda *_: SimpleNamespace(id=1, flags=flags))
+
+    def run():
+        audits.audit_chapter.run(client.post(path).json()["id"])
+        return client.get(path).json()["reports"][0]
+
+    assert run()["status"] == "PASS"
+    assert observed == [24000]
+    flags["shared_window"] = 26048
+    assert run()["error"] == "context_overflow_required"
+    assert observed == [24000]
 
 
 def test_whole_chapter_and_freshness(client, monkeypatch):  # noqa: F811

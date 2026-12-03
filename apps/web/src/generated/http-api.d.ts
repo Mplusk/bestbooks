@@ -2932,6 +2932,10 @@ export interface components {
             /** Branch Id */
             branch_id?: string | null;
             comparison?: components["schemas"]["ComparisonRequest"] | null;
+            /** Expected Book Id */
+            expected_book_id?: string | null;
+            /** Expected Revision Id */
+            expected_revision_id?: string | null;
             /**
              * Instructions
              * @default

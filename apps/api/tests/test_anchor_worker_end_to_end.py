@@ -582,3 +582,45 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
                 )
             ).all()
         ) == len(expected)
+
+    # Book selection pins the exact main draft and never promotes it.
+    if not movement:
+        with client.factory() as db:
+            current = db.get(literature.Scene, scene)
+            revision = current.revision_id
+            accepted = current.accepted_revision_id
+        for kind in ("review", "quality"):
+            body = {
+                "project_id": project,
+                "scene_id": scene,
+                "expected_book_id": s["book_id"],
+                "expected_revision_id": revision,
+                "kind": kind,
+                "instructions": "Общий вопрос\n\nУточнение",
+            }
+            path = "/api/v1/jobs"
+            headers = {"Idempotency-Key": "batch-" + kind}
+            assert client.post(path, json=body).status_code == 422
+            for change, status in (
+                ({"expected_book_id": "other"}, 409),
+                ({"expected_revision_id": "old"}, 409),
+                ({"branch_id": "other"}, 422),
+                ({"kind": "write"}, 422),
+            ):
+                assert (
+                    client.post(path, json=body | change, headers=headers).status_code
+                    == status
+                )
+            created = client.post(path, json=body, headers=headers)
+            assert created.status_code == 202, created.text
+            task = created.json()["id"]
+            assert client.post(path, json=body, headers=headers).json()["id"] == task
+            assert (
+                client.post(
+                    path, json=body, headers={"Idempotency-Key": "duplicate"}
+                ).status_code
+                == 409
+            )
+            with client.factory() as db:
+                assert db.get(jobs.Run, task).instructions == body["instructions"]
+                assert db.get(literature.Scene, scene).accepted_revision_id == accepted

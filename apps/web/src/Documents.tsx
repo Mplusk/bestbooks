@@ -1,5 +1,5 @@
 import { SeriesPlanning } from './SeriesPlanning';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, json } from './api';
@@ -12,6 +12,111 @@ type Document = {
   approved_at: string | null;
   created_at: string;
 };
+
+function Approval({ project, doc }: { project: string; doc: Document }) {
+  const client = useQueryClient();
+  const [preview, setPreview] = useState<Document | null>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  const trigger = useRef<HTMLButtonElement>(null);
+  const matches = (current?: Document) =>
+    !!preview &&
+    !!current &&
+    !current.approved_at &&
+    current.id === preview.id &&
+    current.title === preview.title &&
+    current.kind === preview.kind &&
+    current.created_at === preview.created_at &&
+    current.content === preview.content;
+  const stale = 'Документ изменился. Закройте просмотр и проверьте его заново.';
+  async function confirmApproval() {
+    if (pending || !preview) return;
+    const key = ['documents', project];
+    const current = client.getQueryData<Document[]>(key)?.find((row) => row.id === preview.id);
+    if (!matches(current)) {
+      setError(stale);
+      return;
+    }
+    setPending(true);
+    setError('');
+    try {
+      const approved = await api<Document>(
+        `/projects/${encodeURIComponent(project)}/documents/${encodeURIComponent(preview.id)}/approve`,
+        json({}),
+      );
+      if (approved.id !== preview.id || !approved.approved_at)
+        throw new Error('Сервер не подтвердил утверждение документа. Обновите страницу.');
+      client.setQueryData<Document[]>(key, (rows) =>
+        rows?.map((row) => (row.id === approved.id ? approved : row)),
+      );
+      await Promise.all([
+        client.invalidateQueries({ queryKey: key }),
+        client.invalidateQueries({ queryKey: ['scene-plans', project] }),
+      ]);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Ошибка утверждения');
+    } finally {
+      setPending(false);
+    }
+  }
+  return (
+    <>
+      {!preview && (
+        <>
+          <p>{doc.content}</p>
+          <button
+            ref={trigger}
+            className="button"
+            type="button"
+            onClick={() => {
+              setError('');
+              setPreview(doc);
+            }}
+          >
+            Утвердить
+          </button>
+        </>
+      )}
+      {preview && (
+        <section aria-label={`Подтверждение документа «${preview.title}»`} aria-busy={pending}>
+          <h3>Утвердить «{preview.title}»?</h3>
+          <small>
+            Версия от {new Date(preview.created_at).toLocaleString('ru-RU')} · {preview.id}
+          </small>
+          <p>{preview.content}</p>
+          {(!matches(doc) || error) && (
+            <p className="error" role="alert">
+              {matches(doc) ? error : stale}
+            </p>
+          )}
+          <div className="row-actions">
+            <button
+              type="button"
+              className="button"
+              autoFocus
+              disabled={pending}
+              onClick={() => {
+                setPreview(null);
+                requestAnimationFrame(() => trigger.current?.focus());
+              }}
+            >
+              Отмена
+            </button>
+            <button
+              type="button"
+              className="button primary"
+              disabled={pending || !matches(doc)}
+              onClick={() => void confirmApproval()}
+            >
+              {pending ? 'Утверждение…' : 'Утвердить эту версию'}
+            </button>
+          </div>
+        </section>
+      )}
+    </>
+  );
+}
+
 export function Documents() {
   const { id = '' } = useParams();
   const client = useQueryClient();
@@ -39,16 +144,6 @@ export function Documents() {
       setError(e instanceof Error ? e.message : 'Ошибка сохранения');
     } finally {
       setBusy(false);
-    }
-  }
-  async function approve(doc: Document) {
-    if (!window.confirm(`Утвердить «${doc.title}»?`)) return;
-    setError('');
-    try {
-      await api(`${path}/${encodeURIComponent(doc.id)}/approve`, json({}));
-      await client.invalidateQueries({ queryKey: ['documents', id] });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Ошибка утверждения');
     }
   }
   return (
@@ -101,18 +196,13 @@ export function Documents() {
             <p className="error">Не удалось загрузить документы.</p>
           ) : q.data?.length ? (
             q.data.map((d) => (
-              <article key={d.id} className="document-row">
+              <article key={id + '/' + d.id} className="document-row">
                 <strong>{d.title}</strong>
                 <small>
                   {{ plan: 'План', style: 'Стиль', concept: 'Концепция', summary: 'Сводка' }[d.kind]} ·{' '}
                   {d.approved_at ? 'Утверждён' : 'Черновик'}
                 </small>
-                <p>{d.content}</p>
-                {!d.approved_at && (
-                  <button className="button" onClick={() => void approve(d)}>
-                    Утвердить
-                  </button>
-                )}
+                {d.approved_at ? <p>{d.content}</p> : <Approval project={id} doc={d} />}
               </article>
             ))
           ) : (

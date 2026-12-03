@@ -1,4 +1,5 @@
 import { HistoricalSources } from './HistoricalSources';
+import { BatchScenes } from './BatchScenes';
 import { specialistRoles } from './specialistRoles';
 import { ProjectArchive, ImportArchive } from './PortableArchive';
 import { ProjectFollowups } from './ProjectFollowups';
@@ -552,6 +553,9 @@ function ProjectPage() {
                   await client.invalidateQueries({ queryKey: ['scenes', id, effectiveBook] });
                 }}
               />
+            )}
+            {effectiveBook && !!scenes.data?.length && (
+              <BatchScenes key={effectiveBook} project={id} book={effectiveBook} scenes={scenes.data} />
             )}
             {effectiveBook && <Transfers projectId={id} bookId={effectiveBook} />}{' '}
             {effectiveBook && <BookReleases projectId={id} bookId={effectiveBook} />}

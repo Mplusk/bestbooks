@@ -120,6 +120,17 @@ def snapshot(db, p, c):
         "catalog_output_limit": model.output_limit,
         "credential_generation": conn.generation,
     }
+    from .capabilities import manual
+
+    profile_limits = manual(db, selected["connection_id"], selected["model"], family)
+    if profile_limits:
+        flags = profile_limits.flags
+        binding.update(
+            input_limit=flags.get("input_limit", model.input_limit),
+            catalog_output_limit=flags.get("output_limit", model.output_limit),
+            shared_window=flags.get("shared_window"),
+            capability_revision=profile_limits.id,
+        )
     policy = settings.policies(db)
     system = SYSTEM + policy_instructions("chapter", {"policies": policy})
     if role != "style_reviewer":

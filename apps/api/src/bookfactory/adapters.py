@@ -213,6 +213,17 @@ class OpenAIAdapter:
         return result.data[0].embedding
 
 
+def interaction_incomplete(reason, limit, usage):
+    # These diagnostics reach durable job errors. Never copy provider messages,
+    # continuation tokens or arbitrary status values into them.
+    details = [f"incomplete/{reason}", f"limit={limit}"]
+    for label, field in (("output", "total_output_tokens"), ("thought", "total_thought_tokens")):
+        count = getattr(usage, field, None)
+        if type(count) is int and 0 <= count <= 999_999_999:
+            details.append(f"{label}={count}")
+    return ProviderError(" ".join(details))
+
+
 class GeminiAdapter:
     def __init__(self, key):
         self.client = genai.Client(
@@ -338,9 +349,10 @@ class GeminiAdapter:
         data = []
         hops = []
         started = time.monotonic()
+        usage = None
         for hop in range(3):
             if time.monotonic() - started > 720:
-                raise ProviderError("incomplete")
+                raise interaction_incomplete("continuation_deadline", limit, usage)
             if stream:
                 current = []
                 response = None
@@ -363,6 +375,15 @@ class GeminiAdapter:
                     self, lambda: self.client.interactions.create(**args), f"interaction_{hop}"
                 )
                 current = []
+            status = str(response.status).lower()
+            usage = getattr(response, "usage", None)
+            if status not in {"completed", "requires_continuation"}:
+                known = {"incomplete", "budget_exceeded", "failed", "cancelled",
+                         "requires_action", "in_progress", "queued"}
+                reason = "provider_" + (status if status in known else "unknown")
+                raise interaction_incomplete(reason, limit, usage)
+            if status == "requires_continuation" and not getattr(response, "continuation_token", None):
+                raise interaction_incomplete("missing_continuation_token", limit, usage)
             part = (
                 getattr(response, "output_text", None)
                 or "".join(current)
@@ -378,16 +399,11 @@ class GeminiAdapter:
             hops.append(
                 {"id": response.id, "status": response.status, "usage": metadata(response.usage)}
             )
-            if str(response.status).lower() == "completed":
+            if status == "completed":
                 if not "".join(data).strip():
                     raise ProviderError("empty_result")
                 return Result(
                     "".join(data), response.model, response.id, metadata(response.usage), hops
                 )
-            if (
-                str(response.status).lower() != "requires_continuation"
-                or not response.continuation_token
-            ):
-                raise ProviderError("incomplete")
             args["continuation_token"] = response.continuation_token
-        raise ProviderError("incomplete")
+        raise interaction_incomplete("continuation_hops", limit, usage)
