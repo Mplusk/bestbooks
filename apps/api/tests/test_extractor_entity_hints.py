@@ -65,13 +65,20 @@ def test_hints_only_reach_extractor_and_are_not_evidence(monkeypatch):
             self, model, family, instruction, payload, limit, schema, stream=False
         ):
             self.payload = json.loads(payload)
-            return Result('{"facts":[]}' if schema else "Результат", model, "fixture")
+            outputs = {
+                "extractor": '{"facts":[]}',
+                "style_reviewer": '{"findings":[],"summary":"ok"}',
+                "continuity_reviewer": '{"findings":[],"summary":"ok",'
+                '"extraction_coverage":{"status":"PASS","reason":"ok"},'
+                '"plan_compliance":{"status":"PASS","reason":"ok","quote":"Тим"}}',
+            }
+            return Result(outputs.get(model, "Результат"), model, "fixture")
 
         def close(self):
             pass
 
     source = {"text": "Тим пришёл.", "extractor_entity_hints": ["Тим"]}
-    for role in ("extractor", "writer", "editor"):
+    for role in ("extractor", "writer", "editor", "style_reviewer", "continuity_reviewer"):
         transport = Transport()
         monkeypatch.setattr(jobs, "adapter", lambda _: transport)
         jobs.call(
