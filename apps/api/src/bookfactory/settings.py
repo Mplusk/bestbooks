@@ -1,12 +1,15 @@
 """Versioned author policies, bounded technical settings and prompt instructions."""
 
 from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, field_validator
-from . import lqe_metrics
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import JSON, String, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
+
+from . import lqe_metrics
 from .db import Base, get_db
+from .lqe_profiles import Profile, preset
 from .providers import ROLES, now
 
 router = APIRouter(prefix="/settings", tags=["Параметры редакции"])
@@ -24,7 +27,7 @@ class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class Policy(Strict):
+class Policy(Profile):
     mode: Literal["manual", "assisted", "autopilot"] = "assisted"
     repair_rounds: int = Field(default=3, ge=0, le=5)
     lqe_step_percent: int = Field(default=15, ge=0, le=100)
@@ -47,6 +50,13 @@ class Policy(Strict):
 
     chapter_audit_interval: int = Field(default=5, ge=1, le=20)
     minor_details: Literal["propose", "allow_after_review"] = "allow_after_review"
+
+    @model_validator(mode="before")
+    @classmethod
+    def mode_defaults(cls, values):
+        if isinstance(values, dict) and isinstance(values.get("lqe_mode"), str):
+            return {**preset(values["lqe_mode"]), **values}
+        return values
 
 
 class Limits(Strict):
@@ -90,7 +100,18 @@ def policies(db: Session = Depends(get_db)):
 
 @router.put("/policies")
 def set_policies(body: Policy, db: Session = Depends(get_db)):
-    return save(db, "policies", body.model_dump())
+    values = body.model_dump()
+    previous = payload(db, "policies", {})["values"]
+    for key in ("lqe_minimum", "lqe_thresholds", "lqe_weights"):
+        if key in previous and key not in body.model_fields_set:
+            values[key] = previous[key]
+    for key in Profile.model_fields:
+        if key not in body.model_fields_set:
+            if key in previous:
+                values[key] = previous[key]
+            elif not set(Profile.model_fields).intersection(body.model_fields_set):
+                values.pop(key)
+    return save(db, "policies", values)
 
 
 @router.get("/technical-limits")
@@ -133,8 +154,16 @@ def snapshot(db):
         "base_instruction": EDITORIAL_INSTRUCTION,
         "base_templates": dict(PROMPTS),
     }
+    # Preserve the exact configuration of pre-profile workspaces until an
+    # author saves a profile. In-flight comparisons depend on this snapshot.
+    saved = payload(db, "policies", {})
+    defaults = Policy().model_dump()
+    if not set(Profile.model_fields).intersection(saved["values"]):
+        for key in Profile.model_fields:
+            defaults.pop(key)
+    saved["values"] = {**defaults, **saved["values"]}
     return {
-        "policies": policies(db),
+        "policies": saved,
         "limits": limits(db),
         "prompts": frozen_prompts,
         "output_schemas": {

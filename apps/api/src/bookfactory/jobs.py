@@ -102,6 +102,15 @@ PROMPTS = {
         "revealed — раскрытие читателю, belief — убеждение, opened — открытие, "
         "resolved — разрешение, exception — исключение из правила, ability — способность. "
         "Незначительную деталь обстановки обозначь decorative_detail только для локации. "
+        "Для явно описанного бытового действия персонажа без значимых изменений состояния "
+        "используй отдельный predicate scene_occurrence и modality narrated_observation. "
+        "Это только происшествие в данной сцене, например утренние дела с обычной утварью. "
+        "subject — точное имя действующего персонажа, value и quote должны быть одной "
+        "и той же уникальной дословной цитатой. holder и basis_event_id равны null. "
+        "Не используй этот тип для перемещения между локациями, состояния значимого предмета, "
+        "передачи, приобретения или утраты предмета, ресурса, знания, открытия тайны, "
+        "мотивации, предыстории, изменения отношений, правила или причинно важного события. "
+        "Извлеки каждое такое утверждение отдельно, даже если оно следует из действия. "
         "Не скрывай значимые утверждения и не подгоняй их под неподходящий предикат. "
         "Если словарь не выражает смысл, используй predicate unclassified и сохрани "
         "смысл в value и точную цитату: такая запись потребует отдельного рассмотрения. "
@@ -129,6 +138,21 @@ PROMPTS = {
 }
 
 
+for _reviewer in ("continuity_reviewer", "style_reviewer"):
+    PROMPTS[_reviewer] += (
+        " Для каждого scene_occurrence независимо проверь исходный текст, план и контекст. "
+        "В occurrence_assessments ровно один раз повтори subject и quote из извлечения. "
+        "Проверь, что это действительно описанное бытовое действие указанного персонажа, "
+        "без изменения значимого состояния, сюжетных последствий, скрытого или пропущенного "
+        "факта, передачи предмета или знания, раскрытия тайны, нарушения правил или канона. "
+        "Обоснуй действующее лицо в actor_reason и отсутствие таких последствий в scope_reason. "
+        "При сомнениях укажи INCONCLUSIVE, при нарушении FAIL и добавь замечание. Только "
+        "если все эти условия соблюдены, укажи PASS. Если таких действий нет, верни []. "
+        "В предыдущем каноне scene_occurrence означает лишь прошлое действие, без вывода "
+        "о продолжающемся состоянии."
+    )
+
+
 class Finding(BaseModel):
     severity: Literal["minor", "major", "blocker", "info"]
     category: str
@@ -137,9 +161,18 @@ class Finding(BaseModel):
     suggestion: str
 
 
+class OccurrenceAssessment(BaseModel):
+    subject: str
+    quote: str
+    status: Literal["PASS", "FAIL", "INCONCLUSIVE"]
+    actor_reason: str
+    scope_reason: str
+
+
 class Report(BaseModel):
     findings: list[Finding]
     summary: str
+    occurrence_assessments: list[OccurrenceAssessment] = Field(default_factory=list)
 
 
 class Compliance(BaseModel):
@@ -816,6 +849,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     sys_prompt += instructions_snapshot.get("base_templates", PROMPTS).get(role, PROMPTS[role])
     prompt_role = "regression_reviewer" if role in PAIRS else role
     sys_prompt += "\n" + instructions_snapshot.get("values", {}).get(prompt_role, "")
+    from .lqe_profiles import policy_instructions
+    sys_prompt += policy_instructions(role, configuration)
     model = binding["model"]
     model_source = {k: v for k, v in source.items() if k not in {"extractor_entity_hints", "style_scene_word_count"}}
     payload_data = {

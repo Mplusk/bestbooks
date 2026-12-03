@@ -24,6 +24,8 @@ from bookfactory import (
 
 @pytest.fixture
 def client(tmp_path):
+    from bookfactory import main  # noqa: F401  Register all mapped tables before create_all.
+
     engine = create_engine(
         f"sqlite:///{tmp_path / 'campaign.db'}", connect_args={"check_same_thread": False}
     )

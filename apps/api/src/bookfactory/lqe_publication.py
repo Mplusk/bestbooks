@@ -202,6 +202,8 @@ def publication(
     profile = providers.effective(db, project_id, book_id)
     config = settings.snapshot(db)
     blockers = []
+    if config["policies"]["values"].get("lqe_mode") == "draft":
+        blockers.append("Черновой режим не подтверждает готовность к публикации")
     scenes = []
     if project.restored_unverified:
         blockers.append("Канон восстановленного проекта требует повторной проверки")
@@ -250,6 +252,8 @@ def publication(
         blockers.append("В книге нет сцен")
     if any(s.blockers for s in scenes):
         blockers.append("Не все сцены приняты и проверены")
+    from .lqe_chapters import publication_blockers
+    blockers.extend(publication_blockers(db,project_id,book_id))
     audit_id = None
     if not main or not main.canon_head_id:
         blockers.append("Нет принятого снимка канона основной ветки")
@@ -268,7 +272,7 @@ def publication(
         series_audit_id=audit_id,
         limitations=[
             "Оценка относится к основной ветке. После изменения канона может потребоваться новая проверка сцен.",
-            "Аудит книги охватывает главы и предыдущие выпуски серии. Оценки LQE рассчитаны по сценам.",
+            "Для каждой созданной главы нужна актуальная оценка целого текста и переходов. Аудит книги охватывает предыдущие выпуски серии.",
             "Внешний поиск заимствований не проводился. Нужны авторская и правовая проверка. Правила выпуска не изменяются.",
         ],
     )

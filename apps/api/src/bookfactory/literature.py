@@ -921,8 +921,9 @@ def save_ai_draft(
     scene_id: str,
     expected_revision_id: str,
     text: str,
-    provider: str,
+    provider: str | None,
     branch_id: str | None = None,
+    *, revision_source: str = "ai",
 ) -> str:
     """Store a draft in the caller's transaction; accepted head stays unchanged."""
     project(db, project_id, True)
@@ -933,7 +934,7 @@ def save_ai_draft(
         parent_id=expected_revision_id,
         text=text,
         sha256=digest(text),
-        source="ai",
+        source=revision_source,
         provider=provider,
     )
     if branch_id:
@@ -1279,6 +1280,22 @@ def final_validate(
     if len(set(candidate_ids)) != len(candidate_ids) or len(proposals) != len(candidate_ids):
         incomplete.append("extraction_evidence")
     extracted_facts = extracted.get("output", {}).get("facts", [])
+    from .scene_occurrences import PREDICATE as occurrence, assess_occurrence
+
+    observations = []
+    expected_occurrences = sorted(
+        (f.subject, f.quote or "") for f in proposals.values()
+        if f.predicate.strip().casefold() == occurrence
+    )
+    if len(set(expected_occurrences)) != len(expected_occurrences):
+        incomplete.append("duplicate_occurrence")
+    for role in ("continuity_reviewer", "style_reviewer"):
+        rows = selected.get(role, {}).get("output", {}).get("occurrence_assessments", [])
+        if not isinstance(rows, list) or any(
+            not isinstance(row, dict) or not isinstance(row.get("subject"), str)
+            or not isinstance(row.get("quote"), str) for row in rows
+        ) or sorted((row["subject"], row["quote"]) for row in rows) != expected_occurrences:
+            incomplete.append(role + "_occurrence_coverage")
     for fact_id, item in zip(candidate_ids, extracted_facts):
         fact = proposals.get(fact_id)
         if (
@@ -1313,6 +1330,8 @@ def final_validate(
             incomplete.append("extraction_evidence")
             continue
         if fact.modality != "narrated_observation":
+            if fact.predicate.strip().casefold() == occurrence:
+                incomplete.append("occurrence_scope")
             continue  # Speech, beliefs, hypothetical events and plans are not facts of the world.
         fact_scope = dict(scoped) if scoped else None
         fingerprint = assertion_fingerprint(fact, rev)
@@ -1336,6 +1355,19 @@ def final_validate(
             incomplete.append("ambiguous_or_unknown_entity")
             continue
         predicate = fact.predicate.strip().casefold()
+        if predicate == occurrence:
+            if has_scene_anchors and anchor is None:
+                incomplete.append("fact_time_anchor_missing")
+                continue
+            missing, problems, observation = assess_occurrence(
+                fact, subjects[0], fact_scope, entities, events, source, selected
+            )
+            incomplete.extend(missing)
+            issues.extend(problems)
+            if observation:
+                observations.append(observation)
+                accepted_candidates.append(fact.id)
+            continue
         if predicate not in FORMAL_PREDICATES:
             incomplete.append("unsupported_formal_predicate")
             continue
@@ -1631,6 +1663,13 @@ def final_validate(
         coverage=coverage,
         issues=issues,
     )
+    if observations:
+        coverage["scene_occurrences"] = observations
+        coverage["limitations"].append(
+            "Бытовые действия подтверждены цитатами. Их смысл и отсутствие значимых последствий "
+            "оценены вероятностно двумя ролями, которые могут использовать одну модель. "
+            "Они не устанавливают длительное состояние мира."
+        )
     db.add(report)
     db.flush()
     return validation_json(report)

@@ -84,7 +84,7 @@ def lineage(db, run):
         if not row.text.strip() and history:
             break
         history[row.id] = row.text
-        if row.source != "ai" or not row.parent_id:
+        if row.source not in {"ai", "reviewed_edit"} or not row.parent_id:
             break
         row = db.get(literature.Revision, row.parent_id)
     return history

@@ -1,4 +1,5 @@
 import { BranchChapter } from './BranchChapter';
+import { ChapterQuality } from './ChapterQuality';
 import { useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -33,6 +34,7 @@ export function Chapters() {
     [kind, setKind] = useState('write'),
     [instructions, setInstructions] = useState(''),
     [audit, setAudit] = useState<Audit | null>(null),
+    [batch, setBatch] = useState<{chapter_id:string; title:string; status:string; error?:string}[]>([]),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
   const key = useRef(crypto.randomUUID());
@@ -97,6 +99,7 @@ export function Chapters() {
               value={book}
               onChange={(e) => {
                 setBook(e.target.value);
+                setBatch([]);
                 setSelected('');
                 setChosen([]);
               }}
@@ -109,6 +112,20 @@ export function Chapters() {
               ))}
             </select>
           </label>
+          {Boolean(chapters.data?.length) && <>
+            <button className="button" disabled={busy} onClick={async()=>{
+              setBatch([]);
+              const result = await request(base+'/books/'+enc(book)+'/chapter-quality',{}) as {chapters:typeof batch}|null;
+              if (result) {
+                setBatch(result.chapters);
+                await qc.invalidateQueries({queryKey:['chapter-quality']});
+              }
+            }}>Оценить все главы книги</button>
+            <p className="muted">Каждая глава без актуальной положительной оценки потребует отдельного вызова модели. Выберите главу, чтобы увидеть результат.</p>
+            {batch.length>0 && <details open><summary>Итог постановки в очередь</summary>
+              {batch.map(row=><p key={row.chapter_id}>{row.title} · {row.error || (row.status==='PASS'?'уже проверена':'передана на проверку')}</p>)}
+            </details>}
+          </>}
           {chapters.isLoading && book ? (
             <p>Загрузка…</p>
           ) : chapters.error ? (
@@ -212,6 +229,7 @@ export function Chapters() {
                   <p>Не выполнено: {audit.not_run.join(', ')}.</p>
                 </div>
               )}
+              <ChapterQuality key={current.id} base={base} chapterId={current.id} sceneIds={current.scene_ids} />
               <BranchChapter
                 projectId={id}
                 chapterId={current.id}

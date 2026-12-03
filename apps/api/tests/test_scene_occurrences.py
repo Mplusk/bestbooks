@@ -1,0 +1,147 @@
+"""Synthetic narrative observations. No external calls or private texts."""
+
+import pytest
+from test_assertion_anchors import client  # noqa: F401
+from bookfactory import jobs, literature
+from bookfactory.branches import main_branch
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("ordinary", "PASS"),
+        ("missing", "INCONCLUSIVE"),
+        ("duplicate", "INCONCLUSIVE"),
+        ("conflict", "FAIL"),
+        ("uncertain", "INCONCLUSIVE"),
+        ("invented", "INCONCLUSIVE"),
+        ("unclassified", "INCONCLUSIVE"),
+        ("state", "INCONCLUSIVE"),
+        ("wrong_actor", "INCONCLUSIVE"),
+        ("dead", "INCONCLUSIVE"),
+    ],
+)
+def test_occurrence_requires_both_reviews_and_never_grants_state(
+    client, case, expected
+):  # noqa: F811
+    p = client.post("/api/v1/projects", json={"title": "Тест"}).json()["id"]
+    base = f"/api/v1/projects/{p}"
+    book = client.post(base + "/books", json={"title": "Книга"}).json()["id"]
+    quote = "Лев разбирал старые открытки."
+    scene = client.post(
+        base + f"/books/{book}/scenes", json={"title": "Утро", "text": quote}
+    ).json()
+    sid, rev = scene["id"], scene["revision_id"]
+    actor = client.post(
+        base + "/entities", json={"kind": "character", "name": "Лев"}
+    ).json()
+    for kind in ("style", "plan"):
+        doc = client.post(
+            base + "/documents", json={"kind": kind, "title": kind, "content": "Тест"}
+        ).json()
+        assert client.post(base + f"/documents/{doc['id']}/approve").status_code == 200
+    assert (
+        client.put(
+            base + f"/scenes/{sid}/scope",
+            json={
+                "plan_id": doc["id"],
+                "at": 1,
+                "reading_order": 1,
+                "layer": "reality",
+            },
+        ).status_code
+        == 200
+    )
+    with client.factory.begin() as db:
+        if case == "dead":
+            db.add(
+                literature.Fact(
+                    project_id=p,
+                    subject="Лев",
+                    predicate="status",
+                    value="dead",
+                    status="accepted",
+                )
+            )
+            db.flush()
+        source = jobs.scene_context(db, p, sid)
+        predicate = {"state": "holder", "unclassified": "unclassified"}.get(
+            case, "scene_occurrence"
+        )
+        raw = dict(
+            subject="Лев",
+            predicate=predicate,
+            value="Владелец" if case == "invented" else quote,
+            quote=quote,
+            modality="narrated_observation",
+            holder=None,
+            basis_event_id=None,
+        )
+        evidence = literature.save_ai_extractions(db, p, sid, rev, [raw])
+        common = dict(
+            status="succeeded",
+            target_revision_id=rev,
+            source_manifest_hash=literature.manifest_hash(source),
+        )
+        assessment = dict(
+            subject="Лев",
+            quote=quote,
+            status="PASS",
+            actor_reason="Лев назван",
+            scope_reason="Бытовое действие без передачи открыток",
+        )
+        second = {
+            "missing": [],
+            "duplicate": [assessment, assessment],
+            "conflict": [dict(assessment, status="FAIL")],
+            "uncertain": [dict(assessment, status="INCONCLUSIVE")],
+            "wrong_actor": [dict(assessment, subject="Иван")],
+        }.get(case, [assessment])
+        steps = [
+            dict(
+                **common, role="extractor", output={"facts": [raw]}, extraction=evidence
+            ),
+            dict(
+                **common,
+                role="continuity_reviewer",
+                output=dict(
+                    findings=[],
+                    occurrence_assessments=[assessment]
+                    if predicate == "scene_occurrence"
+                    else [],
+                    plan_compliance=dict(
+                        status="PASS", reason="План выполнен", quote=quote
+                    ),
+                    extraction_coverage=dict(status="PASS", reason="Проверено"),
+                ),
+            ),
+            dict(
+                **common,
+                role="style_reviewer",
+                output=dict(
+                    findings=[],
+                    occurrence_assessments=second
+                    if predicate == "scene_occurrence"
+                    else [],
+                ),
+            ),
+        ]
+        result = literature.final_validate(db, p, sid, rev, source, steps)
+        assert result["status"] == expected, result
+        head = main_branch(db, p).canon_head_id
+    response = client.post(
+        base + f"/scenes/{sid}/accept",
+        json=dict(
+            check_id=result["id"], expected_revision_id=rev, expected_canon_head_id=head
+        ),
+    )
+    assert response.status_code == (200 if expected == "PASS" else 409), response.text
+    if expected == "PASS":
+        assert result["coverage"]["scene_occurrences"][0]["actor_id"] == actor["id"]
+        with client.factory() as db:
+            fact = db.get(literature.Fact, evidence["ids"][0])
+            assert (fact.status, fact.predicate, fact.value) == (
+                "accepted",
+                "scene_occurrence",
+                quote,
+            )

@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, json } from './api';
 import { BookQuality } from './BookQuality';
+import { Originality } from './Originality';
+import { LiteraryHistory } from './LiteraryHistory';
 type Audit = { id: string; status: string; error: string | null; created_at: string; report: unknown };
 type Release = {
   id: string;
@@ -43,6 +45,8 @@ export function BookReleases({ projectId, bookId }: { projectId: string; bookId:
   return (
     <div className="transfer-block">
       <BookQuality key={base} base={base} bookId={bookId} />
+      <Originality key={'originality'+base} base={base} />
+      <LiteraryHistory key={'history'+base} base={base} project={projectId}/>
       <h3>Аудит и выпуск книги</h3>
       <p className="muted">
         Аудит использует модель аудитора серии. Выпуск фиксирует проверенный снимок и не публикуется на

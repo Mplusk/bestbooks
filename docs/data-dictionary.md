@@ -16,6 +16,7 @@ erDiagram
     editorial_runs
     file_objects
     historical_book_sources
+    literary_decisions
     literature_book_audits
     literature_book_releases
     literature_books
@@ -68,6 +69,9 @@ erDiagram
     literature_books ||--o{ historical_book_sources : "book_id"
     literature_projects ||--o{ historical_book_sources : "project_id"
     file_objects ||--o{ historical_book_sources : "source_file_id"
+    literature_revisions |o--o{ literary_decisions : "result_id"
+    literature_revisions ||--o{ literary_decisions : "revision_id"
+    editorial_runs ||--o{ literary_decisions : "run_id"
     literature_books ||--o{ literature_book_audits : "book_id"
     literature_projects ||--o{ literature_book_audits : "project_id"
     literature_books ||--o{ literature_book_releases : "book_id"
@@ -251,6 +255,16 @@ erDiagram
 | `manifest_sha256` | VARCHAR(64) | нет | — |
 | `status` | VARCHAR(40) | нет | — |
 | `created_at` | INTEGER | нет | — |
+
+## literary_decisions
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `result_id` | VARCHAR(36) | да | literature_revisions.id |
+| `payload` | JSON | нет | — |
 
 ## literature_book_audits
 

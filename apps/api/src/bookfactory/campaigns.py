@@ -430,7 +430,10 @@ def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptI
         commit_ids.append(commit.id)
     from .revalidation import enqueue_snapshot_change
     enqueue_snapshot_change(db, project_id, "commit:" + commit_ids[-1], "canon_commit")
+    from .lqe_chapters import after_chapter
+    literary = after_chapter(db, project_id, chapter_id) if parent.is_main else None
     return {
+        "literary_review": literary,
         "chapter_id": chapter_id,
         "branch_id": branch.id,
         "scene_ids": ids,
@@ -606,6 +609,9 @@ def campaign_action(
             else "needs_audit"
         )
         obj.reason = None
+        if obj.status == "needs_audit" and not obj.branch_id and obj.kind == "write":
+            from .lqe_chapters import after_chapter
+            obj.reason = after_chapter(db, obj.project_id, obj.chapter_id)["message"]
     elif action == "cancel" and obj.status not in ("cancelled", "needs_audit", "accepted"):
         obj.status = "cancel_requested" if obj.job_id else "cancelled"
     else:

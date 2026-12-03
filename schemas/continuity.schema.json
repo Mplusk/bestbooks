@@ -121,6 +121,45 @@
       ],
       "title": "Finding",
       "type": "object"
+    },
+    "OccurrenceAssessment": {
+      "additionalProperties": false,
+      "properties": {
+        "actor_reason": {
+          "title": "Actor Reason",
+          "type": "string"
+        },
+        "quote": {
+          "title": "Quote",
+          "type": "string"
+        },
+        "scope_reason": {
+          "title": "Scope Reason",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "PASS",
+            "FAIL",
+            "INCONCLUSIVE"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "subject": {
+          "title": "Subject",
+          "type": "string"
+        }
+      },
+      "required": [
+        "subject",
+        "quote",
+        "status",
+        "actor_reason",
+        "scope_reason"
+      ],
+      "title": "OccurrenceAssessment",
+      "type": "object"
     }
   },
   "additionalProperties": false,
@@ -142,6 +181,13 @@
       "title": "Findings",
       "type": "array"
     },
+    "occurrence_assessments": {
+      "items": {
+        "$ref": "#/$defs/OccurrenceAssessment"
+      },
+      "title": "Occurrence Assessments",
+      "type": "array"
+    },
     "plan_compliance": {
       "$ref": "#/$defs/Compliance"
     },
@@ -153,6 +199,7 @@
   "required": [
     "findings",
     "summary",
+    "occurrence_assessments",
     "extraction_coverage",
     "plan_compliance",
     "creative_details"

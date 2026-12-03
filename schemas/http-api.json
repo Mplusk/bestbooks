@@ -804,6 +804,30 @@
         "title": "Connect",
         "type": "object"
       },
+      "Corpus": {
+        "additionalProperties": false,
+        "properties": {
+          "other_projects": {
+            "default": false,
+            "title": "Other Projects",
+            "type": "boolean"
+          },
+          "reference": {
+            "default": "",
+            "maxLength": 300000,
+            "title": "Reference",
+            "type": "string"
+          },
+          "reference_title": {
+            "default": "Эталон автора",
+            "maxLength": 200,
+            "title": "Reference Title",
+            "type": "string"
+          }
+        },
+        "title": "Corpus",
+        "type": "object"
+      },
       "CreateBranch": {
         "properties": {
           "parent_id": {
@@ -1033,30 +1057,6 @@
         "title": "ImportedText",
         "type": "object"
       },
-      "Input": {
-        "properties": {
-          "description": {
-            "default": "",
-            "maxLength": 4000,
-            "title": "Description",
-            "type": "string"
-          },
-          "due_book_id": {
-            "title": "Due Book Id",
-            "type": "string"
-          },
-          "entity_id": {
-            "title": "Entity Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "entity_id",
-          "due_book_id"
-        ],
-        "title": "Input",
-        "type": "object"
-      },
       "Limits": {
         "additionalProperties": false,
         "properties": {
@@ -1181,12 +1181,54 @@
             "title": "Chapter Audit Interval",
             "type": "integer"
           },
+          "lqe_age_rules": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Lqe Age Rules",
+            "type": "object"
+          },
+          "lqe_audience": {
+            "default": "project",
+            "title": "Lqe Audience",
+            "type": "string"
+          },
+          "lqe_cliches": {
+            "default": "В этот удивительный день\nЕго сердце наполнилось теплом\nОн даже не подозревал\nВ глубине души\nВ воздухе витало волшебство\nЭто было не просто…, а…\nСловно по волшебству\nНа мгновение время остановилось\nИ тогда он понял\nНастоящее волшебство заключается в…\nЭтот день изменил всё\nНо это была уже совсем другая история",
+            "maxLength": 8000,
+            "title": "Lqe Cliches",
+            "type": "string"
+          },
+          "lqe_devices": {
+            "default": "",
+            "maxLength": 8000,
+            "title": "Lqe Devices",
+            "type": "string"
+          },
           "lqe_minimum": {
             "default": 90,
             "maximum": 100.0,
             "minimum": 0.0,
             "title": "Lqe Minimum",
             "type": "integer"
+          },
+          "lqe_mode": {
+            "default": "standard",
+            "enum": [
+              "draft",
+              "standard",
+              "enhanced",
+              "publication",
+              "custom"
+            ],
+            "title": "Lqe Mode",
+            "type": "string"
+          },
+          "lqe_rules": {
+            "default": "",
+            "maxLength": 8000,
+            "title": "Lqe Rules",
+            "type": "string"
           },
           "lqe_step_percent": {
             "default": 15,
@@ -1440,6 +1482,33 @@
           "quote"
         ],
         "title": "Protect",
+        "type": "object"
+      },
+      "ProtectChapter": {
+        "properties": {
+          "expected_revisions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Expected Revisions",
+            "type": "object"
+          },
+          "scene_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scene Id"
+          }
+        },
+        "required": [
+          "expected_revisions"
+        ],
+        "title": "ProtectChapter",
         "type": "object"
       },
       "Readiness": {
@@ -2500,6 +2569,79 @@
           "source"
         ],
         "title": "WorldBody",
+        "type": "object"
+      },
+      "bookfactory__lqe_history__Input": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "apply",
+              "reject",
+              "false_positive",
+              "confirm",
+              "reopen"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "previous_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Id"
+          },
+          "reason": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "revision_id": {
+            "title": "Revision Id",
+            "type": "string"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision_id",
+          "target",
+          "action",
+          "reason"
+        ],
+        "title": "Input",
+        "type": "object"
+      },
+      "bookfactory__storylines__Input": {
+        "properties": {
+          "description": {
+            "default": "",
+            "maxLength": 4000,
+            "title": "Description",
+            "type": "string"
+          },
+          "due_book_id": {
+            "title": "Due Book Id",
+            "type": "string"
+          },
+          "entity_id": {
+            "title": "Entity Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entity_id",
+          "due_book_id"
+        ],
+        "title": "Input",
         "type": "object"
       }
     }
@@ -3596,6 +3738,55 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/books/{book_id}/chapter-quality": {
+      "post": {
+        "operationId": "queue_book_api_v1_projects__project_id__books__book_id__chapter_quality_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "title": "Book Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Queue Book",
+        "tags": [
+          "chapter-audits"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/books/{book_id}/chapters": {
       "get": {
         "operationId": "list_chapters_api_v1_projects__project_id__books__book_id__chapters_get",
@@ -3995,6 +4186,114 @@
         "tags": [
           "literature",
           "transfers"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/books/{book_id}/lqe/history": {
+      "get": {
+        "operationId": "history_api_v1_projects__project_id__books__book_id__lqe_history_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "title": "Book Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "History",
+        "tags": [
+          "Редакторские решения"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/books/{book_id}/lqe/originality": {
+      "post": {
+        "operationId": "check_api_v1_projects__project_id__books__book_id__lqe_originality_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "title": "Book Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Corpus"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Check",
+        "tags": [
+          "Литературное качество"
         ]
       }
     },
@@ -5163,6 +5462,161 @@
           }
         },
         "summary": "Start Audit",
+        "tags": [
+          "chapter-audits"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/chapters/{chapter_id}/quality": {
+      "get": {
+        "operationId": "results_api_v1_projects__project_id__chapters__chapter_id__quality_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "chapter_id",
+            "required": true,
+            "schema": {
+              "title": "Chapter Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Results",
+        "tags": [
+          "chapter-audits"
+        ]
+      },
+      "post": {
+        "operationId": "start_api_v1_projects__project_id__chapters__chapter_id__quality_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "chapter_id",
+            "required": true,
+            "schema": {
+              "title": "Chapter Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start",
+        "tags": [
+          "chapter-audits"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/chapters/{chapter_id}/quality/protect": {
+      "post": {
+        "operationId": "protect_api_v1_projects__project_id__chapters__chapter_id__quality_protect_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "chapter_id",
+            "required": true,
+            "schema": {
+              "title": "Chapter Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProtectChapter"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Protect",
         "tags": [
           "chapter-audits"
         ]
@@ -6623,6 +7077,74 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/lqe/{run_id}/decisions": {
+      "post": {
+        "operationId": "decide_api_v1_projects__project_id__scenes__scene_id__lqe__run_id__decisions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/bookfactory__lqe_history__Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Decide",
+        "tags": [
+          "Редакторские решения"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/scenes/{scene_id}/protected": {
       "get": {
         "operationId": "list_spans_api_v1_projects__project_id__scenes__scene_id__protected_get",
@@ -7114,7 +7636,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Input"
+                "$ref": "#/components/schemas/bookfactory__storylines__Input"
               }
             }
           },

@@ -145,6 +145,7 @@ export function EditorialSettings() {
                   <option value="allow_after_review">Разрешать после проверки</option>
                 </select>
               </label>
+              <p className="muted">Литературный профиль действует во всей мастерской. После изменения правил потребуется обновить проверки.</p>
               <QualityFields values={policies.data.values} />
               <button className="button primary" disabled={busy}>
                 Сохранить политику

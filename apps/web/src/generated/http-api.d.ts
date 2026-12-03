@@ -350,6 +350,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/books/{book_id}/chapter-quality": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Queue Book */
+        post: operations["queue_book_api_v1_projects__project_id__books__book_id__chapter_quality_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/books/{book_id}/chapters": {
         parameters: {
             query?: never;
@@ -431,6 +448,40 @@ export interface paths {
         put?: never;
         /** Import Text */
         post: operations["import_text_api_v1_projects__project_id__books__book_id__import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/books/{book_id}/lqe/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** History */
+        get: operations["history_api_v1_projects__project_id__books__book_id__lqe_history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/books/{book_id}/lqe/originality": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check */
+        post: operations["check_api_v1_projects__project_id__books__book_id__lqe_originality_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -693,6 +744,41 @@ export interface paths {
         put?: never;
         /** Start Audit */
         post: operations["start_audit_api_v1_projects__project_id__chapters__chapter_id__branch_audits_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/chapters/{chapter_id}/quality": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Results */
+        get: operations["results_api_v1_projects__project_id__chapters__chapter_id__quality_get"];
+        put?: never;
+        /** Start */
+        post: operations["start_api_v1_projects__project_id__chapters__chapter_id__quality_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/chapters/{chapter_id}/quality/protect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Protect */
+        post: operations["protect_api_v1_projects__project_id__chapters__chapter_id__quality_protect_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1090,6 +1176,23 @@ export interface paths {
         put?: never;
         /** Check Scene */
         post: operations["check_scene_api_v1_projects__project_id__scenes__scene_id__checks_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/lqe/{run_id}/decisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Decide */
+        post: operations["decide_api_v1_projects__project_id__scenes__scene_id__lqe__run_id__decisions_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1916,6 +2019,24 @@ export interface components {
              */
             provider: "openai" | "gemini";
         };
+        /** Corpus */
+        Corpus: {
+            /**
+             * Other Projects
+             * @default false
+             */
+            other_projects: boolean;
+            /**
+             * Reference
+             * @default
+             */
+            reference: string;
+            /**
+             * Reference Title
+             * @default Эталон автора
+             */
+            reference_title: string;
+        };
         /** CreateBranch */
         CreateBranch: {
             /** Parent Id */
@@ -1998,18 +2119,6 @@ export interface components {
             /** Title */
             title: string;
         };
-        /** Input */
-        Input: {
-            /**
-             * Description
-             * @default
-             */
-            description: string;
-            /** Due Book Id */
-            due_book_id: string;
-            /** Entity Id */
-            entity_id: string;
-        };
         /** Limits */
         Limits: {
             /**
@@ -2071,11 +2180,52 @@ export interface components {
              * @default 5
              */
             chapter_audit_interval: number;
+            /** Lqe Age Rules */
+            lqe_age_rules?: {
+                [key: string]: string;
+            };
+            /**
+             * Lqe Audience
+             * @default project
+             */
+            lqe_audience: string;
+            /**
+             * Lqe Cliches
+             * @default В этот удивительный день
+             *     Его сердце наполнилось теплом
+             *     Он даже не подозревал
+             *     В глубине души
+             *     В воздухе витало волшебство
+             *     Это было не просто…, а…
+             *     Словно по волшебству
+             *     На мгновение время остановилось
+             *     И тогда он понял
+             *     Настоящее волшебство заключается в…
+             *     Этот день изменил всё
+             *     Но это была уже совсем другая история
+             */
+            lqe_cliches: string;
+            /**
+             * Lqe Devices
+             * @default
+             */
+            lqe_devices: string;
             /**
              * Lqe Minimum
              * @default 90
              */
             lqe_minimum: number;
+            /**
+             * Lqe Mode
+             * @default standard
+             * @enum {string}
+             */
+            lqe_mode: "draft" | "standard" | "enhanced" | "publication" | "custom";
+            /**
+             * Lqe Rules
+             * @default
+             */
+            lqe_rules: string;
             /**
              * Lqe Step Percent
              * @default 15
@@ -2183,6 +2333,15 @@ export interface components {
             quote: string;
             /** Revision Id */
             revision_id: string;
+        };
+        /** ProtectChapter */
+        ProtectChapter: {
+            /** Expected Revisions */
+            expected_revisions: {
+                [key: string]: string;
+            };
+            /** Scene Id */
+            scene_id?: string | null;
         };
         /** Readiness */
         Readiness: {
@@ -2535,6 +2694,34 @@ export interface components {
             timing?: components["schemas"]["Timing"] | null;
             /** Value */
             value: string;
+        };
+        /** Input */
+        bookfactory__lqe_history__Input: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "apply" | "reject" | "false_positive" | "confirm" | "reopen";
+            /** Previous Id */
+            previous_id?: string | null;
+            /** Reason */
+            reason: string;
+            /** Revision Id */
+            revision_id: string;
+            /** Target */
+            target: string;
+        };
+        /** Input */
+        bookfactory__storylines__Input: {
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Due Book Id */
+            due_book_id: string;
+            /** Entity Id */
+            entity_id: string;
         };
     };
     responses: never;
@@ -3341,6 +3528,38 @@ export interface operations {
             };
         };
     };
+    queue_book_api_v1_projects__project_id__books__book_id__chapter_quality_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                book_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_chapters_api_v1_projects__project_id__books__book_id__chapters_get: {
         parameters: {
             query?: never;
@@ -3566,6 +3785,74 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    history_api_v1_projects__project_id__books__book_id__lqe_history_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                book_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_api_v1_projects__project_id__books__book_id__lqe_originality_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                book_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Corpus"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4307,6 +4594,106 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    results_api_v1_projects__project_id__chapters__chapter_id__quality_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                chapter_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_api_v1_projects__project_id__chapters__chapter_id__quality_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                chapter_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    protect_api_v1_projects__project_id__chapters__chapter_id__quality_protect_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                chapter_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProtectChapter"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5292,6 +5679,43 @@ export interface operations {
             };
         };
     };
+    decide_api_v1_projects__project_id__scenes__scene_id__lqe__run_id__decisions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["bookfactory__lqe_history__Input"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_spans_api_v1_projects__project_id__scenes__scene_id__protected_get: {
         parameters: {
             query?: never;
@@ -5604,7 +6028,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Input"];
+                "application/json": components["schemas"]["bookfactory__storylines__Input"];
             };
         };
         responses: {

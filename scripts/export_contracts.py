@@ -13,6 +13,7 @@ os.environ.setdefault("DATABASE_URL", "sqlite://")
 from sqlalchemy.dialects.postgresql import dialect
 from bookfactory.audit_worker import AuditReport
 from bookfactory.chapter_audits import ChapterReport
+from bookfactory.lqe_chapters import ChapterQuality
 from bookfactory.db import Base
 from bookfactory.jobs import (
     EDITORIAL_INSTRUCTION,
@@ -117,6 +118,7 @@ def main():
         "style": Report,
         "book_audit": AuditReport,
         "chapter_audit": ChapterReport,
+        "chapter_quality": ChapterQuality,
         "series_outline": SeriesOutline,
     }
     for name, model in schemas.items():

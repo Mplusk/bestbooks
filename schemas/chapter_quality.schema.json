@@ -1,0 +1,208 @@
+{
+  "$defs": {
+    "Coverage": {
+      "additionalProperties": false,
+      "properties": {
+        "criterion": {
+          "enum": [
+            "narrative",
+            "style",
+            "vocabulary",
+            "dialogue",
+            "emotion",
+            "cliches",
+            "plot",
+            "characters",
+            "originality",
+            "audience"
+          ],
+          "title": "Criterion",
+          "type": "string"
+        },
+        "quote": {
+          "title": "Quote",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "CHECKED",
+            "NOT_APPLICABLE",
+            "INCOMPLETE"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "criterion",
+        "status",
+        "quote",
+        "reason"
+      ],
+      "title": "Coverage",
+      "type": "object"
+    },
+    "Defect": {
+      "additionalProperties": false,
+      "properties": {
+        "criterion": {
+          "enum": [
+            "narrative",
+            "style",
+            "vocabulary",
+            "dialogue",
+            "emotion",
+            "cliches",
+            "plot",
+            "characters",
+            "originality",
+            "audience"
+          ],
+          "title": "Criterion",
+          "type": "string"
+        },
+        "explanation": {
+          "title": "Explanation",
+          "type": "string"
+        },
+        "quote": {
+          "title": "Quote",
+          "type": "string"
+        },
+        "recommendation": {
+          "title": "Recommendation",
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "INFO",
+            "LOW",
+            "MEDIUM",
+            "HIGH",
+            "CRITICAL"
+          ],
+          "title": "Severity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "criterion",
+        "severity",
+        "quote",
+        "explanation",
+        "recommendation"
+      ],
+      "title": "Defect",
+      "type": "object"
+    },
+    "Transition": {
+      "additionalProperties": false,
+      "properties": {
+        "left_quote": {
+          "title": "Left Quote",
+          "type": "string"
+        },
+        "left_revision_id": {
+          "title": "Left Revision Id",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "right_quote": {
+          "title": "Right Quote",
+          "type": "string"
+        },
+        "right_revision_id": {
+          "title": "Right Revision Id",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "PASS",
+            "FAIL",
+            "INCOMPLETE"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "left_revision_id",
+        "right_revision_id",
+        "left_quote",
+        "right_quote",
+        "reason",
+        "status"
+      ],
+      "title": "Transition",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "contradictions": {
+      "enum": [
+        "CLEAR",
+        "ISSUES",
+        "INCOMPLETE"
+      ],
+      "title": "Contradictions",
+      "type": "string"
+    },
+    "coverage": {
+      "items": {
+        "$ref": "#/$defs/Coverage"
+      },
+      "title": "Coverage",
+      "type": "array"
+    },
+    "findings": {
+      "items": {
+        "$ref": "#/$defs/Defect"
+      },
+      "title": "Findings",
+      "type": "array"
+    },
+    "punctuation": {
+      "enum": [
+        "CLEAR",
+        "ISSUES",
+        "INCOMPLETE"
+      ],
+      "title": "Punctuation",
+      "type": "string"
+    },
+    "spelling": {
+      "enum": [
+        "CLEAR",
+        "ISSUES",
+        "INCOMPLETE"
+      ],
+      "title": "Spelling",
+      "type": "string"
+    },
+    "transitions": {
+      "items": {
+        "$ref": "#/$defs/Transition"
+      },
+      "title": "Transitions",
+      "type": "array"
+    }
+  },
+  "required": [
+    "spelling",
+    "punctuation",
+    "contradictions",
+    "coverage",
+    "findings",
+    "transitions"
+  ],
+  "title": "ChapterQuality",
+  "type": "object"
+}

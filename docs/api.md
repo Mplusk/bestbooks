@@ -32,6 +32,7 @@
 | POST | `/api/v1/projects/{project_id}/books` | Create Book |
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/audits` | List Book Audits |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/audits` | Start Book Audit |
+| POST | `/api/v1/projects/{project_id}/books/{book_id}/chapter-quality` | Queue Book |
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/chapters` | List Chapters |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/chapters` | Create Chapter |
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/export` | Export Book |
@@ -39,6 +40,8 @@
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/historical-sources` | Create Source |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/historical-sources/{id}/recognize` | Recognize |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/import` | Import Text |
+| GET | `/api/v1/projects/{project_id}/books/{book_id}/lqe/history` | History |
+| POST | `/api/v1/projects/{project_id}/books/{book_id}/lqe/originality` | Check |
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/lqe/publication` | Publication |
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/releases` | List Releases |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/releases` | Create Release |
@@ -61,6 +64,9 @@
 | POST | `/api/v1/projects/{project_id}/chapters/{chapter_id}/audit` | Audit Chapter |
 | GET | `/api/v1/projects/{project_id}/chapters/{chapter_id}/branch-audits` | List Audits |
 | POST | `/api/v1/projects/{project_id}/chapters/{chapter_id}/branch-audits` | Start Audit |
+| GET | `/api/v1/projects/{project_id}/chapters/{chapter_id}/quality` | Results |
+| POST | `/api/v1/projects/{project_id}/chapters/{chapter_id}/quality` | Start |
+| POST | `/api/v1/projects/{project_id}/chapters/{chapter_id}/quality/protect` | Protect |
 | POST | `/api/v1/projects/{project_id}/chapters/{chapter_id}/scenes` | Attach Scene |
 | DELETE | `/api/v1/projects/{project_id}/chapters/{chapter_id}/scenes/{scene_id}` | Detach Scene |
 | GET | `/api/v1/projects/{project_id}/documents` | List Documents |
@@ -90,6 +96,7 @@
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/assertion-time-anchors` | List Anchors |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/checks` | List Checks |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/checks` | Check Scene |
+| POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/lqe/{run_id}/decisions` | Decide |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/protected` | List Spans |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/protected` | Protect |
 | DELETE | `/api/v1/projects/{project_id}/scenes/{scene_id}/protected/{id}` | Unprotect |

@@ -387,6 +387,18 @@ def test_catalog_routing_and_durable_jobs(
         assert result["steps"][0]["role"] == "author_proposal"
         assert result["steps"][-1]["regression"]["status"] == "PASS"
         assert client.get(scene_url).json()["revision_id"] == head["revision_id"]
+        history = client.get(P + f"/projects/{project}/books/{book}/lqe/history").json()
+        assert any(row["id"] == result["id"] for row in history)
+        url = scene_url + "/lqe/" + result["id"] + "/decisions"
+        choice = dict(revision_id=head["revision_id"],target="comparison",reason="Проверено автором")
+        rejected = client.post(url,json={**choice,"action":"reject"})
+        assert rejected.status_code == 200, rejected.text
+        assert client.post(url,json={**choice,"action":"apply"}).status_code == 409
+        applied = client.post(url,json={**choice,"action":"apply","previous_id":rejected.json()["id"]})
+        assert applied.status_code == 200, applied.text
+        current = client.get(scene_url).json()
+        assert current["revision_id"] == applied.json()["result_id"]
+        assert current["text"] == versions[1] and current["accepted_revision_id"] is None
 
 
 def test_interactions_controlled_continuation():
