@@ -14,6 +14,8 @@ def compatibility(provider, methods, raw):
         key: {"state": "unknown", "reason": "Нужна проверка операции на этом подключении"}
         for key in ("generation", "embeddings")
     }
+    if provider == "deepseek":
+        result["embeddings"] = {"state": "unsupported", "reason": "DeepSeek не поддерживает эмбеддинги в этом подключении"}
     output = (
         data.get("supported_output_types")
         or data.get("supportedOutputTypes")

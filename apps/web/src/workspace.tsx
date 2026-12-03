@@ -687,7 +687,7 @@ export function AISettings() {
   });
   const routing = useQuery({ queryKey: ['routing'], queryFn: () => api<Routing>('/routing') });
   const [tab, setTab] = useState<'connections' | 'roles'>('connections');
-  const [provider, setProvider] = useState<'openai' | 'gemini' | 'gigachat'>('openai');
+  const [provider, setProvider] = useState<'openai' | 'gemini' | 'gigachat' | 'deepseek'>('openai');
   const [gigachatScope, setGigachatScope] = useState('GIGACHAT_API_PERS');
   const [name, setName] = useState('');
   const [key, setKey] = useState('');
@@ -756,7 +756,7 @@ export function AISettings() {
                       <small aria-label="Последние четыре символа ключа">•••• {p.key_hint}</small>
                     )}
                     <p>
-                      {p.provider === 'openai' ? 'OpenAI' : p.provider === 'gemini' ? 'Google Gemini' : 'GigaChat'} ·{' '}
+                      {p.provider === 'openai' ? 'OpenAI' : p.provider === 'gemini' ? 'Google Gemini' : p.provider === 'gigachat' ? 'GigaChat' : 'DeepSeek'} ·{' '}
                       {p.enabled ? p.status : 'Отключено'}
                       {p.provider === 'gigachat' && p.gigachat_scope ? ' · ' + p.gigachat_scope : ''}
                     </p>
@@ -806,10 +806,11 @@ export function AISettings() {
             >
               <label>
                 Провайдер
-                <select value={provider} onChange={(e) => setProvider(e.target.value as 'openai' | 'gemini' | 'gigachat')}>
+                <select value={provider} onChange={(e) => setProvider(e.target.value as 'openai' | 'gemini' | 'gigachat' | 'deepseek')}>
                   <option value="openai">OpenAI</option>
                   <option value="gemini">Google Gemini</option>
                   <option value="gigachat">GigaChat</option>
+                  <option value="deepseek">DeepSeek</option>
                 </select>
               </label>
               {provider === 'gigachat' && <label>
@@ -840,6 +841,7 @@ export function AISettings() {
                 />
               </label>
               {provider === 'gigachat' && <p className="muted">Вставьте ключ авторизации из проекта GigaChat API.</p>}
+              {provider === 'deepseek' && <p className="muted">Введите API-ключ DeepSeek. Доступные модели появятся после обновления каталога.</p>}
               <Button className="primary">Подключить</Button>
             </form>
           </section>

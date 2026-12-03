@@ -98,6 +98,31 @@ def test_gigachat_connection_private_and_scope_preserved(site):
     assert client.post(P + "/providers", json={"provider": "gemini", "name": "Wrong", "api_key": key, "gigachat_scope": "GIGACHAT_API_B2B"}).status_code == 422
 
 
+def test_deepseek_probe_allows_reasoning_budget_and_protects_key(site, monkeypatch):
+    client, mailbox, factory = site
+    login(client, mailbox)
+    key = "test-deepseek-secret-012345"
+    created = client.post(P + "/providers", json={"provider": "deepseek", "name": "DeepSeek", "api_key": key})
+    assert created.status_code == 201 and key not in created.text
+    provider_id = created.json()["id"]
+    with factory.begin() as session:
+        row = session.get(providers.Connection, provider_id)
+        assert row.secret != key and providers.decrypt(row) == key
+        session.add(providers.Catalog(connection_id=provider_id, model="deepseek-flash", name="DeepSeek", raw={}, methods=[], state="available", probes={}, output_limit=2048))
+    calls = []
+    class Fake:
+        def generate(self, model, family, instruction, payload, limit, schema, stream):
+            calls.append((model, family, limit))
+            return Result('{"ok":true}', model, "fake")
+        def close(self):
+            pass
+    monkeypatch.setattr(providers, "adapter", lambda c: Fake())
+    response = client.post(P + "/providers/" + provider_id + "/probe", json={"model": "deepseek-flash", "operation": "structured"})
+    assert response.status_code == 200 and response.json()["result"] == "supported"
+    assert calls == [("deepseek-flash", "chatCompletions", 2048)]
+    assert key not in client.get(P + "/providers").text
+
+
 def test_expiry_and_throttle(site, monkeypatch):
     client, mailbox, _ = site
     for _ in range(8):

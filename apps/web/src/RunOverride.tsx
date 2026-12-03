@@ -125,7 +125,7 @@ export function RunOverride({
                   <option value="interactions">Interactions</option>
                   <option value="generateContent">generateContent</option>
                 </>
-              ) : provider?.provider === 'gigachat' ? <option value="chatCompletions">Chat Completions</option> : null}
+              ) : provider?.provider === 'gigachat' || provider?.provider === 'deepseek' ? <option value="chatCompletions">Chat Completions</option> : null}
             </select>
           </label>
           {catalog.data?.is_stale && <p className="error">Каталог устарел — обновите его перед запуском.</p>}

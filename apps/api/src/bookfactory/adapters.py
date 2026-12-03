@@ -251,6 +251,105 @@ class GigaChatAdapter:
         return Result(text, actual, ident, usage)
 
 
+class DeepSeekAdapter:
+    """DeepSeek Chat Completions. JSON mode does not enforce a schema remotely."""
+
+    def __init__(self, key):
+        self.client = httpx.Client(
+            headers={"Authorization": "Bearer " + key, "Accept": "application/json"},
+            trust_env=False, timeout=httpx.Timeout(300, connect=15, write=30, pool=10),
+            follow_redirects=False,
+        )
+
+    def close(self):
+        self.client.close()
+
+    @staticmethod
+    def check(response):
+        if response.status_code == 402:
+            raise ProviderError("quota_exhausted")
+        return GigaChatAdapter.check(response)
+
+    def list_models(self):
+        result = self.check(self.client.get("https://api.deepseek.com/models")).json()
+        data = result.get("data")
+        if not isinstance(data, list):
+            raise ProviderError("invalid_catalog")
+        for item in data:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
+                raise ProviderError("invalid_catalog")
+            il, ol = item.get("context_window"), item.get("max_output_tokens")
+            il = il if isinstance(il, int) and not isinstance(il, bool) and il > 0 else None
+            ol = ol if isinstance(ol, int) and not isinstance(ol, bool) and ol > 0 else None
+            yield item["id"], item.get("name") or item["id"], item, [], il, ol
+
+    def count_tokens(self, model, text):
+        raise ProviderError("token_count_unavailable")
+
+    def embed(self, model, text):
+        raise ProviderError("schema_unsupported")
+
+    def generate(self, model, family, instruction, payload, limit, schema=None, stream=False):
+        if family != "chatCompletions":
+            raise ProviderError("schema_unsupported")
+        if schema:
+            instruction += "\nReturn a JSON object matching this JSON schema exactly:\n" + json.dumps(schema, ensure_ascii=False)
+        body = {"model": model, "messages": [{"role": "system", "content": instruction},
+                {"role": "user", "content": payload}], "max_tokens": limit, "stream": stream}
+        if schema:
+            body["response_format"] = {"type": "json_object"}
+        if stream:
+            chunks, usage, actual, ident, finish = [], {}, None, None, None
+            with self.client.stream("POST", "https://api.deepseek.com/chat/completions", json=body) as response:
+                self.check(response)
+                try:
+                    for line in response.iter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        raw = line[5:].strip()
+                        if raw == "[DONE]":
+                            break
+                        event = json.loads(raw)
+                        actual, ident = event.get("model", actual), event.get("id", ident)
+                        usage = event.get("usage") or usage
+                        for choice in event.get("choices", []):
+                            delta = choice.get("delta") or {}
+                            if delta.get("refusal"):
+                                raise ProviderError("safety_block")
+                            part = delta.get("content") or ""
+                            chunks.append(part)
+                            if part and getattr(self, "on_delta", None):
+                                self.on_delta(part)
+                            finish = choice.get("finish_reason") or finish
+                except ProviderError:
+                    raise
+                except Exception as exc:
+                    raise ProviderError("unknown_remote_outcome") from exc
+            text = "".join(chunks)
+        else:
+            result = request_hop(self, lambda: self.check(self.client.post(
+                "https://api.deepseek.com/chat/completions", json=body)), "chat_completions").json()
+            choices = result.get("choices") or []
+            if len(choices) != 1:
+                raise ProviderError("empty_result")
+            message = choices[0].get("message") or {}
+            if message.get("refusal"):
+                raise ProviderError("safety_block")
+            text = message.get("content") or ""
+            finish, actual, ident, usage = choices[0].get("finish_reason"), result.get("model"), result.get("id"), result.get("usage") or {}
+        if finish != "stop":
+            raise ProviderError("incomplete")
+        if not isinstance(text, str) or not text.strip():
+            raise ProviderError("empty_result")
+        if schema:
+            try:
+                if not isinstance(json.loads(text), dict):
+                    raise ValueError("JSON object required")
+            except (ValueError, TypeError) as exc:
+                raise ProviderError("invalid_structured_output") from exc
+        return Result(text, actual, ident, usage)
+
+
 class OpenAIAdapter:
     def __init__(self, key):
         self.client = OpenAI(

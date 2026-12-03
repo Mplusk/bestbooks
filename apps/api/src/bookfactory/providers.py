@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, Text, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from .adapters import GeminiAdapter, OpenAIAdapter, GigaChatAdapter, normalize_error
+from .adapters import GeminiAdapter, OpenAIAdapter, GigaChatAdapter, DeepSeekAdapter, normalize_error
 from .db import Base, SessionLocal, get_db
 from .provider_keys import decrypt, encrypt, key_hint
 from .model_compatibility import compatibility, category
@@ -92,7 +92,7 @@ class Input(BaseModel):
 
 
 class Connect(Input):
-    provider: Literal["openai", "gemini", "gigachat"]
+    provider: Literal["openai", "gemini", "gigachat", "deepseek"]
     gigachat_scope: Literal["GIGACHAT_API_PERS", "GIGACHAT_API_B2B", "GIGACHAT_API_CORP"] | None = None
     name: str = Field(min_length=1, max_length=100)
     api_key: SecretStr = Field(min_length=8, max_length=1000)
@@ -151,6 +151,8 @@ def adapter(c):
         raise HTTPException(409, "Отсутствует ключ подключения")
     if c.provider == "gigachat":
         return GigaChatAdapter(key, c.gigachat_scope or "GIGACHAT_API_PERS")
+    if c.provider == "deepseek":
+        return DeepSeekAdapter(key)
     return (OpenAIAdapter if c.provider == "openai" else GeminiAdapter)(key)
 
 
@@ -344,8 +346,8 @@ def get_binding(db, b):
     m = db.get(Catalog, (c.id, b["model"]))
     if not c.enabled or not m or m.state != "available":
         raise HTTPException(409, "Модель недоступна в каталоге подключения")
-    family = b.get("family") or {"openai": "responses", "gemini": "interactions", "gigachat": "chatCompletions"}.get(c.provider)
-    if family not in {"openai": {"responses"}, "gemini": {"interactions", "generateContent"}, "gigachat": {"chatCompletions"}}.get(c.provider, set()):
+    family = b.get("family") or {"openai": "responses", "gemini": "interactions", "gigachat": "chatCompletions", "deepseek": "chatCompletions"}.get(c.provider)
+    if family not in {"openai": {"responses"}, "gemini": {"interactions", "generateContent"}, "gigachat": {"chatCompletions"}, "deepseek": {"chatCompletions"}}.get(c.provider, set()):
         raise HTTPException(422, "Семейство API несовместимо с подключением")
     return c, m, family
 
@@ -437,7 +439,7 @@ def probe(id: str, data: Probe, db: Session = Depends(get_db)):
                     family,
                     "Ответьте кратко.",
                     "Подтвердите готовность.",
-                    256 if schema else 128,
+                    min(4096, m.output_limit or 4096) if c.provider == "deepseek" else (256 if schema else 128),
                     schema,
                     data.operation == "stream",
                 )

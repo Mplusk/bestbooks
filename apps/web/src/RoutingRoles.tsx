@@ -175,7 +175,7 @@ function RoleEditor({
           : role in specialistRoles || ['editor', 'extractor', 'continuity_reviewer', 'style_reviewer', 'series_auditor', 'regression_reviewer'].includes(role)
             ? 'structured'
             : 'text';
-    const family = binding.family || (provider?.provider === 'openai' ? 'responses' : provider?.provider === 'gigachat' ? 'chatCompletions' : 'interactions');
+    const family = binding.family || (provider?.provider === 'openai' ? 'responses' : provider?.provider === 'gigachat' || provider?.provider === 'deepseek' ? 'chatCompletions' : 'interactions');
     return (
       <div className="binding-fields">
         <label>
@@ -241,7 +241,7 @@ function RoleEditor({
                 <option value="interactions">Interactions</option>
                 <option value="generateContent">generateContent</option>
               </>
-            ) : provider?.provider === 'gigachat' ? <option value="chatCompletions">Chat Completions</option> : null}
+            ) : provider?.provider === 'gigachat' || provider?.provider === 'deepseek' ? <option value="chatCompletions">Chat Completions</option> : null}
           </select>
         </label>
         {role !== 'embeddings' && role !== 'series_auditor' && (

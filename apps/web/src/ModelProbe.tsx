@@ -25,7 +25,7 @@ export function ModelProbe({
           <option value="text">Текст</option>
           <option value="structured">Структурированный ответ</option>
           <option value="stream">Поток</option>
-          <option value="embeddings">Эмбеддинги</option>
+          {provider !== 'deepseek' && <option value="embeddings">Эмбеддинги</option>}
         </select>
       </label>
       <label>
@@ -39,7 +39,7 @@ export function ModelProbe({
               <option value="interactions">Interactions</option>
               <option value="generateContent">generateContent</option>
             </>
-          ) : provider === 'gigachat' ? <option value="chatCompletions">Chat Completions</option> : null}
+          ) : provider === 'gigachat' || provider === 'deepseek' ? <option value="chatCompletions">Chat Completions</option> : null}
         </select>
       </label>
       <button

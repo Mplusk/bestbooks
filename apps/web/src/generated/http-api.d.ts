@@ -2273,7 +2273,7 @@ export interface components {
              * Provider
              * @enum {string}
              */
-            provider: "openai" | "gemini" | "gigachat";
+            provider: "openai" | "gemini" | "gigachat" | "deepseek";
         };
         /** Corpus */
         Corpus: {
