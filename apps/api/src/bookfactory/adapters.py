@@ -321,6 +321,14 @@ class GeminiAdapter:
             automatic_continuation=False,
             generation_config={"max_output_tokens": limit},
         )
+        # Carbon can exhaust the shared reasoning/output budget on scene
+        # inventories and occurrence-by-occurrence reviews. Keep the provider
+        # default for blind literary comparisons and other operations.
+        fields = (schema or {}).get("properties", {})
+        if model == "gemini-4-carbon" and (
+            "facts" in fields or "occurrence_assessments" in fields
+        ):
+            args["generation_config"]["thinking_level"] = "medium"
         if schema:
             args["response_format"] = {
                 "type": "text",

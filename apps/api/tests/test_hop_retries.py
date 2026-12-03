@@ -169,3 +169,26 @@ def test_stream_stops_at_continuation_limit_and_preserves_stateless_input():
         and "previous_interaction_id" not in call
         for call in calls
     )
+
+
+@pytest.mark.parametrize("model,field,level", [
+    ("gemini-4-carbon", "facts", "medium"),
+    ("gemini-4-carbon", "occurrence_assessments", "medium"),
+    ("gemini-4-carbon", "comparisons", None),
+    ("other", "facts", None),
+])
+def test_scene_reasoning_budget_keeps_comparison_default(model, field, level):
+    calls = []
+
+    def create(**args):
+        calls.append(args)
+        return response("completed", None, "{}")
+
+    adapter = object.__new__(GeminiAdapter)
+    adapter.client = SimpleNamespace(interactions=SimpleNamespace(create=create))
+    adapter.attempt_log = []
+    adapter.generate("models/" + model, "interactions", "s", "t", 16000,
+                     {"type": "object", "properties": {field: {"type": "array"}}})
+    config = calls[0]["generation_config"]
+    assert config["max_output_tokens"] == 16000
+    assert config.get("thinking_level") == level
