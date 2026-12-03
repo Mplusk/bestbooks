@@ -6,6 +6,7 @@ import { RunOverride } from './RunOverride';
 import type { Binding } from './api';
 import { JobPreview } from './JobPreview';
 import { RegressionReport, QualityReport } from './RegressionReport';
+import { ExtractionDecisions } from './ExtractionDecisions';
 import React, { useRef, useState } from 'react';
 import { Link, NavLink, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -1133,6 +1134,12 @@ function RunsPage() {
                     revision={s.revision_id} provider={s.provider} model={s.actual_model || s.model}
                     created={details.data?.created_at} review={s.output} />}
                   {s.regression && <RegressionReport report={s.regression} job={selected} step={i + 1} />}
+                  {details.data?.kind === 'review' && !details.data.branch_id &&
+                    ['paused_review','succeeded'].includes(details.data.status) &&
+                    details.data.project_id && details.data.scene_id && s.role === 'extractor' &&
+                    s.status === 'succeeded' && !!s.extraction?.ids?.length && !s.extraction.rejected?.length &&
+                    <ExtractionDecisions key={selected} project={details.data.project_id}
+                      scene={details.data.scene_id} run={selected} ids={s.extraction.ids} output={s.output}/>}
                   {s.candidate && (
                     <details><summary>Предложенный текст сцены</summary><pre>{s.candidate}</pre></details>
                   )}

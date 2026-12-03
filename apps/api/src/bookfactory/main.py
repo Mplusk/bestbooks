@@ -31,6 +31,9 @@ from . import revalidation, storylines
 from . import history
 from . import historical_books
 from . import assertion_anchors
+from . import extraction_decisions
+from . import archived_decisions
+from . import decision_canon  # Register provenance table for migrations and fresh schemas.
 
 app = FastAPI(title="BookFactory", docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(auth.router, prefix="/api/v1")
@@ -58,6 +61,7 @@ for module in (
     history,
     historical_books,
     assertion_anchors,
+    extraction_decisions,
 ):
     app.include_router(module.router, prefix="/api/v1", dependencies=[Depends(auth.owner)])
 

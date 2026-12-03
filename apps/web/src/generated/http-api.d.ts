@@ -505,6 +505,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/books/{book_id}/lqe/publication/prepare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Prepare */
+        post: operations["prepare_api_v1_projects__project_id__books__book_id__lqe_publication_prepare_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/books/{book_id}/releases": {
         parameters: {
             query?: never;
@@ -1182,6 +1199,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/extractions/{run_id}/{fact_id}/decisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Decisions */
+        get: operations["get_decisions_api_v1_projects__project_id__scenes__scene_id__extractions__run_id___fact_id__decisions_get"];
+        put?: never;
+        /** Add Decision */
+        post: operations["add_decision_api_v1_projects__project_id__scenes__scene_id__extractions__run_id___fact_id__decisions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/scenes/{scene_id}/lqe/{run_id}/decisions": {
         parameters: {
             query?: never;
@@ -1774,6 +1809,31 @@ export interface components {
             /** Email */
             email: string;
         };
+        /** ActionContract */
+        ActionContract: {
+            /** After */
+            after: string;
+            /** After Tick */
+            after_tick: string | number;
+            /** Before */
+            before: string;
+            /** Before Tick */
+            before_tick: string | number;
+            /**
+             * Effects Complete
+             * @constant
+             */
+            effects_complete: true;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "holder_transition" | "opened_transition";
+            /** Target Entity Id */
+            target_entity_id: string;
+            /** Target Quote */
+            target_quote: string;
+        };
         /** Alternate */
         Alternate: {
             /** Connection Id */
@@ -1806,6 +1866,22 @@ export interface components {
              * @enum {string}
              */
             layer: "reality" | "dream" | "memory" | "plan";
+        };
+        /** AtomTime */
+        AtomTime: {
+            /** At */
+            at: string | number;
+            /** Calendar Id */
+            calendar_id: string;
+            /** Justification */
+            justification: string;
+            /**
+             * Layer
+             * @enum {string}
+             */
+            layer: "reality" | "dream" | "memory" | "plan";
+            /** Quote */
+            quote: string;
         };
         /** AuditInput */
         AuditInput: {
@@ -2037,6 +2113,22 @@ export interface components {
              */
             reference_title: string;
         };
+        /** CorrectionAtom */
+        CorrectionAtom: {
+            /** Basis Event Id */
+            basis_event_id?: string | null;
+            /** Holder Entity Id */
+            holder_entity_id?: string | null;
+            /** Predicate */
+            predicate: string;
+            /** Quote */
+            quote: string;
+            /** Subject Entity Id */
+            subject_entity_id: string;
+            timing?: components["schemas"]["AtomTime"] | null;
+            /** Value */
+            value: string;
+        };
         /** CreateBranch */
         CreateBranch: {
             /** Parent Id */
@@ -2053,6 +2145,41 @@ export interface components {
              * @enum {string}
              */
             decision: "approve" | "reject";
+        };
+        /** DecisionBody */
+        DecisionBody: {
+            /**
+             * Active
+             * @default true
+             */
+            active: boolean;
+            /** Atoms */
+            atoms?: components["schemas"]["EventAtom"][];
+            /** Corrections */
+            corrections?: components["schemas"]["CorrectionAtom"][];
+            /** Entity Id */
+            entity_id?: string | null;
+            /** Expected Context Hash */
+            expected_context_hash: string;
+            /** Expected Evidence Fingerprint */
+            expected_evidence_fingerprint: string;
+            /** Expected Manifest Hash */
+            expected_manifest_hash: string;
+            /** Expected Output Hash */
+            expected_output_hash: string;
+            /** Expected Revision Id */
+            expected_revision_id: string;
+            /** Expected Version */
+            expected_version: number;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "resolve_entity" | "reject_inaccurate" | "classify_event" | "correct_assertion";
+            /** Reason */
+            reason: string;
+            /** Target */
+            target?: ("subject" | "holder") | null;
         };
         /** EmailInput */
         EmailInput: {
@@ -2078,6 +2205,24 @@ export interface components {
             kind: "character" | "place" | "item" | "secret" | "thread" | "rule" | "organization" | "other";
             /** Name */
             name: string;
+        };
+        /** EventAtom */
+        EventAtom: {
+            /** Action */
+            action: string;
+            /** Actor Entity Id */
+            actor_entity_id: string;
+            /**
+             * Consequences
+             * @enum {string}
+             */
+            consequences: "known" | "none" | "unknown";
+            /** Consequences Reason */
+            consequences_reason: string;
+            contract?: components["schemas"]["ActionContract"] | null;
+            /** Quote */
+            quote: string;
+            timing?: components["schemas"]["AtomTime"] | null;
         };
         /** ExportInput */
         ExportInput: {
@@ -2267,6 +2412,11 @@ export interface components {
              */
             repair_rounds: number;
         };
+        /** Prepare */
+        Prepare: {
+            /** Fingerprint */
+            fingerprint: string;
+        };
         /** Probe */
         Probe: {
             /** Family */
@@ -2345,12 +2495,26 @@ export interface components {
         };
         /** Readiness */
         Readiness: {
+            /** Audit Sha256 */
+            audit_sha256?: string | null;
             /** Blockers */
             blockers: string[];
             /** Book Audit Id */
             book_audit_id: string | null;
+            /** Chapters */
+            chapters: {
+                [key: string]: {
+                    [key: string]: string;
+                };
+            };
+            /** Fingerprint */
+            fingerprint?: string | null;
             /** Limitations */
             limitations: string[];
+            /** Policy */
+            policy: {
+                [key: string]: unknown;
+            };
             /** Scenes */
             scenes: components["schemas"]["SceneReadiness"][];
             /** Series Audit Id */
@@ -2483,6 +2647,8 @@ export interface components {
         SceneReadiness: {
             /** Blockers */
             blockers?: string[];
+            /** Review Sha256 */
+            review_sha256?: string | null;
             /** Revision Id */
             revision_id: string | null;
             /** Run Id */
@@ -3890,6 +4056,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Readiness"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    prepare_api_v1_projects__project_id__books__book_id__lqe_publication_prepare_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                book_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Prepare"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -5658,6 +5862,78 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_decisions_api_v1_projects__project_id__scenes__scene_id__extractions__run_id___fact_id__decisions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+                run_id: string;
+                fact_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_decision_api_v1_projects__project_id__scenes__scene_id__extractions__run_id___fact_id__decisions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+                run_id: string;
+                fact_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecisionBody"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             201: {

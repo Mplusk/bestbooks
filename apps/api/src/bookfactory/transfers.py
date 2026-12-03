@@ -462,6 +462,13 @@ def export_project_drafts(project_id: str, db: Session = Depends(get_db)):
     # This legacy format cannot represent evidence-bound story times.  Refuse
     # rather than silently convert a time-bound assertion to a timeless fact.
     from .assertion_anchors import AssertionTimeAnchor
+    from .extraction_decisions import ExtractionDecision
+
+    from .archived_decisions import ArchivedDecision
+
+    if any(db.scalar(select(model.id).where(model.project_id == project_id).limit(1))
+           for model in (ExtractionDecision, ArchivedDecision)):
+        raise HTTPException(409, "Черновой перенос не сохраняет авторские решения. Используйте полный архив проекта")
 
     if db.scalar(select(AssertionTimeAnchor.id).where(
         AssertionTimeAnchor.project_id == project_id

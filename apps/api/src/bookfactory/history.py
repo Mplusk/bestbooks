@@ -216,9 +216,21 @@ def history_from_live(db, project_id, include_payload=False):
 @router.get("/projects/{project_id}/history")
 def list_history(project_id: str, db: Session = Depends(get_db)):
     project(db, project_id)
-    return [
+    result = [
         {"id": r.id, "kind": r.kind, "data": r.data, "read_only": True}
         for r in db.scalars(
             select(ArchiveHistory).where(ArchiveHistory.project_id == project_id)
         ).all()
     ]
+    from .archived_decisions import ArchivedDecision
+
+    result.extend(
+        {"id": row.id, "kind": "extraction_decision", "read_only": True,
+         "data": {"scene_id": row.scene_id, "revision_id": row.revision_id,
+                  "fact_id": row.fact_id, "status": "restored_unverified",
+                  "provenance": row.provenance}}
+        for row in db.scalars(select(ArchivedDecision).where(
+            ArchivedDecision.project_id == project_id
+        )).all()
+    )
+    return result

@@ -43,6 +43,7 @@
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/lqe/history` | History |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/lqe/originality` | Check |
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/lqe/publication` | Publication |
+| POST | `/api/v1/projects/{project_id}/books/{book_id}/lqe/publication/prepare` | Prepare |
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/releases` | List Releases |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/releases` | Create Release |
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/releases/{release_id}/export` | Export Release |
@@ -96,6 +97,8 @@
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/assertion-time-anchors` | List Anchors |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/checks` | List Checks |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/checks` | Check Scene |
+| GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/extractions/{run_id}/{fact_id}/decisions` | Get Decisions |
+| POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/extractions/{run_id}/{fact_id}/decisions` | Add Decision |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/lqe/{run_id}/decisions` | Decide |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/protected` | List Spans |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/protected` | Protect |

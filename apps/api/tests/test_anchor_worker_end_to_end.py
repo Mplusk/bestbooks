@@ -401,6 +401,11 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
         db.add(item)
         db.flush()
         assert complete_book_audit(db, item.id, 1, report=report)["status"] == "PASS"
+        audit_id = item.id
+
+    release = client.post(base + f"/books/{s['book_id']}/releases", json={"audit_id": audit_id})
+    assert release.status_code == 201, release.text
+    assert len(release.json()["manifest"]["assertion_time_anchors"]) == 2
 
     # The same revision in an alternative branch cannot borrow main-branch
     # time anchors: its actual worker review must remain INCONCLUSIVE.

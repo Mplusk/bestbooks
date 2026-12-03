@@ -266,7 +266,7 @@ def ensure_current(db, row):
     return verified == saved and not verified["quality"]["blockers"]
 
 
-def publication_blockers(db, p, b):
+def publication_blockers(db, p, b, evidence=None):
     blockers = []
     for ch in db.scalars(
         select(campaigns.Chapter).where(
@@ -276,6 +276,13 @@ def publication_blockers(db, p, b):
         try:
             rows = history(db, p, ch.id)
             passed = bool(rows) and ensure_current(db, rows[0])
+            if passed and evidence is not None:
+                audit = rows[0]
+                evidence[ch.id] = {
+                    "audit_id": audit.id,
+                    "manifest_sha256": audit.manifest_sha256,
+                    "report_sha256": literature.manifest_hash(audit.report),
+                }
         except (HTTPException, ValueError, TypeError, KeyError, AttributeError):
             passed = False
         if not passed:

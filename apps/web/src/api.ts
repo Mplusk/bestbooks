@@ -77,6 +77,9 @@ export type Routing = {
   presets: string[];
 };
 export type Job = {
+  project_id?: string;
+  scene_id?: string;
+  branch_id?: string | null;
   id: string;
   scene_title?: string | null;
   kind: string;
@@ -87,6 +90,7 @@ export type Job = {
   next_attempt_at?: string | null;
   preview?: string | null;
   steps?: {
+    extraction?: { ids?: string[]; rejected?: unknown[] };
     role: string;
     status: string;
     output?: string | object;

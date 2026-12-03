@@ -380,9 +380,11 @@ def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptI
         previous_by_scene[sid] = previous
     parent_by_id = {h.scene_id: h for h in parent_heads}
     from .assertion_anchors import block_anchored_acceptance
+    from .extraction_decisions import block_decision_acceptance
 
     for sid in ids:
         block_anchored_acceptance(db, project_id, sid, actual[sid])
+        block_decision_acceptance(db, project_id, sid, actual[sid])
     for sid in ids:
         source = db.get(Scene, sid)
         ph = parent_by_id.get(sid)
@@ -652,9 +654,11 @@ def accept_local_step(db: Session, obj: Campaign, run: jobs.Run):
     sid = obj.scene_ids[obj.cursor]
     head = db.get(BranchHead, (branch.id, sid))
     from .assertion_anchors import block_anchored_acceptance
+    from .extraction_decisions import block_decision_acceptance
 
     if head and head.draft_revision_id:
         block_anchored_acceptance(db, obj.project_id, sid, head.draft_revision_id)
+        block_decision_acceptance(db, obj.project_id, sid, head.draft_revision_id)
     steps = [s for s in run.steps if s.get("role") == "final_validate"]
     report = db.get(Validation, steps[-1].get("output", {}).get("id")) if steps else None
     if (

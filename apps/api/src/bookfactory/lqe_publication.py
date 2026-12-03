@@ -1,4 +1,4 @@
-"""Read-only readiness on the main branch. Does not grant or create a release.
+"""Readiness on the main branch and explicit publication preparation.
 
 Recheck scenes after acceptance if the canon or retrieved context changed.
 The book audit also covers earlier releases, so both coverage IDs can coincide.
@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import book_audits, jobs, literature, lqe_quality, providers, settings
+from . import book_audits, jobs, literature, lqe_quality, providers, releases, settings
 from .branches import Branch
 from .db import get_db
 
@@ -25,6 +25,7 @@ class SceneReadiness(BaseModel):
     revision_id: str | None
     run_id: str | None = None
     total: float | None = None
+    review_sha256: str | None = None
     blockers: list[str] = Field(default_factory=list)
 
 
@@ -35,6 +36,10 @@ class Readiness(BaseModel):
     limitations: list[str]
     book_audit_id: str | None
     series_audit_id: str | None
+    chapters: dict[str, dict[str, str]]
+    policy: dict
+    audit_sha256: str | None = None
+    fingerprint: str | None = None
 
 
 def _route_current(db, frozen, selected):
@@ -123,6 +128,7 @@ def _quality(db, result, source, config, profile):
         result.blockers.append("Сохранённые оценки не совпадают с повторным расчётом")
         return
     result.total = report["total"]
+    result.review_sha256 = literature.manifest_hash(step)
     if report["blockers"]:
         result.blockers.append(
             "Не пройдены критерии качества (" + ", ".join(report["blockers"]) + ")"
@@ -188,8 +194,11 @@ def _audit(db, project_id, book_id, profile, blockers):
             "Предыдущая книга доступна только как непроверенный исторический источник"
         )
         return None
-    if book_audits.manifest_anchors(current):
-        blockers.append("Действующий формат выпуска не поддерживает временные привязки")
+    from .release_anchors import require_coverage
+    try:
+        require_coverage(current, report)
+    except ValueError as exc:
+        blockers.append(str(exc))
     return audit.id
 
 
@@ -253,7 +262,8 @@ def publication(
     if any(s.blockers for s in scenes):
         blockers.append("Не все сцены приняты и проверены")
     from .lqe_chapters import publication_blockers
-    blockers.extend(publication_blockers(db,project_id,book_id))
+    chapters = {}
+    blockers.extend(publication_blockers(db, project_id, book_id, chapters))
     audit_id = None
     if not main or not main.canon_head_id:
         blockers.append("Нет принятого снимка канона основной ветки")
@@ -264,15 +274,55 @@ def publication(
             blockers.append(str(exc.detail))
         except errors:
             blockers.append("Не удалось подтвердить полноту аудита книги и серии")
-    return Readiness(
+    result = Readiness(
         status="BLOCKED" if blockers else "READY",
         blockers=blockers,
         scenes=scenes,
         book_audit_id=audit_id,
         series_audit_id=audit_id,
+        chapters=chapters,
+        policy=config["policies"]["values"],
         limitations=[
             "Оценка относится к основной ветке. После изменения канона может потребоваться новая проверка сцен.",
             "Для каждой созданной главы нужна актуальная оценка целого текста и переходов. Аудит книги охватывает предыдущие выпуски серии.",
-            "Внешний поиск заимствований не проводился. Нужны авторская и правовая проверка. Правила выпуска не изменяются.",
+            "Внешний поиск заимствований не проводился. Нужны авторская и правовая проверка, а также сверка с правилами площадки.",
         ],
     )
+    if result.status == "READY" and audit_id:
+        audit = db.get(book_audits.BookAudit, audit_id)
+        result.audit_sha256 = literature.manifest_hash(
+            {"manifest": audit.manifest_sha256, "report": audit.report}
+        )
+        result.fingerprint = literature.manifest_hash(result.model_dump(mode="json"))
+    return result
+
+
+class Prepare(BaseModel):
+    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@router.post("/projects/{project_id}/books/{book_id}/lqe/publication/prepare", status_code=201)
+def prepare(
+    project_id: str, book_id: str, body: Prepare, db: Annotated[Session, Depends(get_db)]
+) -> dict:
+    literature.project(db, project_id, True, lock=True)
+    result = publication(project_id, book_id, db)
+    if result.status != "READY" or not result.book_audit_id:
+        raise HTTPException(409, "Подготовка заблокирована. " + " ".join(result.blockers))
+    if body.fingerprint != result.fingerprint:
+        raise HTTPException(409, "Проверки изменились. Обновите сводку книги.")
+    release = releases.stage_release(
+        project_id, book_id, releases.ReleaseRequest(audit_id=result.book_audit_id), db
+    )
+    proof = {
+        "release_id": release.id,
+        "release_sha256": release.manifest_sha256,
+        "project_id": project_id,
+        "book_id": book_id,
+        "readiness": result.model_dump(mode="json"),
+    }
+    db.add(releases.PublicationEvidence(
+        release_id=release.id, evidence=proof, sha256=literature.manifest_hash(proof)
+    ))
+    db.commit()
+    return proof

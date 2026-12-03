@@ -82,6 +82,82 @@
       "title": "CreativeDetail",
       "type": "object"
     },
+    "DecisionAssessment": {
+      "additionalProperties": false,
+      "properties": {
+        "atom_assessments": {
+          "items": {
+            "$ref": "#/$defs/DecisionAtomAssessment"
+          },
+          "title": "Atom Assessments",
+          "type": "array"
+        },
+        "decision_id": {
+          "title": "Decision Id",
+          "type": "string"
+        },
+        "quote": {
+          "title": "Quote",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "PASS",
+            "FAIL",
+            "INCONCLUSIVE"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "decision_id",
+        "quote",
+        "status",
+        "reason",
+        "atom_assessments"
+      ],
+      "title": "DecisionAssessment",
+      "type": "object"
+    },
+    "DecisionAtomAssessment": {
+      "additionalProperties": false,
+      "properties": {
+        "atom_hash": {
+          "title": "Atom Hash",
+          "type": "string"
+        },
+        "quote": {
+          "title": "Quote",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "PASS",
+            "FAIL",
+            "INCONCLUSIVE"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "atom_hash",
+        "quote",
+        "status",
+        "reason"
+      ],
+      "title": "DecisionAtomAssessment",
+      "type": "object"
+    },
     "Finding": {
       "additionalProperties": false,
       "properties": {
@@ -171,6 +247,13 @@
       "title": "Creative Details",
       "type": "array"
     },
+    "decision_assessments": {
+      "items": {
+        "$ref": "#/$defs/DecisionAssessment"
+      },
+      "title": "Decision Assessments",
+      "type": "array"
+    },
     "extraction_coverage": {
       "$ref": "#/$defs/Coverage"
     },
@@ -200,6 +283,7 @@
     "findings",
     "summary",
     "occurrence_assessments",
+    "decision_assessments",
     "extraction_coverage",
     "plan_compliance",
     "creative_details"

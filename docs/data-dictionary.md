@@ -9,11 +9,17 @@
 ```mermaid
 erDiagram
     archive_history
+    archived_decision_canon
+    archived_decision_events
+    archived_extraction_decisions
     canon_change_requests
     canon_revalidations
     capability_revisions
+    decision_canon_events
+    decision_canon_provenance
     editorial_events
     editorial_runs
+    extraction_decisions
     file_objects
     historical_book_sources
     literary_decisions
@@ -39,6 +45,7 @@ erDiagram
     model_catalog
     protected_passages
     provider_connections
+    publication_evidence
     quality_evaluations
     retrieval_builds
     retrieval_chunks
@@ -52,6 +59,26 @@ erDiagram
     world_events
     world_scene_scopes
     literature_projects ||--o{ archive_history : "project_id"
+    literature_facts ||--o{ archived_decision_canon : "accepted_fact_id"
+    literature_canon_commits ||--o{ archived_decision_canon : "commit_id"
+    archived_extraction_decisions ||--o{ archived_decision_canon : "decision_id"
+    literature_facts ||--o{ archived_decision_canon : "original_fact_id"
+    literature_projects ||--o{ archived_decision_canon : "project_id"
+    literature_revisions ||--o{ archived_decision_canon : "revision_id"
+    literature_scenes ||--o{ archived_decision_canon : "scene_id"
+    literature_validations ||--o{ archived_decision_canon : "validation_id"
+    world_entities ||--o{ archived_decision_events : "actor_entity_id"
+    literature_canon_commits ||--o{ archived_decision_events : "commit_id"
+    archived_extraction_decisions ||--o{ archived_decision_events : "decision_id"
+    literature_facts ||--o{ archived_decision_events : "original_fact_id"
+    literature_projects ||--o{ archived_decision_events : "project_id"
+    literature_revisions ||--o{ archived_decision_events : "revision_id"
+    literature_scenes ||--o{ archived_decision_events : "scene_id"
+    literature_validations ||--o{ archived_decision_events : "validation_id"
+    literature_facts ||--o{ archived_extraction_decisions : "fact_id"
+    literature_projects ||--o{ archived_extraction_decisions : "project_id"
+    literature_revisions ||--o{ archived_extraction_decisions : "revision_id"
+    literature_scenes ||--o{ archived_extraction_decisions : "scene_id"
     literature_facts |o--o{ canon_change_requests : "old_id"
     literature_projects ||--o{ canon_change_requests : "project_id"
     literature_facts |o--o{ canon_change_requests : "proposed_id"
@@ -62,9 +89,31 @@ erDiagram
     editorial_runs |o--o{ canon_revalidations : "run_id"
     literature_scenes ||--o{ canon_revalidations : "scene_id"
     provider_connections ||--o{ capability_revisions : "connection_id"
+    world_entities ||--o{ decision_canon_events : "actor_entity_id"
+    literature_canon_commits ||--o{ decision_canon_events : "commit_id"
+    extraction_decisions ||--o{ decision_canon_events : "decision_id"
+    literature_facts ||--o{ decision_canon_events : "original_fact_id"
+    literature_projects ||--o{ decision_canon_events : "project_id"
+    literature_revisions ||--o{ decision_canon_events : "revision_id"
+    literature_scenes ||--o{ decision_canon_events : "scene_id"
+    literature_validations ||--o{ decision_canon_events : "validation_id"
+    literature_facts ||--o{ decision_canon_provenance : "accepted_fact_id"
+    literature_canon_commits ||--o{ decision_canon_provenance : "commit_id"
+    extraction_decisions ||--o{ decision_canon_provenance : "decision_id"
+    literature_facts ||--o{ decision_canon_provenance : "original_fact_id"
+    literature_projects ||--o{ decision_canon_provenance : "project_id"
+    literature_revisions ||--o{ decision_canon_provenance : "revision_id"
+    literature_scenes ||--o{ decision_canon_provenance : "scene_id"
+    literature_validations ||--o{ decision_canon_provenance : "validation_id"
     editorial_runs ||--o{ editorial_events : "run_id"
     literature_projects ||--o{ editorial_runs : "project_id"
     literature_scenes |o--o{ editorial_runs : "scene_id"
+    literature_facts ||--o{ extraction_decisions : "fact_id"
+    literature_projects ||--o{ extraction_decisions : "project_id"
+    literature_revisions ||--o{ extraction_decisions : "revision_id"
+    editorial_runs ||--o{ extraction_decisions : "run_id"
+    literature_scenes ||--o{ extraction_decisions : "scene_id"
+    extraction_decisions |o--o{ extraction_decisions : "supersedes_id"
     literature_projects ||--o{ file_objects : "project_id"
     literature_books ||--o{ historical_book_sources : "book_id"
     literature_projects ||--o{ historical_book_sources : "project_id"
@@ -110,6 +159,7 @@ erDiagram
     literature_projects ||--o{ protected_passages : "project_id"
     literature_revisions ||--o{ protected_passages : "revision_id"
     literature_scenes ||--o{ protected_passages : "scene_id"
+    literature_book_releases ||--o{ publication_evidence : "release_id"
     literature_branches ||--o{ retrieval_builds : "branch_id"
     literature_projects ||--o{ retrieval_builds : "project_id"
     retrieval_builds ||--o{ retrieval_chunks : "build_id"
@@ -146,6 +196,50 @@ erDiagram
 | `project_id` | VARCHAR(36) | нет | literature_projects.id |
 | `kind` | VARCHAR(32) | нет | — |
 | `data` | JSON | нет | — |
+
+## archived_decision_canon
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `commit_id` | VARCHAR(36) | нет | literature_canon_commits.id |
+| `original_fact_id` | VARCHAR(36) | нет | literature_facts.id |
+| `decision_id` | VARCHAR(36) | нет | archived_extraction_decisions.id |
+| `validation_id` | VARCHAR(36) | нет | literature_validations.id |
+| `accepted_fact_id` | VARCHAR(36) | нет | literature_facts.id |
+| `evidence` | JSON | нет | — |
+| `evidence_hash` | VARCHAR(64) | нет | — |
+| `identity_bindings` | JSON | нет | — |
+
+## archived_decision_events
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `commit_id` | VARCHAR(36) | нет | literature_canon_commits.id |
+| `original_fact_id` | VARCHAR(36) | нет | literature_facts.id |
+| `decision_id` | VARCHAR(36) | нет | archived_extraction_decisions.id |
+| `validation_id` | VARCHAR(36) | нет | literature_validations.id |
+| `actor_entity_id` | VARCHAR(36) | нет | world_entities.id |
+| `original` | JSON | нет | — |
+| `actor_snapshot` | JSON | нет | — |
+
+## archived_extraction_decisions
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `fact_id` | VARCHAR(36) | нет | literature_facts.id |
+| `provenance` | JSON | нет | — |
 
 ## canon_change_requests
 
@@ -194,6 +288,43 @@ erDiagram
 | `note` | VARCHAR(1000) | нет | — |
 | `at` | INTEGER | нет | — |
 
+## decision_canon_events
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `commit_id` | VARCHAR(36) | нет | literature_canon_commits.id |
+| `original_fact_id` | VARCHAR(36) | нет | literature_facts.id |
+| `decision_id` | VARCHAR(36) | нет | extraction_decisions.id |
+| `validation_id` | VARCHAR(36) | нет | literature_validations.id |
+| `actor_entity_id` | VARCHAR(36) | нет | world_entities.id |
+| `action` | TEXT | нет | — |
+| `at` | BIGINT | нет | — |
+| `calendar_id` | VARCHAR(80) | нет | — |
+| `layer` | VARCHAR(24) | нет | — |
+| `atom_hash` | VARCHAR(64) | нет | — |
+| `evidence` | JSON | нет | — |
+| `evidence_hash` | VARCHAR(64) | нет | — |
+
+## decision_canon_provenance
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `commit_id` | VARCHAR(36) | нет | literature_canon_commits.id |
+| `original_fact_id` | VARCHAR(36) | нет | literature_facts.id |
+| `decision_id` | VARCHAR(36) | нет | extraction_decisions.id |
+| `validation_id` | VARCHAR(36) | нет | literature_validations.id |
+| `accepted_fact_id` | VARCHAR(36) | нет | literature_facts.id |
+| `evidence` | JSON | нет | — |
+| `evidence_hash` | VARCHAR(64) | нет | — |
+
 ## editorial_events
 
 | Столбец | Тип | NULL | Ключ или ссылка |
@@ -228,6 +359,31 @@ erDiagram
 | `fence` | INTEGER | нет | — |
 | `preview` | TEXT | да | — |
 | `retry_of` | VARCHAR(36) | да | — |
+
+## extraction_decisions
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `fact_id` | VARCHAR(36) | нет | literature_facts.id |
+| `kind` | VARCHAR(32) | нет | — |
+| `slot` | VARCHAR(16) | нет | — |
+| `version` | INTEGER | нет | — |
+| `active` | BOOLEAN | нет | — |
+| `supersedes_id` | VARCHAR(36) | да | extraction_decisions.id |
+| `original_manifest_hash` | VARCHAR(64) | нет | — |
+| `original_output_hash` | VARCHAR(64) | нет | — |
+| `evidence_fingerprint` | VARCHAR(64) | нет | — |
+| `context_hash` | VARCHAR(64) | нет | — |
+| `context_snapshot` | JSON | нет | — |
+| `evidence_snapshot` | JSON | нет | — |
+| `payload` | JSON | нет | — |
+| `reason` | TEXT | нет | — |
+| `created_at` | TIMESTAMP WITH TIME ZONE | нет | — |
 
 ## file_objects
 
@@ -563,6 +719,14 @@ erDiagram
 | `last_success` | INTEGER | нет | — |
 | `due` | INTEGER | нет | — |
 | `error` | VARCHAR(64) | да | — |
+
+## publication_evidence
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `release_id` | VARCHAR(36) | нет | PK, literature_book_releases.id |
+| `evidence` | JSON | нет | — |
+| `sha256` | VARCHAR(64) | нет | — |
 
 ## quality_evaluations
 

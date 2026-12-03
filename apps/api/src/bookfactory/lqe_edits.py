@@ -157,6 +157,36 @@ def apply(text, edits, issues, protected):
     return text
 
 
+def edited_document(revision, patches, candidate):
+    """Keep block identities and emphasis. Never guess across a formatting boundary."""
+    from .editor import validate_document
+
+    if not revision.document:
+        return None
+    doc = validate_document(revision.document, revision.text)
+    nodes = []
+    pos = 0
+    for block in doc["content"]:
+        for node in block.get("content", []):
+            if node["type"] == "text":
+                end = pos + len(node["text"])
+                nodes.append((pos, end, node))
+                pos = end
+            else:
+                pos += 1
+        pos += 1
+    for patch in sorted(patches, key=lambda p: revision.text.index(p.original), reverse=True):
+        start = revision.text.index(patch.original)
+        end = start + len(patch.original)
+        for left, right, node in nodes:
+            if left <= start and end <= right and "\n" not in patch.replacement:
+                node["text"] = node["text"][:start-left] + patch.replacement + node["text"][end-left:]
+                break
+        else:
+            raise ValueError("Замена затрагивает границу форматирования или абзаца. Разделите её в редакторе.")
+    return validate_document(doc, candidate)
+
+
 def policy(run):
     return run.routing.get("configuration", {}).get("policies", {}).get("values", {})
 
@@ -186,6 +216,9 @@ def stage(db, run, record, issues=None):
             run.source["protected"],
         )
         record["candidate"] = candidate
+        revision = db.get(literature.Revision, prev)
+        if getattr(revision, "document", None):
+            edited_document(revision, Edits.model_validate(record["output"]).edits, candidate)
         report["statistics"] = {
             k: analyze_text(t)
             for k, t in {

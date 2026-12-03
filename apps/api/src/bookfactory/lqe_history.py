@@ -177,6 +177,9 @@ def decide(
                 fresh["candidate"],
                 run.source.get("provider"),
                 revision_source="reviewed_edit",
+                document=lqe_edits.edited_document(
+                    db.get(lit.Revision, body.revision_id), [request], fresh["candidate"]
+                ),
             )
     else:
         issue = next(

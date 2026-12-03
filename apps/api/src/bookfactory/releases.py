@@ -26,6 +26,13 @@ class BookRelease(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
+class PublicationEvidence(Base):
+    __tablename__ = "publication_evidence"
+    release_id: Mapped[str] = mapped_column(ForeignKey("literature_book_releases.id"), primary_key=True)
+    evidence: Mapped[dict] = mapped_column(JSON)
+    sha256: Mapped[str] = mapped_column(String(64))
+
+
 def encoded(obj):
     return {
         "id": obj.id,
@@ -47,9 +54,13 @@ def list_releases(project_id: str, book_id: str, db: Session = Depends(get_db)):
     project(db, project_id)
     book(db, project_id, book_id)
     return [
-        encoded(x)
-        for x in db.scalars(
-            select(BookRelease)
+        {**encoded(x), "publication": proof.evidence if proof and
+         manifest_hash(proof.evidence) == proof.sha256 and
+         proof.evidence.get("release_id") == x.id and
+         proof.evidence.get("release_sha256") == x.manifest_sha256 and
+         manifest_hash(x.manifest) == x.manifest_sha256 else None}
+        for x, proof in db.execute(
+            select(BookRelease, PublicationEvidence).outerjoin(PublicationEvidence)
             .where(BookRelease.project_id == project_id, BookRelease.book_id == book_id)
             .order_by(BookRelease.created_at.desc())
         ).all()
@@ -60,7 +71,16 @@ def list_releases(project_id: str, book_id: str, db: Session = Depends(get_db)):
 def create_release(
     project_id: str, book_id: str, body: ReleaseRequest, db: Session = Depends(get_db)
 ):
-    from .book_audits import BookAudit, build_book_manifest, manifest_anchors
+    release = stage_release(project_id, book_id, body, db)
+    db.commit()
+    db.refresh(release)
+    return encoded(release)
+
+
+def stage_release(project_id: str, book_id: str, body: ReleaseRequest, db: Session):
+    """Build the immutable release in the caller's transaction."""
+    from .book_audits import BookAudit, build_book_manifest
+    from .release_anchors import require_coverage
 
     p = project(db, project_id, True)
     b = book(db, project_id, book_id)
@@ -79,11 +99,9 @@ def create_release(
     if not isinstance(audit.manifest, dict) or manifest_hash(audit.manifest) != audit.manifest_sha256:
         raise HTTPException(409, "Сохранённый снимок аудита повреждён")
     try:
-        anchored = manifest_anchors(audit.manifest)
-    except (ValueError, TypeError, AttributeError) as exc:
-        raise HTTPException(409, "Некорректный снимок временных привязок") from exc
-    if anchored:
-        raise HTTPException(409, "Выпуск книг с временными привязками ещё не поддерживается")
+        require_coverage(audit.manifest, audit.report)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     current = build_book_manifest(db, project_id, book_id, audit.manifest)
     if manifest_hash(current) != audit.manifest_sha256:
         raise HTTPException(409, "После аудита изменился снимок книги")
@@ -111,6 +129,8 @@ def create_release(
             for scene in audit.manifest["scenes"]
         ],
         "chapters": audit.manifest["chapters"],
+        **({"assertion_time_anchors": audit.manifest["assertion_time_anchors"]}
+           if audit.manifest.get("assertion_time_anchors") else {}),
         "previous_releases": [
             {
                 key: previous[key]
@@ -141,9 +161,8 @@ def create_release(
         manifest_sha256=manifest_hash(manifest),
     )
     db.add(release)
-    db.commit()
-    db.refresh(release)
-    return encoded(release)
+    db.flush()
+    return release
 
 
 @router.get("/projects/{project_id}/books/{book_id}/releases/{release_id}/export")

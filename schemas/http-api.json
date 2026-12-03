@@ -48,6 +48,86 @@
         "title": "AccountSession",
         "type": "object"
       },
+      "ActionContract": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "After",
+            "type": "string"
+          },
+          "after_tick": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+$",
+                "type": "string"
+              },
+              {
+                "format": "int64",
+                "type": "integer"
+              }
+            ],
+            "title": "After Tick"
+          },
+          "before": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Before",
+            "type": "string"
+          },
+          "before_tick": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+$",
+                "type": "string"
+              },
+              {
+                "format": "int64",
+                "type": "integer"
+              }
+            ],
+            "title": "Before Tick"
+          },
+          "effects_complete": {
+            "const": true,
+            "title": "Effects Complete",
+            "type": "boolean"
+          },
+          "kind": {
+            "enum": [
+              "holder_transition",
+              "opened_transition"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "target_entity_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Target Entity Id",
+            "type": "string"
+          },
+          "target_quote": {
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Target Quote",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "target_entity_id",
+          "target_quote",
+          "before",
+          "after",
+          "before_tick",
+          "after_tick",
+          "effects_complete"
+        ],
+        "title": "ActionContract",
+        "type": "object"
+      },
       "Alternate": {
         "additionalProperties": false,
         "properties": {
@@ -183,6 +263,61 @@
           "justification"
         ],
         "title": "AnchorInput",
+        "type": "object"
+      },
+      "AtomTime": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+$",
+                "type": "string"
+              },
+              {
+                "format": "int64",
+                "type": "integer"
+              }
+            ],
+            "title": "At"
+          },
+          "calendar_id": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Calendar Id",
+            "type": "string"
+          },
+          "justification": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Justification",
+            "type": "string"
+          },
+          "layer": {
+            "enum": [
+              "reality",
+              "dream",
+              "memory",
+              "plan"
+            ],
+            "title": "Layer",
+            "type": "string"
+          },
+          "quote": {
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Quote",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "calendar_id",
+          "layer",
+          "justification",
+          "quote"
+        ],
+        "title": "AtomTime",
         "type": "object"
       },
       "AuditInput": {
@@ -828,6 +963,77 @@
         "title": "Corpus",
         "type": "object"
       },
+      "CorrectionAtom": {
+        "additionalProperties": false,
+        "properties": {
+          "basis_event_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis Event Id"
+          },
+          "holder_entity_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Holder Entity Id"
+          },
+          "predicate": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Predicate",
+            "type": "string"
+          },
+          "quote": {
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Quote",
+            "type": "string"
+          },
+          "subject_entity_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Subject Entity Id",
+            "type": "string"
+          },
+          "timing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AtomTime"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "value": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "quote",
+          "subject_entity_id",
+          "predicate",
+          "value"
+        ],
+        "title": "CorrectionAtom",
+        "type": "object"
+      },
       "CreateBranch": {
         "properties": {
           "parent_id": {
@@ -876,6 +1082,120 @@
           "base_hash"
         ],
         "title": "Decision",
+        "type": "object"
+      },
+      "DecisionBody": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "default": true,
+            "title": "Active",
+            "type": "boolean"
+          },
+          "atoms": {
+            "items": {
+              "$ref": "#/components/schemas/EventAtom"
+            },
+            "maxItems": 30,
+            "title": "Atoms",
+            "type": "array"
+          },
+          "corrections": {
+            "items": {
+              "$ref": "#/components/schemas/CorrectionAtom"
+            },
+            "maxItems": 30,
+            "title": "Corrections",
+            "type": "array"
+          },
+          "entity_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entity Id"
+          },
+          "expected_context_hash": {
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Expected Context Hash",
+            "type": "string"
+          },
+          "expected_evidence_fingerprint": {
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Expected Evidence Fingerprint",
+            "type": "string"
+          },
+          "expected_manifest_hash": {
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Expected Manifest Hash",
+            "type": "string"
+          },
+          "expected_output_hash": {
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Expected Output Hash",
+            "type": "string"
+          },
+          "expected_revision_id": {
+            "title": "Expected Revision Id",
+            "type": "string"
+          },
+          "expected_version": {
+            "minimum": 0.0,
+            "title": "Expected Version",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "resolve_entity",
+              "reject_inaccurate",
+              "classify_event",
+              "correct_assertion"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "enum": [
+                  "subject",
+                  "holder"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          }
+        },
+        "required": [
+          "kind",
+          "expected_version",
+          "expected_revision_id",
+          "expected_manifest_hash",
+          "expected_output_hash",
+          "expected_evidence_fingerprint",
+          "expected_context_hash",
+          "reason"
+        ],
+        "title": "DecisionBody",
         "type": "object"
       },
       "EmailInput": {
@@ -941,6 +1261,73 @@
           "kind"
         ],
         "title": "EntityBody",
+        "type": "object"
+      },
+      "EventAtom": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Action",
+            "type": "string"
+          },
+          "actor_entity_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Actor Entity Id",
+            "type": "string"
+          },
+          "consequences": {
+            "enum": [
+              "known",
+              "none",
+              "unknown"
+            ],
+            "title": "Consequences",
+            "type": "string"
+          },
+          "consequences_reason": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Consequences Reason",
+            "type": "string"
+          },
+          "contract": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ActionContract"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "quote": {
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Quote",
+            "type": "string"
+          },
+          "timing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AtomTime"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "quote",
+          "action",
+          "actor_entity_id",
+          "consequences",
+          "consequences_reason"
+        ],
+        "title": "EventAtom",
         "type": "object"
       },
       "ExportInput": {
@@ -1295,6 +1682,20 @@
         "title": "Policy",
         "type": "object"
       },
+      "Prepare": {
+        "properties": {
+          "fingerprint": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Fingerprint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fingerprint"
+        ],
+        "title": "Prepare",
+        "type": "object"
+      },
       "Probe": {
         "additionalProperties": false,
         "properties": {
@@ -1513,6 +1914,17 @@
       },
       "Readiness": {
         "properties": {
+          "audit_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audit Sha256"
+          },
           "blockers": {
             "items": {
               "type": "string"
@@ -1531,12 +1943,38 @@
             ],
             "title": "Book Audit Id"
           },
+          "chapters": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Chapters",
+            "type": "object"
+          },
+          "fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fingerprint"
+          },
           "limitations": {
             "items": {
               "type": "string"
             },
             "title": "Limitations",
             "type": "array"
+          },
+          "policy": {
+            "additionalProperties": true,
+            "title": "Policy",
+            "type": "object"
           },
           "scenes": {
             "items": {
@@ -1571,7 +2009,9 @@
           "scenes",
           "limitations",
           "book_audit_id",
-          "series_audit_id"
+          "series_audit_id",
+          "chapters",
+          "policy"
         ],
         "title": "Readiness",
         "type": "object"
@@ -1889,6 +2329,17 @@
             },
             "title": "Blockers",
             "type": "array"
+          },
+          "review_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Sha256"
           },
           "revision_id": {
             "anyOf": [
@@ -4343,6 +4794,69 @@
           }
         },
         "summary": "Publication",
+        "tags": [
+          "Литературное качество"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/books/{book_id}/lqe/publication/prepare": {
+      "post": {
+        "operationId": "prepare_api_v1_projects__project_id__books__book_id__lqe_publication_prepare_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "title": "Book Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Prepare"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Prepare Api V1 Projects  Project Id  Books  Book Id  Lqe Publication Prepare Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Prepare",
         "tags": [
           "Литературное качество"
         ]
@@ -7074,6 +7588,148 @@
         "summary": "Check Scene",
         "tags": [
           "literature"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/extractions/{run_id}/{fact_id}/decisions": {
+      "get": {
+        "operationId": "get_decisions_api_v1_projects__project_id__scenes__scene_id__extractions__run_id___fact_id__decisions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "fact_id",
+            "required": true,
+            "schema": {
+              "title": "Fact Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Decisions",
+        "tags": [
+          "extraction-decisions"
+        ]
+      },
+      "post": {
+        "operationId": "add_decision_api_v1_projects__project_id__scenes__scene_id__extractions__run_id___fact_id__decisions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "fact_id",
+            "required": true,
+            "schema": {
+              "title": "Fact Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecisionBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add Decision",
+        "tags": [
+          "extraction-decisions"
         ]
       }
     },

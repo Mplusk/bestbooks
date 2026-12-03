@@ -711,7 +711,13 @@ def list_checks(project_id: str, scene_id: str, db: Session = Depends(get_db)):
 def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Depends(get_db)):
     project(db, project_id, True)
     obj = scene(db, project_id, scene_id)
+    from .extraction_decisions import latest_scene_decisions
+    from .scoped_identity import require_links
+
+    decisions = latest_scene_decisions(db, project_id, scene_id, obj.revision_id)
     report = db.get(Validation, body.check_id)
+    if decisions and (not report or not report.coverage.get("identity_links")):
+        raise HTTPException(409, "Принятие с авторскими решениями требует проверки связей")
     if (
         obj.revision_id != body.expected_revision_id
         or report is None
@@ -785,6 +791,7 @@ def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Dep
             unique[dedup_key(fact)] = fact
             fact.status = "accepted"
     proposed = list(unique.values())
+    require_links(db, project_id, decisions, report.coverage, proposed)
     head = db.get(BranchHead, (main.id, scene_id))
     if head is None or head.draft_revision_id != obj.revision_id:
         raise HTTPException(409, "STALE_VALIDATION")
@@ -923,7 +930,7 @@ def save_ai_draft(
     text: str,
     provider: str | None,
     branch_id: str | None = None,
-    *, revision_source: str = "ai",
+    *, revision_source: str = "ai", document: dict | None = None,
 ) -> str:
     """Store a draft in the caller's transaction; accepted head stays unchanged."""
     project(db, project_id, True)
@@ -935,6 +942,7 @@ def save_ai_draft(
         text=text,
         sha256=digest(text),
         source=revision_source,
+        document=validate_document(document, text) if document else None,
         provider=provider,
     )
     if branch_id:
@@ -1156,7 +1164,7 @@ def final_validate(
 ) -> dict:
     """Record exact coverage; incomplete formal checks cannot yield an accepting PASS."""
     from .branches import main_branch
-    from .jobs import scene_context, valid_reused_extraction
+    from .jobs import scene_context, valid_reused_extraction, relevant_extraction_decisions
     from .semantic import Entity, WorldEvent, project_state, entity_index, entity_name_key
     from .formal_rules import evaluate_rules, known_health_conflict
 
@@ -1211,6 +1219,21 @@ def final_validate(
         covered.append(role)
     extracted = selected.get("extractor", {})
     evidence = extracted.get("extraction", {})
+    all_decisions = source.get("extraction_decisions", [])
+    approved_decision_ids, decision_proposals = [], []
+    if all_decisions:
+        from .decision_review import effective_proposals
+
+        applicable = relevant_extraction_decisions(source, steps, run.id) if run is not None else []
+        if run is None or len(applicable) != len(all_decisions):
+            incomplete.append("decision_scope_unresolved")
+        approved_decision_ids, decision_proposals, review_incomplete, review_issues = effective_proposals(
+            db, project_id, rev, applicable, selected
+        )
+        incomplete.extend(review_incomplete)
+        issues.extend(review_issues)
+        if any(d.get("kind") != "resolve_entity" for d in all_decisions):
+            incomplete.append("decision_canon_not_supported")
     if extracted and (
         evidence.get("rejected")
         or len(evidence.get("ids", [])) != len(extracted.get("output", {}).get("facts", []))
@@ -1257,6 +1280,20 @@ def final_validate(
         incomplete.append("independent_extraction_coverage")
     entities = db.scalars(select(Entity).where(Entity.project_id == project_id)).all()
     events = db.scalars(select(WorldEvent).where(WorldEvent.project_id == project_id)).all()
+    verified_decision_proposals, verified_decision_events = [], []
+    if decision_proposals:
+        from .decision_review import formal_event_checks, formal_proposal_checks
+
+        verified_decision_proposals, formal_incomplete, formal_issues = formal_proposal_checks(
+            db, project_id, [p for p in decision_proposals if p["kind"] != "resolve_entity"],
+            scoped, entities, events
+        )
+        incomplete.extend(formal_incomplete)
+        issues.extend(formal_issues)
+        verified_decision_events, event_incomplete = formal_event_checks(
+            decision_proposals, scoped, entities, events
+        )
+        incomplete.extend(event_incomplete)
     # Uncompiled rules are never silently treated as satisfied, including empty scenes.
     _, rule_incomplete = evaluate_rules(
         entities,
@@ -1617,6 +1654,15 @@ def final_validate(
                 incomplete.append("unresolved_value_difference")
             continue
         accepted_candidates.append(fact.id)
+    identity_links = []
+    if all_decisions:
+        from .scoped_identity import links
+
+        identity_links = links(db, project_id, all_decisions, proposals.values())
+        if (not identity_links or has_scene_anchors or branch_id
+            or sorted(approved_decision_ids) != sorted(d["id"] for d in all_decisions)
+            or any(link["fact_id"] not in accepted_candidates for link in identity_links)):
+            incomplete.append("identity_resolution_unverified")
     if extracted and not evidence.get("rejected") and len(proposals) == len(candidate_ids):
         covered.append("registered_formal_state")
     if not rev.text.strip():
@@ -1641,6 +1687,11 @@ def final_validate(
     )
     coverage = {
         "kind": "final_validation",
+        "approved_decision_ids": approved_decision_ids,
+        "identity_links": identity_links,
+        "decision_proposals": decision_proposals,
+        "verified_decision_proposals": verified_decision_proposals,
+        "verified_decision_events": verified_decision_events,
         "source_manifest_hash": wanted_hash,
         "branch_id": branch_id,
         "base_canon_head_id": target.canon_head_id,
@@ -1654,6 +1705,19 @@ def final_validate(
             "Проверка опирается на зарегистрированные данные и вероятностные отзывы моделей; она не гарантирует литературное качество или отсутствие пропусков."
         ],
     }
+    if all_decisions:
+        coverage["decision_reviews"] = {
+            role: (selected.get(role, {}).get("output") or {}).get("decision_assessments", [])
+            for role in ("continuity_reviewer", "style_reviewer")
+        }
+        first = selected.get("continuity_reviewer", {})
+        second = selected.get("style_reviewer", {})
+        if (first.get("provider"), first.get("actual_model") or first.get("model")) == (
+            second.get("provider"), second.get("actual_model") or second.get("model")
+        ):
+            coverage["limitations"].append(
+                "Роли рецензентов использовали одну модель; статистическая независимость не подтверждена."
+            )
     report = Validation(
         id=uid(),
         project_id=project_id,

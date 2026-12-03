@@ -10,6 +10,7 @@ type Release = {
   created_at: string;
   manifest_sha256: string;
   manifest: { limitations?: string[] };
+  publication?: object | null;
 };
 export function BookReleases({ projectId, bookId }: { projectId: string; bookId: string }) {
   const base = `/projects/${encodeURIComponent(projectId)}/books/${encodeURIComponent(bookId)}`;
@@ -80,7 +81,7 @@ export function BookReleases({ projectId, bookId }: { projectId: string; bookId:
               disabled={busy}
               onClick={() => void post('/releases', { audit_id: a.id })}
             >
-              Зафиксировать выпуск
+              Зафиксировать архивный выпуск
             </button>
           )}
         </div>
@@ -95,6 +96,13 @@ export function BookReleases({ projectId, bookId }: { projectId: string; bookId:
           <div key={r.id} className="document-row">
             <strong>{new Date(r.created_at).toLocaleString('ru-RU')}</strong>
             <small>Зафиксированный снимок · {r.manifest_sha256.slice(0, 12)}</small>
+            {r.publication ? (
+              <details>
+                <summary>Выпуск {r.id.slice(0, 8)} прошёл LQE при подготовке к публикации</summary>
+                <p>Заключение относится к сохранённому снимку. Для текущего текста обновите сводку.</p>
+                <pre className="report-json">{JSON.stringify(r.publication, null, 2)}</pre>
+              </details>
+            ) : <small>Архивный выпуск без заключения о готовности к публикации</small>}
             {r.manifest.limitations?.map((l) => (
               <p key={l}>{l}</p>
             ))}

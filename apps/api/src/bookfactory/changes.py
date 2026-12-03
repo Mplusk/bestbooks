@@ -184,9 +184,11 @@ def decide(project_id: str, id: str, body: Decision, db: Session = Depends(get_d
             affected = db.get(Fact, fact_id) if fact_id else None
             if affected and affected.source_revision_id:
                 from .assertion_anchors import block_anchored_acceptance
+                from .extraction_decisions import block_decision_acceptance
                 revision = db.get(Revision, affected.source_revision_id)
                 if revision:
                     block_anchored_acceptance(db, project_id, revision.scene_id, revision.id)
+                    block_decision_acceptance(db, project_id, revision.scene_id, revision.id)
         if change.old_id:
             db.get(Fact, change.old_id).status = "superseded"
         if change.proposed_id:

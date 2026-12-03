@@ -304,6 +304,41 @@ class HistoryRecord(BaseModel):
     data: dict
 
 
+class ArchivedDecisionRecord(BaseModel):
+    id: str
+    scene_id: str
+    revision_id: str
+    fact_id: str
+    provenance: dict
+
+
+class ArchivedDecisionCanonRecord(BaseModel):
+    id: str
+    scene_id: str
+    revision_id: str
+    commit_id: str
+    original_fact_id: str
+    decision_id: str
+    validation_id: str
+    accepted_fact_id: str
+    evidence: dict
+    evidence_hash: str
+    identity_bindings: dict
+
+
+class ArchivedDecisionEventRecord(BaseModel):
+    id: str
+    scene_id: str
+    revision_id: str
+    commit_id: str
+    original_fact_id: str
+    decision_id: str
+    validation_id: str
+    actor_entity_id: str
+    original: dict
+    actor_snapshot: dict
+
+
 class HistoricalBookRecord(BaseModel):
     id: str
     book_id: str
@@ -344,6 +379,9 @@ class Archive(BaseModel):
     storyline_deadlines: list[StorylineRecord] = Field(default_factory=list, max_length=50000)
     revalidations: list[RevalidationRecord] = Field(default_factory=list, max_length=100000)
     history: list[HistoryRecord] = Field(default_factory=list, max_length=100000)
+    archived_decisions: list[ArchivedDecisionRecord] = Field(default_factory=list, max_length=100000)
+    archived_decision_canon: list[ArchivedDecisionCanonRecord] = Field(default_factory=list, max_length=100000)
+    archived_decision_events: list[ArchivedDecisionEventRecord] = Field(default_factory=list, max_length=100000)
     historical_books: list[HistoricalBookRecord] = Field(default_factory=list, max_length=50000)
 
 
@@ -365,6 +403,14 @@ def remap_refs(value, ids, field=""):
     if isinstance(value, dict):
         return {ids.get(key, key): remap_refs(item, ids, key) for key, item in value.items()}
     return value
+
+
+def remap_decision_history(provenance, ids):
+    # The run and decision are immutable historical evidence. Only the
+    # explicit local binding follows regenerated entity IDs.
+    if "local_identity" not in provenance:
+        return provenance
+    return {**provenance, "local_identity": remap_refs(provenance["local_identity"], ids)}
 
 
 def content_hash(data: Archive) -> str:
@@ -510,6 +556,19 @@ def content_hash(data: Archive) -> str:
         # verified separately and derived again after remapping.
         label(data.assertion_time_anchors, "anchor:", lambda x: (ref(x.scene_id), ref(x.revision_id), ref(x.fact_id), x.at, x.calendar_id, x.layer))
         fields["assertion_time_anchors"] = data.assertion_time_anchors
+    if data.archived_decisions:
+        label(data.archived_decisions, "decision-history:", lambda x: remap_decision_history(x.provenance, labels))
+        fields["archived_decisions"] = data.archived_decisions
+    if data.archived_decision_canon or data.archived_decision_events:
+        label(data.validations, "validation:", lambda x: (
+            ref(x.scene_id), ref(x.revision_id), x.status, x.created_at.isoformat()))
+    if data.archived_decision_canon:
+        label(data.archived_decision_canon, "decision-canon:", lambda x: (
+            ref(x.commit_id), ref(x.decision_id), ref(x.accepted_fact_id)))
+        fields["archived_decision_canon"] = data.archived_decision_canon
+    if data.archived_decision_events:
+        label(data.archived_decision_events, "decision-event:", lambda x: x.original)
+        fields["archived_decision_events"] = data.archived_decision_events
     normalized = {
         "title": data.title,
         "description": data.description,
@@ -519,6 +578,17 @@ def content_hash(data: Archive) -> str:
         rows = []
         for item in records:
             row = item.model_dump(mode="json")
+            if name in {"archived_decisions", "archived_decision_events"}:
+                # Original IDs are evidence, not references in the new project.
+                original_field = "provenance" if name == "archived_decisions" else "original"
+                provenance = row.pop(original_field)
+                actor_snapshot = row.pop("actor_snapshot") if name == "archived_decision_events" else None
+                row = remap_refs(row, labels)
+                row[original_field] = remap_decision_history(provenance, labels) if name == "archived_decisions" else provenance
+                if name == "archived_decision_events":
+                    row["actor_snapshot"] = actor_snapshot
+                rows.append(row)
+                continue
             if name == "entities" and not row.get("aliases"):
                 row.pop("aliases", None)
             if name == "world_events" and row.get("timing") is None:
@@ -527,6 +597,15 @@ def content_hash(data: Archive) -> str:
                 row.pop("calendar_id", None)
             if name == "assertion_time_anchors":
                 row.pop("fingerprint", None)
+            if name == "archived_decision_canon":
+                row.pop("evidence_hash", None)
+                row["evidence"]["decision"] = ref(row["evidence"].get("decision"))
+                row["evidence"]["validation"] = ref(row["evidence"].get("validation"))
+                original_proposal = row["identity_bindings"].pop("original_proposal", None)
+                row = remap_refs(row, labels)
+                row["identity_bindings"]["original_proposal"] = original_proposal
+                rows.append(row)
+                continue
             if name == "facts":
                 # Preserve the hash of older archives which lack these fields.
                 row = {
@@ -549,6 +628,72 @@ def content_hash(data: Archive) -> str:
 def export_archive(
     project_id: str, db: Session = Depends(get_db), include_history_payload: bool = False
 ):
+    from .extraction_decisions import ExtractionDecision
+    from .archived_decisions import ArchivedDecision, ArchivedDecisionCanon, ArchivedDecisionEvent
+    from .decision_canon import DecisionCanonProvenance, DecisionCanonEvent
+    from .semantic import Entity, WorldEvent
+    from .archived_decision_evidence import validate_decision_provenance
+    from .extraction_decisions import encode_decision
+    archived_decisions = [values(x, ("id", "scene_id", "revision_id", "fact_id", "provenance"))
+        for x in db.scalars(select(ArchivedDecision).where(ArchivedDecision.project_id == project_id)).all()]
+    for decision in db.scalars(select(ExtractionDecision).where(ExtractionDecision.project_id == project_id)).all():
+        from .jobs import Run
+        run = db.get(Run, decision.run_id)
+        revision = db.get(Revision, decision.revision_id)
+        steps = [s for s in (run.steps if run else []) if s.get("role") == "extractor" and s.get("status") == "succeeded"]
+        if not run or not revision or len(steps) != 1:
+            raise HTTPException(409, "Исходное извлечение авторского решения недоступно")
+        provenance = {"decision": encode_decision(decision), "run": {"id": run.id, "kind": run.kind,
+            "project_id": run.project_id, "scene_id": run.scene_id, "source": run.source}, "step": {k: steps[0].get(k)
+            for k in ("role", "status", "target_revision_id", "source_manifest_hash", "output", "extraction")}}
+        try:
+            validate_decision_provenance(provenance, text=revision.text)
+        except (ValueError, TypeError, KeyError) as exc:
+            raise HTTPException(409, "Повреждено происхождение авторского решения") from exc
+        if decision.kind == "resolve_entity" and decision.active:
+            entity = db.get(Entity, decision.payload["entity_id"])
+            if not entity or entity.project_id != project_id:
+                raise HTTPException(409, "Сущность решения отсутствует в проекте")
+            provenance["local_identity"] = {
+                "original": entity.id, "entity_id": entity.id, "name": entity.name, "kind": entity.kind,
+            }
+        archived_decisions.append({"id": decision.id, "scene_id": decision.scene_id,
+            "revision_id": decision.revision_id, "fact_id": decision.fact_id, "provenance": provenance})
+    canon_fields = ("id", "scene_id", "revision_id", "commit_id", "original_fact_id",
+                    "decision_id", "validation_id", "accepted_fact_id", "evidence", "evidence_hash")
+    archived_decision_canon = [values(x, canon_fields) for x in db.scalars(
+        select(ArchivedDecisionCanon).where(ArchivedDecisionCanon.project_id == project_id)).all()]
+    historical_links = db.scalars(select(ArchivedDecisionCanon).where(ArchivedDecisionCanon.project_id == project_id)).all()
+    for row, link in zip(archived_decision_canon, historical_links):
+        row["identity_bindings"] = link.identity_bindings
+    for link in db.scalars(select(DecisionCanonProvenance).where(DecisionCanonProvenance.project_id == project_id)).all():
+        row = values(link, canon_fields)
+        atom = link.evidence.get("correction", {})
+        row["identity_bindings"] = {key + "_original": atom.get(key + "_id") for key in ("subject_entity", "holder_entity", "basis_event")}
+        row["identity_bindings"].update({key + "_id": atom.get(key + "_id") for key in ("subject_entity", "holder_entity", "basis_event")})
+        for key in ("subject_entity", "holder_entity"):
+            entity = db.get(Entity, atom.get(key + "_id")) if atom.get(key + "_id") else None
+            if entity and entity.project_id != project_id:
+                raise HTTPException(409, "Сущность решения относится к другому проекту")
+            row["identity_bindings"][key + "_snapshot"] = {"name": entity.name, "kind": entity.kind} if entity else None
+        basis = db.get(WorldEvent, atom.get("basis_event_id")) if atom.get("basis_event_id") else None
+        if basis and basis.project_id != project_id:
+            raise HTTPException(409, "Источник знания относится к другому проекту")
+        row["identity_bindings"]["basis_event_snapshot"] = values(basis, ("predicate", "value", "at", "reading_order", "layer", "source")) if basis else None
+        row["identity_bindings"]["original_proposal"] = link.evidence.get("verified_proposal")
+        row["identity_bindings"]["original_proposal_hash"] = manifest_hash(link.evidence.get("verified_proposal"))
+        archived_decision_canon.append(row)
+    event_refs = ("id", "scene_id", "revision_id", "commit_id", "original_fact_id", "decision_id", "validation_id", "actor_entity_id")
+    archived_decision_events = [values(x, (*event_refs, "original", "actor_snapshot")) for x in db.scalars(
+        select(ArchivedDecisionEvent).where(ArchivedDecisionEvent.project_id == project_id)).all()]
+    for event in db.scalars(select(DecisionCanonEvent).where(DecisionCanonEvent.project_id == project_id)).all():
+        actor, validation = db.get(Entity, event.actor_entity_id), db.get(Validation, event.validation_id)
+        if not actor or actor.project_id != project_id or not validation or validation.project_id != project_id:
+            raise HTTPException(409, "Отсутствует источник архивируемого события")
+        original = {"event": values(event, (*event_refs, "project_id", "action", "at", "calendar_id", "layer", "atom_hash", "evidence", "evidence_hash")),
+                    "validation": values(validation, ("id", "project_id", "scene_id", "revision_id", "status", "coverage", "issues"))}
+        archived_decision_events.append({**values(event, event_refs), "original": original,
+            "actor_snapshot": {"original_id": actor.id, "name": actor.name, "kind": actor.kind}})
     from .semantic import Entity, WorldEvent, SceneScope
     from .assertion_anchors import AssertionTimeAnchor
     from .campaigns import Chapter, ChapterScene
@@ -871,6 +1016,9 @@ def export_archive(
             for x in revalidations
         ],
         history=history,
+        archived_decisions=archived_decisions,
+        archived_decision_canon=archived_decision_canon,
+        archived_decision_events=archived_decision_events,
         historical_books=[
             values(
                 x,
@@ -887,6 +1035,11 @@ def export_archive(
             for x in historical_books
         ],
     )
+    if data.archived_decisions or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("approved_decision_ids") for r in data.validations):
+        try:
+            validate_archive(data)
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise HTTPException(409, f"Нельзя сохранить неполную историю решений. {exc}") from exc
     payload = data.model_dump_json().encode("utf-8")
     manifest = {
         "format": "bookfactory-implemented-data",
@@ -950,6 +1103,9 @@ def validate_archive(data: Archive):
         data.storyline_deadlines,
         data.revalidations,
         data.history,
+        data.archived_decisions,
+        data.archived_decision_canon,
+        data.archived_decision_events,
         data.historical_books,
     )
     ids = [x.id for group in groups for x in group]
@@ -972,6 +1128,248 @@ def validate_archive(data: Archive):
     styles = {x.id: x for x in data.style_cards}
     fact_ids = {x.id for x in data.facts}
     facts_by_id = {x.id: x for x in data.facts}
+    from .archived_decision_evidence import validate_decision_provenance
+    from .semantic import entity_name_key
+
+    entity_name_counts = {}
+    for candidate in entities.values():
+        key = entity_name_key(candidate.name)
+        entity_name_counts[key] = entity_name_counts.get(key, 0) + 1
+
+    for archived in data.archived_decisions:
+        revision = revs.get(archived.revision_id)
+        fact = facts_by_id.get(archived.fact_id)
+        if (not revision or revision.scene_id != archived.scene_id
+            or not fact or fact.source_revision_id != archived.revision_id):
+            raise ValueError("Архивное решение относится к другой сцене")
+        validate_decision_provenance(archived.provenance, text=revision.text)
+        evidence = archived.provenance["decision"]["evidence_snapshot"]
+        if any(getattr(fact, key) != evidence.get(key) for key in (
+            "subject", "predicate", "value", "quote", "modality", "holder",
+            "start_offset", "end_offset", "quote_sha256"
+        )):
+            raise ValueError("Архивное решение не соответствует факту")
+    decisions_by_id = {x.id: x for x in data.archived_decisions}
+    from .archived_decision_evidence import validate_decision_links
+
+    validate_decision_links(decisions_by_id, commits, reports, facts_by_id, entities,
+                            data.archived_decision_events, data.archived_decision_canon)
+    for item in data.archived_decision_canon:
+        commit, decision, report = commits.get(item.commit_id), decisions_by_id.get(item.decision_id), reports.get(item.validation_id)
+        original, accepted = facts_by_id.get(item.original_fact_id), facts_by_id.get(item.accepted_fact_id)
+        if (not commit or not decision or not report or not original or not accepted
+            or commit.scene_id != item.scene_id or commit.revision_id != item.revision_id
+            or commit.validation_id != item.validation_id or decision.scene_id != item.scene_id
+            or decision.revision_id != item.revision_id or decision.fact_id != item.original_fact_id
+            or report.scene_id != item.scene_id or report.revision_id != item.revision_id
+            or original.source_revision_id != item.revision_id or accepted.source_revision_id != item.revision_id
+            or accepted.source_type != "author_correction" or accepted.status not in {"accepted", "superseded"}
+            or report.status != "PASS" or report.coverage.get("kind") != "final_validation"
+            or report.coverage.get("not_run") != []
+            or not isinstance(report.coverage.get("approved_decision_ids"), list)
+            or not isinstance(report.coverage.get("canon_fact_ids"), list)
+            or item.decision_id not in report.coverage.get("approved_decision_ids", [])
+            or item.accepted_fact_id not in report.coverage.get("canon_fact_ids", [])
+            or any(not isinstance(issue, dict) or issue.get("severity") in {"major", "blocker"}
+                   for issue in report.issues)
+            or item.accepted_fact_id not in commit.fact_ids
+            or item.evidence.get("decision") != item.decision_id
+            or item.evidence.get("validation") != item.validation_id
+            or item.evidence.get("quote_sha256") != accepted.quote_sha256
+            or item.evidence.get("start") != accepted.start_offset
+            or item.evidence.get("end") != accepted.end_offset
+            or item.evidence.get("original") != decision.provenance["decision"].get("evidence_snapshot")
+            or manifest_hash(item.evidence) != item.evidence_hash):
+            raise ValueError("Повреждена архивная связь исправленного факта")
+        correction = item.evidence.get("correction")
+        if not isinstance(correction, dict):
+            raise ValueError("Отсутствует атомарное исправление")
+        original_decision = decision.provenance["decision"]
+        decision_payload = original_decision.get("payload")
+        if not isinstance(decision_payload, dict):
+            raise ValueError("Повреждено авторское решение")
+        original_corrections = decision_payload.get("corrections", [])
+        if (original_decision.get("kind") != "correct_assertion" or not original_decision.get("active")
+            or not isinstance(original_corrections, list)
+            or sum(isinstance(atom, dict) and all(atom.get(k) == correction.get(k)
+                   for k in ("predicate", "value", "quote")) for atom in original_corrections) != 1):
+            raise ValueError("Автор не подтверждал исправление")
+        original_atom = next(atom for atom in original_corrections if isinstance(atom, dict) and all(
+            atom.get(k) == correction.get(k) for k in ("predicate", "value", "quote")))
+        bindings = item.identity_bindings
+        for key in ("subject_entity", "holder_entity", "basis_event"):
+            if (bindings.get(key + "_original") != original_atom.get(key + "_id")
+                or bindings.get(key + "_id") != correction.get(key + "_id")):
+                raise ValueError("Нарушена связь исходной и восстановленной сущности")
+        proposal = bindings.get("original_proposal")
+        if not isinstance(proposal, dict) or manifest_hash(proposal) != bindings.get("original_proposal_hash"):
+            raise ValueError("Повреждён исходный проверенный вывод")
+        original_to_local = {
+            original_decision["id"]: item.decision_id,
+            original_decision["fact_id"]: item.original_fact_id,
+            original_decision["revision_id"]: item.revision_id,
+            original_decision["scene_id"]: item.scene_id,
+        }
+        for key in ("subject_entity", "holder_entity", "basis_event"):
+            if bindings.get(key + "_original"):
+                original_to_local[bindings[key + "_original"]] = bindings.get(key + "_id")
+        local_proposal = remap_refs(proposal, original_to_local)
+        checks = report.coverage.get("verified_decision_proposals")
+        if (item.evidence.get("verified_proposal") != local_proposal
+            or not isinstance(report.coverage.get("decision_proposals"), list)
+            or local_proposal not in report.coverage.get("decision_proposals", [])
+            or not isinstance(checks, list)
+            or sum(isinstance(c, dict) and c.get("proposal_hash") == manifest_hash(proposal)
+                   and c.get("status") == "PASS" for c in checks) != 1
+            or proposal.get("decision_id") != original_decision["id"]
+            or proposal.get("original_fact_id") != original_decision["fact_id"]
+            or proposal.get("kind") != "correct_assertion"
+            or proposal.get("time_status") != "author_declared"
+            or proposal.get("entity_id") != original_atom.get("subject_entity_id")
+            or proposal.get("holder_entity_id") != original_atom.get("holder_entity_id")
+            or proposal.get("basis_event_id") != original_atom.get("basis_event_id")
+            or any(proposal.get(k) != original_atom.get(k) for k in ("predicate", "value", "quote", "timing"))):
+            raise ValueError("Формальная проверка исправления не подтверждена")
+        timing = proposal.get("timing")
+        try:
+            tick = int(timing["at"])
+            q, start, end = timing["quote"], timing["start_offset"], timing["end_offset"]
+            text = revs[item.revision_id].text
+            if (not isinstance(timing["at"], str) or str(tick) != timing["at"]
+                or not -(2**63) <= tick <= 2**63 - 1
+                or timing["layer"] not in {"reality", "dream", "memory", "plan"}
+                or not isinstance(timing["calendar_id"], str) or not timing["calendar_id"].strip()
+                or not isinstance(timing["justification"], str) or not timing["justification"].strip()
+                or not isinstance(q, str) or not q or type(start) is not int or type(end) is not int
+                or start < 0 or end > len(text) or end <= start or text[start:end] != q
+                or text.count(q) != 1 or digest(q) != timing["quote_sha256"]):
+                raise ValueError("invalid time")
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Время исправления не подтверждено") from exc
+        for key in ("subject_entity", "holder_entity"):
+            mapped_id = bindings.get(key + "_id")
+            entity = entities.get(mapped_id) if mapped_id else None
+            expected = {"name": entity.name, "kind": entity.kind} if entity else None
+            if bindings.get(key + "_snapshot") != expected:
+                raise ValueError("Сущность не соответствует исходному снимку")
+            if entity and entity_name_counts.get(entity_name_key(entity.name)) != 1:
+                raise ValueError("Исходная сущность неоднозначна")
+        event = events.get(bindings.get("basis_event_id")) if bindings.get("basis_event_id") else None
+        event_snapshot = {k: getattr(event, k) for k in ("predicate", "value", "at", "reading_order", "layer", "source")} if event else None
+        if bindings.get("basis_event_snapshot") != event_snapshot:
+            raise ValueError("Источник знания не соответствует исходному снимку")
+        if (not isinstance(correction, dict) or correction.get("subject_entity_id") not in entities
+            or entities[correction["subject_entity_id"]].name != accepted.subject
+            or correction.get("predicate") != accepted.predicate or correction.get("value") != accepted.value
+            or correction.get("quote") != accepted.quote
+            or correction.get("basis_event_id") != accepted.basis_event_id):
+            raise ValueError("Исправленный факт не соответствует доказательству")
+        holder_id = correction.get("holder_entity_id")
+        if ((holder_id is None and accepted.holder is not None)
+            or (holder_id is not None and (holder_id not in entities
+                or entities[holder_id].kind != "character" or entities[holder_id].name != accepted.holder))):
+            raise ValueError("Некорректный носитель исправленного факта")
+    for item in data.archived_decision_events:
+        commit, decision, report = commits.get(item.commit_id), decisions_by_id.get(item.decision_id), reports.get(item.validation_id)
+        fact, actor, revision = facts_by_id.get(item.original_fact_id), entities.get(item.actor_entity_id), revs.get(item.revision_id)
+        if (not commit or not decision or not report or not fact or not actor or not revision
+            or commit.scene_id != item.scene_id or commit.revision_id != item.revision_id
+            or commit.validation_id != item.validation_id or decision.scene_id != item.scene_id
+            or decision.revision_id != item.revision_id or decision.fact_id != item.original_fact_id
+            or report.scene_id != item.scene_id or report.revision_id != item.revision_id
+            or fact.source_revision_id != item.revision_id or report.status != "PASS"
+            or report.coverage.get("kind") != "final_validation" or report.coverage.get("not_run") != []
+            or not isinstance(report.coverage.get("approved_decision_ids"), list)
+            or item.decision_id not in report.coverage.get("approved_decision_ids", [])
+            or entity_name_counts.get(entity_name_key(actor.name)) != 1):
+            raise ValueError("Повреждена архивная связь события")
+        original = item.original
+        event, validation = original.get("event"), original.get("validation")
+        decision_original = decision.provenance["decision"]
+        if not isinstance(event, dict) or not isinstance(validation, dict):
+            raise ValueError("Отсутствует историческое доказательство события")
+        evidence = event.get("evidence")
+        if (not isinstance(evidence, dict) or manifest_hash(evidence) != event.get("evidence_hash")
+            or evidence.get("original") != decision_original.get("evidence_snapshot")
+            or event.get("project_id") != decision_original.get("project_id")
+            or event.get("scene_id") != decision_original.get("scene_id")
+            or event.get("revision_id") != decision_original.get("revision_id")
+            or event.get("original_fact_id") != decision_original.get("fact_id")
+            or event.get("decision_id") != decision_original.get("id")
+            or evidence.get("decision") != event.get("decision_id")
+            or evidence.get("validation") != event.get("validation_id")
+            or validation.get("id") != event.get("validation_id")
+            or validation.get("project_id") != event.get("project_id")
+            or validation.get("scene_id") != event.get("scene_id")
+            or validation.get("revision_id") != event.get("revision_id")
+            or validation.get("status") != "PASS"
+            or item.actor_snapshot != {"original_id": event.get("actor_entity_id"), "name": actor.name, "kind": actor.kind}):
+            raise ValueError("Историческое доказательство события повреждено")
+        atom = evidence.get("atom")
+        proposal = evidence.get("verified_proposal")
+        payload = decision_original.get("payload")
+        if (not isinstance(atom, dict) or not isinstance(proposal, dict) or not isinstance(payload, dict)
+            or not isinstance(payload.get("atoms"), list)
+            or decision_original.get("kind") != "classify_event" or not decision_original.get("active")
+            or atom not in payload.get("atoms", []) or manifest_hash(atom) != event.get("atom_hash")
+            or atom.get("actor_entity_id") != event.get("actor_entity_id")
+            or atom.get("action") != event.get("action") or atom.get("consequences") not in {"known", "none"}
+            or not isinstance(atom.get("consequences_reason"), str) or not atom["consequences_reason"].strip()
+            or not isinstance(atom.get("quote"), str) or not atom["quote"]
+            or revision.text.count(atom["quote"]) != 1 or atom["quote"] not in (fact.quote or "")):
+            raise ValueError("Действие не соответствует авторскому решению")
+        timing = atom.get("timing")
+        try:
+            tick = int(timing["at"])
+            q, start, end = timing["quote"], timing["start_offset"], timing["end_offset"]
+            if (not isinstance(timing["at"], str) or str(tick) != timing["at"]
+                or not -(2**63) <= tick <= 2**63 - 1 or tick != event.get("at")
+                or timing["calendar_id"] != event.get("calendar_id") or timing["layer"] != event.get("layer")
+                or timing["layer"] not in {"reality", "dream", "memory", "plan"}
+                or not isinstance(timing["calendar_id"], str) or not timing["calendar_id"].strip()
+                or not isinstance(timing["justification"], str) or not timing["justification"].strip()
+                or not isinstance(q, str) or not q or type(start) is not int or type(end) is not int
+                or start < 0 or end > len(revision.text) or end <= start or revision.text[start:end] != q or revision.text.count(q) != 1
+                or digest(q) != timing["quote_sha256"]):
+                raise ValueError("invalid time")
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Время архивного события не подтверждено") from exc
+        coverage = validation.get("coverage")
+        if (not isinstance(coverage, dict) or coverage.get("kind") != "final_validation"
+            or not isinstance(coverage.get("approved_decision_ids"), list)
+            or not isinstance(coverage.get("decision_proposals"), list)
+            or not isinstance(coverage.get("verified_decision_events"), list)
+            or not isinstance(validation.get("issues"), list)
+            or any(not isinstance(issue, dict) or issue.get("severity") in {"major", "blocker"} for issue in validation["issues"])
+            or coverage.get("not_run") != [] or event.get("decision_id") not in coverage.get("approved_decision_ids", [])
+            or proposal not in coverage.get("decision_proposals", [])
+            or sum(isinstance(check, dict) and check.get("proposal_hash") == manifest_hash(proposal)
+                   and check.get("status") == "PASS" for check in coverage.get("verified_decision_events", [])) != 1
+            or proposal.get("decision_id") != event.get("decision_id")
+            or proposal.get("original_fact_id") != event.get("original_fact_id")
+            or proposal.get("kind") != "classify_event" or proposal.get("atom_hash") != event.get("atom_hash")
+            or proposal.get("entity_id") != event.get("actor_entity_id")
+            or proposal.get("quote") != atom.get("quote") or proposal.get("action") != atom.get("action")
+            or proposal.get("consequences") != atom.get("consequences")
+            or proposal.get("consequences_reason") != atom.get("consequences_reason")
+            or proposal.get("time_status") != "author_declared" or proposal.get("timing") != timing):
+            raise ValueError("Формальная проверка архивного события неполна")
+        original_to_local = {
+            event["decision_id"]: item.decision_id,
+            event["original_fact_id"]: item.original_fact_id,
+            event["actor_entity_id"]: item.actor_entity_id,
+            event["validation_id"]: item.validation_id,
+            event["scene_id"]: item.scene_id,
+            event["revision_id"]: item.revision_id,
+            event["commit_id"]: item.commit_id,
+        }
+        local_proposal = remap_refs(proposal, original_to_local)
+        if (not isinstance(report.coverage.get("decision_proposals"), list)
+            or not isinstance(report.coverage.get("verified_decision_events"), list)
+            or local_proposal not in report.coverage.get("decision_proposals", [])
+            or sum(isinstance(check, dict) and check.get("proposal_hash") == manifest_hash(proposal)
+                   and check.get("status") == "PASS" for check in report.coverage.get("verified_decision_events", [])) != 1):
+            raise ValueError("Историческая проверка расходится с сохранённым отчётом")
     for historical in data.historical_books:
         if (
             historical.book_id not in books
@@ -1282,6 +1680,8 @@ def validate_archive(data: Archive):
                 rid = refs.get(name)
                 if rid is not None and (rid not in revs or revs[rid].scene_id != sid):
                     raise ValueError("Некорректная ревизия канона")
+    from .release_anchors import validate_archive_release
+    anchor_index = {x.id: x for x in data.assertion_time_anchors}
     for release in data.releases:
         if (
             release.book_id not in books
@@ -1299,6 +1699,9 @@ def validate_archive(data: Archive):
             or audits[release.manifest["book_audit_id"]].book_id != release.book_id
         ):
             raise ValueError("Не найден аудит релиза")
+        validate_archive_release(
+            release, audits.get(release.manifest.get("book_audit_id")), anchor_index, facts_by_id, revs
+        )
         for item in release.manifest.get("scenes", []):
             if (
                 not isinstance(item, dict)
@@ -1335,6 +1738,9 @@ def validate_archive(data: Archive):
             or manifest_hash(audit.manifest) != audit.manifest_sha256
         ):
             raise ValueError("Некорректный аудит")
+    correction_counts = {}
+    for link in data.archived_decision_canon:
+        correction_counts[link.accepted_fact_id] = correction_counts.get(link.accepted_fact_id, 0) + 1
     for f in data.facts:
         if f.basis_event_id is not None and f.basis_event_id not in events:
             raise ValueError("Источник знания отсутствует в проекте")
@@ -1343,9 +1749,11 @@ def validate_archive(data: Archive):
             "accepted",
             "rejected",
             "superseded",
-        ) or f.source_type not in ("author_declaration", "model_extraction"):
+        ) or f.source_type not in ("author_declaration", "model_extraction", "author_correction"):
             raise ValueError("Источник или статус факта не поддерживается")
-        if f.source_type == "model_extraction":
+        if f.source_type == "author_correction" and correction_counts.get(f.id) != 1:
+            raise ValueError("Отсутствует происхождение исправленного факта")
+        if f.source_type in {"model_extraction", "author_correction"}:
             if (
                 f.source_revision_id not in revs
                 or not f.quote
@@ -1500,6 +1908,9 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
                 data.storyline_deadlines,
                 data.revalidations,
                 data.history,
+                data.archived_decisions,
+                data.archived_decision_canon,
+                data.archived_decision_events,
                 data.historical_books,
             )
             for obj in group
@@ -1606,6 +2017,12 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
             )
         db.flush()
         for x in data.validations:
+            coverage = remap_refs(x.coverage, ids)
+            if x.coverage.get("identity_links"):
+                # Preserve the original hashed source alongside local references.
+                coverage["archived_identity_manifest"] = x.coverage.get(
+                    "archived_identity_manifest", x.coverage.get("source_manifest")
+                )
             db.add(
                 Validation(
                     id=ids[x.id],
@@ -1613,7 +2030,7 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
                     scene_id=ids[x.scene_id],
                     revision_id=ids[x.revision_id],
                     status=x.status,
-                    coverage=remap_refs(x.coverage, ids),
+                    coverage=coverage,
                     issues=remap_refs(x.issues, ids),
                     created_at=x.created_at,
                 )
@@ -1683,6 +2100,7 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
             original = historical_by_id[historical_id]
             return remap_refs(original.manifest, ids)
 
+        from .release_anchors import remap_anchors
         mapped_audits, mapped_releases, visiting = {}, {}, set()
 
         def map_audit(audit_id):
@@ -1694,6 +2112,7 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
             visiting.add(marker)
             original = audit_by_id[audit_id]
             content = remap_refs(original.manifest, ids)
+            remap_anchors(db, original.manifest, content)
             for entry in content.get("scenes", []):
                 if isinstance(entry.get("source"), dict):
                     entry["source_hash"] = manifest_hash(entry["source"])
@@ -1740,6 +2159,7 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
             visiting.add(marker)
             original = release_by_id[release_id]
             content = remap_refs(original.manifest, ids)
+            remap_anchors(db, original.manifest, content)
             for old, entry in zip(
                 original.manifest.get("previous_releases", []), content.get("previous_releases", [])
             ):
@@ -1962,6 +2382,30 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
                     data=remap_refs(safe_data(x.kind, x.data, True), ids),
                 )
             )
+        from .archived_decisions import ArchivedDecision, ArchivedDecisionCanon, ArchivedDecisionEvent
+        for x in data.archived_decisions:
+            db.add(ArchivedDecision(id=ids[x.id], project_id=p.id,
+                scene_id=ids[x.scene_id], revision_id=ids[x.revision_id], fact_id=ids[x.fact_id],
+                provenance=remap_decision_history(x.provenance, ids)))
+        db.flush()
+        for x in data.archived_decision_canon:
+            mapped_evidence = remap_refs(x.evidence, ids)
+            mapped_evidence["decision"] = ids[x.decision_id]
+            mapped_evidence["validation"] = ids[x.validation_id]
+            original_proposal = x.identity_bindings.get("original_proposal")
+            mapped_bindings = remap_refs({k: v for k, v in x.identity_bindings.items() if k != "original_proposal"}, ids)
+            mapped_bindings["original_proposal"] = original_proposal
+            db.add(ArchivedDecisionCanon(id=ids[x.id], project_id=p.id,
+                scene_id=ids[x.scene_id], revision_id=ids[x.revision_id], commit_id=ids[x.commit_id],
+                original_fact_id=ids[x.original_fact_id], decision_id=ids[x.decision_id],
+                validation_id=ids[x.validation_id], accepted_fact_id=ids[x.accepted_fact_id],
+                evidence=mapped_evidence, evidence_hash=manifest_hash(mapped_evidence),
+                identity_bindings=mapped_bindings))
+        for x in data.archived_decision_events:
+            db.add(ArchivedDecisionEvent(id=ids[x.id], project_id=p.id, scene_id=ids[x.scene_id],
+                revision_id=ids[x.revision_id], commit_id=ids[x.commit_id], original_fact_id=ids[x.original_fact_id],
+                decision_id=ids[x.decision_id], validation_id=ids[x.validation_id], actor_entity_id=ids[x.actor_entity_id],
+                original=x.original, actor_snapshot=x.actor_snapshot))
         for x in data.attestations:
             db.add(
                 RestoreAttestation(

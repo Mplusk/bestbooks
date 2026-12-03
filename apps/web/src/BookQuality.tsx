@@ -1,5 +1,6 @@
-import { useQuery } from '@tanstack/react-query';
-import { api } from './api';
+import { useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { api, json } from './api';
 
 type Scene = {
   scene_id: string;
@@ -15,13 +16,17 @@ type Report = {
   limitations: string[];
   book_audit_id: string | null;
   series_audit_id: string | null;
+  fingerprint?: string | null;
 };
 
-function conclusion(report: Report) {
-  const complete = report.status === 'READY' && report.book_audit_id && !report.blockers.length &&
+function complete(report: Report) {
+  return report.status === 'READY' && report.book_audit_id && report.series_audit_id && !report.blockers.length &&
     report.scenes.length > 0 && report.scenes.every(s =>
       s.revision_id && Number.isFinite(s.total) && !s.blockers.length);
-  return complete ? 'Литературные критерии выполнены' : 'Литературная готовность не подтверждена';
+}
+
+function conclusion(report: Report) {
+  return complete(report) ? 'Литературные критерии выполнены' : 'Литературная готовность не подтверждена';
 }
 
 function save(report: Report, bookId: string, checked: number, format: 'md' | 'json') {
@@ -45,6 +50,10 @@ function save(report: Report, bookId: string, checked: number, format: 'md' | 'j
 }
 
 export function BookQuality({ base, bookId }: { base: string; bookId: string }) {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
   const query = useQuery({
     queryKey: ['book-quality', base],
     queryFn: () => api<Report>(base + '/lqe/publication'),
@@ -52,6 +61,21 @@ export function BookQuality({ base, bookId }: { base: string; bookId: string }) 
     retry: false,
   });
   const report = query.error || query.isFetching ? undefined : query.data;
+  async function prepare(fingerprint: string) {
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      const proof = await api<{release_id: string}>(base + '/lqe/publication/prepare', json({fingerprint}));
+      setMessage('Подготовлен выпуск ' + proof.release_id.slice(0, 8) + '. Файлы доступны в разделе выпусков книги. Книга остаётся закрытой.');
+      await qc.invalidateQueries({queryKey:['book-releases', bookId]});
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Подготовка не выполнена');
+      await query.refetch();
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <section className="quality-report" aria-label="Литературная готовность книги">
       <h3>Литературная готовность книги</h3>
@@ -63,6 +87,8 @@ export function BookQuality({ base, bookId }: { base: string; bookId: string }) 
         {query.isFetching ? 'Собираем сводку…' : report ? 'Обновить сводку' : 'Показать сводку'}
       </button>
       {query.error && <p role="alert" className="error">Сводка недоступна. Готовность не подтверждена.</p>}
+      {error && <p role="alert" className="error">{error}</p>}
+      {message && <p role="status">{message}</p>}
       {report && (
         <>
           <p role="status"><strong>{conclusion(report)}</strong></p>
@@ -83,6 +109,12 @@ export function BookQuality({ base, bookId }: { base: string; bookId: string }) 
           <p>Аудит книги · {report.book_audit_id || 'не указан'}</p>
           <p>Аудит серии · {report.series_audit_id || 'не указан'}</p>
           {report.limitations.map((note, i) => <p key={i}>{note}</p>)}
+          <p>Подготовка повторно сверит все проверки и сохранит выпуск с заключением LQE. Книга останется доступна только в проекте.</p>
+          <button type="button" className="button"
+            disabled={busy || !report.fingerprint || !complete(report)}
+            onClick={() => report.fingerprint && void prepare(report.fingerprint)}>
+            {busy ? 'Проверяем книгу…' : 'Подготовить выпуск к публикации'}
+          </button>
           <div className="row-actions">
             <button type="button" className="button" onClick={() => save(report, bookId, query.dataUpdatedAt, 'md')}>Скачать Markdown</button>
             <button type="button" className="button" onClick={() => save(report, bookId, query.dataUpdatedAt, 'json')}>Скачать JSON</button>

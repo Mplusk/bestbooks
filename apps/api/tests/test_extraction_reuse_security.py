@@ -19,6 +19,8 @@ from bookfactory import jobs, literature
         "source_manifest_hash", "payload_hash", "quote_hash", "quote",
         "source_project", "source_scene", "source_revision", "provider", "model",
         "schema", "prompt", "fact_project", "fact_revision", "fallback", "evidence_ids",
+        "changed_extractor_instruction", "changed_extractor_template", "changed_extractor_schema",
+        "changed_limits", "changed_credentials", "changed_fallback_binding",
     ],
 )
 def test_reuse_rejects_altered_provenance(isolated_engine, tamper):
@@ -81,6 +83,18 @@ def test_reuse_rejects_altered_provenance(isolated_engine, tamper):
             step["fallback_index"] = 0
         elif tamper == "evidence_ids":
             step["extraction"]["ids"] = []
+        elif tamper == "changed_extractor_instruction":
+            current.routing["configuration"]["prompts"] = {"values": {"extractor": "другая инструкция"}}
+        elif tamper == "changed_extractor_template":
+            current.routing["configuration"]["prompts"] = {"base_templates": {"extractor": "другой шаблон"}}
+        elif tamper == "changed_extractor_schema":
+            current.routing["configuration"]["output_schemas"] = {"Extraction": {"type": "object"}}
+        elif tamper == "changed_limits":
+            current.routing["configuration"]["limits"] = {"values": {"review_output": 1024}}
+        elif tamper == "changed_credentials":
+            current.routing["bindings"]["extractor"]["credential_generation"] = 2
+        elif tamper == "changed_fallback_binding":
+            current.routing["bindings"]["extractor"]["fallbacks"] = [{"model": "other"}]
         # Tampering is in-memory only; the database foreign keys remain intact.
         with db.no_autoflush:
             assert jobs.reusable_extraction(db, original, current) is None

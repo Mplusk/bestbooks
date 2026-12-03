@@ -8,7 +8,7 @@ const base = '/projects/p/books/b';
 const scene = {scene_id:'s', title:'Начало', revision_id:'v', total:99, blockers:[]};
 const ready = {
   status:'READY', blockers:[], scenes:[scene], limitations:['Нужна авторская вычитка'],
-  book_audit_id:'audit', series_audit_id:null,
+  book_audit_id:'audit', series_audit_id:'audit', fingerprint:'a'.repeat(64),
 };
 function show(report: object) {
   const fetcher = vi.fn().mockResolvedValueOnce(Response.json(report));
@@ -39,8 +39,17 @@ describe('book quality snapshot', () => {
     show({...ready, status:'BLOCKED', blockers:['Нет аудита серии']});
     expect(await screen.findByText('Нет аудита серии')).toBeTruthy();
     expect(screen.getByText('Литературная готовность не подтверждена')).toBeTruthy();
+    expect((screen.getByText('Подготовить выпуск к публикации') as HTMLButtonElement).disabled).toBe(true);
   });
-  it.each([{scenes:[]}, {book_audit_id:null}, {scenes:[{...scene,total:null}]}])(
+  it('pins preparation to the displayed checks', async () => {
+    const fetcher = show(ready);
+    fetcher.mockResolvedValueOnce(Response.json({release_id:'release'}));
+    fireEvent.click(await screen.findByText('Подготовить выпуск к публикации'));
+    expect(await screen.findByText(/Подготовлен выпуск release/)).toBeTruthy();
+    expect(fetcher.mock.calls[1][0]).toBe('/api/v1' + base + '/lqe/publication/prepare');
+    expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({fingerprint:ready.fingerprint});
+  });
+  it.each([{scenes:[]}, {book_audit_id:null}, {series_audit_id:null}, {scenes:[{...scene,total:null}]}])(
     'does not announce readiness for incomplete data', async missing => {
       show({...ready,...missing});
       expect(await screen.findByText('Литературная готовность не подтверждена')).toBeTruthy();

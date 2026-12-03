@@ -160,6 +160,21 @@ def test_current_quality_and_audit_required(client, monkeypatch):  # noqa: F811
     response = client.get(path).json()
     assert response["status"] == "READY", response
     assert response["book_audit_id"] == response["series_audit_id"] == "audit"
+    releases = f"/api/v1/projects/{p}/books/{b}/releases"
+    prepare = path + "/prepare"
+    body = {"fingerprint": response["fingerprint"]}
+    assert client.post(prepare, json={"fingerprint": "0"*64}).status_code == 409
+    assert client.get(releases).json() == []
+    prepared = client.post(prepare, json=body)
+    assert prepared.status_code == 201, prepared.text
+    proof = prepared.json()
+    assert proof["readiness"] == response
+    assert proof["readiness"]["scenes"][0]["review_sha256"]
+    assert proof["readiness"]["audit_sha256"]
+    release = client.get(releases).json()[0]
+    assert release["publication"] == proof
+    assert release["id"] == proof["release_id"]
+    assert release["manifest_sha256"] == proof["release_sha256"]
     with client.factory.begin() as db:
         audit = db.get(book_audits.BookAudit, "audit")
         audit.report = {
@@ -167,6 +182,8 @@ def test_current_quality_and_audit_required(client, monkeypatch):  # noqa: F811
             "series_coverage": {"status": "FAIL", "reason": "Конфликт"},
         }
     assert client.get(path).json()["status"] == "BLOCKED"
+    assert client.post(prepare, json=body).status_code == 409
+    assert [row["publication"] for row in client.get(releases).json()] == [proof]
     with client.factory.begin() as db:
         audit = db.get(book_audits.BookAudit, "audit")
         audit.report = {**audit.report, "series_coverage": coverage}

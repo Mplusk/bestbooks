@@ -1,5 +1,6 @@
 import { BranchChapter } from './BranchChapter';
 import { ChapterQuality } from './ChapterQuality';
+import { ChapterDashboard } from './ChapterDashboard';
 import { useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -90,6 +91,10 @@ export function Chapters() {
           {error}
         </p>
       )}
+      {book && chapters.data?.length ? <ChapterDashboard key={book} base={base} book={book}
+        chapters={chapters.data} scenes={scenes.error ? [] : scenes.data ?? []}
+        refresh={() => Promise.all([scenes.refetch(), chapters.refetch()])}
+        select={chapter => {setSelected(chapter);setChosen([]);setAudit(null);}} /> : null}
       <div className="project-layout">
         <section className="panel">
           <h2>Главы</h2>

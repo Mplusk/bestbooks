@@ -118,14 +118,18 @@ PROMPTS = {
         "только если точный ID основания явно известен из контекста, иначе null. "
         "Не выдумывай IDs. В остальных случаях оба поля null."
     ),
-    "continuity_reviewer": "Проверь исходную прозу против принятого канона. Привяжи вывод о выполнении плана к точной цитате текущей сцены. Для каждого замечания приведи дословную цитату из сцены и конкретное основание. Различай порядок событий и порядок повествования. Каждую decorative_detail независимо оцени в creative_details: PASS только если это незначительная деталь локации без длительных или сюжетных последствий, иначе FAIL или INCONCLUSIVE; цитата должна точно совпадать с предложением extractor.",
+    "continuity_reviewer": "Проверь исходную прозу против принятого канона. Привяжи вывод о выполнении плана к точной цитате текущей сцены. Для каждого замечания приведи дословную цитату из сцены и конкретное основание. Различай порядок событий и порядок повествования. Каждую decorative_detail независимо оцени в creative_details: PASS только если это незначительная деталь локации без длительных или сюжетных последствий, иначе FAIL или INCONCLUSIVE; цитата должна точно совпадать с предложением extractor. Каждое предоставленное авторское решение об извлечении независимо оцени в decision_assessments: укажи его decision_id, точную исходную quote, статус и основание. Для каждого атома отдельно укажи в atom_assessments предоставленный atom_hash, точную quote, статус и причину. Не скрывай и не исправляй исходное извлечение; недостаток данных означает INCONCLUSIVE.",
     "style_reviewer": (
         "Сопоставь исходную прозу, паспорт стиля и голоса. Для каждого замечания приведи "
         "непустую дословную цитату из исходной сцены, встречающуюся в ней ровно один раз, "
         "основание и возможную правку. Копируй цитату без изменений и сокращений; "
         "не заменяй части многоточием, если его нет в этом месте оригинала. "
         "Не утверждай численные подсчёты на глаз. Для объёма используй предоставленную "
-        "метрику сцены и её определение; если подходящей метрики нет, не называй число."
+        "метрику сцены и её определение; если подходящей метрики нет, не называй число. "
+        "Каждое предоставленное авторское решение об извлечении независимо оцени в "
+        "decision_assessments: укажи его decision_id, точную исходную quote, статус и основание. "
+        "Для каждого атома отдельно укажи в atom_assessments предоставленный atom_hash, точную quote, статус и причину. "
+        "Не скрывай исходное извлечение; недостаток данных означает INCONCLUSIVE."
     ),
     "planner": (
         "Предложи план сцены с целью, конфликтом, POV и переходом к следующей сцене. "
@@ -136,7 +140,6 @@ PROMPTS = {
     ),
     "summarizer": "Сделай краткую сводку сцены с фактами, состояниями и открытыми вопросами.",
 }
-
 
 for _reviewer in ("continuity_reviewer", "style_reviewer"):
     PROMPTS[_reviewer] += (
@@ -161,6 +164,21 @@ class Finding(BaseModel):
     suggestion: str
 
 
+class DecisionAtomAssessment(BaseModel):
+    atom_hash: str
+    quote: str
+    status: Literal["PASS", "FAIL", "INCONCLUSIVE"]
+    reason: str
+
+
+class DecisionAssessment(BaseModel):
+    decision_id: str
+    quote: str
+    status: Literal["PASS", "FAIL", "INCONCLUSIVE"]
+    reason: str
+    atom_assessments: list[DecisionAtomAssessment] = Field(default_factory=list)
+
+
 class OccurrenceAssessment(BaseModel):
     subject: str
     quote: str
@@ -173,6 +191,7 @@ class Report(BaseModel):
     findings: list[Finding]
     summary: str
     occurrence_assessments: list[OccurrenceAssessment] = Field(default_factory=list)
+    decision_assessments: list[DecisionAssessment] = Field(default_factory=list)
 
 
 class Compliance(BaseModel):
@@ -352,6 +371,19 @@ def scene_context(db, project_id, scene_id, branch_id=None):
 
     snapshot["minor_details"] = policies(db)["values"]["minor_details"]
     snapshot["world"] = semantic.scene_memory(db, project_id, scene_id)
+    if branch_id is None:
+        from .extraction_decisions import latest_scene_decisions
+
+        decisions = latest_scene_decisions(
+            db, project_id, scene_id, snapshot["scene_revision_id"]
+        )
+        if decisions:
+            # Decisions are immutable, evidence-checked and part of the source
+            # hash.  Reviewer calls select only the relevant original run.
+            snapshot["extraction_decisions"] = decisions
+            from .scoped_identity import hints as identity_hints
+
+            snapshot["identity_hints"] = identity_hints(db, project_id, decisions)
     snapshot["style_scene_word_count"] = sum(
         any(character.isalnum() for character in token)
         for token in snapshot["text"].split()
@@ -737,7 +769,39 @@ def extractor_payload(source, instructions):
             "имя только если текст однозначно относится к нему; не угадывай и не скрывай "
             "неизвестные или неоднозначные утверждения."
         )
+    if source.get("identity_hints"):
+        payload_data["локальные_имена"] = source["identity_hints"]
+        payload_data["границы_уточнений"] = (
+            "Проверь упоминание по прозе. Только для указанной дословной цитаты и поля "
+            "используй уточнённое автором имя, если оно подтверждается текстом. "
+            "Не меняй смысл, модальность и другие поля ради совпадения. Не угадывай."
+        )
     return json.dumps(payload_data, ensure_ascii=False)
+
+
+def relevant_extraction_decisions(source, steps, run_id):
+    """Only decisions for the exact extractor run and evidence are applicable."""
+    extracted = [s for s in steps if s.get("role") == "extractor" and s.get("status") in {"succeeded", "reused"}]
+    if not extracted:
+        return []
+    step = extracted[-1]
+    origin = step.get("origin_run_id") if step.get("status") == "reused" else run_id
+    ids = set(step.get("extraction", {}).get("ids", []))
+    return [d for d in source.get("extraction_decisions", [])
+            if d.get("kind") == "resolve_entity" or
+            (d.get("run_id") == origin and d.get("fact_id") in ids)]
+
+
+def extractor_configuration(configuration):
+    """All configuration inputs consumed by an extractor call, not reviewer settings."""
+    prompts = configuration.get("prompts", {})
+    return {
+        "limits": configuration.get("limits", {}),
+        "base_instruction": prompts.get("base_instruction", EDITORIAL_INSTRUCTION),
+        "extractor_template": prompts.get("base_templates", PROMPTS)["extractor"],
+        "extractor_instruction": prompts.get("values", {}).get("extractor", ""),
+        "extraction_schema": configuration.get("output_schemas", {}).get("Extraction") or strict_schema(Extraction),
+    }
 
 
 def reusable_extraction(db, original, current):
@@ -748,7 +812,8 @@ def reusable_extraction(db, original, current):
         or original.source.get("branch_id") or current.source.get("branch_id")
         or original.source.get("scene_revision_id") != current.source.get("scene_revision_id")
         or original.instructions != current.instructions
-        or original.routing.get("configuration") != current.routing.get("configuration")
+        or extractor_configuration(original.routing.get("configuration", {}))
+        != extractor_configuration(current.routing.get("configuration", {}))
         or original.routing.get("bindings", {}).get("extractor") != current.routing.get("bindings", {}).get("extractor")
         or extractor_payload(original.source, original.instructions) != extractor_payload(current.source, current.instructions)
     ):
@@ -1059,6 +1124,17 @@ def execute(id):
                 call_source = pair_source if role in PAIRS else r.source
                 if role == "editor":
                     previous = lqe_edits.targets(r)
+                if role in REVIEWERS and "extraction_decisions" in r.source:
+                    import copy
+
+                    call_source = dict(r.source)
+                    decision_rows = copy.deepcopy(relevant_extraction_decisions(r.source, r.steps, r.id))
+                    for decision_row in decision_rows:
+                        payload = decision_row.get("payload", {})
+                        for key in ("atoms", "corrections"):
+                            for atom in payload.get(key, []):
+                                atom["atom_hash"] = literature.manifest_hash(atom)
+                    call_source["extraction_decisions"] = decision_rows
                 instructions = r.instructions
                 if role == "quality" and any(
                     step.get("stage_index") == r.stage and step.get("status") == "invalid_quote"
@@ -1192,7 +1268,12 @@ def execute(id):
                                 edit = lqe_edits.editor_step(r)
                                 r.routing = {**r.routing, "provisional_base": r.routing.get("provisional_base", rev)}
                                 record["result_revision_id"] = literature.save_ai_draft(
-                                    db, r.project_id, r.scene_id, rev, edit["candidate"], edit["provider"], branch_id)
+                                    db, r.project_id, r.scene_id, rev, edit["candidate"], edit["provider"], branch_id,
+                                    document=lqe_edits.edited_document(
+                                        db.get(literature.Revision, rev),
+                                        lqe_edits.Edits.model_validate(edit["output"]).edits,
+                                        edit["candidate"],
+                                    ))
                                 r.source = scene_context(db, r.project_id, r.scene_id, branch_id)
                                 more = [*PIPELINES["review"], "quality"]
                             else:
