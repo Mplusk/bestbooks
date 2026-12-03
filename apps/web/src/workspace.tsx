@@ -954,6 +954,7 @@ export function AISettings() {
 }
 function RunsPage() {
   const route = useLocation();
+  const repositionUntil = useRef(0);
   const [project, setProject] = useState(() => new URLSearchParams(location.search).get('project') ?? '');
   const [scene, setScene] = useState(() => new URLSearchParams(location.search).get('scene') ?? '');
   const [book, setBook] = useState(() => new URLSearchParams(location.search).get('book') ?? '');
@@ -970,7 +971,15 @@ function RunsPage() {
     setScene(params.get('scene') ?? '');
     setKind(params.get('kind') === 'review' ? 'review' : 'write');
     setSelected(params.get('run') ?? '');
-  }, [route.search]);
+  }, [route.key, route.search]);
+  useEffect(() => {
+    if (route.hash === '#task-start') {
+      repositionUntil.current = Date.now() + 5000;
+      const heading = document.getElementById('task-start');
+      heading?.scrollIntoView?.({ block: 'start' });
+      heading?.focus({ preventScroll: true });
+    }
+  }, [route.key, route.hash]);
   const [busy, setBusy] = useState(false);
   const jobKey = useRef(crypto.randomUUID());
   const client = useQueryClient();
@@ -996,6 +1005,13 @@ function RunsPage() {
     enabled: !!selected,
     refetchInterval: 5000,
   });
+  useEffect(() => {
+    if (route.hash === '#task-details' && selected && details.data?.id === selected) {
+      const heading = document.getElementById('task-details');
+      heading?.scrollIntoView?.({ block: 'start' });
+      heading?.focus({ preventScroll: true });
+    }
+  }, [route.key, route.hash, selected, details.data?.id]);
   async function command(path: string, body: unknown) {
     if (busy) return;
     setBusy(true);
@@ -1028,10 +1044,18 @@ function RunsPage() {
         </div>
       </div>
       {Boolean(error) && <ErrorBox error={error} />}
-      {project && book && <BookProgress key={project + '/' + book} projectId={project} bookId={book} />}
+      {project && book && <BookProgress key={project + '/' + book} projectId={project} bookId={book} onSettled={() => {
+        const heading = document.getElementById('task-start');
+        if (Date.now() <= repositionUntil.current && document.activeElement === heading) {
+          heading?.scrollIntoView?.({ block: 'start' });
+        }
+        repositionUntil.current = 0;
+      }} />}
       <div className="project-layout">
         <section className="panel">
-          <h2>Запустить задачу</h2>
+          <h2 id="task-start" tabIndex={-1}>Запустить задачу</h2>
+          {route.hash === '#task-start' && <p role="status">Проверьте выбранные проект, книгу и сцену. Чтобы начать проверку, нажмите «Запустить».</p>}
+          {route.hash === '#task-start' && (instructions || runOverride || overridePending) && <p className="notice">В форме сохранены прежние указания или разовое назначение модели. Проверьте их перед запуском.</p>}
           <p className="muted">Работа с ИИ начинается только после запуска.</p>
           <form
             onSubmit={(e) => {
@@ -1186,7 +1210,7 @@ function RunsPage() {
           )}
           {details.data && (
             <div className="job-detail">
-              <h3>Этапы задачи</h3>
+              <h3 id="task-details" tabIndex={-1}>Этапы задачи</h3>
               <p>
                 {jobStatus(details.data.status)} · {details.data.stage === 'done' ? 'Завершено' : roleLabels[details.data.stage] || details.data.stage}
               </p>

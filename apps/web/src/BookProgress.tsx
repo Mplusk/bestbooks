@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from './api';
 
@@ -23,7 +24,7 @@ const columns: { id: Column; title: string; empty: string }[] = [
   { id: 'ready', title: 'Сцены приняты', empty: 'Принятых сцен пока нет' },
 ];
 
-export function BookProgress({ projectId, bookId }: { projectId: string; bookId: string }) {
+export function BookProgress({ projectId, bookId, onSettled }: { projectId: string; bookId: string; onSettled?: () => void }) {
   const base = `/projects/${encodeURIComponent(projectId)}`;
   const query = useQuery({
     queryKey: ['book-progress', projectId, bookId],
@@ -32,6 +33,11 @@ export function BookProgress({ projectId, bookId }: { projectId: string; bookId:
     retry: false,
   });
   const data = query.data;
+  const settled = useRef(onSettled);
+  settled.current = onSettled;
+  useEffect(() => {
+    if (data || query.error) queueMicrotask(() => settled.current?.());
+  }, [data, query.error]);
   return <section className="book-progress panel" id="book-progress" aria-label="Работа над книгой">
     <div className="section-head">
       <div><h2>Работа над книгой</h2><p>{data?.book_title || 'Загружаем состояние книги…'}</p></div>
@@ -63,8 +69,8 @@ export function BookProgress({ projectId, bookId }: { projectId: string; bookId:
                 <strong>{scene.title}</strong><p>{scene.reason}</p>
                 {scene.run_status === 'unknown_remote_outcome' && <p>Неизвестно, завершил ли провайдер запрос и был ли он тарифицирован.</p>}
                 <Link to={`${base}/scenes/${encodeURIComponent(scene.scene_id)}`}>Открыть сцену</Link>
-                {scene.column === 'needs_check' && <Link to={`/runs?project=${encodeURIComponent(projectId)}&book=${encodeURIComponent(bookId)}&scene=${encodeURIComponent(scene.scene_id)}&kind=review`}>Перейти к проверке</Link>}
-                {scene.run_id && <Link to={`/runs?project=${encodeURIComponent(projectId)}&run=${encodeURIComponent(scene.run_id)}`}>Открыть задачу</Link>}
+                {scene.column === 'needs_check' && <Link to={`/runs?project=${encodeURIComponent(projectId)}&book=${encodeURIComponent(bookId)}&scene=${encodeURIComponent(scene.scene_id)}&kind=review#task-start`}>Перейти к проверке</Link>}
+                {scene.run_id && <Link to={`/runs?project=${encodeURIComponent(projectId)}&run=${encodeURIComponent(scene.run_id)}#task-details`}>Открыть задачу</Link>}
               </li>)}</ul> : <p className="muted">{col.empty}</p>}
             </section>;
           })}

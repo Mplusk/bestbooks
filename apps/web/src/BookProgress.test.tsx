@@ -25,7 +25,7 @@ it('shows actionable current scene states and book blockers', async () => {
   expect(screen.getByText('Неизвестно, завершил ли провайдер запрос и был ли он тарифицирован.')).toBeTruthy();
   expect(screen.getByText('Письмо')).toBeTruthy();
   expect(screen.getAllByRole('link', {name:'Открыть сцену'})[0].getAttribute('href')).toBe('/projects/p/scenes/a');
-  expect(screen.getByRole('link', {name:'Открыть задачу'}).getAttribute('href')).toBe('/runs?project=p&run=run');
+  expect(screen.getByRole('link', {name:'Открыть задачу'}).getAttribute('href')).toBe('/runs?project=p&run=run#task-details');
   expect(screen.getByRole('link', {name:'Аудит и выпуск'}).getAttribute('href')).toBe('/projects/p?book=b#book-release');
   expect(fetcher.mock.calls.every(([, options]) => !options || !options.method || options.method === 'GET')).toBe(true);
 });
