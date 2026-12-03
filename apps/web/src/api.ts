@@ -86,11 +86,21 @@ export type Job = {
   kind: string;
   status: string;
   stage: string;
+  completed_steps?: number;
   created_at: string;
   error: string | null;
   next_attempt_at?: string | null;
   preview?: string | null;
+  routing_snapshot?: {
+    sequence?: string[];
+    bindings?: Record<string, { model: string; provider?: string; resolved_model?: string | null;
+      fallbacks?: { model: string; provider?: string; resolved_model?: string | null }[] }>;
+  };
   steps?: {
+    stage_index?: number;
+    fallback_index?: number | null;
+    transport?: 'provider' | 'test';
+    error?: string | null;
     origin_run_id?: string;
     target_revision_id?: string;
     extraction?: { ids?: string[]; rejected?: unknown[] };
@@ -103,7 +113,7 @@ export type Job = {
     revision_id?: string;
     provider?: string;
     model?: string;
-    actual_model?: string;
+    actual_model?: string | null;
     quality?: import('./RegressionReport').Quality;
     verification_quality?: import('./RegressionReport').Quality;
     regression?: import('./RegressionReport').Regression;

@@ -1,5 +1,7 @@
 """Read-only progress from the publication gate and current scene evidence."""
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -21,6 +23,7 @@ class SceneProgress(BaseModel):
     reason: str
     run_id: str | None = None
     run_status: str | None = None
+    check_kind: Literal["review", "quality"] | None = None
 
 
 class ChapterProgress(BaseModel):
@@ -92,6 +95,7 @@ def progress(project_id: str, book_id: str, db: Session = Depends(get_db)):
                     and not (r.source or {}).get("branch_id")), None)
         status = run.status if run else None
         evidence = by_id.get(s.id)
+        check_kind = None
         if not rev or rev.scene_id != s.id or not rev.text.strip():
             column, reason = "empty", "Добавьте текст сцены."
         elif status in {"queued", "running", "waiting_retry", "pause_requested", "cancel_requested"}:
@@ -106,21 +110,24 @@ def progress(project_id: str, book_id: str, db: Session = Depends(get_db)):
             column, reason = "action", "Задача приостановлена. Откройте её, чтобы продолжить."
         elif status == "paused_stale":
             column, reason = "needs_check", "Данные задачи изменились. Проверьте текущую версию сцены."
+            check_kind = "quality" if run.kind == "quality" else "review"
         elif status == "failed":
             column, reason = "action", "Задача завершилась ошибкой. Откройте её для подробностей."
         elif not _validation(db, project_id, s):
             column, reason = "needs_check", "Нужна актуальная проверка канона и стиля для текущего текста и контекста."
+            check_kind = "review"
         elif s.accepted_revision_id != s.revision_id:
             column, reason = "action", "Просмотрите отчёт и проверьте условия принятия сцены."
         elif gate is None or evidence is None:
             column, reason = "needs_check", "Не удалось подтвердить актуальность проверок."
         elif evidence.blockers:
             column, reason = "needs_check", evidence.blockers[0]
+            check_kind = "quality"
         else:
             column, reason = "ready", "Текущая сцена принята и её проверки актуальны."
         result.append(SceneProgress(scene_id=s.id, title=s.title, revision_id=s.revision_id,
             accepted_revision_id=s.accepted_revision_id, column=column, reason=reason,
-            run_id=run.id if run else None, run_status=status))
+            run_id=run.id if run else None, run_status=status, check_kind=check_kind))
     chapter_rows = db.scalars(select(campaigns.Chapter).where(
         campaigns.Chapter.project_id == project_id, campaigns.Chapter.book_id == book_id
     ).order_by(campaigns.Chapter.order, campaigns.Chapter.id)).all()

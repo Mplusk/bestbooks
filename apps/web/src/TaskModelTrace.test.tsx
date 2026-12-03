@@ -1,0 +1,56 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, expect, it } from 'vitest';
+import type { Job } from './api';
+import { TaskModelTrace } from './TaskModelTrace';
+
+afterEach(cleanup);
+
+const job: Job = {
+  id: 'job', kind: 'review', created_at: '2026-01-01', status: 'succeeded', stage: 'done', error: null,
+  routing_snapshot: { sequence: ['extractor'], bindings: {
+    extractor: { model: 'selected', provider: 'openai', resolved_model: 'selected-v1',
+      fallbacks: [{ model: 'models/critic', provider: 'gemini', resolved_model: 'critic-v2' }] },
+  } },
+};
+
+it('distinguishes the immutable assignment, backup attempt and response identity', () => {
+  render(<TaskModelTrace job={{ ...job, steps: [
+    { role: 'extractor', status: 'failed', model: 'selected', provider: 'openai', error: 'model_unavailable', stage_index: 0 },
+    { role: 'extractor', status: 'succeeded', model: 'models/critic', provider: 'gemini', actual_model: 'critic-v2', fallback_index: 0, stage_index: 0, transport: 'test' },
+  ] }} />);
+  const trace = within(screen.getByRole('region', { name: 'Модели в задаче' }));
+  expect(trace.getByText(/Резервных попыток 1/)).toBeTruthy();
+  fireEvent.click(trace.getByText('Модели в задаче'));
+  expect(trace.getByText('Назначено').parentElement?.textContent).toContain('OpenAI · selected');
+  expect(trace.getByText('Резерв 1')).toBeTruthy();
+  expect(trace.getByText('Резерв 1 по плану').parentElement?.textContent).toContain('Gemini · models/critic');
+  expect(trace.getByText('Gemini · critic-v2')).toBeTruthy();
+  expect(trace.getByText('Ожидаемая версия подтверждена')).toBeTruthy();
+  expect(trace.getByText('Тестовый транспорт')).toBeTruthy();
+});
+
+it('displays the returned version when a provider switched to an unexpected model', () => {
+  render(<TaskModelTrace job={{ ...job, steps: [
+    { role: 'extractor', status: 'model_version_changed', model: 'selected', provider: 'openai', actual_model: 'different-version', stage_index: 0 },
+  ] }} />);
+  expect(screen.getByText('OpenAI · different-version')).toBeTruthy();
+  expect(screen.getByText('Версия изменилась')).toBeTruthy();
+  expect(screen.queryByText(/версия подтверждена/i)).toBeNull();
+});
+
+it('leaves the actual model unconfirmed when the provider did not identify it', () => {
+  render(<TaskModelTrace job={{ ...job, steps: [
+    { role: 'extractor', status: 'succeeded', model: 'selected', provider: 'openai', stage_index: 0 },
+  ] }} />);
+  expect(screen.getByText('Фактическая модель неизвестна')).toBeTruthy();
+  expect(screen.getByText('Нет данных')).toBeTruthy();
+});
+
+it('does not present a task interrupted before receipt as a confirmed model response', () => {
+  render(<TaskModelTrace job={{ ...job, status: 'unknown_remote_outcome', stage: 'extractor' }} />);
+  expect(screen.getByText(/Этапов по плану 1/).textContent).toContain('Результат запроса неизвестен');
+  fireEvent.click(screen.getByText('Модели в задаче'));
+  expect(screen.getByText('Назначено').parentElement?.textContent).toContain('selected');
+  expect(screen.queryByText('В ответе')).toBeNull();
+});

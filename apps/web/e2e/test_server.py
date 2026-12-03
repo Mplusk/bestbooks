@@ -20,4 +20,9 @@ def tick():
         tick_campaigns(db)
     return {'ok': True}
 
+if os.environ.get('BOOKFACTORY_TEST_PROVIDER') == 'synthetic':
+    from fake_models import install
+
+    install(app)
+
 uvicorn.run(app, host='127.0.0.1', port=int(os.environ['BOOKFACTORY_TEST_API_PORT']), log_level='warning')

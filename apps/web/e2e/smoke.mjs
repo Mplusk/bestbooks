@@ -1,6 +1,6 @@
 import { chromium, expect } from '@playwright/test';
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -54,6 +54,18 @@ try {
   browser = await chromium.launch({ channel: 'chrome', headless: true });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
+  async function capture(name, heading) {
+    const output = process.env.BOOKFACTORY_E2E_SCREENSHOTS;
+    if (!output) return;
+    await mkdir(output, { recursive: true });
+    for (const width of [1440, 768, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      if (heading) await heading.evaluate((node) => node.scrollIntoView({ block: 'start' }));
+      else await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({ path: join(output, `${name}-${width}.png`) });
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
   await page.goto(origin);
   await page.getByLabel('Электронная почта').waitFor();
   await page.keyboard.press('Tab');
@@ -206,39 +218,127 @@ try {
   await expect(taskForm.locator('select').nth(2).locator('option:checked')).toHaveText('Начало');
   expect(taskPosts).toEqual([]);
   // Synthetic review: clicking a board card must open the selected result and explain what remains.
-  let syntheticProject, syntheticScene;
+  const scope = new URL(page.url()).searchParams;
+  const syntheticProject = scope.get('project');
+  const syntheticBook = scope.get('book');
+  const syntheticScene = scope.get('scene');
+  let detailReads = 0;
+  let qualityRequired = false;
   const progressPattern = /\/api\/v1\/projects\/[^/]+\/books\/[^/]+\/progress$/;
   const jobPattern = /\/api\/v1\/jobs\/synthetic-review$/;
-  await page.route(progressPattern, async (route) => {
-    const response = await route.fetch();
-    const data = await response.json();
-    syntheticProject = data.project_id;
-    syntheticScene = data.scenes[0].scene_id;
-    data.scenes[0] = { ...data.scenes[0], column: 'action', reason: 'Откройте задачу и разберите её результат и замечания.', run_id: 'synthetic-review', run_status: 'paused_review' };
-    await route.fulfill({ response, json: data });
-  });
-  await page.route(jobPattern, async (route) => route.fulfill({ json: {
+  const taskListPattern = /\/api\/v1\/jobs\?project_id=[^&]+$/;
+  await page.route(progressPattern, (route) => route.fulfill({ json: {
+    project_id: syntheticProject, book_id: syntheticBook, book_title: 'Первая книга', readiness: 'BLOCKED',
+    blockers: ['Осталась одна сцена на проверке.'], limitations: [], chapters: [], audit_current: false,
+    scenes: [{ scene_id: syntheticScene, title: 'Начало', ...(qualityRequired
+      ? { column: 'needs_check', reason: 'Нужна литературная оценка.', check_kind: 'quality' }
+      : { column: 'action', reason: 'Остались вопросы к канону сцены.', run_id: 'synthetic-review', run_status: 'paused_review' }) }],
+  } }));
+  const syntheticJob = () => ({
     id: 'synthetic-review', project_id: syntheticProject, scene_id: syntheticScene,
     scene_title: 'Начало', kind: 'review', status: 'paused_review', stage: 'done',
     created_at: '2026-01-01T00:00:00Z', error: null,
-    steps: [{ role: 'final_validate', status: 'INCONCLUSIVE', output: {
+    routing_snapshot: { sequence: ['continuity_reviewer'], bindings: {
+      continuity_reviewer: { provider: 'openai', model: 'writer-test-alias', resolved_model: 'writer-test-version' },
+    } },
+    steps: [{ role: 'continuity_reviewer', status: 'succeeded', stage_index: 0,
+      provider: 'openai', model: 'writer-test-alias', actual_model: 'writer-test-version', transport: 'test' },
+    { role: 'final_validate', status: 'INCONCLUSIVE', output: {
       status: 'INCONCLUSIVE', coverage: { not_run: ['ambiguous_or_unknown_entity'] },
       issues: [{ severity: 'major', description: 'Неясно, кто оставил письмо.', quote: 'Письмо лежало у окна.' }],
     } }],
-  } }));
+  });
+  await page.route(jobPattern, async (route) => {
+    detailReads++;
+    if (detailReads === 2) await route.fulfill({ status: 503, json: { detail: 'Тестовый сбой обновления' } });
+    else await route.fulfill({ json: syntheticJob() });
+  });
+  await page.route(taskListPattern, (route) => route.fulfill({ json: { items: [syntheticJob()] } }));
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(projectUrl);
-  await page.getByRole('region', { name: 'Работа над книгой' }).getByRole('link', { name: 'Открыть задачу' }).click();
-  const detailHeading = page.getByRole('heading', { name: 'Результат задачи' });
+  await expect(progress.getByRole('link', { name: 'Открыть задачу' })).toBeVisible();
+  await capture('book-board');
+  await progress.getByRole('link', { name: 'Открыть задачу' }).click();
+  const detailHeading = page.getByRole('heading', { name: 'Результат задачи: Начало', exact: true });
   await expect(detailHeading).toBeFocused();
   await expect(detailHeading).toBeInViewport();
+  await expect(page.getByRole('link', { name: 'К списку задач' })).toBeInViewport();
+  await expect(page.getByRole('heading', { name: 'История запусков' })).toHaveCount(0);
   await expect(page.getByText('Проверка не завершена')).toBeVisible();
   await expect(page.getByText('Нужно уточнить, к каким карточкам мира относятся упоминания.')).toBeVisible();
   await expect(page.getByRole('region', { name: 'Что делать с задачей' }).getByText('Неясно, кто оставил письмо.')).toBeVisible();
   await expect(page.getByRole('link', { name: 'Открыть сцену и её отчёты' })).toHaveAttribute('href', `/projects/${syntheticProject}/scenes/${syntheticScene}`);
+  await expect(page.getByRole('link', { name: 'К доске книги' })).toHaveAttribute('href', new RegExp(`^/projects/${syntheticProject}\\?book=[^#]+#book-progress$`));
+  await expect(page.getByText('Не удалось обновить задачу. Показаны последние полученные данные.')).toBeVisible({ timeout: 10000 });
+  await expect(detailHeading).toBeInViewport();
+  await expect(page.getByText('Проверка не завершена')).toBeVisible();
+  await page.getByRole('button', { name: 'Загрузить задачу заново' }).click();
+  await expect(page.getByText('Не удалось обновить задачу. Показаны последние полученные данные.')).toHaveCount(0);
+  await capture('task-result');
+  const modelTrace = page.getByRole('region', { name: 'Модели в задаче' });
+  await modelTrace.locator('summary').click();
+  await expect(modelTrace.getByText('Ожидаемая версия подтверждена')).toBeVisible();
+  await expect(modelTrace.getByText('Тестовый транспорт')).toBeVisible();
+  await capture('task-models', modelTrace.locator('summary'));
+  await page.goBack();
+  await expect(page.getByRole('region', { name: 'Работа над книгой' })).toBeVisible();
+  await page.goForward();
+  await expect(detailHeading).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await expect(detailHeading).toBeInViewport();
+  await page.getByRole('link', { name: 'К списку задач' }).click();
+  await expect(page.getByRole('heading', { name: 'История запусков' })).toBeVisible();
+  const historyTask = page.getByRole('link', { name: /Проверка канона и стиля.*Начало/ });
+  await expect(historyTask).toHaveAttribute('href', `/runs?project=${syntheticProject}&run=synthetic-review#task-details`);
+  await historyTask.click();
+  await expect(detailHeading).toBeInViewport();
+  await expect(page.getByRole('link', { name: 'К доске книги' })).toHaveCount(0);
   expect(taskPosts).toEqual([]);
+
+  // A later response must not reopen an earlier view after the author navigates away.
+  qualityRequired = true;
+  await page.goto(projectUrl);
+  await progress.getByRole('link', { name: 'К литературной оценке' }).click();
+  await expect(taskForm.locator('select').nth(3)).toHaveValue('quality');
+  await expect(taskForm.locator('select').nth(2)).toHaveValue(syntheticScene);
+  const jobsEndpoint = /\/api\/v1\/jobs$/;
+  let releaseLaunch;
+  const launchOnDemand = new Promise((resolve) => { releaseLaunch = resolve; });
+  await page.route(jobsEndpoint, async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    await launchOnDemand;
+    await route.fulfill({ status: 202, json: { ...syntheticJob(), id: 'synthetic-late', kind: 'quality', status: 'queued' } });
+  });
+  try {
+    const submitted = page.waitForRequest((request) => request.method() === 'POST' && jobsEndpoint.test(request.url()));
+    await taskForm.getByRole('button', { name: 'Запустить', exact: true }).click();
+    expect((await submitted).postDataJSON().kind).toBe('quality');
+    await historyTask.click();
+    const selectedUrl = page.url();
+    await expect(detailHeading).toBeInViewport();
+    let launchReplied = false;
+    const launchReply = page.waitForResponse((response) => {
+      if (!jobsEndpoint.test(response.url()) || response.request().method() !== 'POST') return false;
+      launchReplied = true;
+      return true;
+    });
+    // RecentActivity stays mounted on the details screen and refetches once the POST is handled.
+    const activityRefresh = page.waitForRequest((request) => launchReplied && jobsEndpoint.test(request.url()) && request.method() === 'GET');
+    releaseLaunch();
+    expect((await launchReply).status()).toBe(202);
+    const refreshedActivity = await activityRefresh;
+    expect((await refreshedActivity.response())?.ok()).toBe(true);
+    await expect(page).toHaveURL(selectedUrl);
+    await expect(detailHeading).toBeInViewport();
+    expect(taskPosts).toHaveLength(1);
+  } finally {
+    releaseLaunch();
+    await page.unroute(jobsEndpoint);
+  }
   await page.unroute(progressPattern);
   await page.unroute(jobPattern);
+  await page.unroute(taskListPattern);
   page.off('request', trackTaskPost);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(projectUrl);
@@ -287,6 +387,7 @@ try {
   const secondScene = targetParams.get('scene');
   if (!secondBook || !secondScene) throw new Error('В ссылке доски отсутствует книга или сцена');
   const secondProjectUrl = page.url();
+  await expect(page.getByRole('link', { name: 'Задачи ИИ', exact: true })).toHaveAttribute('href', `/runs?project=${targetParams.get('project')}&book=${secondBook}`);
   await secondBookLink.click();
   const secondTaskForm = page.getByRole('heading', { name: 'Запустить задачу' }).locator('..').locator('form');
   await expect(secondTaskForm.locator('select').nth(1)).toHaveValue(secondBook);

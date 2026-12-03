@@ -2779,6 +2779,21 @@
             ],
             "title": "Accepted Revision Id"
           },
+          "check_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "review",
+                  "quality"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Check Kind"
+          },
           "column": {
             "title": "Column",
             "type": "string"

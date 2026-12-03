@@ -1,7 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
+import { ArrowUpRight, RefreshCw } from 'lucide-react';
 import { api } from './api';
+import { jobStatus } from './jobStatus';
 
 type Column = 'empty' | 'needs_check' | 'action' | 'in_progress' | 'ready';
 type Progress = {
@@ -12,7 +14,7 @@ type Progress = {
   blockers: string[];
   limitations: string[];
   scenes: { scene_id: string; title: string; revision_id: string | null; accepted_revision_id: string | null;
-    column: Column; reason: string; run_id: string | null; run_status: string | null }[];
+    column: Column; reason: string; run_id: string | null; run_status: string | null; check_kind?: 'review' | 'quality' | null }[];
   chapters: { chapter_id: string; title: string; status: 'ready' | 'needs_check'; reason: string }[];
   audit_current: boolean;
 };
@@ -24,7 +26,9 @@ const columns: { id: Column; title: string; empty: string }[] = [
   { id: 'ready', title: 'Сцены приняты', empty: 'Принятых сцен пока нет' },
 ];
 
-export function BookProgress({ projectId, bookId, onSettled }: { projectId: string; bookId: string; onSettled?: () => void }) {
+export function BookProgress({ projectId, bookId, onSettled, bookPicker }: {
+  projectId: string; bookId: string; onSettled?: () => void; bookPicker?: ReactNode;
+}) {
   const base = `/projects/${encodeURIComponent(projectId)}`;
   const query = useQuery({
     queryKey: ['book-progress', projectId, bookId],
@@ -33,53 +37,89 @@ export function BookProgress({ projectId, bookId, onSettled }: { projectId: stri
     retry: false,
   });
   const data = query.data;
+  const [filter, setFilter] = useState<Column | 'all'>('all');
+  const scoped = new URLSearchParams({ project: projectId, book: bookId });
   const settled = useRef(onSettled);
   settled.current = onSettled;
   useEffect(() => {
     if (data || query.error) queueMicrotask(() => settled.current?.());
   }, [data, query.error]);
-  return <section className="book-progress panel" id="book-progress" aria-label="Работа над книгой">
-    <div className="section-head">
-      <div><h2>Работа над книгой</h2><p>{data?.book_title || 'Загружаем состояние книги…'}</p></div>
-      <button type="button" className="button" onClick={() => void query.refetch()} disabled={query.isFetching}>
-        {query.isFetching ? 'Обновляем…' : 'Обновить'}
-      </button>
+  const ready = data?.scenes.filter(scene => scene.column === 'ready').length ?? 0;
+  return <section className="book-progress" id="book-progress" aria-label="Работа над книгой">
+    <div className="book-progress-header">
+      <div><h2>Работа над книгой</h2>{data && !bookPicker && <p>{data.book_title}</p>}</div>
+      <div className="board-controls">
+        {bookPicker}
+        <button type="button" className="button" onClick={() => void query.refetch()} disabled={query.isFetching}>
+          <RefreshCw size={15} aria-hidden="true" />
+          {query.isFetching ? 'Обновляем…' : 'Обновить'}
+        </button>
+      </div>
     </div>
     {query.isLoading && <p role="status">Проверяем сцены и готовность книги…</p>}
-    {query.error && <p role="alert">Не удалось загрузить состояние книги. Попробуйте обновить.</p>}
+    {query.error && <p className="error" role="alert">{data
+      ? 'Не удалось обновить доску. Показаны последние полученные данные.'
+      : 'Не удалось загрузить состояние книги. Попробуйте обновить.'}</p>}
     {data && <>
-      <div className="book-progress-summary" role="status">
-        <strong>{data.readiness === 'READY' ? 'Проверки готовности пройдены' : data.readiness === 'BLOCKED' ? 'Книга ещё не готова к выпуску' : 'Готовность пока неизвестна'}</strong>
-        <p>Принято и проверено сцен {data.scenes.filter(s => s.column === 'ready').length} из {data.scenes.length}. Статусы отражают текущие версии и проверки.</p>
-        {data.blockers.length > 0 && <><p>Осталось сделать</p><ul>{data.blockers.map((b, i) => <li key={i}>{b}</li>)}</ul></>}
-        {data.limitations.length > 0 && <details><summary>Что не удалось проверить</summary><ul>{data.limitations.map((b, i) => <li key={i}>{b}</li>)}</ul></details>}
-        <div className="book-progress-links">
-          <Link to={`${base}/chapters`}>Главы и последовательная работа</Link>
-          <Link to={`/runs?project=${encodeURIComponent(projectId)}`}>Открыть задачи ИИ</Link>
-          <a href={`${base}?book=${encodeURIComponent(bookId)}#book-release`}>Аудит и выпуск</a>
+      {!query.error && <div className="book-progress-summary">
+        <div className="board-overview">
+          <div className="board-readiness" data-state={data.readiness}>
+            {data.readiness === 'READY' ? 'Проверки готовности пройдены' : data.readiness === 'BLOCKED' ? 'Книга ещё не готова к выпуску' : 'Готовность пока неизвестна'}
+          </div>
+          <div className="board-progress-meter">
+            <label>Принято и проверено сцен <strong>{ready} из {data.scenes.length}</strong>
+              <progress max={Math.max(1, data.scenes.length)} value={ready} />
+            </label>
+          </div>
         </div>
-      </div>
-      {data.scenes.length === 0 ? <p>Добавьте книгу и первую сцену, чтобы начать работу.</p> :
-        <div className="book-progress-board" aria-label="Этапы работы со сценами">
-          {columns.map(col => {
+        {data.blockers.length > 0 && <details><summary>Что мешает выпуску ({data.blockers.length})</summary><ul>{data.blockers.map((b, i) => <li key={i}>{b}</li>)}</ul></details>}
+        {data.limitations.length > 0 && <details><summary>Что не удалось проверить</summary><ul>{data.limitations.map((b, i) => <li key={i}>{b}</li>)}</ul></details>}
+      </div>}
+      {data.scenes.length === 0 ? <p className="board-empty">Добавьте первую сцену в разделе «Сцены» ниже.</p> : <>
+        <div className="board-filters" role="group" aria-label="Фильтр этапов">
+          <button type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>Все этапы</button>
+          {columns.map(col => <button key={col.id} type="button" aria-pressed={filter === col.id} onClick={() => setFilter(col.id)}>
+            {col.title} <span>{data.scenes.filter(scene => scene.column === col.id).length}</span>
+          </button>)}
+        </div>
+        <div className="book-progress-board" data-filtered={filter !== 'all'} aria-label="Этапы работы со сценами">
+          {columns.filter(col => filter === 'all' || filter === col.id).map(col => {
             const scenes = data.scenes.filter(s => s.column === col.id);
-            return <section key={col.id} className="book-progress-column" aria-label={col.title}>
+            return <section key={col.id} className="book-progress-column" data-stage={col.id} data-empty={!scenes.length} aria-label={col.title}>
               <h3>{col.title} <span>{scenes.length}</span></h3>
-              {scenes.length ? <ul>{scenes.map(scene => <li key={scene.scene_id}>
-                <strong>{scene.title}</strong><p>{scene.reason}</p>
-                {scene.run_status === 'unknown_remote_outcome' && <p>Неизвестно, завершил ли провайдер запрос и был ли он тарифицирован.</p>}
-                <Link to={`${base}/scenes/${encodeURIComponent(scene.scene_id)}`}>Открыть сцену</Link>
-                {scene.column === 'needs_check' && <Link to={`/runs?project=${encodeURIComponent(projectId)}&book=${encodeURIComponent(bookId)}&scene=${encodeURIComponent(scene.scene_id)}&kind=review#task-start`}>Перейти к проверке</Link>}
-                {scene.run_id && <Link to={`/runs?project=${encodeURIComponent(projectId)}&run=${encodeURIComponent(scene.run_id)}#task-details`}>Открыть задачу</Link>}
-              </li>)}</ul> : <p className="muted">{col.empty}</p>}
+              {scenes.length ? <ul>{scenes.map(scene => {
+                const sceneUrl = `${base}/scenes/${encodeURIComponent(scene.scene_id)}`;
+                const taskUrl = scene.run_id ? `/runs?${scoped}&run=${encodeURIComponent(scene.run_id)}#task-details` : null;
+                const reviewUrl = `/runs?${scoped}&scene=${encodeURIComponent(scene.scene_id)}&kind=${scene.check_kind ?? 'review'}#task-start`;
+                const taskFirst = !!taskUrl && (col.id === 'action' || col.id === 'in_progress');
+                const primary = col.id === 'needs_check' && scene.check_kind !== null
+                  ? { url: reviewUrl, label: scene.check_kind === 'quality' ? 'К литературной оценке' : 'Перейти к проверке' }
+                  : taskFirst && taskUrl ? { url: taskUrl, label: 'Открыть задачу' }
+                  : { url: sceneUrl, label: 'Открыть сцену' };
+                return <li key={scene.scene_id}>
+                  <strong className="board-card-title">{scene.title}</strong>
+                  {scene.run_status && (col.id === 'action' || col.id === 'in_progress') && <span className="board-card-status">{jobStatus(scene.run_status)}</span>}
+                  {col.id !== 'ready' && col.id !== 'empty' && <p>{scene.reason}</p>}
+                  {scene.run_status === 'unknown_remote_outcome' && <p>Неизвестно, завершил ли провайдер запрос и был ли он тарифицирован.</p>}
+                  <div className="board-card-actions">
+                    <Link className="board-card-primary" to={primary.url}>{primary.label}<ArrowUpRight size={14} aria-hidden="true" /></Link>
+                    {primary.url !== sceneUrl && <Link to={sceneUrl}>Открыть сцену</Link>}
+                    {taskUrl && primary.url !== taskUrl && <Link to={taskUrl}>Открыть задачу</Link>}
+                  </div>
+                </li>;
+              })}</ul> : <p className="board-column-empty">{col.empty}</p>}
             </section>;
           })}
-        </div>}
+        </div>
+      </>}
       {data.chapters.some(c => c.status !== 'ready') && <details><summary>Главы, которым нужна проверка</summary>
         <ul>{data.chapters.filter(c => c.status !== 'ready').map(c => <li key={c.chapter_id}>{c.title} · {c.reason}</li>)}</ul>
         <Link to={`${base}/chapters`}>Перейти к главам</Link>
       </details>}
-      <p className="muted">Доска не запускает задачи и не меняет текст или канон.</p>
+      <div className="book-progress-links">
+        <Link to={`${base}/chapters`}>Главы и последовательная работа</Link>
+        <a href={`${base}?book=${encodeURIComponent(bookId)}#book-release`}>Аудит и выпуск</a>
+      </div>
     </>}
   </section>;
 }

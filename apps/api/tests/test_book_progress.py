@@ -35,10 +35,11 @@ def test_empty_book_is_blocked_and_cross_project_isolation(client):
 def test_changed_revision_cannot_reuse_old_validation(client, monkeypatch):
     client.app.include_router(book_progress.router, prefix="/api/v1")
     p, b, s = make_scene(client)
+    scene_blockers = []
     monkeypatch.setattr(jobs, "scene_context", lambda db, pid, sid: {"revision": db.get(literature.Scene, sid).revision_id})
     monkeypatch.setattr(book_progress.lqe_publication, "publication", lambda *a: SimpleNamespace(
         status="BLOCKED", blockers=["Нет аудита"], limitations=[], chapters={}, book_audit_id=None,
-        scenes=[SimpleNamespace(scene_id=s["id"], blockers=[])],
+        scenes=[SimpleNamespace(scene_id=s["id"], blockers=scene_blockers)],
     ))
     with client.factory.begin() as db:
         scene = db.get(literature.Scene, s["id"])
@@ -50,11 +51,15 @@ def test_changed_revision_cannot_reuse_old_validation(client, monkeypatch):
     initial = client.get(path(p["id"], b["id"])).json()
     assert initial["scenes"][0]["column"] == "ready"
     assert initial["readiness"] == "BLOCKED"
+    scene_blockers.append("Нет литературной проверки сцены")
+    pending = client.get(path(p["id"], b["id"])).json()["scenes"][0]
+    assert pending["column"] == "needs_check" and pending["check_kind"] == "quality"
     update = client.put(f"/api/v1/projects/{p['id']}/scenes/{s['id']}",
         json={"text": "Новая версия", "expected_revision_id": s["revision_id"]})
     assert update.status_code == 200
     changed = client.get(path(p["id"], b["id"])).json()
     assert changed["scenes"][0]["column"] == "needs_check"
+    assert changed["scenes"][0]["check_kind"] == "review"
     assert changed["readiness"] != "READY"
 
 

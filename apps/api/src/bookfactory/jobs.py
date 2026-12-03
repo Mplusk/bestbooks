@@ -31,7 +31,15 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import literature, semantic, lqe_edits, lqe_regression, lqe_quality
 from . import lqe_specialists as specialists
-from .adapters import DeferredRetry, ProviderError, normalize_error
+from .adapters import (
+    DeepSeekAdapter,
+    DeferredRetry,
+    GeminiAdapter,
+    GigaChatAdapter,
+    OpenAIAdapter,
+    ProviderError,
+    normalize_error,
+)
 from .db import Base, SessionLocal, get_db
 from .formal_predicates import FORMAL_PREDICATES
 from .providers import (
@@ -622,8 +630,7 @@ def start(db, data, key=None, retry_of=None, commit=True):
                 credential_generation=c.generation,
                 catalog_output_limit=overrides.get("output_limit", m.output_limit),
             )
-            if data.kind in {"plan", "summarize", "concept", "outline", "write", "review", "quality"}:
-                selected["resolved_model"] = getattr(m, "probes", {}).get("resolved/" + family)
+            selected["resolved_model"] = getattr(m, "probes", {}).get("resolved/" + family)
     if data.kind in {"plan", "summarize", "concept", "outline"}:
         author = routing["bindings"][PIPELINES[data.kind][0]]
         reviewer = routing["bindings"]["proposal_reviewer"]
@@ -1115,6 +1122,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
         schema = configuration.get("output_schemas", {}).get(cls.__name__) or strict_schema(cls)
         if cls is specialists.FocusReview:
             schema = specialist["schema"]
+    transport = "provider" if type(api) in {OpenAIAdapter, GeminiAdapter, GigaChatAdapter, DeepSeekAdapter} else "test"
+    response = {}
     token_material = sys_prompt + payload + json.dumps(schema or {})
     try:
         count = api.count_tokens(model, token_material)
@@ -1133,6 +1142,7 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
             schema,
             stream=role == "writer",
         )
+        response = dict(actual_model=result.model, response_id=result.response_id, transport=transport)
         try:
             output = cls.model_validate_json(result.text).model_dump() if cls else result.text
         except ValidationError as exc:
@@ -1143,8 +1153,7 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
             output=output,
             provider=c.provider,
             model=model,
-            actual_model=result.model,
-            response_id=result.response_id,
+            **response,
             usage=result.usage,
             hops=result.hops,
             attempts=api.attempt_log,
@@ -1161,6 +1170,7 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
         # A failed or deferred delivery still consumed actual network attempts.
         try:
             exc.bookfactory_attempts = list(api.attempt_log)
+            exc.bookfactory_result = {"transport": transport, **response}
         except (AttributeError, TypeError):
             pass
         raise
@@ -1225,7 +1235,9 @@ def execute(id):
         prior = [
             s for s in r.steps if s.get("stage_index") == r.stage and s.get("status") == "failed"
         ]
-        next_index = prior[-1].get("next_fallback") if prior else None
+        # A deferred retry or manual resume keeps the most recently selected
+        # route. The next_fallback field authorizes a switch only when set.
+        next_index = prior[-1].get("next_fallback", prior[-1].get("fallback_index")) if prior else None
         binding = primary["fallbacks"][next_index] if next_index is not None else primary
         if role == "proposal_reviewer":
             candidates = [s for s in r.steps if s.get("role") in {"architect", "planner", "summarizer"} and s.get("status") == "succeeded"]
@@ -1246,6 +1258,12 @@ def execute(id):
             c, available, family = get_binding(db, binding)
             from .providers import require_operation
 
+            if any(binding.get(key) is not None and binding[key] != value for key, value in (
+                ("provider", c.provider), ("credential_generation", getattr(c, "generation", None)), ("family", family),
+            )):
+                r.status, r.error = "paused_stale", "Подключение модели изменилось. Запустите задачу заново."
+                log(db, r)
+                return
             require_operation(
                 c,
                 available,
@@ -1350,6 +1368,7 @@ def execute(id):
             provider=c.provider,
             model=binding["model"],
             attempts=getattr(exc, "bookfactory_attempts", []),
+            **getattr(exc, "bookfactory_result", {}),
         )
     with SessionLocal.begin() as db, ExitStack() as scope:
         r = locked(db, id)
@@ -1369,6 +1388,13 @@ def execute(id):
             from .capabilities import observe
 
             observe(db, c.id, binding["model"], binding["family"], record.get("actual_model"))
+        expected_model, actual_model = binding.get("resolved_model"), record.get("actual_model")
+        changed_model = not error and expected_model and actual_model and not quality_identity_overlap(
+            {"model": expected_model}, {"model": actual_model},
+        )
+        if changed_model:
+            record["status"] = "model_version_changed"
+            record["reason"] = "Провайдер сообщил другую версию модели. Результат не применён."
         record["stage_index"] = r.stage
         record["fallback_index"] = next_index
         record["revision_id"] = r.source["scene_revision_id"]
@@ -1380,6 +1406,11 @@ def execute(id):
         # document or evidence. Keep it independent of the working dict so
         # SQLAlchemy detects subsequent JSON replacements.
         r.steps = [*r.steps, dict(record)]
+        if changed_model:
+            r.status = "cancelled" if pending == "cancel_requested" else "paused_stale"
+            r.error, r.lease, r.due = record["reason"], 0, 0
+            log(db, r)
+            return
         if error:
             r.status = (
                 "unknown_remote_outcome" if error == "unknown_remote_outcome" else "paused_provider"

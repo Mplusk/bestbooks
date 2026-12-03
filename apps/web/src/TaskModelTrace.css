@@ -1,0 +1,19 @@
+.task-model-trace { margin-block: 1.25rem; }
+.task-model-trace > details { overflow: hidden; border: 1px solid var(--line); border-radius: .55rem; background: var(--surface); }
+.task-model-trace summary { padding: .65rem .85rem; cursor: pointer; }
+.task-model-trace summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.task-model-trace summary span { margin-inline-start: .4rem; color: var(--subtle); }
+.task-model-trace details > ol { display: grid; gap: .55rem; margin: .7rem 0 0; padding: 0; list-style: none; }
+.task-model-trace details > ol > li { padding: .8rem .85rem; border-top: 1px solid var(--line); background: var(--canvas); overflow-wrap: anywhere; }
+.task-model-trace .task-model-fallbacks { margin: .2rem 0 0; padding: 0; list-style: none; color: var(--subtle); }
+.task-model-trace h4 { margin: 0 0 .35rem; }
+.task-model-trace .task-model-plan, .task-model-trace dt { color: var(--subtle); }
+.task-model-trace .task-model-plan span { font-weight: 600; }
+.task-model-trace .task-model-attempt { border-top: 1px solid var(--line); padding-top: .55rem; margin-top: .55rem; }
+.task-model-trace .task-model-meta { display: flex; flex-wrap: wrap; gap: .4rem; }
+.task-model-trace .task-model-state { border-radius: .25rem; padding: .12rem .45rem; color: #25395a; background: #e4ecfc; }
+.task-model-trace .task-model-state[data-tone='warning'] { color: #6d3e09; background: #ffedc8; }
+.task-model-trace .task-model-state[data-tone='positive'] { color: #1d5b3b; background: #dfefe5; }
+.task-model-trace dl { display: flex; flex-wrap: wrap; gap: .35rem 1.1rem; margin: .45rem 0 0; }
+.task-model-trace dl > div { min-width: 0; }
+.task-model-trace dd { margin: 0; }

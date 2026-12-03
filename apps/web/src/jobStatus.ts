@@ -15,6 +15,7 @@ const labels: Record<string, string> = {
   unknown_remote_outcome: 'Результат запроса неизвестен',
   deferred: 'Повтор отложен',
   reused: 'Использован прежний результат',
+  model_version_changed: 'Версия модели изменилась',
   PASS: 'Проверка пройдена',
   FAIL: 'Есть замечания',
   INCONCLUSIVE: 'Недостаточно данных',

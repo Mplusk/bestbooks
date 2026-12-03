@@ -3001,6 +3001,8 @@ export interface components {
         SceneProgress: {
             /** Accepted Revision Id */
             accepted_revision_id: string | null;
+            /** Check Kind */
+            check_kind?: ("review" | "quality") | null;
             /** Column */
             column: string;
             /** Reason */

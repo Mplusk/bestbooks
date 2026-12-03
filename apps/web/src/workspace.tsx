@@ -14,10 +14,11 @@ import { WorldObservations } from './WorldObservations';
 import { TextSuggestions } from './TextSuggestions';
 import { availableJobActions, jobStatus } from './jobStatus';
 import { TaskGuidance } from './TaskGuidance';
+import { TaskModelTrace } from './TaskModelTrace';
 import { ProjectDescription } from './ProjectDescription';
 import { ProposalReport } from './ProposalReport';
 import { BookProgress } from './BookProgress';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Dialog from '@radix-ui/react-dialog';
@@ -450,15 +451,16 @@ function ProjectPage() {
   const [value, setValue] = useState('');
   const [error, setError] = useState('');
   const effectiveBook = books.data?.some((book) => book.id === bookId) ? bookId : books.data?.[0]?.id || '';
+  const projectReady = !!project.data && !project.error;
   useEffect(() => {
     const requested = new URLSearchParams(route.search).get('book');
     if (requested) setBookId(requested);
   }, [route.search]);
   useEffect(() => {
-    if (effectiveBook && (route.hash === '#book-progress' || route.hash === '#book-release')) {
+    if (projectReady && effectiveBook && tab === 'books' && (route.hash === '#book-progress' || route.hash === '#book-release')) {
       document.getElementById(route.hash.slice(1))?.scrollIntoView?.();
     }
-  }, [effectiveBook, route.hash]);
+  }, [effectiveBook, projectReady, route.hash, route.key, tab]);
   function selectBook(next: string) {
     setBookId(next);
     const url = new URL(window.location.href);
@@ -505,16 +507,16 @@ function ProjectPage() {
         <Link to={'/projects/' + urlId(id) + '/branches'}>Ветки</Link>
         <Link to={'/projects/' + urlId(id) + '/world'}>Мир и хронология</Link>
         <Link to={'/projects/' + urlId(id) + '/documents'}>План и стиль</Link>
-        <Link to={'/runs?project=' + urlId(id)}>Задачи ИИ</Link>
+        <Link to={'/runs?project=' + urlId(id) + (effectiveBook ? '&book=' + urlId(effectiveBook) : '')}>Задачи ИИ</Link>
       </div>
-      {tab === 'books' && effectiveBook && <>
-        <label className="board-book-select">Книга на доске
+      {tab === 'books' && effectiveBook && (
+        <BookProgress key={effectiveBook} projectId={id} bookId={effectiveBook} bookPicker={<label className="board-book-select">
+          <span className="sr-only">Книга на доске</span>
           <select value={effectiveBook} onChange={(e) => selectBook(e.target.value)}>
             {books.data?.map((b) => <option key={b.id} value={b.id}>{b.title}</option>)}
           </select>
-        </label>
-        <BookProgress key={effectiveBook} projectId={id} bookId={effectiveBook} />
-      </>}
+        </label>} />
+      )}
       {tab === 'books' ? (
         <div className="project-layout">
           <section className="panel">
@@ -959,49 +961,63 @@ export function AISettings() {
 }
 function RunsPage() {
   const route = useLocation();
+  const navigate = useNavigate();
+  const routeParams = new URLSearchParams(route.search);
+  const selected = routeParams.get('run') ?? '';
+  // A response from a previous view still updates the task cache, but cannot take navigation back.
+  const view = useMemo(() => Symbol(), [route.key]);
+  const activeView = useRef<symbol | null>(null);
+  useLayoutEffect(() => {
+    activeView.current = view;
+    return () => { activeView.current = null; };
+  }, [view]);
   const repositionUntil = useRef(0);
-  const [project, setProject] = useState(() => new URLSearchParams(location.search).get('project') ?? '');
-  const [scene, setScene] = useState(() => new URLSearchParams(location.search).get('scene') ?? '');
-  const [book, setBook] = useState(() => new URLSearchParams(location.search).get('book') ?? '');
-  const [kind, setKind] = useState(() => new URLSearchParams(location.search).get('kind') === 'review' ? 'review' : 'write');
+  const [project, setProject] = useState(() => routeParams.get('project') ?? '');
+  const [scene, setScene] = useState(() => routeParams.get('scene') ?? '');
+  const [book, setBook] = useState(() => routeParams.get('book') ?? '');
+  function initialKind(params: URLSearchParams) {
+    const requested = params.get('kind');
+    return requested === 'review' || requested === 'quality' ? requested : 'write';
+  }
+  const [kind, setKind] = useState<string>(() => initialKind(routeParams));
   const [runOverride, setRunOverride] = useState<Record<string, Binding> | null>(null);
   const [overridePending, setOverridePending] = useState(false);
   const [instructions, setInstructions] = useState('');
   const [error, setError] = useState<unknown>(null);
-  const [selected, setSelected] = useState(() => new URLSearchParams(location.search).get('run') ?? '');
   useEffect(() => {
+    if (selected) return;
     const params = new URLSearchParams(route.search);
     setProject(params.get('project') ?? '');
     setBook(params.get('book') ?? '');
     setScene(params.get('scene') ?? '');
-    setKind(params.get('kind') === 'review' ? 'review' : 'write');
-    setSelected(params.get('run') ?? '');
-  }, [route.key, route.search]);
+    setKind(initialKind(params));
+  }, [route.key, route.search, selected]);
   useEffect(() => {
-    if (route.hash === '#task-start') {
+    if (!selected && route.hash === '#task-start') {
       repositionUntil.current = Date.now() + 5000;
       const heading = document.getElementById('task-start');
       heading?.scrollIntoView?.({ block: 'start' });
       heading?.focus({ preventScroll: true });
     }
-  }, [route.key, route.hash]);
+  }, [route.key, route.hash, selected]);
   const [busy, setBusy] = useState(false);
   const jobKey = useRef(crypto.randomUUID());
   const client = useQueryClient();
-  const projects = useQuery({ queryKey: ['projects'], queryFn: () => api<Project[]>('/projects') });
+  const projects = useQuery({ queryKey: ['projects'], queryFn: () => api<Project[]>('/projects'), enabled: !selected });
   const books = useQuery({
     queryKey: ['books', project],
     queryFn: () => api<Book[]>(`/projects/${urlId(project)}/books`),
-    enabled: !!project,
+    enabled: !selected && !!project,
   });
   const scenes = useQuery({
     queryKey: ['scenes', project, book],
     queryFn: () => api<Scene[]>(`/projects/${urlId(project)}/books/${urlId(book)}/scenes`),
-    enabled: !!project && !!book,
+    enabled: !selected && !!project && !!book,
   });
   const jobs = useQuery({
     queryKey: ['jobs', project],
-    queryFn: () => api<{ items: Job[] }>(`/jobs${project ? '?project_id=' + urlId(project) : ''}`),
+    queryFn: () => api<{ items: (Job & { book_id?: string | null })[] }>(`/jobs${project ? '?project_id=' + urlId(project) : ''}`),
+    enabled: !selected,
     refetchInterval: 5000,
   });
   const details = useQuery({
@@ -1011,12 +1027,22 @@ function RunsPage() {
     refetchInterval: 5000,
   });
   useEffect(() => {
-    if (route.hash === '#task-details' && selected && (details.data?.id === selected || details.isError)) {
+    if (selected) {
       const heading = document.getElementById('task-details');
-      heading?.scrollIntoView?.({ block: 'start' });
+      window.scrollTo(0, 0);
       heading?.focus({ preventScroll: true });
     }
-  }, [route.key, route.hash, selected, details.data?.id, details.isError]);
+  }, [route.key, selected]);
+  const taskProject = details.data?.project_id || routeParams.get('project') || '';
+  const taskBook = routeParams.get('book') || '';
+  function taskUrl(id: string, projectId: string, bookId?: string | null) {
+    const params = new URLSearchParams();
+    if (projectId) params.set('project', projectId);
+    if (bookId) params.set('book', bookId);
+    params.set('run', id);
+    return `/runs?${params}#task-details`;
+  }
+  const listUrl = taskProject ? `/runs?project=${urlId(taskProject)}${taskBook ? `&book=${urlId(taskBook)}` : ''}` : '/runs';
   async function command(path: string, body: unknown) {
     if (busy) return;
     setBusy(true);
@@ -1028,15 +1054,120 @@ function RunsPage() {
       });
       if (path === '/jobs') {
         jobKey.current = crypto.randomUUID();
-        setSelected(response.id);
+      }
+      client.setQueryData(['job', response.id], response);
+      if (response.id !== selected && activeView.current === view) {
+        navigate(taskUrl(response.id, response.project_id || taskProject || project, selected ? taskBook : book));
       }
       await client.invalidateQueries({ queryKey: ['jobs'] });
       await client.invalidateQueries({ queryKey: ['job', selected] });
     } catch (e) {
-      setError(e);
+      if (activeView.current === view) setError(e);
     } finally {
       setBusy(false);
     }
+  }
+  if (selected) {
+    return (
+      <div className="page">
+        <nav className="task-navigation" aria-label="Вернуться из задачи">
+          <Link className="back" to={listUrl}><ChevronLeft size={16} aria-hidden="true" /> К списку задач</Link>
+          {taskProject && taskBook && <Link className="back" to={`/projects/${urlId(taskProject)}?book=${urlId(taskBook)}#book-progress`}>К доске книги</Link>}
+        </nav>
+        <div className="page-heading">
+          <div>
+            <h1 id="task-details" tabIndex={-1}>Результат задачи{details.data?.scene_title ? `: ${details.data.scene_title}` : ''}</h1>
+            {details.data && <p>{jobKindLabels[details.data.kind] || 'Задача ИИ'}</p>}
+          </div>
+        </div>
+        {Boolean(error) && <ErrorBox error={error} />}
+        <section className="panel" aria-label="Подробности задачи">
+          {details.isLoading && <p role="status">Загружаем выбранную задачу…</p>}
+          {details.error && (
+            <div role="alert">
+              <p>{details.data ? 'Не удалось обновить задачу. Показаны последние полученные данные.' : 'Не удалось открыть задачу. Проверьте ссылку и повторите загрузку.'}</p>
+              <button type="button" className="button" onClick={() => void details.refetch()}>Загрузить задачу заново</button>
+            </div>
+          )}
+          {details.data && (
+            <div className="job-detail">
+              <p>
+                {jobStatus(details.data.status)}
+                {details.data.stage !== 'done' && ` · ${roleLabels[details.data.stage] || details.data.stage}`}
+              </p>
+              <TaskModelTrace job={details.data} />
+              <TaskGuidance job={details.data} />
+              {availableJobActions(details.data.status, details.data.error).length > 0 && (
+                <div className="row-actions task-commands" aria-label="Управление задачей">
+                  {availableJobActions(details.data.status, details.data.error).map(action => (
+                    <Button key={action} disabled={busy || !!details.error} onClick={() => void command(`/jobs/${urlId(selected)}/${action}`, {})}>
+                      {({ pause: 'Пауза', resume: 'Продолжить', cancel: 'Отменить', retry: 'Повторить' } as Record<string, string>)[action]}
+                    </Button>
+                  ))}
+                </div>
+              )}
+              {details.data.status === 'waiting_retry' && (
+                <p role="status">
+                  Следующая попытка:{' '}
+                  {details.data.next_attempt_at
+                    ? new Date(details.data.next_attempt_at).toLocaleString('ru-RU')
+                    : 'время уточняется'}
+                  . Доступны пауза и отмена.
+                </p>
+              )}
+              {details.data.error && <ErrorBox error={details.data.error} />}{' '}
+              <JobPreview id={selected} status={details.data.status} preview={details.data.preview} />
+              <RecheckExtraction key={selected} job={details.data} onQueued={id=>{
+                if (activeView.current === view) navigate(taskUrl(id, taskProject, taskBook));
+                void client.invalidateQueries({queryKey:['jobs']});
+              }}/>
+              {details.data.kind==='review'&&!details.data.branch_id&&
+                ['paused_review','succeeded'].includes(details.data.status)&&
+                details.data.project_id&&details.data.scene_id&&
+                <WorldObservations key={'observations-'+selected} project={details.data.project_id}
+                  scene={details.data.scene_id} run={selected}/>}
+              {!!details.data.steps?.length && <h2 className="task-stages-title">Этапы задачи</h2>}
+              {details.data.steps?.map((s, i) => (
+                <section className="task-stage" key={i}>
+                  <div className="task-stage-heading"><h3>{roleLabels[s.role] || s.role}</h3><span>{jobStatus(s.status)}</span></div>
+                  {s.reason && <p>{s.reason}</p>}
+                  {s.retry_instruction && <p>Назначена одна повторная проверка с уточнением требований к цитатам.</p>}
+                  {s.role === 'proposal_reviewer' && s.output && <ProposalReport output={s.output} />}
+                  {s.quality && <QualityReport report={s.quality} job={selected} step={i + 1}
+                    revision={s.revision_id} provider={s.provider} model={s.actual_model || s.model}
+                    created={details.data?.created_at} review={s.output} />}
+                  {s.verification_quality && <QualityReport report={s.verification_quality} job={selected} step={i + 1}
+                    revision={s.revision_id} provider={s.provider} model={s.actual_model || s.model}
+                    created={details.data?.created_at} review={s.output} />}
+                  {s.regression && <RegressionReport report={s.regression} job={selected} step={i + 1} />}
+                  {details.data?.kind === 'review' && !details.data.branch_id &&
+                    ['paused_review','succeeded'].includes(details.data.status) &&
+                    details.data.project_id && details.data.scene_id && s.role === 'extractor' &&
+                    s.status === 'succeeded' && !!s.extraction?.ids?.length && !s.extraction.rejected?.length &&
+                    <ExtractionDecisions key={selected} project={details.data.project_id}
+                      scene={details.data.scene_id} run={selected} ids={s.extraction.ids} output={s.output}/>}
+                  {s.candidate && (
+                    <details><summary>Предложенный текст сцены</summary><pre>{s.candidate}</pre></details>
+                  )}
+                  {s.output && !s.regression && !s.quality && !s.verification_quality && (
+                    <details>
+                      <summary>Технические данные этапа</summary>
+                      <pre>{typeof s.output === 'string' ? s.output : JSON.stringify(s.output, null, 2)}</pre>
+                    </details>
+                  )}
+                  {s.output && (s.regression || s.quality || s.verification_quality) && (
+                    <details>
+                      <summary>Результат этапа</summary>
+                      <pre>{typeof s.output === 'string' ? s.output : JSON.stringify(s.output, null, 2)}</pre>
+                    </details>
+                  )}
+                </section>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+    );
   }
   return (
     <div className="page">
@@ -1196,11 +1327,7 @@ function RunsPage() {
             <ErrorBox error={jobs.error} />
           ) : jobs.data?.items.length ? (
             jobs.data.items.map((j) => (
-              <button
-                className={'job-row ' + (selected === j.id ? 'active' : '')}
-                key={j.id}
-                onClick={() => setSelected(j.id)}
-              >
+              <Link className="job-row" key={j.id} to={taskUrl(j.id, j.project_id || project, j.book_id)}>
                 <span>
                   <strong>{jobKindLabels[j.kind] || j.kind}</strong>
                   {j.scene_title && <small>{j.scene_title}</small>}
@@ -1209,98 +1336,10 @@ function RunsPage() {
                   </small>
                 </span>
                 <span>{jobStatus(j.status)} →</span>
-              </button>
+              </Link>
             ))
           ) : (
             <Empty title="Задач пока нет" text="Запущенные операции появятся здесь." />
-          )}
-          {selected && details.isLoading && <p role="status">Загружаем выбранную задачу…</p>}
-          {selected && details.error && (
-            <div role="alert" id={details.data ? undefined : 'task-details'} tabIndex={details.data ? undefined : -1}>
-              <p>Не удалось открыть задачу. Проверьте подключение и повторите загрузку.</p>
-              <button type="button" className="button" onClick={() => void details.refetch()}>Загрузить задачу заново</button>
-            </div>
-          )}
-          {details.data && (
-            <div className="job-detail">
-              <h3 id="task-details" tabIndex={-1}>Результат задачи{details.data.scene_title ? `: ${details.data.scene_title}` : ''}</h3>
-              <p>
-                {jobStatus(details.data.status)} · {details.data.stage === 'done' ? 'Завершено' : roleLabels[details.data.stage] || details.data.stage}
-              </p>
-              <TaskGuidance job={details.data} />
-              {details.data.status === 'waiting_retry' && (
-                <p role="status">
-                  Следующая попытка:{' '}
-                  {details.data.next_attempt_at
-                    ? new Date(details.data.next_attempt_at).toLocaleString('ru-RU')
-                    : 'время уточняется'}
-                  . Доступны пауза и отмена.
-                </p>
-              )}
-              {details.data.error && <ErrorBox error={details.data.error} />}{' '}
-              <JobPreview id={selected} status={details.data.status} preview={details.data.preview} />
-              <RecheckExtraction key={selected} job={details.data} onQueued={id=>{
-                setSelected(id);
-                void client.invalidateQueries({queryKey:['jobs']});
-              }}/>
-              {details.data.kind==='review'&&!details.data.branch_id&&
-                ['paused_review','succeeded'].includes(details.data.status)&&
-                details.data.project_id&&details.data.scene_id&&
-                <WorldObservations key={'observations-'+selected} project={details.data.project_id}
-                  scene={details.data.scene_id} run={selected}/>}
-              {details.data.steps?.map((s, i) => (
-                <div key={i}>
-                  <strong>{roleLabels[s.role] || s.role}</strong> · {jobStatus(s.status)}
-                  {s.reason && <p>{s.reason}</p>}
-                  {s.retry_instruction && <p>Назначена одна повторная проверка с уточнением требований к цитатам.</p>}
-                  {s.role === 'proposal_reviewer' && s.output && <ProposalReport output={s.output} />}
-                  {s.quality && <QualityReport report={s.quality} job={selected} step={i + 1}
-                    revision={s.revision_id} provider={s.provider} model={s.actual_model || s.model}
-                    created={details.data?.created_at} review={s.output} />}
-                  {s.verification_quality && <QualityReport report={s.verification_quality} job={selected} step={i + 1}
-                    revision={s.revision_id} provider={s.provider} model={s.actual_model || s.model}
-                    created={details.data?.created_at} review={s.output} />}
-                  {s.regression && <RegressionReport report={s.regression} job={selected} step={i + 1} />}
-                  {details.data?.kind === 'review' && !details.data.branch_id &&
-                    ['paused_review','succeeded'].includes(details.data.status) &&
-                    details.data.project_id && details.data.scene_id && s.role === 'extractor' &&
-                    s.status === 'succeeded' && !!s.extraction?.ids?.length && !s.extraction.rejected?.length &&
-                    <ExtractionDecisions key={selected} project={details.data.project_id}
-                      scene={details.data.scene_id} run={selected} ids={s.extraction.ids} output={s.output}/>}
-                  {s.candidate && (
-                    <details><summary>Предложенный текст сцены</summary><pre>{s.candidate}</pre></details>
-                  )}
-                  {s.output && !s.regression && !s.quality && !s.verification_quality && (
-                    <details>
-                      <summary>Технические данные этапа</summary>
-                      <pre>{typeof s.output === 'string' ? s.output : JSON.stringify(s.output, null, 2)}</pre>
-                    </details>
-                  )}
-                  {s.output && (s.regression || s.quality || s.verification_quality) && (
-                    <details>
-                      <summary>Результат этапа</summary>
-                      <pre>{typeof s.output === 'string' ? s.output : JSON.stringify(s.output, null, 2)}</pre>
-                    </details>
-                  )}
-                </div>
-              ))}
-              <div className="row-actions">
-                {availableJobActions(details.data.status, details.data.error).map((a) => (
-                  <Button key={a} disabled={busy} onClick={() => void command(`/jobs/${urlId(selected)}/${a}`, {})}>
-                    {
-                      (
-                        {
-                          pause: 'Пауза',
-                          resume: 'Продолжить',
-                          cancel: 'Отменить',
-                          retry: 'Повторить',
-                        } as Record<string, string>
-                      )[a]
-                    }
-                  </Button>
-                ))}
-              </div>
-            </div>
           )}
         </section>
       </div>
