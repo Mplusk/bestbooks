@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { api, json, type Book } from './api';
+import { TextSuggestions } from './TextSuggestions';
 type Entity = { id: string; name: string; kind: string };
 type Deadline = { id: string; entity_id: string; due_book_id: string; description: string };
 type Check = { status: string; items: { deadline_id: string; status: string; reason: string }[] };
@@ -102,6 +103,7 @@ export function ProjectFollowups({ projectId }: { projectId: string }) {
           Описание срока
           <textarea rows={2} value={description} onChange={(e) => setDescription(e.target.value)} />
         </label>
+        <TextSuggestions projectId={projectId} bookId={due || undefined} field="Описание сюжетной линии" value={description} onSelect={setDescription} context={entities.data?.find((x) => x.id === entity)?.name || ''} />
         <button className="button" disabled={busy}>
           Добавить срок
         </button>

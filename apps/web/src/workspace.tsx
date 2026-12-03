@@ -11,6 +11,7 @@ import { RecheckExtraction } from './RecheckExtraction';
 import { RegressionReport, QualityReport } from './RegressionReport';
 import { ExtractionDecisions } from './ExtractionDecisions';
 import { WorldObservations } from './WorldObservations';
+import { TextSuggestions } from './TextSuggestions';
 import React, { useRef, useState } from 'react';
 import { Link, NavLink, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -374,10 +375,14 @@ function CreateNamed({
   label,
   description,
   onCreate,
+  projectId,
+  bookId,
 }: {
   label: string;
   description: string;
   onCreate: (title: string) => Promise<void>;
+  projectId: string;
+  bookId?: string;
 }) {
   const [title, setTitle] = useState('');
   const [error, setError] = useState('');
@@ -412,6 +417,7 @@ function CreateNamed({
       <Button disabled={busy} type="submit">
         <Plus size={16} /> {label}
       </Button>
+      <TextSuggestions projectId={projectId} bookId={bookId} field={description} value={title} onSelect={setTitle} maxLength={300} />
       {Boolean(error) && <ErrorBox error={error} />}
     </form>
   );
@@ -511,6 +517,7 @@ function ProjectPage() {
             <CreateNamed
               label="Добавить книгу"
               description="Название книги"
+              projectId={id}
               onCreate={async (title) => {
                 await api(`/projects/${urlId(id)}/books`, json({ title }));
                 await client.invalidateQueries({ queryKey: ['books', id] });
@@ -548,6 +555,8 @@ function ProjectPage() {
               <CreateNamed
                 label="Добавить сцену"
                 description="Название сцены"
+                projectId={id}
+                bookId={effectiveBook}
                 onCreate={async (title) => {
                   await api(`/projects/${urlId(id)}/books/${urlId(effectiveBook)}/scenes`, json({ title }));
                   await client.invalidateQueries({ queryKey: ['scenes', id, effectiveBook] });

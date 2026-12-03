@@ -3,6 +3,7 @@ import { ChapterQuality } from './ChapterQuality';
 import { RevisionPlans } from './RevisionPlans';
 import { ChapterDashboard } from './ChapterDashboard';
 import { SeriesDrift } from './SeriesDrift';
+import { TextSuggestions } from './TextSuggestions';
 import { useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -166,6 +167,7 @@ export function Chapters() {
                 Название новой главы
                 <input required value={title} onChange={(e) => setTitle(e.target.value)} />
               </label>
+              <TextSuggestions projectId={id} bookId={book} field="Название главы" value={title} onSelect={setTitle} maxLength={300} />
               <button className="button" disabled={busy}>
                 Создать главу
               </button>

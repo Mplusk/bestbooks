@@ -2340,6 +2340,104 @@
         "title": "ReleaseRequest",
         "type": "object"
       },
+      "Request": {
+        "additionalProperties": false,
+        "properties": {
+          "book_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Book Id"
+          },
+          "context": {
+            "default": "",
+            "maxLength": 8000,
+            "title": "Context",
+            "type": "string"
+          },
+          "count": {
+            "default": 3,
+            "maximum": 5.0,
+            "minimum": 1.0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "current": {
+            "default": "",
+            "maxLength": 8000,
+            "title": "Current",
+            "type": "string"
+          },
+          "field": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Field",
+            "type": "string"
+          },
+          "instructions": {
+            "default": "",
+            "maxLength": 4000,
+            "title": "Instructions",
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          }
+        },
+        "required": [
+          "field"
+        ],
+        "title": "Request",
+        "type": "object"
+      },
+      "Response": {
+        "properties": {
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "transport": {
+            "title": "Transport",
+            "type": "string"
+          },
+          "variants": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5,
+            "minItems": 1,
+            "title": "Variants",
+            "type": "array"
+          }
+        },
+        "required": [
+          "variants",
+          "model",
+          "provider",
+          "transport"
+        ],
+        "title": "Response",
+        "type": "object"
+      },
       "Restore": {
         "properties": {
           "expected_revision_id": {
@@ -10919,6 +11017,47 @@
           }
         },
         "summary": "System Status"
+      }
+    },
+    "/api/v1/text-suggestions": {
+      "post": {
+        "operationId": "suggest_api_v1_text_suggestions_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Request"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Suggest",
+        "tags": [
+          "Подсказки автору"
+        ]
       }
     },
     "/health/live": {

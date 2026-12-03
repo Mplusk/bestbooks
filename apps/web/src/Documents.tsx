@@ -4,6 +4,7 @@ import { Link, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, json } from './api';
 import { StyleCards } from './StyleCards';
+import { TextSuggestions } from './TextSuggestions';
 type Document = {
   id: string;
   kind: 'plan' | 'style' | 'concept' | 'summary';
@@ -174,10 +175,12 @@ export function Documents() {
               Название
               <input required value={title} onChange={(e) => setTitle(e.target.value)} />
             </label>
+            <TextSuggestions projectId={id} field="Название документа" value={title} onSelect={setTitle} context={kind === 'plan' ? 'План' : 'Стиль'} maxLength={300} />
             <label>
               Содержание
               <textarea rows={12} required value={content} onChange={(e) => setContent(e.target.value)} />
             </label>
+            <TextSuggestions projectId={id} field={kind === 'plan' ? 'План' : 'Описание стиля'} value={content} onSelect={setContent} context={title} />
             <button className="button primary" disabled={busy}>
               Сохранить черновик
             </button>

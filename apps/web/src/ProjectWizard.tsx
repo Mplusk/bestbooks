@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
+import { TextSuggestions } from './TextSuggestions';
 export type WizardResult = {
   title: string;
   description: string;
@@ -79,6 +80,7 @@ export function ProjectWizard({ create }: { create: (value: WizardResult) => Pro
               placeholder="Название вашей истории"
             />
           </label>
+          <TextSuggestions field="Название проекта" value={title} onSelect={setTitle} context={idea} maxLength={300} />
           <label>
             Идея или мир
             <textarea
@@ -88,6 +90,7 @@ export function ProjectWizard({ create }: { create: (value: WizardResult) => Pro
               placeholder="О чём эта история и где она происходит?"
             />
           </label>
+          <TextSuggestions field="Идея или мир" value={idea} onSelect={setIdea} context={title} />
         </div>
       )}
       {step === 1 && (
@@ -100,6 +103,7 @@ export function ProjectWizard({ create }: { create: (value: WizardResult) => Pro
               placeholder="Например, семейная сага"
             />
           </label>
+          <TextSuggestions field="Жанр" value={genre} onSelect={setGenre} context={idea} maxLength={200} />
           <label>
             Поджанр
             <input
@@ -108,6 +112,7 @@ export function ProjectWizard({ create }: { create: (value: WizardResult) => Pro
               placeholder="Например, историческая проза"
             />
           </label>
+          <TextSuggestions field="Поджанр" value={subgenre} onSelect={setSubgenre} context={[idea, genre].filter(Boolean).join('\n')} maxLength={200} />
           <label>
             Аудитория
             <input
@@ -116,6 +121,7 @@ export function ProjectWizard({ create }: { create: (value: WizardResult) => Pro
               placeholder="Для кого эта история"
             />
           </label>
+          <TextSuggestions field="Аудитория" value={audience} onSelect={setAudience} context={[idea, genre].filter(Boolean).join('\n')} maxLength={200} />
           <label>
             Ограничения и темы
             <textarea
@@ -125,6 +131,7 @@ export function ProjectWizard({ create }: { create: (value: WizardResult) => Pro
               placeholder="Что важно учитывать"
             />
           </label>
+          <TextSuggestions field="Ограничения и темы" value={limits} onSelect={setLimits} context={[idea, genre, audience].filter(Boolean).join('\n')} />
         </div>
       )}
       {step === 2 && (

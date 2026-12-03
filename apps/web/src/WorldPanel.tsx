@@ -2,6 +2,7 @@ import { StoryTime, timePayload } from './StoryTime';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, json } from './api';
+import { TextSuggestions } from './TextSuggestions';
 
 type Entity = { id: string; name: string; kind: string; description: string };
 type Entry = {
@@ -57,6 +58,9 @@ const options = (labels: Record<string, string>) =>
 const num = (v: FormDataEntryValue | null) => (v === '' || v === null ? null : Number(v));
 
 export function WorldPanel({ projectId }: { projectId: string }) {
+  const [entityName, setEntityName] = useState('');
+  const [entityDescription, setEntityDescription] = useState('');
+  const [entityKind, setEntityKind] = useState('character');
   const base = '/projects/' + encodeURIComponent(projectId);
   const qc = useQueryClient();
   const entities = useQuery({
@@ -110,6 +114,11 @@ export function WorldPanel({ projectId }: { projectId: string }) {
     try {
       await api(base + path, json(body));
       form.reset();
+      if (path === '/entities') {
+        setEntityName('');
+        setEntityDescription('');
+        setEntityKind('character');
+      }
       setPredicate('status');
       await Promise.all(
         ['entities', 'timeline', 'world-state'].map((k) =>
@@ -166,16 +175,18 @@ export function WorldPanel({ projectId }: { projectId: string }) {
           ))}
           <form onSubmit={(e) => void submit(e, '/entities')}>
             <label>
-              Тип<select name="kind">{options(kinds)}</select>
+              Тип<select name="kind" value={entityKind} onChange={(e) => setEntityKind(e.target.value)}>{options(kinds)}</select>
             </label>
             <label>
               Имя или название
-              <input required name="name" maxLength={300} />
+              <input required name="name" maxLength={300} value={entityName} onChange={(e) => setEntityName(e.target.value)} />
             </label>
+            <TextSuggestions projectId={projectId} field="Имя или название карточки мира" value={entityName} onSelect={setEntityName} context={kinds[entityKind]} maxLength={300} />
             <label>
               Описание
-              <textarea name="description" rows={2} />
+              <textarea name="description" rows={2} value={entityDescription} onChange={(e) => setEntityDescription(e.target.value)} />
             </label>
+            <TextSuggestions projectId={projectId} field="Описание карточки мира" value={entityDescription} onSelect={setEntityDescription} context={[kinds[entityKind], entityName].filter(Boolean).join(': ')} />
             <button className="button" disabled={busy}>
               Добавить карточку
             </button>

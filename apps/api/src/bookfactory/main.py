@@ -38,6 +38,7 @@ from . import lqe_textru
 from . import lqe_plans
 from . import archived_decisions
 from . import decision_canon  # Register provenance table for migrations and fresh schemas.
+from . import text_suggestions
 
 app = FastAPI(title="BookFactory", docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(auth.router, prefix="/api/v1")
@@ -70,6 +71,7 @@ for module in (
     assertion_anchors,
     world_observations,
     extraction_decisions,
+    text_suggestions,
 ):
     app.include_router(module.router, prefix="/api/v1", dependencies=[Depends(auth.owner)])
 

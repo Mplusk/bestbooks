@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, json } from './api';
+import { TextSuggestions } from './TextSuggestions';
 
 type Run = { id: string; kind: string; status: string; error?: string };
 export function SeriesPlanning({ projectId }: { projectId: string }) {
@@ -47,6 +48,7 @@ export function SeriesPlanning({ projectId }: { projectId: string }) {
           Указания авторa
           <textarea maxLength={8000} value={brief} onChange={(e) => setBrief(e.target.value)} rows={3} />
         </label>
+        <TextSuggestions projectId={projectId} field="Указания для планирования серии" value={brief} onSelect={setBrief} context={kind} />
         <button className="button" disabled={busy}>
           Подготовить предложение
         </button>

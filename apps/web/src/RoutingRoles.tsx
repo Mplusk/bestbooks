@@ -132,6 +132,11 @@ function RoleEditor({
 }: Props & { project: string; book: string }) {
   const [preset, setPreset] = useState(initial.preset);
   const [bindings, setBindings] = useState<Record<string, Binding>>(initial.bindings);
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardStep, setWizardStep] = useState(1);
+  const [wizardPreset, setWizardPreset] = useState(initial.preset);
+  const [wizardRole, setWizardRole] = useState('');
+  const [wizardBinding, setWizardBinding] = useState<Binding>({ connection_id: '', model: '', fallbacks: [] });
   const [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
     [cache, setCache] = useState<Record<string, Model[]>>({}),
@@ -159,14 +164,16 @@ function RoleEditor({
     setBindings((old) => ({ ...old, [role]: next }));
     setOverridden((old) => (old.includes(role) ? old : [...old, role]));
   }
-  function target(role: string, binding: Binding, change: (p: Binding) => void) {
+  function requiredProvider(role: string, selectedPreset: string) {
+    return selectedPreset === 'custom' || role === 'embeddings'
+      ? null
+      : role in specialistRoles || ['extractor', 'continuity_reviewer', 'style_reviewer', 'series_auditor', 'regression_reviewer'].includes(role)
+        ? selectedPreset.split('_').at(-1)
+        : selectedPreset.split('_')[0];
+  }
+  function target(role: string, binding: Binding, change: (p: Binding) => void, selectedPreset = preset) {
     const provider = providers.find((p) => p.id === binding.connection_id);
-    const expected =
-      preset === 'custom' || role === 'embeddings'
-        ? null
-        : role in specialistRoles || ['extractor', 'continuity_reviewer', 'style_reviewer', 'series_auditor', 'regression_reviewer'].includes(role)
-          ? preset.split('_').at(-1)
-          : preset.split('_')[0];
+    const expected = requiredProvider(role, selectedPreset);
     const operation =
       role === 'embeddings'
         ? 'embeddings'
@@ -288,6 +295,59 @@ function RoleEditor({
           <p>Каждый назначенный профильный специалист добавляет отдельный платный вызов при оценке сцены и после правок. Итог подводит модель итогового заключения, затем по приоритету литературный критик или модель проверки стиля. Если назначены и критик, и итоговая модель, они работают последовательно.</p>
         </div>
       </div>
+      <button type="button" className="button" onClick={() => {
+        setWizardPreset(preset);
+        setWizardStep(1);
+        setWizardRole('');
+        setWizardBinding({ connection_id: '', model: '', fallbacks: [] });
+        setWizardOpen((open) => !open);
+      }}>
+        {wizardOpen ? 'Закрыть мастер' : 'Настроить роль пошагово'}
+      </button>
+      {wizardOpen && (
+        <div className="panel" aria-label="Мастер назначения роли">
+          <h3>Настройка роли · шаг {wizardStep} из 3</h3>
+          {wizardStep === 1 && <>
+            <p>Выберите профиль и роль. Профиль определяет, какие подключения доступны.</p>
+            <label>Профиль для мастера
+              <select value={wizardPreset} onChange={(e) => setWizardPreset(e.target.value)}>
+                {initial.presets.map((p) => <option key={p} value={p}>{p === 'custom' ? 'Свободный выбор моделей (custom)' : p}</option>)}
+              </select>
+            </label>
+            <p className="muted">Для сочетания OpenAI, Gemini, GigaChat и DeepSeek выберите свободный профиль. Остальные профили ограничивают провайдеров по ролям.</p>
+            <label>Какую роль настроить
+              <select value={wizardRole} onChange={(e) => {
+                const role = e.target.value;
+                setWizardRole(role);
+                setWizardBinding(bindings[role] ? { ...bindings[role], fallbacks: [...(bindings[role].fallbacks ?? [])] } : { connection_id: '', model: '', fallbacks: [] });
+              }}>
+                <option value="">Выберите роль</option>
+                {initial.roles.map((role) => <option key={role} value={role}>{labels[role] || role}</option>)}
+              </select>
+            </label>
+            <button type="button" className="button" disabled={!wizardRole} onClick={() => setWizardStep(2)}>Далее к выбору модели</button>
+          </>}
+          {wizardStep === 2 && <>
+            <p>Выберите подключение и модель для роли «{labels[wizardRole] || wizardRole}». Если нужной модели нет, обновите каталог в разделе подключений.</p>
+            {target(wizardRole, wizardBinding, setWizardBinding, wizardPreset)}
+            <p className="muted">Для назначения нужна успешная проверка требуемой операции в разделе подключений. Сам выбор модели проверку не запускает.</p>
+            {!!requiredProvider(wizardRole, wizardPreset) && !!wizardBinding.connection_id && providers.find((p) => p.id === wizardBinding.connection_id)?.provider !== requiredProvider(wizardRole, wizardPreset) && <p role="alert">Это подключение не соответствует выбранному профилю. Выберите подходящее подключение или вернитесь к свободному профилю.</p>}
+            <button type="button" className="button" onClick={() => setWizardStep(1)}>Назад</button>{' '}
+            <button type="button" className="button" disabled={!wizardBinding.connection_id || !wizardBinding.model || (!!requiredProvider(wizardRole, wizardPreset) && providers.find((p) => p.id === wizardBinding.connection_id)?.provider !== requiredProvider(wizardRole, wizardPreset))} onClick={() => setWizardStep(3)}>Проверить выбор</button>
+          </>}
+          {wizardStep === 3 && <>
+            <p>Профиль {wizardPreset}, роль {labels[wizardRole] || wizardRole}, подключение {providers.find((p) => p.id === wizardBinding.connection_id)?.name}, модель {wizardBinding.model}.</p>
+            <p>Изменения попадут в форму ниже. Для применения нажмите «Сохранить назначения». Другие роли останутся в форме, но при смене профиля проверьте, что они ему соответствуют.</p>
+            <button type="button" className="button" onClick={() => setWizardStep(2)}>Назад</button>{' '}
+            <button type="button" className="button" onClick={() => {
+              setPreset(wizardPreset);
+              update(wizardRole, wizardBinding);
+              setWizardOpen(false);
+              setNotice('Выбор добавлен в форму. Проверьте остальные роли и сохраните назначения.');
+            }}>Применить к форме</button>
+          </>}
+        </div>
+      )}
       <label>
         Профиль
         <select value={preset} onChange={(e) => setPreset(e.target.value)}>

@@ -594,6 +594,10 @@ form > .button {
   flex: 1;
   min-width: 130px;
 }
+.inline-form .text-suggestions {
+  flex-basis: 100%;
+  min-width: 0;
+}
 .fact-form {
   margin-top: 25px;
   display: grid;
