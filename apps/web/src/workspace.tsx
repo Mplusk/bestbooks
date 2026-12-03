@@ -13,8 +13,9 @@ import { ExtractionDecisions } from './ExtractionDecisions';
 import { WorldObservations } from './WorldObservations';
 import { TextSuggestions } from './TextSuggestions';
 import { jobStatus } from './jobStatus';
-import React, { useRef, useState } from 'react';
-import { Link, NavLink, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
+import { BookProgress } from './BookProgress';
+import React, { useEffect, useRef, useState } from 'react';
+import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
@@ -425,6 +426,7 @@ function CreateNamed({
 }
 function ProjectPage() {
   const { id = '' } = useParams();
+  const route = useLocation();
   const project = useQuery({
     queryKey: ['project', id],
     queryFn: () => api<Project>('/projects/' + urlId(id)),
@@ -438,13 +440,28 @@ function ProjectPage() {
     queryFn: () => api<Fact[]>('/projects/' + urlId(id) + '/facts'),
   });
   const client = useQueryClient();
-  const [bookId, setBookId] = useState('');
+  const [bookId, setBookId] = useState(() => new URLSearchParams(location.search).get('book') ?? '');
   const [tab, setTab] = useState<'books' | 'facts'>('books');
   const [subject, setSubject] = useState('');
   const [predicate, setPredicate] = useState('');
   const [value, setValue] = useState('');
   const [error, setError] = useState('');
-  const effectiveBook = bookId || books.data?.[0]?.id || '';
+  const effectiveBook = books.data?.some((book) => book.id === bookId) ? bookId : books.data?.[0]?.id || '';
+  useEffect(() => {
+    const requested = new URLSearchParams(route.search).get('book');
+    if (requested) setBookId(requested);
+  }, [route.search]);
+  useEffect(() => {
+    if (effectiveBook && (route.hash === '#book-progress' || route.hash === '#book-release')) {
+      document.getElementById(route.hash.slice(1))?.scrollIntoView?.();
+    }
+  }, [effectiveBook, route.hash]);
+  function selectBook(next: string) {
+    setBookId(next);
+    const url = new URL(window.location.href);
+    url.searchParams.set('book', next);
+    window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+  }
   const scenes = useQuery({
     queryKey: ['scenes', id, effectiveBook],
     queryFn: () => api<Scene[]>(`/projects/${urlId(id)}/books/${urlId(effectiveBook)}/scenes`),
@@ -487,6 +504,14 @@ function ProjectPage() {
         <Link to={'/projects/' + urlId(id) + '/documents'}>План и стиль</Link>
         <Link to={'/runs?project=' + urlId(id)}>Задачи ИИ</Link>
       </div>
+      {tab === 'books' && effectiveBook && <>
+        <label className="board-book-select">Книга на доске
+          <select value={effectiveBook} onChange={(e) => selectBook(e.target.value)}>
+            {books.data?.map((b) => <option key={b.id} value={b.id}>{b.title}</option>)}
+          </select>
+        </label>
+        <BookProgress key={effectiveBook} projectId={id} bookId={effectiveBook} />
+      </>}
       {tab === 'books' ? (
         <div className="project-layout">
           <section className="panel">
@@ -505,7 +530,7 @@ function ProjectPage() {
                 <button
                   key={b.id}
                   className={'book-row ' + (b.id === effectiveBook ? 'active' : '')}
-                  onClick={() => setBookId(b.id)}
+                  onClick={() => selectBook(b.id)}
                 >
                   <BookText size={18} />
                   <span>{b.title}</span>
@@ -568,7 +593,7 @@ function ProjectPage() {
               <BatchScenes key={effectiveBook} project={id} book={effectiveBook} scenes={scenes.data} />
             )}
             {effectiveBook && <Transfers projectId={id} bookId={effectiveBook} />}{' '}
-            {effectiveBook && <BookReleases projectId={id} bookId={effectiveBook} />}
+            {effectiveBook && <div id="book-release"><BookReleases projectId={id} bookId={effectiveBook} /></div>}
             {effectiveBook && <HistoricalSources projectId={id} bookId={effectiveBook} />}
             <ProjectArchive projectId={id} />
           </section>
@@ -928,15 +953,24 @@ export function AISettings() {
   );
 }
 function RunsPage() {
+  const route = useLocation();
   const [project, setProject] = useState(() => new URLSearchParams(location.search).get('project') ?? '');
-  const [scene, setScene] = useState('');
-  const [book, setBook] = useState('');
-  const [kind, setKind] = useState('write');
+  const [scene, setScene] = useState(() => new URLSearchParams(location.search).get('scene') ?? '');
+  const [book, setBook] = useState(() => new URLSearchParams(location.search).get('book') ?? '');
+  const [kind, setKind] = useState(() => new URLSearchParams(location.search).get('kind') === 'review' ? 'review' : 'write');
   const [runOverride, setRunOverride] = useState<Record<string, Binding> | null>(null);
   const [overridePending, setOverridePending] = useState(false);
   const [instructions, setInstructions] = useState('');
   const [error, setError] = useState<unknown>(null);
-  const [selected, setSelected] = useState('');
+  const [selected, setSelected] = useState(() => new URLSearchParams(location.search).get('run') ?? '');
+  useEffect(() => {
+    const params = new URLSearchParams(route.search);
+    setProject(params.get('project') ?? '');
+    setBook(params.get('book') ?? '');
+    setScene(params.get('scene') ?? '');
+    setKind(params.get('kind') === 'review' ? 'review' : 'write');
+    setSelected(params.get('run') ?? '');
+  }, [route.search]);
   const [busy, setBusy] = useState(false);
   const jobKey = useRef(crypto.randomUUID());
   const client = useQueryClient();
@@ -990,9 +1024,11 @@ function RunsPage() {
           <div className="crumb">Мастерская / Задачи</div>
           <h1>Задачи</h1>
           <p>Запуски, их этапы и результаты.</p>
+          {project && <a href={'/projects/' + urlId(project) + (book ? '?book=' + urlId(book) : '') + '#book-progress'}>Открыть доску работы над книгой</a>}
         </div>
       </div>
       {Boolean(error) && <ErrorBox error={error} />}
+      {project && book && <BookProgress key={project + '/' + book} projectId={project} bookId={book} />}
       <div className="project-layout">
         <section className="panel">
           <h2>Запустить задачу</h2>

@@ -598,6 +598,20 @@ form > .button {
   flex-basis: 100%;
   min-width: 0;
 }
+.board-book-select { max-width: 420px; margin-top: 20px; }
+.book-progress { margin: 20px 0; min-width: 0; }
+.book-progress-summary { border: 1px solid #e6e2dc; border-radius: 10px; padding: 16px; margin: 12px 0 18px; }
+.book-progress-summary p { margin: 7px 0; }
+.book-progress-links { display: flex; flex-wrap: wrap; gap: 12px 20px; margin-top: 12px; }
+.book-progress-board { display: grid; grid-template-columns: repeat(5, minmax(180px, 1fr)); gap: 12px; overflow-x: auto; padding-bottom: 10px; }
+.book-progress-column { min-width: 0; padding: 12px; background: #f7f6f3; border: 1px solid #e9e6e1; border-radius: 10px; }
+.book-progress-column h3 { font-size: 15px; margin: 0 0 12px; }
+.book-progress-column h3 span { color: #777; font-weight: normal; }
+.book-progress-column ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.book-progress-column li { background: white; border: 1px solid #e8e4de; border-radius: 8px; padding: 12px; overflow-wrap: anywhere; }
+.book-progress-column li p { margin: 8px 0; font-size: 13px; }
+.book-progress-column li a { display: block; margin-top: 8px; }
+@media (max-width: 700px) { .book-progress-board { grid-template-columns: 1fr; overflow-x: visible; } }
 .fact-form {
   margin-top: 25px;
   display: grid;

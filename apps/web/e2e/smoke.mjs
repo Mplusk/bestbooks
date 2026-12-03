@@ -122,7 +122,7 @@ try {
   await tabTo(page.getByPlaceholder('Название книги'));
   await page.keyboard.insertText('Первая книга');
   await activate(page.getByRole('button', { name: 'Добавить книгу' }));
-  await page.getByText('Первая книга').first().waitFor();
+  await page.getByRole('button', { name: /Первая книга/ }).waitFor();
   await tabTo(page.getByPlaceholder('Название сцены'));
   await page.keyboard.insertText('Начало');
   await activate(page.getByRole('button', { name: 'Добавить сцену' }));
@@ -173,6 +173,15 @@ try {
   if (await page.getByRole('button', { name: 'Принять сцену' }).isEnabled())
     throw new Error('Неполная проверка не должна разрешать принятие');
   await page.getByRole('link', { name: 'К проекту' }).click();
+  const progress = page.getByRole('region', { name: 'Работа над книгой' });
+  await expect(progress.getByText('Начало', { exact: true })).toBeVisible();
+  await expect(progress.getByText('Книга ещё не готова к выпуску')).toBeVisible();
+  await progress.getByRole('link', { name: 'Перейти к проверке' }).click();
+  const taskForm = page.getByRole('heading', { name: 'Запустить задачу' }).locator('..').locator('form');
+  await expect(taskForm.locator('select').nth(3)).toHaveValue('review');
+  await expect(taskForm.locator('select').nth(2)).toHaveValue(/.+/);
+  await page.goBack();
+  await page.getByRole('heading', { name: 'Песок и море' }).waitFor();
   const archiveDownload = page.waitForEvent('download');
   await page.getByRole('link', { name: 'Скачать архив проекта ↓' }).click();
   const archiveBytes = await readFile(await (await archiveDownload).path());
@@ -255,7 +264,8 @@ try {
   await expect(page.getByRole('button', { name: 'Сохранить версию' })).toBeDisabled();
   await page.getByRole('link', { name: 'К проекту' }).click();
   await page.getByRole('link', { name: 'Главы', exact: true }).click();
-  await page.locator('select').first().selectOption({ label: 'Первая книга' });
+  await page.getByRole('heading', { name: 'Главы и кампании' }).waitFor();
+  await page.getByRole('heading', { name: 'Главы', exact: true }).locator('..').locator('select').first().selectOption({ label: 'Первая книга' });
   await page.getByLabel('Название новой главы').fill('Знакомство');
   await page.getByRole('button', { name: 'Создать главу' }).click();
   await page.getByRole('button', { name: /Знакомство/ }).click();

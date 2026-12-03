@@ -52,6 +52,7 @@
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/lqe/text-ru` | Submit |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/lqe/text-ru/{rid}/decision` | Decide |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/lqe/text-ru/{rid}/poll` | Poll |
+| GET | `/api/v1/projects/{project_id}/books/{book_id}/progress` | Progress |
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/releases` | List Releases |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/releases` | Create Release |
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/releases/{release_id}/export` | Export Release |

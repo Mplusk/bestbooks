@@ -504,6 +504,71 @@
         "title": "BookCreate",
         "type": "object"
       },
+      "BookProgress": {
+        "properties": {
+          "audit_current": {
+            "title": "Audit Current",
+            "type": "boolean"
+          },
+          "blockers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blockers",
+            "type": "array"
+          },
+          "book_id": {
+            "title": "Book Id",
+            "type": "string"
+          },
+          "book_title": {
+            "title": "Book Title",
+            "type": "string"
+          },
+          "chapters": {
+            "items": {
+              "$ref": "#/components/schemas/ChapterProgress"
+            },
+            "title": "Chapters",
+            "type": "array"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Limitations",
+            "type": "array"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "readiness": {
+            "title": "Readiness",
+            "type": "string"
+          },
+          "scenes": {
+            "items": {
+              "$ref": "#/components/schemas/SceneProgress"
+            },
+            "title": "Scenes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "project_id",
+          "book_id",
+          "book_title",
+          "readiness",
+          "blockers",
+          "limitations",
+          "scenes",
+          "chapters",
+          "audit_current"
+        ],
+        "title": "BookProgress",
+        "type": "object"
+      },
       "BookView": {
         "properties": {
           "description": {
@@ -995,6 +1060,34 @@
           "title"
         ],
         "title": "ChapterInput",
+        "type": "object"
+      },
+      "ChapterProgress": {
+        "properties": {
+          "chapter_id": {
+            "title": "Chapter Id",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "chapter_id",
+          "title",
+          "status",
+          "reason"
+        ],
+        "title": "ChapterProgress",
         "type": "object"
       },
       "ComparisonRequest": {
@@ -2704,6 +2797,80 @@
           "scene_id"
         ],
         "title": "SceneInput",
+        "type": "object"
+      },
+      "SceneProgress": {
+        "properties": {
+          "accepted_revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accepted Revision Id"
+          },
+          "column": {
+            "title": "Column",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "run_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Status"
+          },
+          "scene_id": {
+            "title": "Scene Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scene_id",
+          "title",
+          "revision_id",
+          "accepted_revision_id",
+          "column",
+          "reason"
+        ],
+        "title": "SceneProgress",
         "type": "object"
       },
       "SceneReadiness": {
@@ -5962,6 +6129,57 @@
           }
         },
         "summary": "Poll"
+      }
+    },
+    "/api/v1/projects/{project_id}/books/{book_id}/progress": {
+      "get": {
+        "operationId": "progress_api_v1_projects__project_id__books__book_id__progress_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "title": "Book Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookProgress"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Progress",
+        "tags": [
+          "Прогресс книги"
+        ]
       }
     },
     "/api/v1/projects/{project_id}/books/{book_id}/releases": {

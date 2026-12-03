@@ -610,6 +610,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/books/{book_id}/progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Progress */
+        get: operations["progress_api_v1_projects__project_id__books__book_id__progress_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/books/{book_id}/releases": {
         parameters: {
             query?: never;
@@ -2099,6 +2116,27 @@ export interface components {
             /** Title */
             title: string;
         };
+        /** BookProgress */
+        BookProgress: {
+            /** Audit Current */
+            audit_current: boolean;
+            /** Blockers */
+            blockers: string[];
+            /** Book Id */
+            book_id: string;
+            /** Book Title */
+            book_title: string;
+            /** Chapters */
+            chapters: components["schemas"]["ChapterProgress"][];
+            /** Limitations */
+            limitations: string[];
+            /** Project Id */
+            project_id: string;
+            /** Readiness */
+            readiness: string;
+            /** Scenes */
+            scenes: components["schemas"]["SceneProgress"][];
+        };
         /** BookView */
         BookView: {
             /** Description */
@@ -2256,6 +2294,17 @@ export interface components {
              * @default 0
              */
             order: number;
+            /** Title */
+            title: string;
+        };
+        /** ChapterProgress */
+        ChapterProgress: {
+            /** Chapter Id */
+            chapter_id: string;
+            /** Reason */
+            reason: string;
+            /** Status */
+            status: string;
             /** Title */
             title: string;
         };
@@ -2924,6 +2973,25 @@ export interface components {
             order: number;
             /** Scene Id */
             scene_id: string;
+        };
+        /** SceneProgress */
+        SceneProgress: {
+            /** Accepted Revision Id */
+            accepted_revision_id: string | null;
+            /** Column */
+            column: string;
+            /** Reason */
+            reason: string;
+            /** Revision Id */
+            revision_id: string | null;
+            /** Run Id */
+            run_id?: string | null;
+            /** Run Status */
+            run_status?: string | null;
+            /** Scene Id */
+            scene_id: string;
+            /** Title */
+            title: string;
         };
         /** SceneReadiness */
         SceneReadiness: {
@@ -4734,6 +4802,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    progress_api_v1_projects__project_id__books__book_id__progress_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                book_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookProgress"];
                 };
             };
             /** @description Validation Error */
