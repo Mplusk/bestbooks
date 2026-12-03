@@ -67,6 +67,7 @@ LQE_MODELS = {"editor": lqe_edits.Edits, "quality": lqe_quality.QualityReview,
 PIPELINES = {
     "write": ["writer", "extractor", "continuity_reviewer", "style_reviewer"],
     "quality": ["quality"],
+    "compare": ["regression_previous"],
     "review": ["extractor", "continuity_reviewer", "style_reviewer"],
     "plan": ["planner"],
     "summarize": ["summarizer"],
@@ -234,7 +235,8 @@ class Event(Base):
 class TaskInput(BaseModel):
     project_id: str
     scene_id: str | None = None
-    kind: Literal["write", "review", "quality", "plan", "summarize", "concept", "outline"]
+    comparison: lqe_edits.ComparisonRequest | None = None
+    kind: Literal["write", "review", "quality", "compare", "plan", "summarize", "concept", "outline"]
     instructions: str = Field(default="", max_length=8000)
     branch_id: str | None = None
     routing_override: dict[str, Binding] | None = None
@@ -381,6 +383,8 @@ def start(db, data, key=None, retry_of=None, commit=True):
 
     if key and (old := existing()):
         return old
+    if (data.kind == "compare") != (data.comparison is not None):
+        raise HTTPException(422, "Для сравнения укажите версию, цитату, замену и цель")
     series_level = data.kind in {"concept", "outline"}
     if series_level != (data.scene_id is None) or (series_level and data.branch_id):
         raise HTTPException(
@@ -422,6 +426,10 @@ def start(db, data, key=None, retry_of=None, commit=True):
         # Existing prose is reviewed first. A generation retry cannot reset the baseline.
         routing["sequence"] = ([] if source["text"].strip() else ["writer"]) + [*PIPELINES["review"], "quality"]
     roles = ["style_reviewer"] if data.kind == "quality" else PIPELINES[data.kind]
+    if data.kind == "compare":
+        selected_role = "regression_reviewer" if "regression_reviewer" in routing["bindings"] else "style_reviewer"
+        roles = [selected_role]
+        routing["comparison"] = data.comparison.model_dump()
     if data.kind == "write" and "regression_reviewer" in routing["bindings"]:
         roles = [*roles, "regression_reviewer"]
     for role in roles + (
@@ -447,6 +455,9 @@ def start(db, data, key=None, retry_of=None, commit=True):
                 credential_generation=c.generation,
                 catalog_output_limit=overrides.get("output_limit", m.output_limit),
             )
+    if data.kind == "compare":
+        for name in sorted(PAIRS):
+            routing["bindings"][name] = routing["bindings"][selected_role]
     if data.kind in {"write", "quality"}:
         bindings = routing["bindings"]
         bindings["quality"] = bindings["style_reviewer"]
@@ -479,6 +490,8 @@ def start(db, data, key=None, retry_of=None, commit=True):
         instructions=data.instructions,
         retry_of=retry_of,
     )
+    if data.comparison:
+        r.steps = [lqe_edits.prepare_comparison(db, r, data.comparison)]
     if data.reuse_extraction_run_id:
         if data.kind != "review" or data.branch_id:
             raise HTTPException(422, "Повторное использование доступно только для проверки основной ветки")
@@ -569,6 +582,7 @@ def action(
                     instructions=r.instructions,
                     branch_id=r.source.get("branch_id"),
                     routing_override=r.routing.get("run_override"),
+                    comparison=r.routing.get("comparison"),
                 ),
                 retry_of=r.id,
             ),
@@ -1099,7 +1113,7 @@ def execute(id):
         else:
             rev = r.source["scene_revision_id"]
             try:
-                if r.routing.get("provisional_base") or role in PAIRS:
+                if r.routing.get("provisional_base") or (role in PAIRS and r.kind != "compare"):
                     scope.enter_context(lqe_edits.provisional(db, r))
                 with db.begin_nested():
                     if scene_context(db, r.project_id, r.scene_id, branch_id) != r.source:
@@ -1130,6 +1144,13 @@ def execute(id):
                             if report["status"] in {"REVIEW", "REJECT"}:
                                 r.steps = [*r.steps[:-1], dict(record)]
                                 r.status, r.error, r.lease = "paused_review", "Правка не применена. " + " ".join(report["reasons"]), 0
+                                log(db, r)
+                                return
+                            if report["status"] == "PASS" and r.kind == "compare":
+                                # A comparison is evidence only. It never promotes a revision.
+                                r.steps = [*r.steps[:-1], dict(record)]
+                                r.stage += 1
+                                r.status, r.error, r.lease, r.due = "succeeded", None, 0, 0
                                 log(db, r)
                                 return
                             if report["status"] == "PASS":

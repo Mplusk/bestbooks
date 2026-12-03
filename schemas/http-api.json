@@ -723,6 +723,40 @@
         "title": "ChapterInput",
         "type": "object"
       },
+      "ComparisonRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Expected Revision Id",
+            "type": "string"
+          },
+          "goal": {
+            "maxLength": 1500,
+            "minLength": 3,
+            "title": "Goal",
+            "type": "string"
+          },
+          "original": {
+            "minLength": 1,
+            "title": "Original",
+            "type": "string"
+          },
+          "replacement": {
+            "title": "Replacement",
+            "type": "string"
+          }
+        },
+        "required": [
+          "original",
+          "replacement",
+          "expected_revision_id",
+          "goal"
+        ],
+        "title": "ComparisonRequest",
+        "type": "object"
+      },
       "Confirm": {
         "properties": {
           "confirm": {
@@ -2015,6 +2049,16 @@
             ],
             "title": "Branch Id"
           },
+          "comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComparisonRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "instructions": {
             "default": "",
             "maxLength": 8000,
@@ -2026,6 +2070,7 @@
               "write",
               "review",
               "quality",
+              "compare",
               "plan",
               "summarize",
               "concept",

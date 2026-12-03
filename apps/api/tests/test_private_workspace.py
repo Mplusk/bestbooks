@@ -374,6 +374,19 @@ def test_catalog_routing_and_durable_jobs(
             assert report["steps"][0]["retry_instruction"]
             assert report["status"] == ("succeeded" if misses == 1 else "paused_review")
             assert client.get(scene_url).json()["revision_id"] == head["revision_id"]
+        proposal = dict(expected_revision_id=head["revision_id"], original=originals[0],
+                        replacement=replacements[0], goal="Проверить уместность наречия")
+        compare = dict(**{**data, "kind": "compare"}, comparison=proposal)
+        stale = {**compare, "comparison": {**proposal, "expected_revision_id": "stale"}}
+        assert client.post(P + "/jobs", json=stale).status_code == 409
+        check = client.post(P + "/jobs", json=compare)
+        assert check.status_code == 202, check.text
+        jobs.execute.run(check.json()["id"])
+        result = client.get(P + "/jobs/" + check.json()["id"]).json()
+        assert result["status"] == "succeeded", result["error"]
+        assert result["steps"][0]["role"] == "author_proposal"
+        assert result["steps"][-1]["regression"]["status"] == "PASS"
+        assert client.get(scene_url).json()["revision_id"] == head["revision_id"]
 
 
 def test_interactions_controlled_continuation():

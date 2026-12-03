@@ -1885,6 +1885,17 @@ export interface components {
             /** Title */
             title: string;
         };
+        /** ComparisonRequest */
+        ComparisonRequest: {
+            /** Expected Revision Id */
+            expected_revision_id: string;
+            /** Goal */
+            goal: string;
+            /** Original */
+            original: string;
+            /** Replacement */
+            replacement: string;
+        };
         /** Confirm */
         Confirm: {
             /** Confirm */
@@ -2372,6 +2383,7 @@ export interface components {
         TaskInput: {
             /** Branch Id */
             branch_id?: string | null;
+            comparison?: components["schemas"]["ComparisonRequest"] | null;
             /**
              * Instructions
              * @default
@@ -2381,7 +2393,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "write" | "review" | "quality" | "plan" | "summarize" | "concept" | "outline";
+            kind: "write" | "review" | "quality" | "compare" | "plan" | "summarize" | "concept" | "outline";
             /** Project Id */
             project_id: string;
             /** Reuse Extraction Run Id */

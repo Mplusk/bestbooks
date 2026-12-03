@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { allModels, api, type Binding, type Provider } from './api';
 const roles: Record<string, [string, string][]> = {
+  compare: [['regression_reviewer', 'Независимое сравнение версий']],
   quality: [['style_reviewer', 'Литературная оценка']],
   write: [
     ['writer', 'Автор'],

@@ -654,6 +654,7 @@ function ScenePage() {
   return <RichScene key={q.data.id} projectId={id} initial={q.data} />;
 }
 const roleLabels: Record<string, string> = {
+  author_proposal: 'Предложенная замена',
   quality: 'Литературная оценка',
   regression_previous: 'Сравнение с предыдущей версией',
   regression_original: 'Сравнение с исходной версией',
@@ -925,11 +926,14 @@ function RunsPage() {
     setBusy(true);
     setError(null);
     try {
-      await api(path, {
+      const response = await api<Job>(path, {
         ...json(body),
         ...(path === '/jobs' ? { headers: { 'Idempotency-Key': jobKey.current } } : {}),
       });
-      if (path === '/jobs') jobKey.current = crypto.randomUUID();
+      if (path === '/jobs') {
+        jobKey.current = crypto.randomUUID();
+        setSelected(response.id);
+      }
       await client.invalidateQueries({ queryKey: ['jobs'] });
       await client.invalidateQueries({ queryKey: ['job', selected] });
     } catch (e) {
@@ -955,12 +959,18 @@ function RunsPage() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              const fields = new FormData(e.currentTarget);
               void command('/jobs', {
                 project_id: project,
                 scene_id: scene,
                 kind,
                 instructions,
                 routing_override: runOverride,
+                ...(kind === 'compare' ? {comparison: {
+                  expected_revision_id: scenes.data?.find(s => s.id === scene)?.revision_id,
+                  original: fields.get('original'), replacement: fields.get('replacement'),
+                  goal: fields.get('goal'),
+                }} : {}),
               });
             }}
           >
@@ -1027,6 +1037,7 @@ function RunsPage() {
                 <option value="write">Написать или отредактировать</option>
                 <option value="review">Проверить канон и стиль</option>
                 <option value="quality">Оценить литературное качество без правок</option>
+                <option value="compare">Сравнить правку без применения</option>
                 <option value="plan">Планировать</option>
                 <option value="summarize">Подвести итог</option>
               </select>
@@ -1044,10 +1055,19 @@ function RunsPage() {
                 Баллы, цитаты и рекомендации появятся в истории запуска.
               </p>
             )}
-            <label>
+            {kind === 'compare' && <div key={scene}>
+              <p>Критик увидит два варианта в случайном порядке. Рабочая версия останется прежней при любом результате.</p>
+              <details><summary>Текущий текст сцены</summary>
+                <p style={{whiteSpace:'pre-wrap'}}>{scenes.data?.find(s => s.id === scene)?.text}</p>
+              </details>
+              <label>Точная цитата<textarea name="original" required rows={3}/></label>
+              <label>Предлагаемая замена<textarea name="replacement" rows={3} placeholder="Пустое поле означает удаление"/></label>
+              <label>Что должна исправить правка<textarea name="goal" required minLength={3} maxLength={1500} rows={3}/></label>
+            </div>}
+            {kind !== 'compare' && <label>
               Дополнительные указания
               <textarea rows={3} value={instructions} onChange={(e) => setInstructions(e.target.value)} />
-            </label>
+            </label>}
             <RunOverride
               key={kind}
               kind={kind}
@@ -1075,7 +1095,7 @@ function RunsPage() {
                 onClick={() => setSelected(j.id)}
               >
                 <span>
-                  <strong>{j.kind === 'quality' ? 'Литературная оценка' : j.kind}</strong>
+                  <strong>{j.kind === 'quality' ? 'Литературная оценка' : j.kind === 'compare' ? 'Сравнение правки' : j.kind}</strong>
                   {j.scene_title && <small>{j.scene_title}</small>}
                   <small>
                     {j.stage} · {new Date(j.created_at).toLocaleString('ru-RU')}

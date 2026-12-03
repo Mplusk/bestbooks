@@ -30,6 +30,26 @@ class Edits(BaseModel):
     edits: list[Patch] = Field(max_length=50)
 
 
+class ComparisonRequest(Patch):
+    expected_revision_id: str = Field(min_length=1, max_length=36)
+    goal: str = Field(min_length=3, max_length=1500)
+
+
+def prepare_comparison(db, run, proposal):
+    if proposal.expected_revision_id != run.source["scene_revision_id"]:
+        raise HTTPException(409, "Версия сцены изменилась. Проверьте цитату заново")
+    record = {
+        "role": "author_proposal",
+        "status": "proposed",
+        "revision_id": proposal.expected_revision_id,
+        "output": {"edits": [proposal.model_dump(include={"original", "replacement"})]},
+    }
+    review = stage(db, run, record, [{"quote": proposal.original, "message": proposal.goal}])
+    if review["status"] != "PENDING":
+        raise HTTPException(422, " ".join(review["reasons"]))
+    return record
+
+
 def words(text):
     return re.findall(r"[^\W_]+(?:[-’'][^\W_]+)*", text)
 
@@ -141,7 +161,7 @@ def policy(run):
     return run.routing.get("configuration", {}).get("policies", {}).get("values", {})
 
 
-def stage(db, run, record):
+def stage(db, run, record, issues=None):
     prev = run.source["scene_revision_id"]
     report = {
         "status": "PENDING",
@@ -158,7 +178,7 @@ def stage(db, run, record):
         history = lineage(db, run)
         base = next(reversed(history))
         report["baseline_revision_id"] = base
-        issues = targets(run)
+        issues = targets(run) if issues is None else issues
         candidate = apply(
             history[prev],
             Edits.model_validate(record["output"]).edits,
@@ -205,6 +225,8 @@ def stage(db, run, record):
 
 
 def editor_step(run):
+    if run.kind == "compare":
+        return next(s for s in run.steps if s["role"] == "author_proposal")
     return next(
         s
         for s in reversed(run.steps)
@@ -236,6 +258,11 @@ def comparison_input(db, run, role):
         )
         if k in run.source
     }
+    context["quotation_guidance"] = (
+        "Для каждой цитаты выбери уникальный дословный фрагмент внутри одного абзаца. "
+        "Сохрани пробелы, тире, регистр, ё и пунктуацию. Для каждой цели цитируй "
+        "именно изменённое место в обоих вариантах. Не угадывай порядок версий."
+    )
     return blind_pair(
         text, edit["candidate"], edit["targets"], context, edit["labels"][role]
     )
@@ -260,7 +287,7 @@ def compare(db, run, record):
     local = role == "regression_previous"
     ref = report["previous_revision_id" if local else "baseline_revision_id"]
     values = policy(run)
-    if record["provider"] == edit["provider"] and (
+    if record["provider"] == edit.get("provider") and (
         not record.get("actual_model")
         or not edit.get("actual_model")
         or record["actual_model"] == edit["actual_model"]
