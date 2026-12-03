@@ -124,7 +124,8 @@ def system_status():
         "disk_total": total,
         "health": "/health/ready",
         "backup": status_file(
-            "backup-status.json", ("local_status", "offsite_status", "timestamp")
+            "backup-status.json",
+            ("local_status", "offsite_status", "retention_status", "timestamp"),
         ),
         "restore_drill": status_file(
             "restore-drill.json", ("status", "timestamp", "tables", "projects", "revisions")

@@ -18,6 +18,15 @@ def dispatch():
     with SessionLocal.begin() as db:
         for r in db.scalars(
             select(Run)
+            .where(Run.status == "waiting_retry", Run.due <= now())
+            .order_by(Run.due)
+            .limit(16)
+            .with_for_update(skip_locked=True)
+        ):
+            r.status, r.error = "queued", None
+            log(db, r)
+        for r in db.scalars(
+            select(Run)
             .where(
                 Run.status.in_(["running", "pause_requested", "cancel_requested"]),
                 Run.lease < now(),

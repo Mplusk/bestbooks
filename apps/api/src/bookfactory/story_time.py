@@ -3,9 +3,21 @@
 from graphlib import CycleError, TopologicalSorter
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema, model_validator
 
-Tick = Annotated[int, Field(ge=-(2**63), le=2**63 - 1)]
+Tick = Annotated[
+    int,
+    Field(ge=-(2**63), le=2**63 - 1),
+    WithJsonSchema(
+        {
+            "anyOf": [
+                {"type": "string", "pattern": "^-?[0-9]+$"},
+                {"type": "integer", "format": "int64"},
+            ]
+        },
+        mode="validation",
+    ),
+]
 RELATIONS = ("before", "after", "during", "overlaps", "causes", "requires")
 
 

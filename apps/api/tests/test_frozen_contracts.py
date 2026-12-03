@@ -1,0 +1,78 @@
+"""Frozen instructions, structured responses and conservative context preflight."""
+
+import hashlib
+import os
+from types import SimpleNamespace
+import pytest
+from sqlalchemy.orm import Session
+
+os.environ.setdefault("DATABASE_URL", "sqlite://")
+from bookfactory import jobs, settings
+from bookfactory.adapters import ProviderError, Result
+
+
+class Transport:
+    def __init__(self, count, text):
+        self.count = count
+        self.text = text
+        self.requests = []
+
+    def count_tokens(self, model, material):
+        return self.count
+
+    def generate(self, model, family, instruction, payload, limit, schema, stream=False):
+        self.requests.append((model, instruction, schema))
+        return Result(self.text, model, "fixture")
+
+    def close(self):
+        pass
+
+
+def invoke(role, transport, configuration, monkeypatch, input_limit=10000):
+    monkeypatch.setattr(jobs, "adapter", lambda _: transport)
+    return jobs.call(
+        {"family": "responses", "model": role, "input_limit": input_limit},
+        SimpleNamespace(provider="openai"),
+        role,
+        {"text": "Рукопись"},
+        "",
+        [],
+        configuration,
+    )
+
+
+def test_durable_prompt_version_and_schema_are_used_after_settings_change(
+    isolated_engine, monkeypatch
+):
+    with Session(isolated_engine) as db:
+        settings.set_prompt(
+            settings.PromptBody(role="extractor", instruction="Первое указание"), db
+        )
+        frozen = settings.snapshot(db)
+        settings.set_prompt(
+            settings.PromptBody(role="extractor", instruction="Следующее указание"), db
+        )
+    monkeypatch.setitem(jobs.PROMPTS, "extractor", "Новая версия базового шаблона")
+    original_template = frozen["prompts"]["base_templates"]["extractor"]
+    transport = Transport(85, '{"facts":[]}')
+    record = invoke("extractor", transport, frozen, monkeypatch)
+    model, instruction, schema = transport.requests[0]
+    assert original_template in instruction and instruction.endswith("Первое указание")
+    assert schema == frozen["output_schemas"]["Extraction"]
+    assert record["prompt_version"] == frozen["prompts"]["version"]
+    assert record["prompt_sha256"] == hashlib.sha256(instruction.encode()).hexdigest()
+    assert record["schema_sha256"] and record["output"] == {"facts": []}
+
+
+def test_model_counts_and_malformed_structured_output(monkeypatch):
+    writer = Transport(8, "Написанная сцена")
+    assert invoke("writer", writer, {}, monkeypatch, input_limit=100)["token_count"] == 8
+    reviewer = Transport(98, "ignored")
+    with pytest.raises(ProviderError, match="context_overflow_required"):
+        invoke("style_reviewer", reviewer, {}, monkeypatch, input_limit=100)
+    assert reviewer.requests == []
+    for malformed in ('{"findings":', '{"unexpected":42}', '{"findings":[{}],"summary":"ok"}'):
+        reviewer = Transport(10, malformed)
+        with pytest.raises(ProviderError, match="invalid_structured_output"):
+            invoke("style_reviewer", reviewer, {}, monkeypatch, input_limit=100)
+        assert len(reviewer.requests) == 1

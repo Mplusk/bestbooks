@@ -17,15 +17,17 @@ chmod 0700 "$backups"
 chmod 0755 "$state"
 local_status=pending
 offsite=not_configured
+retention=not_run
 status_write() {
   tmp="$(mktemp "$state/.backup-status.XXXXXXXX")"
-  printf '{"local_status":"%s","offsite_status":"%s","timestamp":"%s"}\n' "$local_status" "$offsite" "$(date -u +%FT%TZ)" > "$tmp"
+  printf '{"local_status":"%s","offsite_status":"%s","retention_status":"%s","timestamp":"%s"}\n' "$local_status" "$offsite" "$retention" "$(date -u +%FT%TZ)" > "$tmp"
   chmod 0644 "$tmp"
   mv -f "$tmp" "$state/backup-status.json"
 }
 on_error() {
   if [[ "$local_status" == pending ]]; then local_status=failed; fi
   if [[ "$offsite" == running ]]; then offsite=failed; fi
+  if [[ "$retention" == running ]]; then retention=failed; fi
   status_write
   echo 'Backup failed. Staging data retained for inspection.' >&2
 }
@@ -55,6 +57,9 @@ if [[ -f "$root/shared/restic.env" ]]; then
   restic backup --tag bestbooks "$destination"
   offsite=completed
 fi
+retention=running
+python3 "$(dirname "${BASH_SOURCE[0]}")/backup_retention.py" "$backups" "$(basename "$destination")"
+retention=completed
 status_write
 trap - ERR
 echo 'Local encrypted database and referenced-blob snapshot verified; offsite:' "$offsite"

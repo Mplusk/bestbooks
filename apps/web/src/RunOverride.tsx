@@ -92,11 +92,21 @@ export function RunOverride({
               onChange={(e) => update(role, connection, e.target.value, family)}
             >
               <option value="">Выберите модель</option>
-              {catalog.data?.items.map((m) => (
-                <option key={m.id} value={m.id} disabled={m.state !== 'available'}>
-                  {m.id} · {m.state}
-                </option>
-              ))}
+              {catalog.data?.items.map((m) => {
+                const capability = m.compatibility?.generation;
+                return (
+                  <option
+                    key={m.id}
+                    value={m.id}
+                    disabled={m.state !== 'available' || capability?.state === 'unsupported'}
+                  >
+                    {m.id} · {m.state} ·{' '}
+                    {capability?.state === 'unsupported'
+                      ? capability.reason
+                      : 'для запуска нужна успешная проба'}
+                  </option>
+                );
+              })}
             </select>
           </label>
           <label>

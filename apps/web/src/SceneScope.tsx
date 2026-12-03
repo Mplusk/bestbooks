@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, json } from './api';
 
 type Scope = {
-  at: number | null;
+  at: string | null;
   calendar_id?: string;
   reading_order: number | null;
   layer: string;

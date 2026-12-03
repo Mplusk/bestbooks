@@ -91,10 +91,21 @@ def test_expiry_and_throttle(site, monkeypatch):
     assert client.post(P + "/auth/verify", json={"token": mailbox[-1]}).status_code == 401
 
 
-@pytest.mark.parametrize("preset", ["openai_gemini", "gemini_openai", "openai", "gemini"])
-def test_catalog_routing_and_durable_jobs(site, monkeypatch, preset):
+@pytest.mark.parametrize(
+    "preset,required_repairs",
+    [
+        ("openai_gemini", 0),
+        ("gemini_openai", 0),
+        ("openai", 0),
+        ("gemini", 0),
+        ("openai_gemini", 1),
+        ("gemini_openai", 3),
+    ],
+)
+def test_catalog_routing_and_durable_jobs(site, monkeypatch, preset, required_repairs):
     client, mailbox, factory = site
     login(client, mailbox)
+    continuity_checks = []
 
     class Transport:
         def __init__(self, p):
@@ -119,6 +130,17 @@ def test_catalog_routing_and_durable_jobs(site, monkeypatch, preset):
             else:
                 output = {"findings": [], "summary": "Тест транспорта"}
                 if "plan_compliance" in schema["properties"]:
+                    if len(continuity_checks) < required_repairs:
+                        output["findings"].append(
+                            {
+                                "severity": "major",
+                                "category": "continuity",
+                                "quote": "серебряная нить",
+                                "message": "Предмет нарушает правило мира.",
+                                "suggestion": "Исправить.",
+                            }
+                        )
+                    continuity_checks.append(True)
                     output["extraction_coverage"] = {
                         "status": "PASS",
                         "reason": "Проверка фикстуры",
@@ -185,22 +207,27 @@ def test_catalog_routing_and_durable_jobs(site, monkeypatch, preset):
     run = result.json()["id"]
     assert req(data).json()["id"] == run
     assert req({**data, "kind": "review"}).status_code == 409
-    for _ in range(6):
+    for _ in range(14):
         jobs.execute.run(run)
     result = client.get(P + "/jobs/" + run).json()
-    assert result["status"] == "succeeded", result
+    assert result["status"] == ("paused_review" if required_repairs > 2 else "succeeded"), result
+    expected_rounds = 1 + min(required_repairs, 2)
     assert [s["provider"] for s in result["steps"] if "provider" in s] == [
         sides[0],
         sides[-1],
         sides[-1],
         sides[-1],
-    ]
+    ] * expected_rounds
+    assert [s["role"] for s in result["steps"]].count("editor") == expected_rounds - 1
     assert (
         result["steps"][0]["output"]
         in client.get(P + f"/projects/{project}/scenes/{scene}").json()["text"]
     )
-    assert result["steps"][-1]["status"] == "PASS"
-    assert len(result["steps"]) == 5
+    assert (result["steps"][-1]["status"] == "PASS") == (required_repairs <= 2)
+    assert len(result["steps"]) == 4 * expected_rounds + 1
+    assert (
+        client.get(P + f"/projects/{project}/scenes/{scene}").json()["accepted_revision_id"] is None
+    )
 
 
 def test_interactions_controlled_continuation():
@@ -232,3 +259,458 @@ def test_interactions_controlled_continuation():
     assert requests[0]["store"] is False and requests[1]["automatic_continuation"] is False
     assert requests[1]["input"] == "original" and requests[1]["continuation_token"] == "next"
     assert "previous_interaction_id" not in requests[1]
+
+
+def test_routing_inheritance_run_override_and_neighbor_isolation(site):
+    client, mailbox, factory = site
+    login(client, mailbox)
+    from bookfactory.literature import uid
+
+    connection_id = uid()
+    models = ("workspace-model", "series-model", "book-model", "run-model")
+    with factory.begin() as dbs:
+        dbs.add(
+            providers.Connection(
+                id=connection_id,
+                provider="openai",
+                name="Synthetic",
+                secret="fixture",
+                generation=1,
+                enabled=True,
+                status="ready",
+            )
+        )
+        dbs.flush()
+        for name in models:
+            dbs.add(
+                providers.Catalog(
+                    connection_id=connection_id,
+                    model=name,
+                    name=name,
+                    raw={},
+                    methods=[],
+                    input_limit=16000,
+                    output_limit=1000,
+                    state="available",
+                    probes={"responses/structured": {"result": "supported", "generation": 1}},
+                )
+            )
+    target = lambda model: {"connection_id": connection_id, "model": model}
+    project = client.post(P + "/projects", json={"title": "Серия"}).json()["id"]
+    other_project = client.post(P + "/projects", json={"title": "Другая серия"}).json()["id"]
+    books = [
+        client.post(P + f"/projects/{project}/books", json={"title": name}).json()["id"]
+        for name in ("Книга A", "Книга B")
+    ]
+    scenes = [
+        client.post(
+            P + f"/projects/{project}/books/{book}/scenes", json={"title": "Сцена", "text": "Текст"}
+        ).json()["id"]
+        for book in books
+    ]
+    neighbor_scene = client.post(
+        P + f"/projects/{project}/books/{books[0]}/scenes",
+        json={"title": "Соседняя", "text": "Другой текст"},
+    ).json()["id"]
+    base = {
+        "writer": target(models[0]),
+        "extractor": target(models[0]),
+        "continuity_reviewer": target(models[0]),
+        "style_reviewer": target(models[0]),
+    }
+    assert (
+        client.put(P + "/routing", json={"preset": "custom", "bindings": base}).status_code == 200
+    )
+    assert (
+        client.put(
+            P + "/routing",
+            json={
+                "preset": "custom",
+                "project_id": project,
+                "bindings": {"continuity_reviewer": target(models[1])},
+            },
+        ).status_code
+        == 200
+    )
+    assert (
+        client.put(
+            P + "/routing",
+            json={
+                "preset": "custom",
+                "project_id": project,
+                "book_id": books[0],
+                "bindings": {"extractor": target(models[2])},
+            },
+        ).status_code
+        == 200
+    )
+    primary = client.post(
+        P + "/jobs",
+        json={
+            "project_id": project,
+            "scene_id": scenes[0],
+            "kind": "review",
+            "routing_override": {"style_reviewer": target(models[3])},
+        },
+        headers={"Idempotency-Key": "scope-primary"},
+    )
+    assert primary.status_code == 202, primary.text
+    route = primary.json()["routing_snapshot"]
+    assert {
+        k: route["bindings"][k]["model"]
+        for k in ("writer", "continuity_reviewer", "extractor", "style_reviewer")
+    } == {
+        "writer": models[0],
+        "continuity_reviewer": models[1],
+        "extractor": models[2],
+        "style_reviewer": models[3],
+    }
+    assert {
+        k: route["sources"][k]
+        for k in ("writer", "continuity_reviewer", "extractor", "style_reviewer")
+    } == {
+        "writer": "workspace",
+        "continuity_reviewer": "series",
+        "extractor": "book",
+        "style_reviewer": "run",
+    }
+    for scene, expected_extractor in ((neighbor_scene, models[2]), (scenes[1], models[0])):
+        result = client.post(
+            P + "/jobs",
+            json={"project_id": project, "scene_id": scene, "kind": "review"},
+            headers={"Idempotency-Key": "scope-" + scene},
+        )
+        assert result.status_code == 202, result.text
+        snapshot = result.json()["routing_snapshot"]
+        assert snapshot["bindings"]["extractor"]["model"] == expected_extractor
+        assert snapshot["bindings"]["continuity_reviewer"]["model"] == models[1]
+        assert snapshot["bindings"]["style_reviewer"]["model"] == models[0]
+        assert snapshot["sources"]["style_reviewer"] == "workspace"
+    unrelated = client.get(P + "/routing", params={"project_id": other_project}).json()
+    assert all(value["model"] == models[0] for value in unrelated["bindings"].values())
+    stored = client.get(P + "/jobs/" + primary.json()["id"]).json()["routing_snapshot"]
+    assert (
+        stored["bindings"]["style_reviewer"]["model"] == models[3]
+        and stored["sources"]["style_reviewer"] == "run"
+    )
+
+
+def test_author_rich_document_survives_writer_completion_race(site, monkeypatch):
+    from bookfactory.branches import BranchHead, main_branch
+    from bookfactory.editor import text_doc
+    from bookfactory.literature import Revision, Scene, uid
+    from sqlalchemy import select
+
+    client, mailbox, factory = site
+    login(client, mailbox)
+    project = client.post(P + "/projects", json={"title": "Серия"}).json()["id"]
+    book = client.post(P + f"/projects/{project}/books", json={"title": "Книга"}).json()["id"]
+    scene = client.post(
+        P + f"/projects/{project}/books/{book}/scenes", json={"title": "Сцена", "text": "Начало"}
+    ).json()
+    path = P + f"/projects/{project}/scenes/{scene['id']}"
+    original_document = text_doc("Начало", uid())
+    original_document["content"][0]["content"][0]["marks"] = [{"type": "italic"}]
+    prepared = client.put(
+        path,
+        json={
+            "text": "Начало",
+            "document": original_document,
+            "expected_revision_id": scene["revision_id"],
+        },
+    )
+    assert prepared.status_code == 200, prepared.text
+    original_id = prepared.json()["revision_id"]
+    connection_id = uid()
+    run_id = uid()
+    with factory.begin() as dbs:
+        dbs.add(
+            providers.Connection(
+                id=connection_id,
+                provider="openai",
+                name="Synthetic",
+                secret="fixture",
+                generation=1,
+                enabled=True,
+                status="ready",
+            )
+        )
+        dbs.flush()
+        dbs.add(
+            providers.Catalog(
+                connection_id=connection_id,
+                model="fixture-model",
+                name="Fixture",
+                raw={},
+                methods=[],
+                input_limit=16000,
+                output_limit=1000,
+                state="available",
+                probes={"responses/stream": {"result": "supported", "generation": 1}},
+            )
+        )
+        dbs.flush()
+        snapshot = jobs.scene_context(dbs, project, scene["id"])
+        binding = {
+            "connection_id": connection_id,
+            "model": "fixture-model",
+            "family": "responses",
+            "fallbacks": [],
+        }
+        dbs.add(
+            jobs.Run(
+                id=run_id,
+                project_id=project,
+                scene_id=scene["id"],
+                kind="write",
+                request_key="race-test",
+                body_hash="x",
+                status="queued",
+                stage=0,
+                source=snapshot,
+                routing={"sequence": ["writer"], "bindings": {"writer": binding}},
+                instructions="",
+                steps=[],
+            )
+        )
+    author_text = "Автор изменил текст."
+    author_document = text_doc(author_text, uid())
+    author_document["content"][0]["content"][0]["marks"] = [{"type": "bold"}]
+    result_holder = {}
+
+    def complete_after_author_edit(
+        binding, connection, role, source, instructions, previous, configuration=None, on_delta=None
+    ):
+        saved = client.put(
+            path,
+            json={
+                "text": author_text,
+                "document": author_document,
+                "expected_revision_id": original_id,
+            },
+        )
+        assert saved.status_code == 200, saved.text
+        result_holder["author_revision"] = saved.json()["revision_id"]
+        return {
+            "role": "writer",
+            "status": "succeeded",
+            "output": "Отдельный результат ИИ.",
+            "provider": "openai",
+            "model": "fixture-model",
+            "actual_model": "fixture-model",
+        }
+
+    monkeypatch.setattr(jobs, "call", complete_after_author_edit)
+    jobs.execute.run(run_id)
+    current = client.get(path).json()
+    assert (
+        current["revision_id"] == result_holder["author_revision"]
+        and current["text"] == author_text
+    )
+    assert current["document"]["content"][0]["content"][0]["marks"] == [{"type": "bold"}]
+    history = client.get(path + "/revisions").json()
+    variant = next(item for item in history if item["source"] == "ai_variant")
+    assert (
+        variant["text"] == "Отдельный результат ИИ."
+        and variant["parent_id"] == original_id
+        and variant["provider"] == "openai"
+    )
+    assert variant["document"]["content"][0]["content"][0]["text"] == "Отдельный результат ИИ."
+    assert next(item for item in history if item["id"] == original_id)["document"]["content"][0][
+        "content"
+    ][0]["marks"] == [{"type": "italic"}]
+    with factory.begin() as dbs:
+        obj = dbs.get(Scene, scene["id"])
+        head = dbs.get(BranchHead, (main_branch(dbs, project).id, scene["id"]))
+        assert obj.revision_id == head.draft_revision_id == result_holder["author_revision"]
+        assert dbs.get(Revision, result_holder["author_revision"]).document == current["document"]
+        run = dbs.get(jobs.Run, run_id)
+        assert (
+            run.status == "paused_stale" and run.steps[-1]["variant_revision_id"] == variant["id"]
+        )
+
+
+def test_long_retry_after_waits_in_queue_without_blocking_other_provider(site, monkeypatch):
+    from bookfactory import adapters, dispatcher
+    from bookfactory.literature import uid
+    from bookfactory.adapters import Result
+
+    client, mailbox, factory = site
+    login(client, mailbox)
+    clock = {"now": 1_800_000_000}
+    monkeypatch.setattr(jobs, "now", lambda: clock["now"])
+    monkeypatch.setattr(dispatcher, "now", lambda: clock["now"])
+    ids = {"openai": uid(), "gemini": uid()}
+    with factory.begin() as dbs:
+        for provider, cid in ids.items():
+            dbs.add(
+                providers.Connection(
+                    id=cid,
+                    provider=provider,
+                    name=provider,
+                    secret="fixture",
+                    generation=1,
+                    enabled=True,
+                    status="ready",
+                )
+            )
+        dbs.flush()
+        for provider, cid in ids.items():
+            family = "responses" if provider == "openai" else "interactions"
+            dbs.add(
+                providers.Catalog(
+                    connection_id=cid,
+                    model="fixture",
+                    name="Fixture",
+                    raw={},
+                    methods=[],
+                    input_limit=16000,
+                    output_limit=1000,
+                    state="available",
+                    probes={f"{family}/text": {"result": "supported", "generation": 1}},
+                )
+            )
+    calls = []
+    force_limit = {"on": False}
+
+    class Transport:
+        def __init__(self, connection):
+            self.provider = connection.provider
+
+        def close(self):
+            pass
+
+        def count_tokens(self, *args):
+            return 10
+
+        def generate(self, model, family, instructions, payload, limit, schema=None, stream=False):
+            def send():
+                calls.append(self.provider)
+                if self.provider == "openai" and (force_limit["on"] or calls.count("openai") <= 2):
+                    exc = RuntimeError("synthetic 429")
+                    exc.status_code = 429
+                    exc.response = SimpleNamespace(headers={"retry-after": "120"})
+                    raise exc
+                return Result("Готовая сводка", model, "response", {})
+
+            return adapters.request_hop(self, send, "fixture_generation")
+
+    monkeypatch.setattr(jobs, "adapter", Transport)
+    project = client.post(P + "/projects", json={"title": "Серия"}).json()["id"]
+    books = [
+        client.post(P + f"/projects/{project}/books", json={"title": provider}).json()["id"]
+        for provider in ids
+    ]
+    scenes = [
+        client.post(
+            P + f"/projects/{project}/books/{book}/scenes",
+            json={"title": "Сцена", "text": "Рукопись"},
+        ).json()["id"]
+        for book in books
+    ]
+    for (provider, cid), book in zip(ids.items(), books):
+        res = client.put(
+            P + "/routing",
+            json={
+                "project_id": project,
+                "book_id": book,
+                "preset": "custom",
+                "bindings": {"summarizer": {"connection_id": cid, "model": "fixture"}},
+            },
+        )
+        assert res.status_code == 200, res.text
+    runs = []
+    for scene in scenes:
+        response = client.post(
+            P + "/jobs",
+            json={"project_id": project, "scene_id": scene, "kind": "summarize"},
+            headers={"Idempotency-Key": "retry-" + scene},
+        )
+        assert response.status_code == 202, response.text
+        runs.append(response.json()["id"])
+    jobs.execute.run(runs[0])
+    first = client.get(P + "/jobs/" + runs[0]).json()
+    assert first["status"] == "waiting_retry" and first["next_attempt_at"] and calls == ["openai"]
+    with factory() as dbs:
+        assert dbs.get(jobs.Run, runs[0]).due == clock["now"] + 120
+    jobs.execute.run(runs[1])
+    assert client.get(P + "/jobs/" + runs[1]).json()["status"] == "succeeded" and calls == [
+        "openai",
+        "gemini",
+    ]
+    paused = client.post(P + f"/jobs/{runs[0]}/pause").json()
+    assert (
+        paused["status"] == "paused_user" and paused["next_attempt_at"] == first["next_attempt_at"]
+    )
+    resumed = client.post(P + f"/jobs/{runs[0]}/resume").json()
+    assert (
+        resumed["status"] == "waiting_retry"
+        and resumed["next_attempt_at"] == first["next_attempt_at"]
+    )
+    dispatched = []
+    monkeypatch.setattr(dispatcher, "SessionLocal", factory)
+    monkeypatch.setattr(
+        dispatcher.execute, "apply_async", lambda args, retry=False: dispatched.extend(args)
+    )
+    clock["now"] += 119
+    dispatcher.dispatch()
+    assert runs[0] not in dispatched and calls.count("openai") == 1
+    clock["now"] += 1
+    dispatcher.dispatch()
+    assert dispatched == [runs[0]]
+    jobs.execute.run(runs[0])
+    assert (
+        client.get(P + "/jobs/" + runs[0]).json()["status"] == "waiting_retry"
+        and calls.count("openai") == 2
+    )
+    clock["now"] += 120
+    dispatcher.dispatch()
+    jobs.execute.run(runs[0])
+    final = client.get(P + "/jobs/" + runs[0]).json()
+    assert final["status"] == "succeeded" and calls.count("openai") == 3
+    assert [s["status"] for s in final["steps"]] == ["deferred", "deferred", "succeeded"]
+    assert sum(len(s.get("attempts", [])) for s in final["steps"]) == 3
+    assert [s["attempts"][0]["attempt"] for s in final["steps"]] == [1, 2, 3]
+    force_limit["on"] = True
+
+    def new_waiting(key):
+        response = client.post(
+            P + "/jobs",
+            json={"project_id": project, "scene_id": scenes[0], "kind": "summarize"},
+            headers={"Idempotency-Key": key},
+        )
+        assert response.status_code == 202, response.text
+        id = response.json()["id"]
+        jobs.execute.run(id)
+        assert client.get(P + "/jobs/" + id).json()["status"] == "waiting_retry"
+        return id
+
+    exhausted = new_waiting("retry-exhausted")
+    clock["now"] += 120
+    dispatcher.dispatch()
+    jobs.execute.run(exhausted)
+    clock["now"] += 120
+    dispatcher.dispatch()
+    jobs.execute.run(exhausted)
+    exhausted_state = client.get(P + "/jobs/" + exhausted).json()
+    assert (
+        exhausted_state["status"] == "paused_provider"
+        and sum(len(s.get("attempts", [])) for s in exhausted_state["steps"]) == 3
+    )
+    attempts_before = len(calls)
+    assert client.post(P + f"/jobs/{exhausted}/resume").status_code == 200
+    jobs.execute.run(exhausted)
+    assert (
+        len(calls) == attempts_before
+        and client.get(P + "/jobs/" + exhausted).json()["error"] == "attempt_budget_exhausted"
+    )
+    assert client.post(P + f"/jobs/{exhausted}/resume").status_code == 409
+    cancelled = new_waiting("retry-cancel")
+    assert client.post(P + f"/jobs/{cancelled}/cancel").json()["status"] == "cancelled"
+    archived = new_waiting("retry-archive")
+    assert client.post(P + f"/projects/{project}/archive").status_code == 200
+    assert client.get(P + "/jobs/" + archived).json()["status"] == "cancelled"
+    dispatched.clear()
+    clock["now"] += 120
+    dispatcher.dispatch()
+    assert cancelled not in dispatched and archived not in dispatched

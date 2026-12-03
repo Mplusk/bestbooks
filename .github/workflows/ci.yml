@@ -45,6 +45,8 @@ jobs:
           chmod 600 .env.ci
       - name: Validate compose
         run: docker compose --env-file .env.ci config --quiet
+      - name: Verify server backup retention safety
+        run: python3 scripts/tests/test_backup_retention.py
       - name: Build application images
         run: docker compose --env-file .env.ci build api web
       - name: Run backend tests
@@ -55,10 +57,20 @@ jobs:
           docker compose --env-file .env.ci --profile tools run --rm --no-deps -v "$PWD/scripts/verify-db-migration.py:/tmp/verify.py:ro" --entrypoint python migrate /tmp/verify.py
           docker compose --env-file .env.ci run --rm --no-deps -v "$PWD/scripts/verify-db-runtime.py:/tmp/verify.py:ro" --entrypoint python api /tmp/verify.py
           docker build --target test -f deploy/Dockerfile.api -t bestbooks-test .
+          sudo install -d -o 10001 -g 10001 -m 0755 "$RUNNER_TEMP/bookfactory-reports"
           docker run --rm --network bestbooks_private \
+            -v "$RUNNER_TEMP/bookfactory-reports:/reports" \
             -e BOOKFACTORY_TEST_POSTGRES=postgresql+psycopg://bestbooks:ci-test-only-not-for-production@postgres:5432/bestbooks \
             -e BOOKFACTORY_TEST_REDIS=redis://redis:6379/0 \
-            bestbooks-test python -m pytest -q
+            bestbooks-test python -m pytest -q --junitxml=/reports/backend.xml
+      - name: Save backend test report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: backend-tests
+          path: ${{ runner.temp }}/bookfactory-reports/backend.xml
+          if-no-files-found: ignore
+          retention-days: 30
       - name: Exercise clean database and app readiness
         run: |
           set -euo pipefail
@@ -101,16 +113,37 @@ jobs:
           python3 -m venv /tmp/bookfactory-uv
           /tmp/bookfactory-uv/bin/pip install uv==0.13.12
           /tmp/bookfactory-uv/bin/uv sync --frozen --extra test --directory apps/api
+          apps/api/.venv/bin/python scripts/export_contracts.py --check
       - name: Install locked frontend dependencies and verify
         working-directory: apps/web
         run: |
           npm install --global pnpm@11.25.0
           pnpm install --frozen-lockfile
-          pnpm test
+          pnpm exec openapi-typescript ../../schemas/http-api.json -o src/generated/http-api.d.ts --check
+          pnpm exec vitest run --reporter=default --reporter=junit --outputFile.junit="$RUNNER_TEMP/frontend.xml"
           pnpm build
           node e2e/smoke.mjs
+      - name: Save browser unit test report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: frontend-tests
+          path: ${{ runner.temp }}/frontend.xml
+          if-no-files-found: ignore
+          retention-days: 30
+  windows-offsite:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify offsite retention and path safety
+        shell: pwsh
+        run: |
+          ./scripts/tests/test-offsite-retention.ps1
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./scripts/tests/test-offsite-retention.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   deploy:
-    needs: [validate, browser-e2e]
+    needs: [validate, browser-e2e, windows-offsite]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:

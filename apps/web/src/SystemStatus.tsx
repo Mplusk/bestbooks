@@ -3,7 +3,13 @@ import { api } from './api';
 type Status = {
   disk_free: number;
   disk_total: number;
-  backup: { status?: string; local_status?: string; offsite_status?: string; timestamp?: string };
+  backup: {
+    status?: string;
+    local_status?: string;
+    offsite_status?: string;
+    retention_status?: string;
+    timestamp?: string;
+  };
   restore_drill: {
     status?: string;
     timestamp?: string;
@@ -51,6 +57,7 @@ export function SystemStatus() {
               <h2>Резервное копирование</h2>
               <p>Локальная копия: {display(q.data.backup.local_status ?? q.data.backup.status)}</p>
               <p>Копия в Restic: {display(q.data.backup.offsite_status)}</p>
+              <p>Очистка локальных копий сервера: {display(q.data.backup.retention_status)}</p>
               <p>Время последней записи: {display(q.data.backup.timestamp)}</p>
               <h3 className="form-title">Проверка восстановления</h3>
               <p>Состояние: {display(q.data.restore_drill.status)}</p>

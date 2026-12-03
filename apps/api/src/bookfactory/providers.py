@@ -1,4 +1,3 @@
-import base64
 import os
 import secrets
 import time
@@ -6,7 +5,6 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, Text, select
@@ -14,6 +12,8 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .adapters import GeminiAdapter, OpenAIAdapter, normalize_error
 from .db import Base, SessionLocal, get_db
+from .provider_keys import decrypt, encrypt, key_hint
+from .model_compatibility import compatibility, category
 
 router = APIRouter(tags=["ИИ"])
 ROLES = (
@@ -135,27 +135,13 @@ def server_key(provider):
     return Path(path).read_text().strip() if path else os.getenv(key_name, "").strip()
 
 
-def cipher():
-    return AESGCM(base64.urlsafe_b64decode(os.environ["APP_SECRET"]))
-
-
-def aad(c):
-    return f"owner:{c.provider}:{c.id}:{c.generation}".encode()
-
-
-def encrypt(c, key):
-    nonce = secrets.token_bytes(12)
-    return base64.urlsafe_b64encode(nonce + cipher().encrypt(nonce, key.encode(), aad(c))).decode()
-
-
 def adapter(c):
     if not c.enabled:
         raise HTTPException(409, "Подключение отключено")
     if c.managed:
         key = server_key(c.provider)
     else:
-        raw = base64.urlsafe_b64decode(c.secret)
-        key = cipher().decrypt(raw[:12], raw[12:], aad(c)).decode()
+        key = decrypt(c)
     if not key:
         raise HTTPException(409, "Отсутствует ключ подключения")
     return (OpenAIAdapter if c.provider == "openai" else GeminiAdapter)(key)
@@ -199,6 +185,7 @@ def summary(c):
         last_attempt_at=c.last_attempt or None,
         error=c.error,
         managed=c.managed,
+        key_hint=key_hint(c),
     )
 
 
@@ -332,6 +319,7 @@ def models(
                 input_limit=m.input_limit,
                 output_limit=m.output_limit,
                 probes=m.probes,
+                compatibility=compatibility(c.provider, m.methods, m.raw),
             )
             for m in items[:limit]
         ],
@@ -361,6 +349,9 @@ def require_operation(conn, model, family, role, operation=None):
         if role in {*REVIEWERS, "extractor", "architect"}
         else "text"
     )
+    assessment = compatibility(conn.provider, model.methods, model.raw)[category(desired)]
+    if assessment["state"] == "unsupported":
+        raise HTTPException(409, assessment["reason"])
     probe = model.probes.get(f"{family}/{desired}", {})
     if probe.get("result") != "supported" or probe.get("generation", 1) != conn.generation:
         raise HTTPException(
@@ -403,6 +394,9 @@ def probe(id: str, data: Probe, db: Session = Depends(get_db)):
     import json
 
     c, m, family = get_binding(db, dict(connection_id=id, **data.model_dump()))
+    assessment = compatibility(c.provider, m.methods, m.raw)[category(data.operation)]
+    if assessment["state"] == "unsupported":
+        raise HTTPException(409, assessment["reason"])
     generation = c.generation
     api = adapter(c)
     db.commit()

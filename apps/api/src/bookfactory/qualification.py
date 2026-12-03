@@ -55,6 +55,7 @@ def implementation():
             "literature.py",
             "semantic.py",
             "formal_rules.py",
+            "model_compatibility.py",
             "qualification.py",
         )
     }

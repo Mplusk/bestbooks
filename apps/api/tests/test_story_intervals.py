@@ -40,6 +40,37 @@ def test_overlapping_starts_and_half_open_durations():
     assert not project_state([duration], 7, "reality", 0)["items"]
 
 
+def test_http_clock_round_trip_exceeds_javascript_safe_integer(isolated_engine):
+    from test_revalidation_storylines import client_for
+
+    moment = "9007199254740993"
+    with client_for(isolated_engine) as client:
+        project = client.post("/api/v1/projects", json={"title": "Календарь"}).json()["id"]
+        path = f"/api/v1/projects/{project}"
+        entity = client.post(path + "/entities", json={"kind": "place", "name": "Архив"}).json()[
+            "id"
+        ]
+        event = {
+            "entity_id": entity,
+            "predicate": "status",
+            "value": "открыт",
+            "at": moment,
+            "source": "Автор",
+        }
+        response = client.post(path + "/timeline", json=event)
+        assert response.status_code == 201 and response.json()["at"] == moment
+        assert client.get(path + "/timeline").json()[0]["at"] == moment
+        assert (
+            client.get(path + "/world-state", params={"at": moment}).json()["items"][0]["at"]
+            == moment
+        )
+        assert (
+            client.get(path + "/world-state", params={"at": str(int(moment) - 1)}).json()["items"]
+            == []
+        )
+        assert client.post(path + "/timeline", json={**event, "at": str(2**63)}).status_code == 422
+
+
 def test_relative_calendar_and_cycles():
     base = event(
         "a",

@@ -1,16 +1,676 @@
-# Данные редакции
+# Словарь данных
 
-| Группа | Содержимое |
-| --- | --- |
-| literature_projects / books / scenes | Проектные настройки, порядок книг и сцен, идентификаторы текущих текстов |
-| literature_revisions / protected_passages | Неизменяемый текст, форматирование, происхождение и защищённые цитаты |
-| literature_branches / branch_heads / canon_commits | Выбранные ревизии в ветке и история приёмки |
-| literature_facts / validations / canon_change_requests | Утверждения, источники, отчёты и решения владельца |
-| world_entities / events / scene_scopes | Персонажи и объекты, события в мире и рамки сцены |
-| editorial_runs / events | Исходный снимок, этапы задания, срок аренды исполнителя и ход исполнения |
-| provider_connections / model_catalog / routing_revisions | Зашифрованные настройки подключения, каталог и назначения моделей |
-| retrieval_builds / chunks / vectors | Отдельный индекс с точными ревизиями и моделью |
-| login_credentials / login_limits | Хеши одноразовых ссылок и сеансов, счётчики запросов |
+Физические имена, типы PostgreSQL, обязательность и ссылки ниже получены из тех же SQLAlchemy-моделей, с которыми Alembic сравнивает рабочую схему. Ограничения, индексы и история изменений описаны в [миграциях](../apps/api/alembic/versions).
 
-Справочником точных имён столбцов, индексов и связей служат последовательные миграции в apps/api/alembic/versions.
+## Связи таблиц
 
+<details><summary>Диаграмма внешних ключей</summary>
+
+```mermaid
+erDiagram
+    archive_history
+    canon_change_requests
+    canon_revalidations
+    capability_revisions
+    editorial_events
+    editorial_runs
+    file_objects
+    historical_book_sources
+    literature_book_audits
+    literature_book_releases
+    literature_books
+    literature_branch_heads
+    literature_branches
+    literature_campaigns
+    literature_canon_commits
+    literature_chapter_audits
+    literature_chapter_scenes
+    literature_chapters
+    literature_facts
+    literature_planning_documents
+    literature_projects
+    literature_restore_attestations
+    literature_revisions
+    literature_scenes
+    literature_validations
+    login_credentials
+    login_limits
+    model_catalog
+    protected_passages
+    provider_connections
+    quality_evaluations
+    retrieval_builds
+    retrieval_chunks
+    retrieval_vectors
+    routing_revisions
+    storyline_deadlines
+    style_card_revisions
+    workspace_config_revisions
+    world_entities
+    world_events
+    world_scene_scopes
+    literature_projects ||--o{ archive_history : "project_id"
+    literature_facts |o--o{ canon_change_requests : "old_id"
+    literature_projects ||--o{ canon_change_requests : "project_id"
+    literature_facts |o--o{ canon_change_requests : "proposed_id"
+    literature_facts |o--o{ canon_change_requests : "result_id"
+    canon_change_requests ||--o{ canon_revalidations : "change_id"
+    literature_projects ||--o{ canon_revalidations : "project_id"
+    literature_revisions ||--o{ canon_revalidations : "revision_id"
+    editorial_runs |o--o{ canon_revalidations : "run_id"
+    literature_scenes ||--o{ canon_revalidations : "scene_id"
+    provider_connections ||--o{ capability_revisions : "connection_id"
+    editorial_runs ||--o{ editorial_events : "run_id"
+    literature_projects ||--o{ editorial_runs : "project_id"
+    literature_scenes |o--o{ editorial_runs : "scene_id"
+    literature_projects ||--o{ file_objects : "project_id"
+    literature_books ||--o{ historical_book_sources : "book_id"
+    literature_projects ||--o{ historical_book_sources : "project_id"
+    file_objects ||--o{ historical_book_sources : "source_file_id"
+    literature_books ||--o{ literature_book_audits : "book_id"
+    literature_projects ||--o{ literature_book_audits : "project_id"
+    literature_books ||--o{ literature_book_releases : "book_id"
+    literature_canon_commits ||--o{ literature_book_releases : "canon_commit_id"
+    literature_projects ||--o{ literature_book_releases : "project_id"
+    literature_projects ||--o{ literature_books : "project_id"
+    literature_branches ||--o{ literature_branch_heads : "branch_id"
+    literature_scenes ||--o{ literature_branch_heads : "scene_id"
+    literature_projects ||--o{ literature_branches : "project_id"
+    literature_branches |o--o{ literature_campaigns : "branch_id"
+    literature_chapters ||--o{ literature_campaigns : "chapter_id"
+    literature_projects ||--o{ literature_campaigns : "project_id"
+    literature_branches ||--o{ literature_canon_commits : "branch_id"
+    literature_projects ||--o{ literature_canon_commits : "project_id"
+    literature_revisions ||--o{ literature_canon_commits : "revision_id"
+    literature_scenes ||--o{ literature_canon_commits : "scene_id"
+    literature_validations ||--o{ literature_canon_commits : "validation_id"
+    literature_branches ||--o{ literature_chapter_audits : "branch_id"
+    literature_chapters ||--o{ literature_chapter_audits : "chapter_id"
+    literature_projects ||--o{ literature_chapter_audits : "project_id"
+    literature_chapters ||--o{ literature_chapter_scenes : "chapter_id"
+    literature_scenes ||--o{ literature_chapter_scenes : "scene_id"
+    literature_books ||--o{ literature_chapters : "book_id"
+    literature_projects ||--o{ literature_chapters : "project_id"
+    literature_projects ||--o{ literature_facts : "project_id"
+    literature_projects ||--o{ literature_planning_documents : "project_id"
+    literature_projects ||--o{ literature_restore_attestations : "project_id"
+    literature_scenes ||--o{ literature_revisions : "scene_id"
+    file_objects |o--o{ literature_revisions : "source_file_id"
+    literature_books ||--o{ literature_scenes : "book_id"
+    literature_projects ||--o{ literature_scenes : "project_id"
+    literature_projects ||--o{ literature_validations : "project_id"
+    literature_revisions ||--o{ literature_validations : "revision_id"
+    literature_scenes ||--o{ literature_validations : "scene_id"
+    provider_connections ||--o{ model_catalog : "connection_id"
+    literature_projects ||--o{ protected_passages : "project_id"
+    literature_revisions ||--o{ protected_passages : "revision_id"
+    literature_scenes ||--o{ protected_passages : "scene_id"
+    literature_branches ||--o{ retrieval_builds : "branch_id"
+    literature_projects ||--o{ retrieval_builds : "project_id"
+    retrieval_builds ||--o{ retrieval_chunks : "build_id"
+    literature_revisions ||--o{ retrieval_chunks : "revision_id"
+    literature_scenes ||--o{ retrieval_chunks : "scene_id"
+    retrieval_chunks ||--o{ retrieval_vectors : "chunk_id"
+    literature_books ||--o{ storyline_deadlines : "due_book_id"
+    world_entities ||--o{ storyline_deadlines : "entity_id"
+    literature_projects ||--o{ storyline_deadlines : "project_id"
+    style_card_revisions |o--o{ style_card_revisions : "parent_id"
+    literature_projects ||--o{ style_card_revisions : "project_id"
+    literature_projects ||--o{ world_entities : "project_id"
+    world_events |o--o{ world_events : "basis_id"
+    world_entities ||--o{ world_events : "entity_id"
+    world_entities |o--o{ world_events : "holder_id"
+    literature_projects ||--o{ world_events : "project_id"
+    literature_planning_documents |o--o{ world_scene_scopes : "plan_id"
+    world_entities |o--o{ world_scene_scopes : "pov_id"
+    literature_projects ||--o{ world_scene_scopes : "project_id"
+    literature_scenes ||--o{ world_scene_scopes : "scene_id"
+```
+
+</details>
+
+## archive_history
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `kind` | VARCHAR(32) | нет | — |
+| `data` | JSON | нет | — |
+
+## canon_change_requests
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `old_id` | VARCHAR(36) | да | literature_facts.id |
+| `proposed_id` | VARCHAR(36) | да | literature_facts.id |
+| `new_fact` | JSON | нет | — |
+| `reason` | TEXT | нет | — |
+| `base_hash` | VARCHAR(64) | нет | — |
+| `impact` | JSON | нет | — |
+| `status` | VARCHAR(24) | нет | — |
+| `created_at` | INTEGER | нет | — |
+| `decided_at` | INTEGER | да | — |
+| `result_id` | VARCHAR(36) | да | literature_facts.id |
+
+## canon_revalidations
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `change_id` | VARCHAR(36) | нет | canon_change_requests.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `status` | VARCHAR(32) | нет | — |
+| `reason` | TEXT | да | — |
+| `run_id` | VARCHAR(36) | да | editorial_runs.id |
+| `attempts` | INTEGER | нет | — |
+| `created_at` | INTEGER | нет | — |
+
+## capability_revisions
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | INTEGER | нет | PK |
+| `connection_id` | VARCHAR(36) | нет | provider_connections.id |
+| `model` | VARCHAR(512) | нет | — |
+| `family` | VARCHAR(30) | нет | — |
+| `source` | VARCHAR(30) | нет | — |
+| `flags` | JSON | нет | — |
+| `note` | VARCHAR(1000) | нет | — |
+| `at` | INTEGER | нет | — |
+
+## editorial_events
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | INTEGER | нет | PK |
+| `delta` | TEXT | да | — |
+| `run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `status` | VARCHAR(32) | нет | — |
+| `stage` | INTEGER | нет | — |
+| `at` | INTEGER | нет | — |
+
+## editorial_runs
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scene_id` | VARCHAR(36) | да | literature_scenes.id |
+| `kind` | VARCHAR(24) | нет | — |
+| `request_key` | VARCHAR(128) | да | — |
+| `body_hash` | VARCHAR(64) | нет | — |
+| `status` | VARCHAR(32) | нет | — |
+| `stage` | INTEGER | нет | — |
+| `source` | JSON | нет | — |
+| `routing` | JSON | нет | — |
+| `instructions` | TEXT | нет | — |
+| `steps` | JSON | нет | — |
+| `error` | VARCHAR(160) | да | — |
+| `created_at` | INTEGER | нет | — |
+| `due` | INTEGER | нет | — |
+| `lease` | INTEGER | нет | — |
+| `fence` | INTEGER | нет | — |
+| `preview` | TEXT | да | — |
+| `retry_of` | VARCHAR(36) | да | — |
+
+## file_objects
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `sha256` | VARCHAR(64) | нет | — |
+| `size` | INTEGER | нет | — |
+| `name` | VARCHAR(300) | нет | — |
+| `media_type` | VARCHAR(120) | нет | — |
+| `kind` | VARCHAR(24) | нет | — |
+| `quality` | VARCHAR(80) | да | — |
+| `created_at` | INTEGER | нет | — |
+
+## historical_book_sources
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `book_id` | VARCHAR(36) | нет | literature_books.id |
+| `source_file_id` | VARCHAR(36) | нет | file_objects.id |
+| `manifest` | JSON | нет | — |
+| `manifest_sha256` | VARCHAR(64) | нет | — |
+| `status` | VARCHAR(40) | нет | — |
+| `created_at` | INTEGER | нет | — |
+
+## literature_book_audits
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `book_id` | VARCHAR(36) | нет | literature_books.id |
+| `status` | VARCHAR(40) | нет | — |
+| `binding` | JSON | нет | — |
+| `manifest` | JSON | нет | — |
+| `manifest_sha256` | VARCHAR(64) | нет | — |
+| `report` | JSON | да | — |
+| `error` | VARCHAR(500) | да | — |
+| `fence` | INTEGER | нет | — |
+| `lease` | INTEGER | нет | — |
+| `due` | INTEGER | нет | — |
+| `created_at` | TIMESTAMP WITH TIME ZONE | нет | — |
+
+## literature_book_releases
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `book_id` | VARCHAR(36) | нет | literature_books.id |
+| `canon_commit_id` | VARCHAR(36) | нет | literature_canon_commits.id |
+| `manifest` | JSON | нет | — |
+| `manifest_sha256` | VARCHAR(64) | нет | — |
+| `created_at` | TIMESTAMP WITH TIME ZONE | нет | — |
+
+## literature_books
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `title` | VARCHAR(300) | нет | — |
+| `description` | TEXT | нет | — |
+| `order` | INTEGER | нет | — |
+
+## literature_branch_heads
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `branch_id` | VARCHAR(36) | нет | PK, literature_branches.id |
+| `scene_id` | VARCHAR(36) | нет | PK, literature_scenes.id |
+| `draft_revision_id` | VARCHAR(36) | да | — |
+| `accepted_revision_id` | VARCHAR(36) | да | — |
+
+## literature_branches
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `title` | VARCHAR(300) | нет | — |
+| `is_main` | BOOLEAN | нет | — |
+| `archived` | BOOLEAN | нет | — |
+| `parent_id` | VARCHAR(36) | да | — |
+| `parent_snapshot` | JSON | нет | — |
+| `canon_head_id` | VARCHAR(36) | да | — |
+| `created_at` | TIMESTAMP WITH TIME ZONE | нет | — |
+
+## literature_campaigns
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `chapter_id` | VARCHAR(36) | нет | literature_chapters.id |
+| `branch_id` | VARCHAR(36) | да | literature_branches.id |
+| `audit_id` | VARCHAR(36) | да | — |
+| `request_key` | VARCHAR(128) | нет | — |
+| `body_hash` | VARCHAR(64) | нет | — |
+| `scene_ids` | JSON | нет | — |
+| `kind` | VARCHAR(16) | нет | — |
+| `instructions` | VARCHAR(8000) | нет | — |
+| `config_snapshot` | JSON | нет | — |
+| `cursor` | INTEGER | нет | — |
+| `job_id` | VARCHAR(36) | да | — |
+| `status` | VARCHAR(32) | нет | — |
+| `reason` | VARCHAR(500) | да | — |
+| `created_at` | TIMESTAMP WITH TIME ZONE | нет | — |
+
+## literature_canon_commits
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `branch_id` | VARCHAR(36) | нет | literature_branches.id |
+| `parent_id` | VARCHAR(36) | да | — |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `validation_id` | VARCHAR(36) | нет | literature_validations.id |
+| `snapshot` | JSON | нет | — |
+| `fact_ids` | JSON | нет | — |
+| `created_at` | TIMESTAMP WITH TIME ZONE | нет | — |
+
+## literature_chapter_audits
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `chapter_id` | VARCHAR(36) | нет | literature_chapters.id |
+| `branch_id` | VARCHAR(36) | нет | literature_branches.id |
+| `status` | VARCHAR(40) | нет | — |
+| `binding` | JSON | нет | — |
+| `manifest` | JSON | нет | — |
+| `manifest_sha256` | VARCHAR(64) | нет | — |
+| `report` | JSON | да | — |
+| `error` | VARCHAR(500) | да | — |
+| `fence` | INTEGER | нет | — |
+| `lease` | INTEGER | нет | — |
+| `due` | INTEGER | нет | — |
+| `created_at` | TIMESTAMP WITH TIME ZONE | нет | — |
+
+## literature_chapter_scenes
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `chapter_id` | VARCHAR(36) | нет | PK, literature_chapters.id |
+| `scene_id` | VARCHAR(36) | нет | PK, literature_scenes.id |
+| `order` | INTEGER | нет | — |
+
+## literature_chapters
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `book_id` | VARCHAR(36) | нет | literature_books.id |
+| `title` | VARCHAR(300) | нет | — |
+| `order` | INTEGER | нет | — |
+| `created_at` | TIMESTAMP WITH TIME ZONE | нет | — |
+
+## literature_facts
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `subject` | VARCHAR(300) | нет | — |
+| `predicate` | VARCHAR(300) | нет | — |
+| `value` | TEXT | нет | — |
+| `source_type` | VARCHAR(30) | нет | — |
+| `status` | VARCHAR(30) | нет | — |
+| `source_revision_id` | VARCHAR(36) | да | — |
+| `quote` | TEXT | да | — |
+| `quote_sha256` | VARCHAR(64) | да | — |
+| `start_offset` | INTEGER | да | — |
+| `end_offset` | INTEGER | да | — |
+| `modality` | VARCHAR(50) | нет | — |
+| `holder` | VARCHAR(300) | да | — |
+| `basis_event_id` | VARCHAR(36) | да | — |
+
+## literature_planning_documents
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `kind` | VARCHAR(20) | нет | — |
+| `title` | VARCHAR(300) | нет | — |
+| `content` | TEXT | нет | — |
+| `sha256` | VARCHAR(64) | нет | — |
+| `parent_id` | VARCHAR(36) | да | — |
+| `approved_at` | TIMESTAMP WITH TIME ZONE | да | — |
+| `created_at` | TIMESTAMP WITH TIME ZONE | нет | — |
+
+## literature_projects
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `editorial_epoch` | INTEGER | нет | — |
+| `id` | VARCHAR(36) | нет | PK |
+| `title` | VARCHAR(300) | нет | — |
+| `description` | TEXT | нет | — |
+| `wizard_config` | JSON | нет | — |
+| `status` | VARCHAR(20) | нет | — |
+| `restored_unverified` | BOOLEAN | нет | — |
+| `created_at` | TIMESTAMP WITH TIME ZONE | нет | — |
+
+## literature_restore_attestations
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `content_sha256` | VARCHAR(64) | нет | — |
+| `actor` | VARCHAR(50) | нет | — |
+| `created_at` | TIMESTAMP WITH TIME ZONE | нет | — |
+
+## literature_revisions
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `source_file_id` | VARCHAR(36) | да | file_objects.id |
+| `document` | JSON | да | — |
+| `id` | VARCHAR(36) | нет | PK |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `parent_id` | VARCHAR(36) | да | — |
+| `text` | TEXT | нет | — |
+| `sha256` | VARCHAR(64) | нет | — |
+| `source` | VARCHAR(20) | нет | — |
+| `provider` | VARCHAR(100) | да | — |
+| `created_at` | TIMESTAMP WITH TIME ZONE | нет | — |
+
+## literature_scenes
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `book_id` | VARCHAR(36) | нет | literature_books.id |
+| `title` | VARCHAR(300) | нет | — |
+| `order` | INTEGER | нет | — |
+| `revision_id` | VARCHAR(36) | да | — |
+| `accepted_revision_id` | VARCHAR(36) | да | — |
+
+## literature_validations
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `status` | VARCHAR(20) | нет | — |
+| `coverage` | JSON | нет | — |
+| `issues` | JSON | нет | — |
+| `created_at` | TIMESTAMP WITH TIME ZONE | нет | — |
+
+## login_credentials
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `digest` | VARCHAR(64) | нет | PK |
+| `purpose` | VARCHAR(10) | нет | — |
+| `expires` | BIGINT | нет | — |
+| `touched` | BIGINT | нет | — |
+
+## login_limits
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `key` | VARCHAR(64) | нет | PK |
+| `count` | INTEGER | нет | — |
+| `expires` | BIGINT | нет | — |
+
+## model_catalog
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `connection_id` | VARCHAR(36) | нет | PK, provider_connections.id |
+| `model` | VARCHAR(512) | нет | PK |
+| `name` | TEXT | нет | — |
+| `raw` | JSON | нет | — |
+| `methods` | JSON | нет | — |
+| `input_limit` | INTEGER | да | — |
+| `output_limit` | INTEGER | да | — |
+| `first_seen` | INTEGER | нет | — |
+| `last_seen` | INTEGER | нет | — |
+| `missing_since` | INTEGER | нет | — |
+| `state` | VARCHAR(32) | нет | — |
+| `probes` | JSON | нет | — |
+
+## protected_passages
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `quote` | TEXT | нет | — |
+| `sha256` | VARCHAR(64) | нет | — |
+| `start_offset` | INTEGER | нет | — |
+| `active` | BOOLEAN | нет | — |
+
+## provider_connections
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `provider` | VARCHAR(12) | нет | — |
+| `name` | VARCHAR(100) | нет | — |
+| `secret` | TEXT | нет | — |
+| `managed` | BOOLEAN | нет | — |
+| `enabled` | BOOLEAN | нет | — |
+| `generation` | INTEGER | нет | — |
+| `status` | VARCHAR(24) | нет | — |
+| `last_attempt` | INTEGER | нет | — |
+| `last_success` | INTEGER | нет | — |
+| `due` | INTEGER | нет | — |
+| `error` | VARCHAR(64) | да | — |
+
+## quality_evaluations
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `key` | VARCHAR(64) | нет | — |
+| `source` | JSON | нет | — |
+| `status` | VARCHAR(30) | нет | — |
+| `results` | JSON | нет | — |
+| `metrics` | JSON | нет | — |
+| `due` | INTEGER | нет | — |
+| `at` | INTEGER | нет | — |
+
+## retrieval_builds
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `branch_id` | VARCHAR(36) | нет | literature_branches.id |
+| `binding` | JSON | нет | — |
+| `snapshot` | JSON | нет | — |
+| `status` | VARCHAR(30) | нет | — |
+| `finished_chunks` | INTEGER | нет | — |
+| `dimensions` | INTEGER | да | — |
+| `created_at` | INTEGER | нет | — |
+| `updated_at` | INTEGER | нет | — |
+| `error` | VARCHAR(60) | да | — |
+
+## retrieval_chunks
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `build_id` | VARCHAR(36) | нет | retrieval_builds.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `start_offset` | INTEGER | нет | — |
+| `content` | TEXT | нет | — |
+
+## retrieval_vectors
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `chunk_id` | VARCHAR(36) | нет | PK, retrieval_chunks.id |
+| `embedding` | VECTOR | нет | — |
+
+## routing_revisions
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | INTEGER | нет | PK |
+| `scope` | VARCHAR(50) | нет | — |
+| `preset` | VARCHAR(32) | нет | — |
+| `bindings` | JSON | нет | — |
+| `created_at` | INTEGER | нет | — |
+
+## storyline_deadlines
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `entity_id` | VARCHAR(36) | нет | world_entities.id |
+| `due_book_id` | VARCHAR(36) | нет | literature_books.id |
+| `description` | TEXT | нет | — |
+
+## style_card_revisions
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scope` | VARCHAR(16) | нет | — |
+| `target_id` | VARCHAR(36) | нет | — |
+| `parent_id` | VARCHAR(36) | да | style_card_revisions.id |
+| `title` | VARCHAR(250) | нет | — |
+| `fields` | JSON | нет | — |
+| `locks` | JSON | нет | — |
+| `samples` | JSON | нет | — |
+| `created_at` | INTEGER | нет | — |
+| `approved_at` | INTEGER | да | — |
+
+## workspace_config_revisions
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | INTEGER | нет | PK |
+| `name` | VARCHAR(32) | нет | — |
+| `payload` | JSON | нет | — |
+| `created_at` | INTEGER | нет | — |
+
+## world_entities
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `name` | VARCHAR(300) | нет | — |
+| `kind` | VARCHAR(32) | нет | — |
+| `description` | TEXT | нет | — |
+
+## world_events
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `timing` | JSON | да | — |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `entity_id` | VARCHAR(36) | нет | world_entities.id |
+| `predicate` | VARCHAR(40) | нет | — |
+| `value` | TEXT | нет | — |
+| `at` | BIGINT | да | — |
+| `reading_order` | INTEGER | да | — |
+| `layer` | VARCHAR(24) | нет | — |
+| `holder_id` | VARCHAR(36) | да | world_entities.id |
+| `source` | TEXT | нет | — |
+| `basis_id` | VARCHAR(36) | да | world_events.id |
+
+## world_scene_scopes
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `calendar_id` | VARCHAR(80) | да | — |
+| `scene_id` | VARCHAR(36) | нет | PK, literature_scenes.id |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `at` | BIGINT | да | — |
+| `reading_order` | INTEGER | да | — |
+| `layer` | VARCHAR(24) | нет | — |
+| `plan_id` | VARCHAR(36) | да | literature_planning_documents.id |
+| `pov_id` | VARCHAR(36) | да | world_entities.id |

@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter, useNavigate } from 'react-router-dom';
 import { QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { BookOpen } from 'lucide-react';
-import { api, json, setCsrf, ApiError, type Session } from './api';
+import { api, postJson, setCsrf, ApiError, type Session } from './api';
 import { queryClient } from './query';
 import './style.css';
 const Shell = lazy(() => import('./workspace'));
@@ -45,7 +45,7 @@ function Login() {
     if (!token) return;
     history.replaceState(null, '', location.pathname + location.search);
     setVerifying(true);
-    api('/auth/verify', json({ token }))
+    postJson('/api/v1/auth/verify', { token })
       .then(() => queryClient.invalidateQueries({ queryKey: ['session'] }))
       .then(() => nav('/library', { replace: true }))
       .catch((e) => setError(err(e)))
@@ -55,7 +55,7 @@ function Login() {
     e.preventDefault();
     setError('');
     try {
-      await api('/auth/request', json({ email }));
+      await postJson('/api/v1/auth/request', { email });
       setSent(true);
     } catch (e) {
       setError(err(e));
@@ -115,7 +115,7 @@ function Login() {
               </Button>
             </form>
           )}
-          <p className="login-note">Вход доступен только приглашённым участникам.</p>
+          <p className="login-note">Доступ к мастерской есть только у владельца.</p>
         </div>
       </section>
     </main>

@@ -166,9 +166,11 @@ function RoleEditor({
     const operation =
       role === 'embeddings'
         ? 'embeddings'
-        : ['extractor', 'continuity_reviewer', 'style_reviewer', 'series_auditor'].includes(role)
-          ? 'structured'
-          : 'text';
+        : ['writer', 'editor'].includes(role)
+          ? 'stream'
+          : ['extractor', 'continuity_reviewer', 'style_reviewer', 'series_auditor'].includes(role)
+            ? 'structured'
+            : 'text';
     const family = binding.family || (provider?.provider === 'openai' ? 'responses' : 'interactions');
     return (
       <div className="binding-fields">
@@ -202,13 +204,19 @@ function RoleEditor({
             )}
             {cache[binding.connection_id]?.map((m) => {
               const probe = m.probes?.[family + '/' + operation]?.result;
+              const capability = m.compatibility?.[operation === 'embeddings' ? 'embeddings' : 'generation'];
               const blocked =
                 m.state !== 'available' ||
+                capability?.state === 'unsupported' ||
                 ['permission', 'model_unavailable', 'schema_unsupported'].includes(probe || '');
               return (
                 <option key={m.id} value={m.id} disabled={blocked}>
                   {m.id} · {m.state}
-                  {probe ? ' · ' + probe : ' · не проверена'}
+                  {capability?.state === 'unsupported'
+                    ? ' · ' + capability.reason
+                    : probe
+                      ? ' · ' + probe
+                      : ' · неизвестно, нужна проба'}
                 </option>
               );
             })}

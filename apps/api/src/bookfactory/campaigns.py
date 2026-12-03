@@ -589,7 +589,22 @@ def campaign_action(
                 return show(obj)
             if run.status not in ("paused_user", "paused_provider"):
                 raise HTTPException(409, "Этот запуск нельзя продолжить автоматически")
-            run.status, run.error, run.due = "queued", None, 0
+            if run.error in {"attempt_budget_exhausted", "retry_after_unrepresentable"}:
+                raise HTTPException(
+                    409,
+                    "Повтор этого запуска невозможен; проверьте провайдера и создайте новый запуск",
+                )
+            if (
+                run.status == "paused_user"
+                and run.due > jobs.now()
+                and any(
+                    s.get("status") == "deferred" and s.get("stage_index") == run.stage
+                    for s in run.steps
+                )
+            ):
+                run.status, run.error = "waiting_retry", "rate_limit"
+            else:
+                run.status, run.error, run.due = "queued", None, 0
             jobs.log(db, run)
         obj.status = (
             ("running" if obj.job_id else "queued")
@@ -969,7 +984,7 @@ def tick_campaigns(db: Session):
                 before = run.status
                 if run.status == "running":
                     run.status = "pause_requested"
-                elif run.status == "queued":
+                elif run.status in ("queued", "waiting_retry"):
                     run.status = "paused_user"
                     obj.status = "paused_user"
                 elif run.status == "succeeded":

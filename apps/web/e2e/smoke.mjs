@@ -92,24 +92,50 @@ try {
   if (!token) throw new Error('test mail not delivered');
   await page.goto(origin + '/login#token=' + token);
   await page.getByRole('heading', { name: 'Библиотека' }).waitFor();
-  await page.getByRole('button', { name: 'Создать проект' }).click();
-  await page.getByLabel('Название', { exact: true }).fill('Песок и море');
-  await page.getByLabel('Идея или мир').fill('История о маяке и пропавшей карте.');
-  await page.getByRole('button', { name: 'Далее' }).click();
-  await page.getByLabel('Жанр', { exact: true }).fill('Приключение');
-  await page.getByRole('button', { name: 'Далее' }).click();
-  await page.getByRole('button', { name: 'Далее' }).click();
-  await page.getByRole('button', { name: 'Далее' }).click();
-  await page.getByRole('button', { name: 'Создать проект', exact: true }).last().click();
+  async function tabTo(locator) {
+    await locator.waitFor({ state: 'visible' });
+    for (let i = 0; i < 180; i++) {
+      if (await locator.evaluate((el) => el === document.activeElement)) return;
+      await page.keyboard.press('Tab');
+    }
+    throw new Error(
+      'Элемент недоступен с клавиатуры: ' + (await locator.evaluate((el) => el.outerHTML.slice(0, 200))),
+    );
+  }
+  async function activate(locator) {
+    await tabTo(locator);
+    await page.keyboard.press('Enter');
+  }
+  await activate(page.getByRole('button', { name: 'Создать проект' }));
+  await tabTo(page.getByLabel('Название', { exact: true }));
+  await page.keyboard.insertText('Песок и море');
+  await tabTo(page.getByLabel('Идея или мир'));
+  await page.keyboard.insertText('История о маяке и пропавшей карте.');
+  await activate(page.getByRole('button', { name: 'Далее' }));
+  await tabTo(page.getByLabel('Жанр', { exact: true }));
+  await page.keyboard.insertText('Приключение');
+  await activate(page.getByRole('button', { name: 'Далее' }));
+  await activate(page.getByRole('button', { name: 'Далее' }));
+  await activate(page.getByRole('button', { name: 'Далее' }));
+  await activate(page.getByRole('button', { name: 'Создать проект', exact: true }).last());
   await page.getByRole('heading', { name: 'Песок и море' }).waitFor();
-  await page.getByPlaceholder('Название книги').fill('Первая книга');
-  await page.getByRole('button', { name: 'Добавить книгу' }).click();
+  await tabTo(page.getByPlaceholder('Название книги'));
+  await page.keyboard.insertText('Первая книга');
+  await activate(page.getByRole('button', { name: 'Добавить книгу' }));
   await page.getByText('Первая книга').first().waitFor();
-  await page.getByPlaceholder('Название сцены').fill('Начало');
-  await page.getByRole('button', { name: 'Добавить сцену' }).click();
-  await page.getByRole('link', { name: /Начало/ }).click();
-  await page.getByLabel('Текст сцены').fill('Над заливом поднялся ветер.');
-  await page.getByText('Сохранено', { exact: false }).waitFor();
+  await tabTo(page.getByPlaceholder('Название сцены'));
+  await page.keyboard.insertText('Начало');
+  await activate(page.getByRole('button', { name: 'Добавить сцену' }));
+  await activate(page.getByRole('link', { name: /Начало/ }));
+  await tabTo(page.getByLabel('Текст сцены'));
+  const keyboardSave = page.waitForResponse(
+    (r) => r.request().method() === 'PUT' && r.url().includes('/scenes/') && r.status() === 200,
+  );
+  await page.keyboard.insertText('Над заливом поднялся ветер.');
+  await keyboardSave;
+  await expect(page.getByRole('button', { name: 'Проверить сцену' })).toBeEnabled();
+  await activate(page.getByRole('button', { name: 'Проверить сцену' }));
+  await page.getByText('Проверка: INCONCLUSIVE').waitFor();
   await page.getByLabel('Текст сцены').press('ControlOrMeta+a');
   await page.getByRole('button', { name: 'Полужирный' }).click();
   await page.getByText('Сохранено', { exact: false }).waitFor();
@@ -158,13 +184,11 @@ try {
   const exportText = await readFile(await exported.path(), 'utf8');
   if (!exportText.includes('Над заливом поднялся ветер.'))
     throw new Error('Экспорт не содержит сохранённую сцену');
-  await page
-    .getByLabel('Загрузить текст для предварительного просмотра')
-    .setInputFiles({
-      name: 'scene.txt',
-      mimeType: 'text/plain',
-      buffer: Buffer.from('Новая сцена у маяка.'),
-    });
+  await page.getByLabel('Загрузить текст для предварительного просмотра').setInputFiles({
+    name: 'scene.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('Новая сцена у маяка.'),
+  });
   await page.getByRole('button', { name: 'Предпросмотр' }).click();
   await page.getByRole('link', { name: 'Скачать scene.txt ↓' }).waitFor();
   await page.getByRole('button', { name: 'Создать черновую сцену' }).click();
@@ -172,13 +196,11 @@ try {
   await page.getByPlaceholder('Название книги').fill('Историческая книга');
   await page.getByRole('button', { name: 'Добавить книгу' }).click();
   await page.getByRole('button', { name: 'Историческая книга' }).click();
-  await page
-    .getByLabel('Загрузить текст для предварительного просмотра')
-    .setInputFiles({
-      name: 'old-book.txt',
-      mimeType: 'text/plain',
-      buffer: Buffer.from('Старая рукопись о маяке.'),
-    });
+  await page.getByLabel('Загрузить текст для предварительного просмотра').setInputFiles({
+    name: 'old-book.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('Старая рукопись о маяке.'),
+  });
   await page.getByRole('button', { name: 'Предпросмотр' }).click();
   await page.getByRole('button', { name: 'Создать черновую сцену' }).click();
   await page.getByText('Текст импортирован как черновая сцена.').waitFor();

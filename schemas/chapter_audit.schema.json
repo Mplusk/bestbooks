@@ -1,0 +1,117 @@
+{
+  "$defs": {
+    "ChapterFinding": {
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "title": "Category",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "quote": {
+          "title": "Quote",
+          "type": "string"
+        },
+        "revision_id": {
+          "title": "Revision Id",
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "minor",
+            "major",
+            "blocker",
+            "info"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "suggestion": {
+          "title": "Suggestion",
+          "type": "string"
+        }
+      },
+      "required": [
+        "severity",
+        "category",
+        "quote",
+        "message",
+        "suggestion",
+        "revision_id"
+      ],
+      "title": "ChapterFinding",
+      "type": "object"
+    },
+    "Coverage": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "PASS",
+            "FAIL",
+            "INCONCLUSIVE"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "reason"
+      ],
+      "title": "Coverage",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "continuity": {
+      "$ref": "#/$defs/Coverage"
+    },
+    "final_states": {
+      "$ref": "#/$defs/Coverage"
+    },
+    "findings": {
+      "items": {
+        "$ref": "#/$defs/ChapterFinding"
+      },
+      "title": "Findings",
+      "type": "array"
+    },
+    "pace": {
+      "$ref": "#/$defs/Coverage"
+    },
+    "plan_compliance": {
+      "$ref": "#/$defs/Coverage"
+    },
+    "repetition": {
+      "$ref": "#/$defs/Coverage"
+    },
+    "reveals": {
+      "$ref": "#/$defs/Coverage"
+    },
+    "summary": {
+      "title": "Summary",
+      "type": "string"
+    }
+  },
+  "required": [
+    "summary",
+    "findings",
+    "continuity",
+    "repetition",
+    "pace",
+    "reveals",
+    "final_states",
+    "plan_compliance"
+  ],
+  "title": "ChapterReport",
+  "type": "object"
+}

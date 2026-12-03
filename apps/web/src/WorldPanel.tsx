@@ -11,7 +11,7 @@ type Entry = {
   predicate: string;
   value: string;
   source: string;
-  at: number | null;
+  at: string | null;
   holder_id: string | null;
   layer: string;
 };
@@ -99,7 +99,7 @@ export function WorldPanel({ projectId }: { projectId: string }) {
         ? Object.fromEntries(data)
         : {
             ...Object.fromEntries(data),
-            at: num(data.get('at')),
+            at: data.get('at') || null,
             reading_order: num(data.get('reading_order')),
             holder_id: data.get('holder_id') || null,
             basis_id: data.get('basis_id') || null,

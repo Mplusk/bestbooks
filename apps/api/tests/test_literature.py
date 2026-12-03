@@ -1763,3 +1763,43 @@ def test_demo_teleport_rule_and_explicit_authorized_exception(client, monkeypatc
             final_validate(db, p["id"], s["id"], s["revision_id"], source, steps)["status"]
             == "PASS"
         )
+
+
+def test_docx_real_isolated_worker_preserves_cyrillic_paragraphs(client, monkeypatch):
+    import io
+    import subprocess
+    from docx import Document
+
+    source = Document()
+    source.add_paragraph("Глава 1. Северный порт")
+    source.add_paragraph("Лина открыла архив и нашла письмо.")
+    source.add_paragraph("Ёж и Нора проверили ключ.")
+    data = io.BytesIO()
+    source.save(data)
+    calls = []
+    real_run = subprocess.run
+
+    def observed(command, *args, **kwargs):
+        calls.append((command, kwargs.get("env", {})))
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", observed)
+    response = client.post(
+        "/api/v1/projects/import/preview",
+        files={
+            "file": (
+                "манускрипт.docx",
+                data.getvalue(),
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert (
+        response.json()["text"]
+        == "Глава 1. Северный порт\nЛина открыла архив и нашла письмо.\nЁж и Нора проверили ключ."
+    )
+    assert (
+        len(calls) == 1 and calls[0][0][1] == "-I" and calls[0][0][2].endswith("import_worker.py")
+    )
+    assert "APP_SECRET" not in calls[0][1] and "OPENAI_API_KEY" not in calls[0][1]

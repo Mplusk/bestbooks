@@ -58,3 +58,114 @@ def test_partial_stream_cannot_retry(monkeypatch):
     with pytest.raises(ProviderError, match="unknown_remote_outcome"):
         list(adapters.stream_hop(SimpleNamespace(), generator, "stream"))
     assert calls == [True]
+
+
+def test_openai_partial_stream_is_unknown_and_never_automatically_replayed():
+    calls = []; fragments = []
+    class OpenStream:
+        def __enter__(self):
+            calls.append(True)
+            return self
+        def __exit__(self, *args):
+            return False
+        def __iter__(self):
+            yield SimpleNamespace(type="response.output_text.delta", delta="часть")
+            exc = RuntimeError("synthetic 429"); exc.status_code = 429
+            raise exc
+    api = object.__new__(adapters.OpenAIAdapter)
+    api.client = SimpleNamespace(responses=SimpleNamespace(stream=lambda **_: OpenStream()))
+    api.attempt_log = []; api.on_delta = fragments.append
+    with pytest.raises(ProviderError, match="unknown_remote_outcome"):
+        api.generate("model", "responses", "system", "original", 128, stream=True)
+    assert calls == [True] and fragments == ["часть"]
+
+
+def test_long_retry_after_continuation_does_not_restart_initial_call():
+    calls = []
+
+    def create(**args):
+        calls.append(args.copy())
+        if len(calls) == 1:
+            return response("requires_continuation", "next", "Первая часть")
+        exc = RuntimeError("synthetic 429")
+        exc.status_code = 429
+        exc.response = SimpleNamespace(headers={"retry-after": "120"})
+        raise exc
+
+    api = object.__new__(GeminiAdapter)
+    api.client = SimpleNamespace(interactions=SimpleNamespace(create=create))
+    api.attempt_log = []
+    with pytest.raises(ProviderError, match="unknown_remote_outcome"):
+        api.interact("model", "system", "original", 128, None, False)
+    assert [call.get("continuation_token") for call in calls] == [None, "next"]
+
+
+def test_each_continuation_has_its_own_bounded_transport_attempts(monkeypatch):
+    monkeypatch.setattr(adapters.time, "sleep", lambda _: None)
+    calls = []
+
+    def create(**args):
+        calls.append(args.get("continuation_token"))
+        if len(calls) in {2, 4}:
+            exc = RuntimeError("synthetic 429")
+            exc.status_code = 429
+            exc.response = SimpleNamespace(headers={"retry-after": "0"})
+            raise exc
+        if len(calls) == 1:
+            return response("requires_continuation", "first", "А")
+        if len(calls) == 3:
+            return response("requires_continuation", "second", "Б")
+        return response("completed", None, "В")
+
+    api = object.__new__(GeminiAdapter)
+    api.client = SimpleNamespace(interactions=SimpleNamespace(create=create))
+    api.attempt_log = []
+    api.network_attempts = 3
+    assert api.interact("model", "system", "original", 128, None, False).text == "АБВ"
+    assert calls == [None, "first", "first", "second", "second"]
+
+
+@pytest.mark.parametrize("header", ["NaN", "Infinity", "9999999999999999999999"])
+def test_unrepresentable_retry_after_does_not_schedule_or_replay(header):
+    calls = []
+
+    def operation():
+        calls.append(True)
+        exc = RuntimeError("synthetic 429")
+        exc.status_code = 429
+        exc.response = SimpleNamespace(headers={"retry-after": header})
+        raise exc
+
+    with pytest.raises(ProviderError, match="retry_after_unrepresentable"):
+        adapters.request_hop(SimpleNamespace(attempt_log=[]), operation, "request")
+    assert calls == [True]
+
+
+def test_stream_stops_at_continuation_limit_and_preserves_stateless_input():
+    calls = []
+
+    def create(**args):
+        calls.append(args)
+        hop = len(calls)
+        return [
+            SimpleNamespace(
+                event_type="interaction.delta", delta=SimpleNamespace(type="text", text="А")
+            ),
+            SimpleNamespace(
+                event_type="interaction.completed",
+                interaction=response("requires_continuation", f"next-{hop}", "А"),
+            ),
+        ]
+
+    api = object.__new__(GeminiAdapter)
+    api.client = SimpleNamespace(interactions=SimpleNamespace(create=create))
+    with pytest.raises(ProviderError, match="incomplete"):
+        api.interact("model", "system", "Статический вход", 256, None, True)
+    assert [call.get("continuation_token") for call in calls] == [None, "next-1", "next-2"]
+    assert all(
+        call["input"] == "Статический вход"
+        and not call["store"]
+        and not call["automatic_continuation"]
+        and "previous_interaction_id" not in call
+        for call in calls
+    )

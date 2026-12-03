@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="5" failures="0" errors="0" time="0.0941521">
+    <testsuite name="src/api.test.ts" timestamp="2026-12-03T00:06:36.798Z" hostname="MaxPC" tests="3" failures="0" errors="0" skipped="0" time="0.0062002">
+        <testcase classname="src/api.test.ts" name="API client &gt; sends the session CSRF token on mutations but not reads" time="0.0038012">
+        </testcase>
+        <testcase classname="src/api.test.ts" name="API client &gt; reports server errors while preserving their status" time="0.0010864">
+        </testcase>
+        <testcase classname="src/api.test.ts" name="API client &gt; loads all model catalogue pages and keeps the stale status" time="0.0006014">
+        </testcase>
+    </testsuite>
+    <testsuite name="src/JobPreview.test.tsx" timestamp="2026-12-03T00:06:36.799Z" hostname="MaxPC" tests="1" failures="0" errors="0" skipped="0" time="0.0200118">
+        <testcase classname="src/JobPreview.test.tsx" name="job preview stream &gt; refreshes the saved snapshot for replayed events and closes on terminal status" time="0.0193394">
+        </testcase>
+    </testsuite>
+    <testsuite name="src/RecentActivity.test.tsx" timestamp="2026-12-03T00:06:36.800Z" hostname="MaxPC" tests="1" failures="0" errors="0" skipped="0" time="0.0679401">
+        <testcase classname="src/RecentActivity.test.tsx" name="shows a pending retry and its scheduled time" time="0.0673737">
+        </testcase>
+    </testsuite>
+</testsuites>

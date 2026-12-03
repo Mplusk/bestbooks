@@ -177,7 +177,15 @@ def run():
     parser = argparse.ArgumentParser(description="Служебные команды BookFactory")
     parser.add_argument(
         "command",
-        choices=["doctor", "seed-demo", "sync-models", "test-live", "revoke-sessions", "evals"],
+        choices=[
+            "doctor",
+            "seed-demo",
+            "sync-models",
+            "test-live",
+            "revoke-sessions",
+            "evals",
+            "rewrap-provider-secrets",
+        ],
     )
     parser.add_argument("--provider", choices=["openai", "gemini", "mixed"], default="mixed")
     parser.add_argument(
@@ -186,6 +194,13 @@ def run():
         default="formal",
     )
     args = parser.parse_args()
+    if args.command == "rewrap-provider-secrets":
+        from .provider_keys import rewrap
+
+        with SessionLocal.begin() as db:
+            count = rewrap(db)
+        print(json.dumps({"rewrapped_connections": count}))
+        return 0
     if args.command == "evals":
         from .evaluation import formal, evaluate
 

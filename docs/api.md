@@ -1,112 +1,131 @@
 # HTTP API
 
-Все маршруты проекта требуют действующую сессию владельца. Изменяющие запросы также передают Origin и заголовок X-CSRF-Token. Для начала новой сессии служат auth/request и auth/verify. Сведения о здоровье доступны без входа.
+Контракт запроса, описание ответов и коды приведены в [OpenAPI](../schemas/http-api.json). Типы для клиента формирует openapi-typescript. Изменения проверяются в CI.
 
-| Метод | Путь |
-| --- | --- |
-| POST | `/api/v1/archives/import` |
-| POST | `/api/v1/auth/logout` |
-| GET | `/api/v1/auth/me` |
-| POST | `/api/v1/auth/request` |
-| POST | `/api/v1/auth/verify` |
-| POST | `/api/v1/campaigns` |
-| GET | `/api/v1/campaigns` |
-| GET | `/api/v1/campaigns/{campaign_id}` |
-| POST | `/api/v1/campaigns/{campaign_id}/{action}` |
-| POST | `/api/v1/demo/seed` |
-| POST | `/api/v1/jobs` |
-| GET | `/api/v1/jobs` |
-| GET | `/api/v1/jobs/{id}` |
-| GET | `/api/v1/jobs/{id}/events` |
-| POST | `/api/v1/jobs/{id}/{action}` |
-| GET | `/api/v1/projects` |
-| POST | `/api/v1/projects` |
-| POST | `/api/v1/projects/import/preview` |
-| GET | `/api/v1/projects/{project_id}` |
-| PATCH | `/api/v1/projects/{project_id}` |
-| POST | `/api/v1/projects/{project_id}/archive` |
-| GET | `/api/v1/projects/{project_id}/archive-export` |
-| GET | `/api/v1/projects/{project_id}/books` |
-| POST | `/api/v1/projects/{project_id}/books` |
-| POST | `/api/v1/projects/{project_id}/books/{book_id}/audits` |
-| GET | `/api/v1/projects/{project_id}/books/{book_id}/audits` |
-| GET | `/api/v1/projects/{project_id}/books/{book_id}/chapters` |
-| POST | `/api/v1/projects/{project_id}/books/{book_id}/chapters` |
-| GET | `/api/v1/projects/{project_id}/books/{book_id}/export` |
-| POST | `/api/v1/projects/{project_id}/books/{book_id}/import` |
-| GET | `/api/v1/projects/{project_id}/books/{book_id}/releases` |
-| POST | `/api/v1/projects/{project_id}/books/{book_id}/releases` |
-| GET | `/api/v1/projects/{project_id}/books/{book_id}/releases/{release_id}/export` |
-| GET | `/api/v1/projects/{project_id}/books/{book_id}/scenes` |
-| POST | `/api/v1/projects/{project_id}/books/{book_id}/scenes` |
-| GET | `/api/v1/projects/{project_id}/branches` |
-| POST | `/api/v1/projects/{project_id}/branches` |
-| POST | `/api/v1/projects/{project_id}/branches/{branch_id}/archive` |
-| GET | `/api/v1/projects/{project_id}/branches/{branch_id}/changes` |
-| GET | `/api/v1/projects/{project_id}/branches/{branch_id}/scenes/{scene_id}` |
-| PUT | `/api/v1/projects/{project_id}/branches/{branch_id}/scenes/{scene_id}` |
-| GET | `/api/v1/projects/{project_id}/changes` |
-| POST | `/api/v1/projects/{project_id}/changes` |
-| POST | `/api/v1/projects/{project_id}/changes/{id}/decision` |
-| PATCH | `/api/v1/projects/{project_id}/chapters/{chapter_id}` |
-| DELETE | `/api/v1/projects/{project_id}/chapters/{chapter_id}` |
-| POST | `/api/v1/projects/{project_id}/chapters/{chapter_id}/audit` |
-| POST | `/api/v1/projects/{project_id}/chapters/{chapter_id}/scenes` |
-| DELETE | `/api/v1/projects/{project_id}/chapters/{chapter_id}/scenes/{scene_id}` |
-| GET | `/api/v1/projects/{project_id}/documents` |
-| POST | `/api/v1/projects/{project_id}/documents` |
-| POST | `/api/v1/projects/{project_id}/documents/{document_id}/approve` |
-| GET | `/api/v1/projects/{project_id}/entities` |
-| POST | `/api/v1/projects/{project_id}/entities` |
-| GET | `/api/v1/projects/{project_id}/facts` |
-| POST | `/api/v1/projects/{project_id}/facts` |
-| GET | `/api/v1/projects/{project_id}/files` |
-| POST | `/api/v1/projects/{project_id}/files/exports` |
-| POST | `/api/v1/projects/{project_id}/files/preview` |
-| GET | `/api/v1/projects/{project_id}/files/{id}` |
-| GET | `/api/v1/projects/{project_id}/restoration` |
-| POST | `/api/v1/projects/{project_id}/restoration/attest` |
-| GET | `/api/v1/projects/{project_id}/retrieval` |
-| GET | `/api/v1/projects/{project_id}/retrieval/indexes` |
-| POST | `/api/v1/projects/{project_id}/retrieval/indexes` |
-| GET | `/api/v1/projects/{project_id}/scenes/{scene_id}` |
-| PUT | `/api/v1/projects/{project_id}/scenes/{scene_id}` |
-| POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/accept` |
-| POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/checks` |
-| GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/checks` |
-| GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/protected` |
-| POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/protected` |
-| DELETE | `/api/v1/projects/{project_id}/scenes/{scene_id}/protected/{id}` |
-| POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/restore` |
-| GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/revisions` |
-| GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/scope` |
-| PUT | `/api/v1/projects/{project_id}/scenes/{scene_id}/scope` |
-| GET | `/api/v1/projects/{project_id}/search` |
-| GET | `/api/v1/projects/{project_id}/style/cards` |
-| POST | `/api/v1/projects/{project_id}/style/cards` |
-| POST | `/api/v1/projects/{project_id}/style/cards/{id}/approve` |
-| GET | `/api/v1/projects/{project_id}/style/scenes/{scene_id}` |
-| GET | `/api/v1/projects/{project_id}/timeline` |
-| POST | `/api/v1/projects/{project_id}/timeline` |
-| POST | `/api/v1/projects/{project_id}/unarchive` |
-| GET | `/api/v1/projects/{project_id}/world-state` |
-| GET | `/api/v1/providers` |
-| POST | `/api/v1/providers` |
-| POST | `/api/v1/providers/{id}/capabilities` |
-| GET | `/api/v1/providers/{id}/capabilities` |
-| POST | `/api/v1/providers/{id}/disable` |
-| GET | `/api/v1/providers/{id}/models` |
-| POST | `/api/v1/providers/{id}/probe` |
-| POST | `/api/v1/providers/{id}/rotate` |
-| POST | `/api/v1/providers/{id}/sync` |
-| GET | `/api/v1/routing` |
-| PUT | `/api/v1/routing` |
-| GET | `/api/v1/settings/policies` |
-| PUT | `/api/v1/settings/policies` |
-| GET | `/api/v1/settings/prompts` |
-| PUT | `/api/v1/settings/prompts` |
-| GET | `/api/v1/settings/technical-limits` |
-| PUT | `/api/v1/settings/technical-limits` |
-| GET | `/api/v1/system/status` |
-| GET | `/health/live` |
-| GET | `/health/ready` |
+Для начала сессии используются POST /api/v1/auth/request и /api/v1/auth/verify. Остальные маршруты /api/v1 требуют действующую сессию владельца. Изменяющие запросы владельца передают Origin и X-CSRF-Token. Оба маршрута входа проверяют Origin. Сведения о здоровье доступны без входа.
+
+| Метод | Путь | Операция |
+| --- | --- | --- |
+| POST | `/api/v1/archives/import` | Import Archive |
+| POST | `/api/v1/auth/logout` | Logout |
+| GET | `/api/v1/auth/me` | Me |
+| POST | `/api/v1/auth/request` | Request Link |
+| POST | `/api/v1/auth/verify` | Verify |
+| GET | `/api/v1/campaigns` | List Campaigns |
+| POST | `/api/v1/campaigns` | Create Campaign |
+| GET | `/api/v1/campaigns/{campaign_id}` | Get Campaign |
+| POST | `/api/v1/campaigns/{campaign_id}/{action}` | Campaign Action |
+| POST | `/api/v1/demo/seed` | Create Demo |
+| GET | `/api/v1/jobs` | Jobs |
+| POST | `/api/v1/jobs` | Queue |
+| GET | `/api/v1/jobs/{id}` | Job |
+| GET | `/api/v1/jobs/{id}/events` | Events |
+| POST | `/api/v1/jobs/{id}/{action}` | Action |
+| GET | `/api/v1/projects` | List Projects |
+| POST | `/api/v1/projects` | Create Project |
+| POST | `/api/v1/projects/import/preview` | Preview Import |
+| GET | `/api/v1/projects/{project_id}` | Get Project |
+| PATCH | `/api/v1/projects/{project_id}` | Update Project |
+| POST | `/api/v1/projects/{project_id}/archive` | Archive Project |
+| GET | `/api/v1/projects/{project_id}/archive-export` | Export Archive |
+| GET | `/api/v1/projects/{project_id}/books` | List Books |
+| POST | `/api/v1/projects/{project_id}/books` | Create Book |
+| GET | `/api/v1/projects/{project_id}/books/{book_id}/audits` | List Book Audits |
+| POST | `/api/v1/projects/{project_id}/books/{book_id}/audits` | Start Book Audit |
+| GET | `/api/v1/projects/{project_id}/books/{book_id}/chapters` | List Chapters |
+| POST | `/api/v1/projects/{project_id}/books/{book_id}/chapters` | Create Chapter |
+| GET | `/api/v1/projects/{project_id}/books/{book_id}/export` | Export Book |
+| GET | `/api/v1/projects/{project_id}/books/{book_id}/historical-sources` | List Sources |
+| POST | `/api/v1/projects/{project_id}/books/{book_id}/historical-sources` | Create Source |
+| POST | `/api/v1/projects/{project_id}/books/{book_id}/historical-sources/{id}/recognize` | Recognize |
+| POST | `/api/v1/projects/{project_id}/books/{book_id}/import` | Import Text |
+| GET | `/api/v1/projects/{project_id}/books/{book_id}/releases` | List Releases |
+| POST | `/api/v1/projects/{project_id}/books/{book_id}/releases` | Create Release |
+| GET | `/api/v1/projects/{project_id}/books/{book_id}/releases/{release_id}/export` | Export Release |
+| GET | `/api/v1/projects/{project_id}/books/{book_id}/scenes` | List Scenes |
+| POST | `/api/v1/projects/{project_id}/books/{book_id}/scenes` | Create Scene |
+| GET | `/api/v1/projects/{project_id}/books/{book_id}/storyline-check` | Check |
+| GET | `/api/v1/projects/{project_id}/branches` | List Branches |
+| POST | `/api/v1/projects/{project_id}/branches` | Create Branch |
+| POST | `/api/v1/projects/{project_id}/branches/{branch_id}/archive` | Archive Branch |
+| GET | `/api/v1/projects/{project_id}/branches/{branch_id}/changes` | Branch Changes |
+| GET | `/api/v1/projects/{project_id}/branches/{branch_id}/scenes/{scene_id}` | Get Branch Scene |
+| PUT | `/api/v1/projects/{project_id}/branches/{branch_id}/scenes/{scene_id}` | Edit Branch Scene |
+| GET | `/api/v1/projects/{project_id}/changes` | List Changes |
+| POST | `/api/v1/projects/{project_id}/changes` | Propose |
+| POST | `/api/v1/projects/{project_id}/changes/{id}/decision` | Decide |
+| DELETE | `/api/v1/projects/{project_id}/chapters/{chapter_id}` | Delete Chapter |
+| PATCH | `/api/v1/projects/{project_id}/chapters/{chapter_id}` | Update Chapter |
+| POST | `/api/v1/projects/{project_id}/chapters/{chapter_id}/accept` | Accept Chapter |
+| POST | `/api/v1/projects/{project_id}/chapters/{chapter_id}/audit` | Audit Chapter |
+| GET | `/api/v1/projects/{project_id}/chapters/{chapter_id}/branch-audits` | List Audits |
+| POST | `/api/v1/projects/{project_id}/chapters/{chapter_id}/branch-audits` | Start Audit |
+| POST | `/api/v1/projects/{project_id}/chapters/{chapter_id}/scenes` | Attach Scene |
+| DELETE | `/api/v1/projects/{project_id}/chapters/{chapter_id}/scenes/{scene_id}` | Detach Scene |
+| GET | `/api/v1/projects/{project_id}/documents` | List Documents |
+| POST | `/api/v1/projects/{project_id}/documents` | Create Document |
+| POST | `/api/v1/projects/{project_id}/documents/{document_id}/approve` | Approve Document |
+| GET | `/api/v1/projects/{project_id}/entities` | Entities |
+| POST | `/api/v1/projects/{project_id}/entities` | Add Entity |
+| GET | `/api/v1/projects/{project_id}/facts` | List Facts |
+| POST | `/api/v1/projects/{project_id}/facts` | Create Fact |
+| GET | `/api/v1/projects/{project_id}/files` | Files |
+| POST | `/api/v1/projects/{project_id}/files/exports` | Make Export |
+| POST | `/api/v1/projects/{project_id}/files/preview` | Preview |
+| GET | `/api/v1/projects/{project_id}/files/{id}` | Download |
+| GET | `/api/v1/projects/{project_id}/history` | List History |
+| GET | `/api/v1/projects/{project_id}/restoration` | Restoration Status |
+| POST | `/api/v1/projects/{project_id}/restoration/attest` | Attest Restoration |
+| GET | `/api/v1/projects/{project_id}/retrieval` | Retrieve |
+| GET | `/api/v1/projects/{project_id}/retrieval/indexes` | Indexes |
+| POST | `/api/v1/projects/{project_id}/retrieval/indexes` | Create Index |
+| GET | `/api/v1/projects/{project_id}/revalidations` | List Tasks |
+| POST | `/api/v1/projects/{project_id}/revalidations/{id}/run` | Run Task |
+| GET | `/api/v1/projects/{project_id}/scenes/{scene_id}` | Get Scene |
+| PUT | `/api/v1/projects/{project_id}/scenes/{scene_id}` | Update Scene |
+| POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/accept` | Accept Scene |
+| GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/checks` | List Checks |
+| POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/checks` | Check Scene |
+| GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/protected` | List Spans |
+| POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/protected` | Protect |
+| DELETE | `/api/v1/projects/{project_id}/scenes/{scene_id}/protected/{id}` | Unprotect |
+| POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/restore` | Restore Revision |
+| GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/revisions` | List Revisions |
+| GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/scope` | Scope |
+| PUT | `/api/v1/projects/{project_id}/scenes/{scene_id}/scope` | Set Scope |
+| GET | `/api/v1/projects/{project_id}/search` | Search |
+| GET | `/api/v1/projects/{project_id}/storyline-deadlines` | List Deadlines |
+| POST | `/api/v1/projects/{project_id}/storyline-deadlines` | Add Deadline |
+| DELETE | `/api/v1/projects/{project_id}/storyline-deadlines/{id}` | Remove Deadline |
+| GET | `/api/v1/projects/{project_id}/style/cards` | Cards |
+| POST | `/api/v1/projects/{project_id}/style/cards` | Create Card |
+| POST | `/api/v1/projects/{project_id}/style/cards/{id}/approve` | Approve Card |
+| GET | `/api/v1/projects/{project_id}/style/scenes/{scene_id}` | Describe |
+| GET | `/api/v1/projects/{project_id}/timeline` | Timeline |
+| POST | `/api/v1/projects/{project_id}/timeline` | Add Event |
+| POST | `/api/v1/projects/{project_id}/unarchive` | Unarchive Project |
+| GET | `/api/v1/projects/{project_id}/world-state` | World State |
+| GET | `/api/v1/providers` | Providers |
+| POST | `/api/v1/providers` | Connect |
+| GET | `/api/v1/providers/{id}/capabilities` | Capabilities |
+| POST | `/api/v1/providers/{id}/capabilities` | Set Capability |
+| POST | `/api/v1/providers/{id}/disable` | Disable |
+| GET | `/api/v1/providers/{id}/models` | Models |
+| POST | `/api/v1/providers/{id}/probe` | Probe |
+| POST | `/api/v1/providers/{id}/rotate` | Rotate |
+| POST | `/api/v1/providers/{id}/sync` | Schedule |
+| POST | `/api/v1/qualifications` | Enqueue |
+| GET | `/api/v1/qualifications/current` | Status |
+| GET | `/api/v1/qualifications/{id}` | Report |
+| GET | `/api/v1/routing` | Routing |
+| PUT | `/api/v1/routing` | Set Routing |
+| GET | `/api/v1/routing/readiness` | Readiness |
+| GET | `/api/v1/settings/policies` | Policies |
+| PUT | `/api/v1/settings/policies` | Set Policies |
+| GET | `/api/v1/settings/prompts` | Prompts |
+| PUT | `/api/v1/settings/prompts` | Set Prompt |
+| GET | `/api/v1/settings/technical-limits` | Limits |
+| PUT | `/api/v1/settings/technical-limits` | Set Limits |
+| GET | `/api/v1/system/status` | System Status |
+| GET | `/health/live` | Live |
+| GET | `/health/ready` | Ready |

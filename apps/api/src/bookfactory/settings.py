@@ -94,4 +94,28 @@ def set_prompt(body: PromptBody, db: Session = Depends(get_db)):
 
 
 def snapshot(db):
-    return {"policies": policies(db), "limits": limits(db), "prompts": prompts(db)}
+    from .jobs import (
+        EDITORIAL_INSTRUCTION,
+        PROMPTS,
+        ContinuityReport,
+        Extraction,
+        Report,
+        strict_schema,
+    )
+    from .planning import SeriesOutline
+
+    frozen_prompts = {
+        **prompts(db),
+        "base_version": 1,
+        "base_instruction": EDITORIAL_INSTRUCTION,
+        "base_templates": dict(PROMPTS),
+    }
+    return {
+        "policies": policies(db),
+        "limits": limits(db),
+        "prompts": frozen_prompts,
+        "output_schemas": {
+            cls.__name__: strict_schema(cls)
+            for cls in (Extraction, ContinuityReport, Report, SeriesOutline)
+        },
+    }

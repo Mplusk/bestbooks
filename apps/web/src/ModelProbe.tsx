@@ -16,6 +16,7 @@ export function ModelProbe({
   const [result, setResult] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const capability = model.compatibility?.[operation === 'embeddings' ? 'embeddings' : 'generation'];
   return (
     <div className="probe">
       <label>
@@ -43,7 +44,7 @@ export function ModelProbe({
       </label>
       <button
         className="button"
-        disabled={busy}
+        disabled={busy || capability?.state === 'unsupported'}
         onClick={async () => {
           setBusy(true);
           setError('');
@@ -63,6 +64,12 @@ export function ModelProbe({
       >
         {busy ? 'Проверка…' : 'Проверить модель'}
       </button>
+      {capability?.state === 'unsupported' && <p role="status">{capability.reason}</p>}
+      {capability?.state === 'unknown' && (
+        <p className="muted">
+          {capability.reason}. Успех проверки не означает квалификацию редакционного профиля.
+        </p>
+      )}
       {result && <p role="status">{result}</p>}
       {error && (
         <p className="error" role="alert">

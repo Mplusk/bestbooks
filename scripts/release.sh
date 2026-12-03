@@ -53,8 +53,31 @@ BOOKFACTORY_LOCK_HELD=1 BOOKFACTORY_ROOT="$deployment_root" bash "$root/scripts/
 "${compose[@]}" run --rm --no-deps --entrypoint python api /opt/bookfactory/scripts/verify-db-runtime.py
 "${compose[@]}" up -d --wait api web
 api_id="$("${compose[@]}" ps -q api)"
-docker exec "$api_id" python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready',timeout=5)"
-"${compose[@]}" up -d worker scheduler
+check_ready() {
+  docker exec "$api_id" python -c "import json,urllib.request; body=json.load(urllib.request.urlopen('http://127.0.0.1:8000/health/ready',timeout=5)); assert body.get('status') == 'ok', 'Readiness is degraded'"
+}
+check_ready
+"${compose[@]}" up -d --wait --wait-timeout 60 worker scheduler
+worker_id="$("${compose[@]}" ps -q worker)"
+scheduler_id="$("${compose[@]}" ps -q scheduler)"
+[[ "$worker_id" =~ ^[a-f0-9]{12,64}$ && "$scheduler_id" =~ ^[a-f0-9]{12,64}$ ]]
+worker_hostname="$(docker inspect -f '{{.Config.Hostname}}' "$worker_id")"
+[[ "$worker_hostname" =~ ^[a-zA-Z0-9_.-]+$ ]]
+scheduler_state="$(docker inspect -f '{{.State.Running}} {{.State.Restarting}} {{.RestartCount}} {{.State.StartedAt}}' "$scheduler_id")"
+[[ "$scheduler_state" == 'true false '* ]]
+deadline=$((SECONDS+60))
+worker_ok=0
+while (( SECONDS < deadline )); do
+  if timeout 8 docker exec "$worker_id" celery -A bookfactory.jobs:celery inspect ping --destination "celery@$worker_hostname" --timeout 3 >/dev/null 2>&1; then
+    worker_ok=1
+    break
+  fi
+  sleep 2
+done
+(( worker_ok == 1 )) || { echo 'Worker did not answer its Celery ping in time.' >&2; exit 1; }
+sleep 3
+[[ "$(docker inspect -f '{{.State.Running}} {{.State.Restarting}} {{.RestartCount}} {{.State.StartedAt}}' "$scheduler_id")" == "$scheduler_state" ]] || { echo 'Scheduler stopped or restarted during startup.' >&2; exit 1; }
+check_ready
 rm -f "$state/maintenance"
 trap - ERR
 echo 'Release completed; maintenance disabled. Local pre-release snapshot created.'

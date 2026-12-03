@@ -287,6 +287,8 @@ def test_chapter_acceptance_promotes_all_only_after_audits(client, monkeypatch):
             SimpleNamespace(
                 input_limit=10000,
                 output_limit=1000,
+                methods=[],
+                raw={},
                 probes={"responses/structured": {"result": "supported", "generation": 1}},
             ),
             "responses",
@@ -565,6 +567,8 @@ def test_branch_campaign_advances_only_after_branch_final_validation(client, mon
             SimpleNamespace(
                 input_limit=10000,
                 output_limit=1000,
+                methods=[],
+                raw={},
                 probes={"responses/structured": {"result": "supported", "generation": 1}},
             ),
             "responses",

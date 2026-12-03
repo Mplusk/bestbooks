@@ -1,6 +1,8 @@
-export type Session = { email: string; csrf_token: string };
-export type Project = { id: string; title: string; description: string; status: string; created_at: string };
-export type Book = { id: string; project_id: string; title: string; description: string; order: number };
+import type { components, paths } from './generated/http-api';
+
+export type Session = components['schemas']['AccountSession'];
+export type Project = components['schemas']['ProjectView'];
+export type Book = components['schemas']['BookView'];
 export type Scene = {
   id: string;
   project_id: string;
@@ -13,14 +15,7 @@ export type Scene = {
   accepted_revision_id: string | null;
   status: string;
 };
-export type Revision = {
-  id: string;
-  scene_id: string;
-  text: string;
-  sha256: string;
-  created_at: string;
-  source: string;
-};
+export type Revision = components['schemas']['RevisionView'];
 export type Fact = {
   id: string;
   subject: string;
@@ -39,6 +34,7 @@ export type Provider = {
   error: string | null;
   enabled: boolean;
   managed?: boolean;
+  key_hint?: string | null;
 };
 export type Model = {
   id: string;
@@ -46,6 +42,7 @@ export type Model = {
   input_limit: number | null;
   output_limit: number | null;
   methods: string[];
+  compatibility?: Record<'generation' | 'embeddings', { state: 'unknown' | 'unsupported'; reason: string }>;
   probes?: Record<string, { result: string; at: number }>;
 };
 export type Fallback = {
@@ -86,6 +83,7 @@ export type Job = {
   stage: string;
   created_at: string;
   error: string | null;
+  next_attempt_at?: string | null;
   preview?: string | null;
   steps?: { role: string; status: string; output?: string }[];
 };
@@ -128,6 +126,25 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 export const json = (body: unknown, method = 'POST'): RequestInit => ({ method, body: JSON.stringify(body) });
+
+type JsonMutation = {
+  [P in keyof paths]: paths[P] extends { post: { requestBody: { content: { 'application/json': unknown } } } }
+    ? P
+    : never;
+}[keyof paths];
+type RequestBody<P extends JsonMutation> = paths[P]['post'] extends {
+  requestBody: { content: { 'application/json': infer Body } };
+}
+  ? Body
+  : never;
+type SuccessBody<T> = T extends { content: { 'application/json': infer Body } } ? Body : never;
+type PostResult<P extends JsonMutation> = SuccessBody<
+  paths[P]['post']['responses'][Extract<keyof paths[P]['post']['responses'], 200 | 201 | 202>]
+>;
+
+export function postJson<P extends JsonMutation>(path: P, body: RequestBody<P>): Promise<PostResult<P>> {
+  return api<PostResult<P>>(path.slice('/api/v1'.length), json(body));
+}
 export async function allModels(connectionId: string): Promise<ModelCatalog> {
   let offset = 0;
   const items: Model[] = [];

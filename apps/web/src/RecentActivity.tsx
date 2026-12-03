@@ -9,6 +9,7 @@ const labels: Record<string, string> = {
   paused_stale: 'источники изменились',
   unknown_remote_outcome: 'результат неизвестен',
   cancelled: 'отменена',
+  waiting_retry: 'ожидает повторного запроса',
 };
 export function RecentActivity() {
   const query = useQuery({
@@ -30,6 +31,9 @@ export function RecentActivity() {
           items.map((j) => (
             <p key={j.id}>
               {j.kind}: {labels[j.status]}
+              {j.status === 'waiting_retry' &&
+                j.next_attempt_at &&
+                ` · после ${new Date(j.next_attempt_at).toLocaleString('ru-RU')}`}
               {j.error && ` · ${j.error}`}
             </p>
           ))

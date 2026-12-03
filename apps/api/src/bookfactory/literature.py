@@ -226,6 +226,36 @@ def scene(db: Session, project_id: str, scene_id: str) -> Scene:
     return obj
 
 
+class ProjectView(BaseModel):
+    id: str
+    title: str
+    description: str
+    wizard_config: dict
+    status: str
+    created_at: datetime
+    restored_unverified: bool
+
+
+class BookView(BaseModel):
+    id: str
+    project_id: str
+    title: str
+    description: str
+    order: int
+
+
+class RevisionView(BaseModel):
+    id: str
+    scene_id: str
+    parent_id: str | None
+    text: str
+    sha256: str
+    document: dict
+    source: str
+    provider: str | None
+    created_at: datetime
+
+
 def project_json(obj: Project) -> dict:
     return {
         "id": obj.id,
@@ -312,7 +342,7 @@ def document_json(obj: PlanningDocument) -> dict:
     }
 
 
-@router.get("/projects")
+@router.get("/projects", response_model=list[ProjectView])
 def list_projects(db: Session = Depends(get_db)):
     return [
         project_json(x)
@@ -320,7 +350,7 @@ def list_projects(db: Session = Depends(get_db)):
     ]
 
 
-@router.post("/projects", status_code=201)
+@router.post("/projects", response_model=ProjectView, status_code=201)
 def create_project(body: ProjectCreate, db: Session = Depends(get_db)):
     obj = Project(
         title=body.title,
@@ -337,12 +367,12 @@ def create_project(body: ProjectCreate, db: Session = Depends(get_db)):
     return project_json(obj)
 
 
-@router.get("/projects/{project_id}")
+@router.get("/projects/{project_id}", response_model=ProjectView)
 def get_project(project_id: str, db: Session = Depends(get_db)):
     return project_json(project(db, project_id))
 
 
-@router.patch("/projects/{project_id}")
+@router.patch("/projects/{project_id}", response_model=ProjectView)
 def update_project(project_id: str, body: ProjectUpdate, db: Session = Depends(get_db)):
     obj = project(db, project_id, True)
     for key, value in body.model_dump(exclude_unset=True).items():
@@ -353,7 +383,7 @@ def update_project(project_id: str, body: ProjectUpdate, db: Session = Depends(g
     return project_json(obj)
 
 
-@router.post("/projects/{project_id}/archive")
+@router.post("/projects/{project_id}/archive", response_model=ProjectView)
 def archive_project(project_id: str, db: Session = Depends(get_db)):
     obj = project(db, project_id, lock=True)
     if obj.status != "archived":
@@ -366,7 +396,7 @@ def archive_project(project_id: str, db: Session = Depends(get_db)):
     return project_json(obj)
 
 
-@router.post("/projects/{project_id}/unarchive")
+@router.post("/projects/{project_id}/unarchive", response_model=ProjectView)
 def unarchive_project(project_id: str, db: Session = Depends(get_db)):
     obj = project(db, project_id, lock=True)
     obj.status = "active"
@@ -374,7 +404,7 @@ def unarchive_project(project_id: str, db: Session = Depends(get_db)):
     return project_json(obj)
 
 
-@router.get("/projects/{project_id}/books")
+@router.get("/projects/{project_id}/books", response_model=list[BookView])
 def list_books(project_id: str, db: Session = Depends(get_db)):
     project(db, project_id)
     return [
@@ -385,7 +415,7 @@ def list_books(project_id: str, db: Session = Depends(get_db)):
     ]
 
 
-@router.post("/projects/{project_id}/books", status_code=201)
+@router.post("/projects/{project_id}/books", response_model=BookView, status_code=201)
 def create_book(project_id: str, body: BookCreate, db: Session = Depends(get_db)):
     project(db, project_id, True)
     obj = Book(project_id=project_id, **body.model_dump())
@@ -503,7 +533,7 @@ def update_scene(project_id: str, scene_id: str, body: SceneUpdate, db: Session 
     )
 
 
-@router.get("/projects/{project_id}/scenes/{scene_id}/revisions")
+@router.get("/projects/{project_id}/scenes/{scene_id}/revisions", response_model=list[RevisionView])
 def list_revisions(project_id: str, scene_id: str, db: Session = Depends(get_db)):
     project(db, project_id)
     scene(db, project_id, scene_id)

@@ -737,6 +737,9 @@ function AISettings() {
                 <div className="provider-row" key={p.id}>
                   <div>
                     <strong>{p.name}</strong>
+                    {p.key_hint && (
+                      <small aria-label="Последние четыре символа ключа">•••• {p.key_hint}</small>
+                    )}
                     <p>
                       {p.provider === 'openai' ? 'OpenAI' : 'Google Gemini'} ·{' '}
                       {p.enabled ? p.status : 'Отключено'}
@@ -1059,7 +1062,7 @@ function RunsPage() {
                     {j.stage} · {new Date(j.created_at).toLocaleString('ru-RU')}
                   </small>
                 </span>
-                <span>{j.status} →</span>
+                <span>{j.status === 'waiting_retry' ? 'Ожидает повторного запроса' : j.status} →</span>
               </button>
             ))
           ) : (
@@ -1071,6 +1074,15 @@ function RunsPage() {
               <p>
                 {details.data.status} · {details.data.stage}
               </p>
+              {details.data.status === 'waiting_retry' && (
+                <p role="status">
+                  Следующая попытка:{' '}
+                  {details.data.next_attempt_at
+                    ? new Date(details.data.next_attempt_at).toLocaleString('ru-RU')
+                    : 'время уточняется'}
+                  . Доступны пауза и отмена.
+                </p>
+              )}
               {details.data.error && <ErrorBox error={details.data.error} />}{' '}
               <JobPreview id={selected} status={details.data.status} preview={details.data.preview} />
               {details.data.steps?.map((s, i) => (

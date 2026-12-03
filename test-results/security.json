@@ -1,0 +1,33 @@
+{
+  "checked_at": "2026-12-03T00:02:03.575209+00:00",
+  "backend": {
+    "tool": "pip-audit",
+    "production_dependencies": 77,
+    "findings": 0
+  },
+  "frontend": {
+    "tool": "pnpm audit --prod",
+    "production_tree_entries": 90,
+    "findings": {
+      "info": 0,
+      "low": 0,
+      "moderate": 0,
+      "high": 0,
+      "critical": 0
+    }
+  },
+  "access": {
+    "https_root": 200,
+    "anonymous_session": 401,
+    "anonymous_projects": 401,
+    "www_library_redirect": "https://zapdf.ru/library",
+    "real_smtp": "accepted one test sign-in for the allowlisted owner; inbox not inspected"
+  },
+  "candidate_secret_check": {
+    "commit": "ce84bb9",
+    "active_project_secrets_in_checked_tree": false,
+    "active_project_secrets_in_deployed_browser_bundle": false,
+    "active_project_secrets_in_app_worker_scheduler_logs": false,
+    "scope": "Known active deployment secrets compared in memory; no values exported."
+  }
+}

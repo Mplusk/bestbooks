@@ -42,6 +42,15 @@ class LinkInput(BaseModel):
     token: str = Field(min_length=30, max_length=128)
 
 
+class AccountSession(BaseModel):
+    email: str
+    csrf_token: str
+
+
+class LoginNotice(BaseModel):
+    message: str
+
+
 def digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
@@ -111,7 +120,9 @@ def throttle(db: Session, scope: str, now: int, maximum: int) -> bool:
     return count <= maximum
 
 
-@router.post("/request", status_code=202, dependencies=[Depends(check_origin)])
+@router.post(
+    "/request", status_code=202, response_model=LoginNotice, dependencies=[Depends(check_origin)]
+)
 def request_link(
     data: EmailInput, request: Request, background: BackgroundTasks, db: Session = Depends(get_db)
 ):
@@ -135,7 +146,7 @@ def csrf(token: str) -> str:
     return hmac.new(os.environ["APP_SECRET"].encode(), token.encode(), hashlib.sha256).hexdigest()
 
 
-@router.post("/verify", dependencies=[Depends(check_origin)])
+@router.post("/verify", response_model=AccountSession, dependencies=[Depends(check_origin)])
 def verify(data: LinkInput, response: Response, db: Session = Depends(get_db)):
     now = int(time.time())
     used = db.execute(
@@ -183,7 +194,7 @@ def owner(request: Request, db: Session = Depends(get_db)) -> str:
     return token
 
 
-@router.get("/me")
+@router.get("/me", response_model=AccountSession)
 def me(token: str = Depends(owner)):
     return {"email": OWNER, "csrf_token": csrf(token)}
 

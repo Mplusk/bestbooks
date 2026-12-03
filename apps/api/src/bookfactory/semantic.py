@@ -11,7 +11,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from .db import Base, get_db
 from .literature import PlanningDocument, project, scene, uid
 
-from .story_time import Timing, active_window, prepare, strictly_before
+from .story_time import Tick, Timing, active_window, prepare, strictly_before
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["Мир"])
 Layer = Literal["reality", "dream", "memory", "plan"]
@@ -87,8 +87,8 @@ class WorldBody(BaseModel):
     entity_id: str
     predicate: Predicate
     value: str = Field(min_length=1, max_length=2000)
-    at: int | None = None
-    reading_order: int | None = None
+    at: Tick | None = None
+    reading_order: int | None = Field(default=None, ge=-(2**31), le=2**31 - 1)
     layer: Layer = "reality"
     holder_id: str | None = None
     source: str = Field(min_length=1, max_length=8000)
@@ -98,14 +98,20 @@ class WorldBody(BaseModel):
 class ScopeBody(BaseModel):
     calendar_id: str | None = Field(default=None, min_length=1, max_length=80)
     plan_id: str | None = None
-    at: int | None = None
-    reading_order: int | None = None
+    at: Tick | None = None
+    reading_order: int | None = Field(default=None, ge=-(2**31), le=2**31 - 1)
     layer: Layer = "reality"
     pov_id: str | None = None
 
 
 def record(obj):
     return {col.name: getattr(obj, col.name) for col in obj.__table__.columns}
+
+
+def public_clock(row):
+    """Keep 64-bit ticks exact when a JSON response is consumed by a browser."""
+    at = row.get("at")
+    return {**row, "at": str(at) if at is not None else None}
 
 
 def scoped_entity(db, project_id, id, kind=None):
@@ -141,7 +147,7 @@ def add_entity(project_id: str, body: EntityBody, db: Session = Depends(get_db))
 def timeline(project_id: str, db: Session = Depends(get_db)):
     project(db, project_id)
     return [
-        record(e)
+        public_clock(record(e))
         for e in db.scalars(
             select(WorldEvent)
             .where(WorldEvent.project_id == project_id)
@@ -196,7 +202,7 @@ def add_event(project_id: str, body: WorldBody, db: Session = Depends(get_db)):
     event = WorldEvent(id=event_id, project_id=project_id, **values)
     db.add(event)
     db.commit()
-    return record(event)
+    return public_clock(record(event))
 
 
 def project_state(events, at, layer, reading_order, calendar="story"):
@@ -321,14 +327,15 @@ def world_state(
 ):
     project(db, project_id)
     rows = db.scalars(select(WorldEvent).where(WorldEvent.project_id == project_id)).all()
-    return project_state(rows, at, layer, reading_order, calendar_id)
+    state = project_state(rows, at, layer, reading_order, calendar_id)
+    return {group: [public_clock(row) for row in items] for group, items in state.items()}
 
 
 @router.get("/scenes/{scene_id}/scope")
 def scope(project_id: str, scene_id: str, db: Session = Depends(get_db)):
     scene(db, project_id, scene_id)
     row = db.get(SceneScope, scene_id)
-    return record(row) if row else ScopeBody().model_dump()
+    return public_clock(record(row)) if row else ScopeBody().model_dump()
 
 
 @router.put("/scenes/{scene_id}/scope")
@@ -351,7 +358,7 @@ def set_scope(project_id: str, scene_id: str, body: ScopeBody, db: Session = Dep
         setattr(row, k, v)
     db.add(row)
     db.commit()
-    return record(row)
+    return public_clock(record(row))
 
 
 def scene_memory(db, project_id, scene_id):

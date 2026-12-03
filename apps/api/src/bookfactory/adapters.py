@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+import math
 import time
 
 import httpx
@@ -14,6 +15,14 @@ from openai import OpenAI
 
 class ProviderError(Exception):
     """Sanitized failure code suitable for persistence and UI."""
+
+
+class DeferredRetry(ProviderError):
+    """A 429 arrived before any generation output; delivery may be deferred."""
+
+    def __init__(self, delay):
+        super().__init__("rate_limit")
+        self.delay = delay
 
 
 def normalize_error(exc):
@@ -41,7 +50,8 @@ def retry_delay(exc, attempt):
     value = headers.get("retry-after")
     if value:
         try:
-            return max(0, float(value))
+            parsed = float(value)
+            return max(0, parsed) if math.isfinite(parsed) else parsed
         except ValueError:
             try:
                 date = parsedate_to_datetime(value)
@@ -53,17 +63,38 @@ def retry_delay(exc, attempt):
 
 def request_hop(adapter, operation, label):
     attempts = min(3, max(1, getattr(adapter, "network_attempts", 3)))
-    for attempt in range(attempts):
+    # A persisted delay can only occur before the first hop completes. Carry
+    # that hop's consumed attempts across deliveries; later continuations have
+    # their own transport budget and are never reconstructed across deliveries.
+    used = (
+        getattr(adapter, "retry_attempts_used", 0)
+        if not getattr(adapter, "completed_hops", 0)
+        else 0
+    )
+    if used >= attempts:
+        raise ProviderError("attempt_budget_exhausted")
+    for attempt in range(attempts - used):
         if hasattr(adapter, "attempt_log"):
-            adapter.attempt_log.append({"operation": label, "attempt": attempt + 1})
+            adapter.attempt_log.append({"operation": label, "attempt": used + attempt + 1})
         try:
-            return operation()
+            result = operation()
+            adapter.completed_hops = getattr(adapter, "completed_hops", 0) + 1
+            return result
         except Exception as exc:
-            if normalize_error(exc) != "rate_limit" or attempt + 1 == attempts:
+            if normalize_error(exc) != "rate_limit" or used + attempt + 1 >= attempts:
+                if getattr(adapter, "completed_hops", 0):
+                    raise ProviderError("unknown_remote_outcome") from exc
                 raise
             delay = retry_delay(exc, attempt)
+            if getattr(adapter, "completed_hops", 0) and (not math.isfinite(delay) or delay > 60):
+                # The continuation cannot be resumed after this process exits.
+                raise ProviderError("unknown_remote_outcome") from exc
+            if not math.isfinite(delay) or delay > 31_536_000:
+                # Do not overflow the stored deadline or shorten an implausible
+                # provider cooldown; leave the run paused for an explicit retry.
+                raise ProviderError("retry_after_unrepresentable") from exc
             if delay > 60:
-                raise
+                raise DeferredRetry(delay) from exc
             time.sleep(delay)
 
 
@@ -152,12 +183,17 @@ class OpenAIAdapter:
                     lambda: stack.enter_context(self.client.responses.stream(**args)),
                     "responses_stream",
                 )
-                for event in events:
-                    if event.type == "response.output_text.delta" and getattr(
-                        self, "on_delta", None
-                    ):
-                        self.on_delta(event.delta)
-                response = events.get_final_response()
+                try:
+                    for event in events:
+                        if event.type == "response.output_text.delta" and getattr(
+                            self, "on_delta", None
+                        ):
+                            self.on_delta(event.delta)
+                    response = events.get_final_response()
+                except Exception as exc:
+                    # The remote stream was opened; even an apparently empty
+                    # interruption cannot safely replay the initial request.
+                    raise ProviderError("unknown_remote_outcome") from exc
         else:
             response = request_hop(self, lambda: self.client.responses.create(**args), "responses")
         if response.status != "completed":

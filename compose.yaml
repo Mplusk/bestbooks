@@ -4,6 +4,11 @@ x-runtime-env: &runtime-env
   DATABASE_URL: ${DATABASE_URL:?required}
   REDIS_URL: ${REDIS_URL:?required}
   APP_SECRET: ${APP_SECRET:?required}
+  APP_VERSION: ${APP_VERSION:-local}
+  BOOKFACTORY_KEYRING: ${BOOKFACTORY_KEYRING:-}
+  BOOKFACTORY_KEYRING_FILE: ${BOOKFACTORY_KEYRING_FILE:-}
+  OPENAI_API_KEY_FILE: ${OPENAI_API_KEY_FILE:-}
+  GEMINI_API_KEY_FILE: ${GEMINI_API_KEY_FILE:-}
   OPENAI_API_KEY: ${OPENAI_API_KEY:-}
   GEMINI_API_KEY: ${GEMINI_API_KEY:-}
   BOOKFACTORY_DEMO_FIXTURE: /opt/bookfactory/fixtures/demo/series.json
@@ -25,6 +30,7 @@ x-app: &app
   security_opt: [no-new-privileges:true]
   volumes:
     - blobs:/data/blobs
+    - ${BOOKFACTORY_SECRETS_DIR:-/opt/bestbooks/shared/provider-secrets}:/run/bookfactory-secrets:ro
   networks: [app, private]
   logging: &logging
     driver: json-file
@@ -73,6 +79,7 @@ services:
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
     volumes:
       - blobs:/data/blobs
+      - ${BOOKFACTORY_SECRETS_DIR:-/opt/bestbooks/shared/provider-secrets}:/run/bookfactory-secrets:ro
       - ${BOOKFACTORY_STATE_DIR:-/opt/bestbooks/shared/state}:/run/bookfactory-state:ro
     command: [uvicorn, 'bookfactory.main:app', --host, 0.0.0.0, --port, '8000', --proxy-headers, --forwarded-allow-ips, '172.0.0.0/8']
     healthcheck:

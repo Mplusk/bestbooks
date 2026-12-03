@@ -93,6 +93,23 @@ def test_rotated_key_discards_old_generation(catalog):
         assert db.get(p.Catalog, (id, "after")).state == "available"
 
 
+def test_catalog_exposes_incompatible_methods_and_probe_rejects_them(catalog):
+    dbs, create, sync, _ = catalog
+    id = create("gemini")
+    sync(id, ["vector-only"])
+    with dbs.begin() as db:
+        db.get(p.Catalog, (id, "vector-only")).methods = ["embedContent", "countTokens"]
+    with dbs() as db:
+        item = p.models(id, limit=200, offset=0, db=db)["items"][0]
+        assert item["compatibility"]["generation"]["state"] == "unsupported"
+        assert item["compatibility"]["embeddings"]["state"] == "unknown"
+        with pytest.raises(HTTPException) as error:
+            p.probe(
+                id, p.Probe(model="vector-only", operation="text", family="generateContent"), db
+            )
+        assert error.value.status_code == 409
+
+
 def test_five_presets_are_explicit_and_models_are_scoped(catalog):
     dbs, create, sync, _ = catalog
     first, second = create("openai"), create("gemini")

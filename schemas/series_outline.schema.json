@@ -1,0 +1,84 @@
+{
+  "$defs": {
+    "BookOutline": {
+      "additionalProperties": false,
+      "properties": {
+        "chapters": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Chapters",
+          "type": "array"
+        },
+        "character_arc": {
+          "title": "Character Arc",
+          "type": "string"
+        },
+        "dramatic_question": {
+          "title": "Dramatic Question",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "dramatic_question",
+        "character_arc",
+        "chapters"
+      ],
+      "title": "BookOutline",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "books": {
+      "items": {
+        "$ref": "#/$defs/BookOutline"
+      },
+      "title": "Books",
+      "type": "array"
+    },
+    "conflict": {
+      "title": "Conflict",
+      "type": "string"
+    },
+    "logline": {
+      "title": "Logline",
+      "type": "string"
+    },
+    "open_questions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Open Questions",
+      "type": "array"
+    },
+    "promise": {
+      "title": "Promise",
+      "type": "string"
+    },
+    "synopsis": {
+      "title": "Synopsis",
+      "type": "string"
+    },
+    "title": {
+      "title": "Title",
+      "type": "string"
+    }
+  },
+  "required": [
+    "title",
+    "logline",
+    "promise",
+    "conflict",
+    "synopsis",
+    "books",
+    "open_questions"
+  ],
+  "title": "SeriesOutline",
+  "type": "object"
+}
