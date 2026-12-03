@@ -9,6 +9,7 @@ COPY fixtures/ /opt/bookfactory/fixtures/
 COPY evals/ /opt/bookfactory/evals/
 COPY scripts/verify-db-runtime.py scripts/verify-db-migration.py /opt/bookfactory/scripts/
 ENV BOOKFACTORY_EVAL_DIR=/opt/bookfactory/evals BOOKFACTORY_DEMO_FIXTURE=/opt/bookfactory/fixtures/demo/series.json
+ENV GIGACHAT_CA_FILE=/app/certs/gigachat-russian-root.crt
 RUN chmod -R a+rX /app /opt/bookfactory && uv sync --frozen --no-dev && useradd --system --uid 10001 --home-dir /nonexistent app && mkdir -p /data/blobs && chown 10001:10001 /data/blobs
 USER 10001:10001
 FROM runtime AS test

@@ -37,7 +37,7 @@ class Capability(Base):
 
 class CapabilityInput(BaseModel):
     model: str = Field(max_length=512)
-    family: Literal["interactions", "generateContent", "responses"]
+    family: Literal["interactions", "generateContent", "responses", "chatCompletions"]
     input_limit: int | None = Field(default=None, ge=512, le=5000000)
     output_limit: int | None = Field(default=None, ge=128, le=250000)
     shared_window: int | None = Field(default=None, ge=512, le=5000000)

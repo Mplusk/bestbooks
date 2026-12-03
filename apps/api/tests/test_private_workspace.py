@@ -81,6 +81,23 @@ def test_closed_auth_and_single_use(site):
     assert client.get(P + "/projects").status_code == 401
 
 
+def test_gigachat_connection_private_and_scope_preserved(site):
+    client, mailbox, factory = site
+    login(client, mailbox)
+    key = "test-gigachat-secret-012345"
+    response = client.post(P + "/providers", json={"provider": "gigachat", "name": "GigaChat", "api_key": key, "gigachat_scope": "GIGACHAT_API_B2B"})
+    assert response.status_code == 201
+    data = response.json()
+    assert data["gigachat_scope"] == "GIGACHAT_API_B2B"
+    assert key not in response.text
+    assert key not in client.get(P + "/providers").text
+    with factory() as session:
+        row = session.get(providers.Connection, data["id"])
+        assert row.secret != key
+        assert providers.decrypt(row) == key
+    assert client.post(P + "/providers", json={"provider": "gemini", "name": "Wrong", "api_key": key, "gigachat_scope": "GIGACHAT_API_B2B"}).status_code == 422
+
+
 def test_expiry_and_throttle(site, monkeypatch):
     client, mailbox, _ = site
     for _ in range(8):

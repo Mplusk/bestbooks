@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, Text, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from .adapters import GeminiAdapter, OpenAIAdapter, normalize_error
+from .adapters import GeminiAdapter, OpenAIAdapter, GigaChatAdapter, normalize_error
 from .db import Base, SessionLocal, get_db
 from .provider_keys import decrypt, encrypt, key_hint
 from .model_compatibility import compatibility, category
@@ -47,6 +47,7 @@ class Connection(Base):
     __tablename__ = "provider_connections"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     provider: Mapped[str] = mapped_column(String(12))
+    gigachat_scope: Mapped[str | None] = mapped_column(String(24), nullable=True)
     name: Mapped[str] = mapped_column(String(100))
     secret: Mapped[str] = mapped_column(Text, default="")
     managed: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -91,7 +92,8 @@ class Input(BaseModel):
 
 
 class Connect(Input):
-    provider: Literal["openai", "gemini"]
+    provider: Literal["openai", "gemini", "gigachat"]
+    gigachat_scope: Literal["GIGACHAT_API_PERS", "GIGACHAT_API_B2B", "GIGACHAT_API_CORP"] | None = None
     name: str = Field(min_length=1, max_length=100)
     api_key: SecretStr = Field(min_length=8, max_length=1000)
 
@@ -103,7 +105,7 @@ class Rotate(Input):
 class Target(Input):
     connection_id: str
     model: str = Field(min_length=1, max_length=512)
-    family: Literal["responses", "interactions", "generateContent"] | None = None
+    family: Literal["responses", "interactions", "generateContent", "chatCompletions"] | None = None
     output_limit: int | None = Field(default=None, ge=16, le=64000)
 
 
@@ -129,7 +131,7 @@ class RoutingInput(Input):
 class Probe(Input):
     model: str
     operation: Literal["text", "structured", "stream", "embeddings"]
-    family: Literal["responses", "interactions", "generateContent"] | None = None
+    family: Literal["responses", "interactions", "generateContent", "chatCompletions"] | None = None
 
 
 def server_key(provider):
@@ -147,6 +149,8 @@ def adapter(c):
         key = decrypt(c)
     if not key:
         raise HTTPException(409, "Отсутствует ключ подключения")
+    if c.provider == "gigachat":
+        return GigaChatAdapter(key, c.gigachat_scope or "GIGACHAT_API_PERS")
     return (OpenAIAdapter if c.provider == "openai" else GeminiAdapter)(key)
 
 
@@ -181,6 +185,7 @@ def summary(c):
     return dict(
         id=c.id,
         provider=c.provider,
+        gigachat_scope=c.gigachat_scope,
         name=c.name,
         status=c.status if c.enabled else "disabled",
         enabled=c.enabled,
@@ -199,7 +204,10 @@ def providers(db: Session = Depends(get_db)):
 
 @router.post("/providers", status_code=201)
 def connect(data: Connect, db: Session = Depends(get_db)):
-    c = Connection(id=uid(), provider=data.provider, name=data.name, generation=1)
+    if data.gigachat_scope and data.provider != "gigachat":
+        raise HTTPException(422, "Область доступа применима только к GigaChat")
+    c = Connection(id=uid(), provider=data.provider, name=data.name, generation=1,
+                   gigachat_scope=(data.gigachat_scope or "GIGACHAT_API_PERS") if data.provider == "gigachat" else None)
     c.secret = encrypt(c, data.api_key.get_secret_value())
     db.add(c)
     db.commit()
@@ -336,8 +344,8 @@ def get_binding(db, b):
     m = db.get(Catalog, (c.id, b["model"]))
     if not c.enabled or not m or m.state != "available":
         raise HTTPException(409, "Модель недоступна в каталоге подключения")
-    family = b.get("family") or ("responses" if c.provider == "openai" else "interactions")
-    if (family == "responses") != (c.provider == "openai"):
+    family = b.get("family") or {"openai": "responses", "gemini": "interactions", "gigachat": "chatCompletions"}.get(c.provider)
+    if family not in {"openai": {"responses"}, "gemini": {"interactions", "generateContent"}, "gigachat": {"chatCompletions"}}.get(c.provider, set()):
         raise HTTPException(422, "Семейство API несовместимо с подключением")
     return c, m, family
 

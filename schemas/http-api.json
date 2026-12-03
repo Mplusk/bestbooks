@@ -141,7 +141,8 @@
                 "enum": [
                   "responses",
                   "interactions",
-                  "generateContent"
+                  "generateContent",
+                  "chatCompletions"
                 ],
                 "type": "string"
               },
@@ -398,7 +399,8 @@
                 "enum": [
                   "responses",
                   "interactions",
-                  "generateContent"
+                  "generateContent",
+                  "chatCompletions"
                 ],
                 "type": "string"
               },
@@ -728,7 +730,8 @@
             "enum": [
               "interactions",
               "generateContent",
-              "responses"
+              "responses",
+              "chatCompletions"
             ],
             "title": "Family",
             "type": "string"
@@ -1052,6 +1055,22 @@
             "type": "string",
             "writeOnly": true
           },
+          "gigachat_scope": {
+            "anyOf": [
+              {
+                "enum": [
+                  "GIGACHAT_API_PERS",
+                  "GIGACHAT_API_B2B",
+                  "GIGACHAT_API_CORP"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gigachat Scope"
+          },
           "name": {
             "maxLength": 100,
             "minLength": 1,
@@ -1061,7 +1080,8 @@
           "provider": {
             "enum": [
               "openai",
-              "gemini"
+              "gemini",
+              "gigachat"
             ],
             "title": "Provider",
             "type": "string"
@@ -1917,7 +1937,8 @@
                 "enum": [
                   "responses",
                   "interactions",
-                  "generateContent"
+                  "generateContent",
+                  "chatCompletions"
                 ],
                 "type": "string"
               },

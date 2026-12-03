@@ -678,7 +678,7 @@ const roleLabels: Record<string, string> = {
   series_auditor: 'Аудит серии',
   embeddings: 'Поиск по смыслу',
 };
-function AISettings() {
+export function AISettings() {
   const client = useQueryClient();
   const providers = useQuery({
     queryKey: ['providers'],
@@ -687,7 +687,8 @@ function AISettings() {
   });
   const routing = useQuery({ queryKey: ['routing'], queryFn: () => api<Routing>('/routing') });
   const [tab, setTab] = useState<'connections' | 'roles'>('connections');
-  const [provider, setProvider] = useState<'openai' | 'gemini'>('openai');
+  const [provider, setProvider] = useState<'openai' | 'gemini' | 'gigachat'>('openai');
+  const [gigachatScope, setGigachatScope] = useState('GIGACHAT_API_PERS');
   const [name, setName] = useState('');
   const [key, setKey] = useState('');
   const [error, setError] = useState<unknown>(null);
@@ -755,8 +756,9 @@ function AISettings() {
                       <small aria-label="Последние четыре символа ключа">•••• {p.key_hint}</small>
                     )}
                     <p>
-                      {p.provider === 'openai' ? 'OpenAI' : 'Google Gemini'} ·{' '}
+                      {p.provider === 'openai' ? 'OpenAI' : p.provider === 'gemini' ? 'Google Gemini' : 'GigaChat'} ·{' '}
                       {p.enabled ? p.status : 'Отключено'}
+                      {p.provider === 'gigachat' && p.gigachat_scope ? ' · ' + p.gigachat_scope : ''}
                     </p>
                     {p.error && <p className="error-text">{p.error}</p>}
                   </div>
@@ -791,7 +793,8 @@ function AISettings() {
                 setError(null);
                 setNotice('');
                 try {
-                  await api('/providers', json({ provider, name: name || provider, api_key: key }));
+                  await api('/providers', json({ provider, name: name || provider, api_key: key,
+                    ...(provider === 'gigachat' ? { gigachat_scope: gigachatScope } : {}) }));
                   setKey('');
                   setName('');
                   setNotice('Подключение добавлено.');
@@ -803,11 +806,21 @@ function AISettings() {
             >
               <label>
                 Провайдер
-                <select value={provider} onChange={(e) => setProvider(e.target.value as 'openai' | 'gemini')}>
+                <select value={provider} onChange={(e) => setProvider(e.target.value as 'openai' | 'gemini' | 'gigachat')}>
                   <option value="openai">OpenAI</option>
                   <option value="gemini">Google Gemini</option>
+                  <option value="gigachat">GigaChat</option>
                 </select>
               </label>
+              {provider === 'gigachat' && <label>
+                Область доступа GigaChat
+                <select value={gigachatScope} onChange={(e) => setGigachatScope(e.target.value)}>
+                  <option value="GIGACHAT_API_PERS">Для физических лиц</option>
+                  <option value="GIGACHAT_API_B2B">Для юридических лиц</option>
+                  <option value="GIGACHAT_API_CORP">Корпоративная</option>
+                </select>
+                <small>Выберите область, указанную в проекте GigaChat API. Для её изменения создайте новое подключение.</small>
+              </label>}
               <label>
                 Название
                 <input
@@ -817,7 +830,7 @@ function AISettings() {
                 />
               </label>
               <label>
-                API-ключ
+                {provider === 'gigachat' ? 'Ключ авторизации GigaChat' : 'API-ключ'}
                 <input
                   type="password"
                   required
@@ -826,6 +839,7 @@ function AISettings() {
                   onChange={(e) => setKey(e.target.value)}
                 />
               </label>
+              {provider === 'gigachat' && <p className="muted">Вставьте ключ авторизации из проекта GigaChat API.</p>}
               <Button className="primary">Подключить</Button>
             </form>
           </section>

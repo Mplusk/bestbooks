@@ -34,12 +34,12 @@ export function ModelProbe({
           <option value="">По умолчанию</option>
           {provider === 'openai' ? (
             <option value="responses">Responses</option>
-          ) : (
+          ) : provider === 'gemini' ? (
             <>
               <option value="interactions">Interactions</option>
               <option value="generateContent">generateContent</option>
             </>
-          )}
+          ) : provider === 'gigachat' ? <option value="chatCompletions">Chat Completions</option> : null}
         </select>
       </label>
       <button

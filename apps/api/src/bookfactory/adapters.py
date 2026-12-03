@@ -6,6 +6,10 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import math
 import time
+import json
+import os
+import ssl
+from uuid import uuid4
 
 import httpx
 from google import genai
@@ -136,6 +140,115 @@ class Result:
 
 def metadata(value):
     return value.model_dump(mode="json", exclude_none=True) if value else {}
+
+
+class GigaChatAdapter:
+    """GigaChat v1 with OAuth. TLS verification is always enabled."""
+
+    def __init__(self, key, scope="GIGACHAT_API_PERS"):
+        if scope not in {"GIGACHAT_API_PERS", "GIGACHAT_API_B2B", "GIGACHAT_API_CORP"}:
+            raise ProviderError("invalid_scope")
+        context = ssl.create_default_context()
+        if ca := os.getenv("GIGACHAT_CA_FILE"):
+            context.load_verify_locations(cafile=ca)
+        self.client = httpx.Client(verify=context, trust_env=False,
+                                   timeout=httpx.Timeout(300, connect=15, write=30, pool=10),
+                                   follow_redirects=False)
+        self.key, self.scope = key, scope
+        self.token, self.expires = None, 0
+
+    def close(self):
+        self.client.close()
+
+    @staticmethod
+    def check(response):
+        if response.status_code == 429:
+            raise ProviderError("rate_limit")
+        if response.status_code >= 400 or response.status_code < 200 or response.status_code >= 300:
+            raise ProviderError({400: "schema_unsupported", 401: "auth", 403: "permission", 404: "model_unavailable"}.get(response.status_code, "unknown_remote_outcome"))
+        return response
+
+    def auth(self):
+        if self.token and time.time() + 30 < self.expires:
+            return self.token
+        r = self.check(self.client.post(
+            "https://ngw.devices.sberbank.ru:9443/api/v2/oauth",
+            headers={"Authorization": "Basic " + self.key, "RqUID": str(uuid4()), "Accept": "application/json"},
+            data={"scope": self.scope},
+        ))
+        data = r.json()
+        if not isinstance(data.get("access_token"), str) or not isinstance(data.get("expires_at"), (int, float)):
+            raise ProviderError("auth")
+        self.token, self.expires = data["access_token"], data["expires_at"] / 1000
+        return self.token
+
+    def headers(self):
+        return {"Authorization": "Bearer " + self.auth(), "Accept": "application/json"}
+
+    def list_models(self):
+        result = self.check(self.client.get("https://api.giga.chat/v1/models", headers=self.headers())).json()
+        for item in result.get("data", []):
+            name = item.get("id")
+            if isinstance(name, str) and name:
+                yield name, name, item, [], None, None
+
+    def count_tokens(self, model, text):
+        # Caller falls back to conservative UTF-8 byte count on exception.
+        raise ProviderError("token_count_unavailable")
+
+    def embed(self, model, text):
+        result = self.check(self.client.post("https://api.giga.chat/v1/embeddings",
+                    headers=self.headers(), json={"model": model, "input": [text]})).json()
+        data = result.get("data", [])
+        if len(data) != 1 or not data[0].get("embedding"):
+            raise ProviderError("embedding_cardinality")
+        return data[0]["embedding"]
+
+    def generate(self, model, family, instruction, payload, limit, schema=None, stream=False):
+        if family != "chatCompletions":
+            raise ProviderError("schema_unsupported")
+        body = {"model": model, "messages": [{"role": "system", "content": instruction},
+                {"role": "user", "content": payload}], "max_tokens": limit, "stream": stream}
+        if schema:
+            body["response_format"] = {"type": "json_schema", "schema": schema, "strict": True}
+        headers = self.headers()
+        if stream:
+            chunks, usage, actual, ident, finish = [], {}, None, None, None
+            with self.client.stream("POST", "https://api.giga.chat/v1/chat/completions",
+                                    headers=headers, json=body) as response:
+                self.check(response)
+                try:
+                    for line in response.iter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        raw = line[5:].strip()
+                        if raw == "[DONE]":
+                            break
+                        event = json.loads(raw)
+                        actual, ident = event.get("model", actual), event.get("id", ident)
+                        usage = event.get("usage") or usage
+                        for c in event.get("choices", []):
+                            part = c.get("delta", {}).get("content") or ""
+                            chunks.append(part)
+                            if part and getattr(self, "on_delta", None):
+                                self.on_delta(part)
+                            finish = c.get("finish_reason") or finish
+                except Exception as exc:
+                    raise ProviderError("unknown_remote_outcome") from exc
+            text = "".join(chunks)
+        else:
+            result = request_hop(self, lambda: self.check(self.client.post(
+                "https://api.giga.chat/v1/chat/completions", headers=headers, json=body)), "chat_completions").json()
+            choices = result.get("choices") or []
+            if len(choices) != 1:
+                raise ProviderError("empty_result")
+            text = choices[0].get("message", {}).get("content") or ""
+            finish, actual, ident, usage = choices[0].get("finish_reason"), result.get("model"), result.get("id"), result.get("usage") or {}
+        if finish != "stop":
+            raise ProviderError("incomplete")
+        if not isinstance(text, str) or not text.strip():
+            raise ProviderError("empty_result")
+        return Result(text, actual, ident, usage)
 
 
 class OpenAIAdapter:

@@ -1979,7 +1979,7 @@ export interface components {
             /** Connection Id */
             connection_id: string;
             /** Family */
-            family?: ("responses" | "interactions" | "generateContent") | null;
+            family?: ("responses" | "interactions" | "generateContent" | "chatCompletions") | null;
             /** Model */
             model: string;
             /** Output Limit */
@@ -2046,7 +2046,7 @@ export interface components {
             /** Fallbacks */
             fallbacks?: components["schemas"]["Alternate"][];
             /** Family */
-            family?: ("responses" | "interactions" | "generateContent") | null;
+            family?: ("responses" | "interactions" | "generateContent" | "chatCompletions") | null;
             /** Model */
             model: string;
             /** Output Limit */
@@ -2161,7 +2161,7 @@ export interface components {
              * Family
              * @enum {string}
              */
-            family: "interactions" | "generateContent" | "responses";
+            family: "interactions" | "generateContent" | "responses" | "chatCompletions";
             /** Input Limit */
             input_limit?: number | null;
             /** Model */
@@ -2265,13 +2265,15 @@ export interface components {
              * Format: password
              */
             api_key: string;
+            /** Gigachat Scope */
+            gigachat_scope?: ("GIGACHAT_API_PERS" | "GIGACHAT_API_B2B" | "GIGACHAT_API_CORP") | null;
             /** Name */
             name: string;
             /**
              * Provider
              * @enum {string}
              */
-            provider: "openai" | "gemini";
+            provider: "openai" | "gemini" | "gigachat";
         };
         /** Corpus */
         Corpus: {
@@ -2623,7 +2625,7 @@ export interface components {
         /** Probe */
         Probe: {
             /** Family */
-            family?: ("responses" | "interactions" | "generateContent") | null;
+            family?: ("responses" | "interactions" | "generateContent" | "chatCompletions") | null;
             /** Model */
             model: string;
             /**

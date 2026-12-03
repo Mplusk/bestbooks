@@ -27,7 +27,7 @@ export type Fact = {
 export type Check = { id: string; revision_id: string; status: string; coverage: unknown; issues: unknown[] };
 export type Provider = {
   id: string;
-  provider: 'openai' | 'gemini';
+  provider: 'openai' | 'gemini' | 'gigachat';
   name: string;
   status: string;
   last_success_at: string | null;
@@ -35,6 +35,7 @@ export type Provider = {
   enabled: boolean;
   managed?: boolean;
   key_hint?: string | null;
+  gigachat_scope?: string | null;
 };
 export type Model = {
   id: string;

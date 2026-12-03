@@ -733,6 +733,7 @@ erDiagram
 | --- | --- | --- | --- |
 | `id` | VARCHAR(36) | нет | PK |
 | `provider` | VARCHAR(12) | нет | — |
+| `gigachat_scope` | VARCHAR(24) | да | — |
 | `name` | VARCHAR(100) | нет | — |
 | `secret` | TEXT | нет | — |
 | `managed` | BOOLEAN | нет | — |
