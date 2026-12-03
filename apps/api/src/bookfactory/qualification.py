@@ -156,7 +156,56 @@ def qualifies_for_automatic_acceptance(db, run, book_id):
             return False
         if binding.get("resolved") and step.get("actual_model") != binding["resolved"]:
             return False
-    return bool(run.steps and run.steps[-1]["role"] == "final_validate")
+    return bool(run.steps and run.steps[-1]["role"] == "final_validate"
+                and independent_review_evidence(run.steps))
+
+
+def independent_review_evidence(steps):
+    """Require subsequent, identifiable reviewers for every generated input.
+
+    This is an extra gate for automatic acceptance only. A model identifier that
+    was not reported by the provider is not evidence of independence.
+    """
+    producers = {"writer", "editor", "extractor"}
+    reviewers = {"continuity_reviewer", "style_reviewer"}
+
+    def identity(step):
+        if step.get("fallback_index") is not None:
+            return None
+        provider, model = step.get("provider"), step.get("actual_model")
+        if not isinstance(provider, str) or not provider.strip():
+            return None
+        if not isinstance(model, str) or not model.strip():
+            return None
+        return provider.strip().casefold(), model.strip().casefold()
+
+    found_extractor = False
+    for index, step in enumerate(steps):
+        role = step.get("role")
+        if role not in producers:
+            continue
+        found_extractor |= role == "extractor"
+        source = identity(step)
+        if not source or step.get("status") != "succeeded":
+            return False
+        # A later edit invalidates earlier reviews. The pipeline must review
+        # each generated version and extraction before another edit occurs.
+        later = []
+        for candidate in steps[index + 1:]:
+            if candidate.get("role") in {"writer", "editor"}:
+                break
+            later.append(candidate)
+        for review_role in reviewers:
+            matching = [s for s in later if s.get("role") == review_role and s.get("status") == "succeeded"]
+            if not matching or any(not identity(s) or identity(s) == source for s in matching):
+                return False
+        if role == "editor":
+            regressions = [s for s in later if s.get("role") in {"regression_previous", "regression_original"}]
+            if {s.get("role") for s in regressions} != {"regression_previous", "regression_original"}:
+                return False
+            if any(s.get("status") != "succeeded" or not identity(s) or identity(s) == source for s in regressions):
+                return False
+    return found_extractor
 
 
 @router.get("/current")

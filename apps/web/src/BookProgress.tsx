@@ -54,7 +54,7 @@ export function BookProgress({ projectId, bookId, onSettled }: { projectId: stri
         {data.blockers.length > 0 && <><p>Осталось сделать</p><ul>{data.blockers.map((b, i) => <li key={i}>{b}</li>)}</ul></>}
         {data.limitations.length > 0 && <details><summary>Что не удалось проверить</summary><ul>{data.limitations.map((b, i) => <li key={i}>{b}</li>)}</ul></details>}
         <div className="book-progress-links">
-          <Link to={`${base}/chapters`}>Проверить главы</Link>
+          <Link to={`${base}/chapters`}>Главы и последовательная работа</Link>
           <Link to={`/runs?project=${encodeURIComponent(projectId)}`}>Открыть задачи ИИ</Link>
           <a href={`${base}?book=${encodeURIComponent(bookId)}#book-release`}>Аудит и выпуск</a>
         </div>

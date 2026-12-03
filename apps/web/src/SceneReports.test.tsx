@@ -1,0 +1,39 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { SceneReports } from './SceneReports';
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+const report = { id: 'one', revision_id: 'r', status: 'INCONCLUSIVE', created_at: '2026-01-01',
+  coverage: { kind: 'final_validation', not_run: ['ambiguous_or_unknown_entity', 'future_check'] },
+  issues: [{ severity: 'major', category: 'CANON', description: 'Неясно, кто оставил письмо.', quote: 'Письмо у окна', suggestion: 'Уточните автора письма.' }] };
+function show(rows: unknown[], onAccept = vi.fn()) {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(rows), { headers: { 'Content-Type': 'application/json' } })));
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <SceneReports projectId="p" sceneId="s" revisionId="r" onAccept={onAccept} disabled={false} />
+  </QueryClientProvider>);
+  return onAccept;
+}
+it('explains incomplete reports with evidence and does not allow acceptance', async () => {
+  show([report]);
+  fireEvent.click(await screen.findByText(/Проверка не завершена · Текущая версия/));
+  expect(screen.getByText('Нужно уточнить, к каким карточкам мира относятся упоминания.')).toBeTruthy();
+  expect(screen.getByText('Требуется дополнительная проверка: future_check')).toBeTruthy();
+  expect(screen.getByText(/Существенное замечание/)).toBeTruthy();
+  expect(screen.getByText('«Письмо у окна»')).toBeTruthy();
+  expect(screen.getByText('Предложение: Уточните автора письма.')).toBeTruthy();
+  expect(screen.getByText(/После изменений или разбора фактов запустите проверку заново/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Принять сцену/ })).toBeNull();
+});
+it('offers acceptance only for a current passing final report', async () => {
+  const accept = show([{ ...report, id: 'old', revision_id: 'old', status: 'PASS', coverage: { kind: 'final_validation', not_run: [] }, issues: [] },
+    { ...report, id: 'current', status: 'PASS', coverage: { kind: 'final_validation', not_run: [] }, issues: [] }]);
+  const summaries = await screen.findAllByText(/Проверка пройдена/);
+  fireEvent.click(summaries[0]); fireEvent.click(summaries[1]);
+  expect(screen.getByText(/Этот отчёт относится к другой версии/)).toBeTruthy();
+  const current = summaries[1].parentElement!;
+  fireEvent.click(within(current).getByRole('button', { name: 'Принять сцену по этому отчёту' }));
+  expect(accept).toHaveBeenCalledOnce();
+  expect(accept.mock.calls[0][0].id).toBe('current');
+});

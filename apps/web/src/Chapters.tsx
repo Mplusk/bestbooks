@@ -8,6 +8,7 @@ import { useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, json, type Book, type Scene } from './api';
+import { jobStatus } from './jobStatus';
 type Chapter = { id: string; title: string; scene_ids: string[] };
 type Campaign = {
   id: string;
@@ -59,6 +60,9 @@ export function Chapters() {
     refetchInterval: 5000,
   });
   const current = chapters.data?.find((c) => c.id === selected);
+  const orderedChosen = current?.scene_ids.filter((s) => chosen.includes(s)) ?? [];
+  const selectionStart = current && orderedChosen.length ? current.scene_ids.indexOf(orderedChosen[0]) : -1;
+  const contiguous = !current || orderedChosen.every((s, i) => current.scene_ids[selectionStart + i] === s);
   const name = (sid: string) => scenes.data?.find((s) => s.id === sid)?.title ?? 'Недоступная сцена';
   async function request(path: string, body: unknown, method = 'POST', headers?: HeadersInit) {
     setError('');
@@ -249,15 +253,21 @@ export function Chapters() {
                 onBranch={setBranchId}
               />
               <div className="campaign-form">
-                <h3>Ограниченный запуск</h3>
+                <h3>Последовательная работа над главой</h3>
                 <p className="muted">
                   {branchId
-                    ? 'Работа в выбранной ветке: после PASS сцена становится доступной последующим сценам; время, порядок чтения и слой должны быть заданы. Перенос главы в основу подтверждается отдельно.'
+                    ? 'В рабочей ветке сцены обрабатываются последовательно. Переход возможен после положительной проверки другими моделями. Время, порядок чтения и слой должны быть заданы; перенос в основу подтверждается отдельно.'
                     : 'Работа в основной ветке: переход требует принятия сцены автором.'}
                 </p>
                 <p className="muted">
                   Выберите до 20 сцен в порядке главы. Следующая сцена не начнётся до принятия предыдущей.
                 </p>
+                <p className="muted">Работа использует назначенные модели и может потребовать платных вызовов. При ошибке, изменении данных или неполной проверке процесс остановится.</p>
+                <button type="button" className="button" disabled={!current.scene_ids.length || current.scene_ids.length > 20}
+                  onClick={() => setChosen(chosen.length === current.scene_ids.length ? [] : [...current.scene_ids])}>
+                  {chosen.length === current.scene_ids.length && chosen.length ? 'Снять выбор' : 'Выбрать все сцены главы'}
+                </button>
+                {!contiguous && <p role="alert">Выберите непрерывный диапазон сцен без пропусков.</p>}
                 {current.scene_ids.map((sid) => (
                   <label className="check-line" key={sid}>
                     <input
@@ -283,7 +293,7 @@ export function Chapters() {
                 </label>
                 <button
                   className="button primary"
-                  disabled={busy || !chosen.length || chosen.length > 20}
+                  disabled={busy || !chosen.length || chosen.length > 20 || !contiguous}
                   onClick={async () => {
                     const ordered = current.scene_ids.filter((s) => chosen.includes(s));
                     const r = await request(
@@ -305,7 +315,7 @@ export function Chapters() {
                     }
                   }}
                 >
-                  Запустить кампанию
+                  Начать последовательную работу
                 </button>
               </div>
             </>
@@ -320,12 +330,12 @@ export function Chapters() {
           campaigns.data.map((c) => (
             <article className="document-row" key={c.id}>
               <strong>
-                {c.status} · обработано {c.cursor} из {c.scene_ids.length}
+                {c.status === 'needs_audit' ? 'Нужна проверка главы' : c.status === 'accepted' ? 'Глава принята' : jobStatus(c.status)} · обработано {c.cursor} из {c.scene_ids.length}
               </strong>
               {c.reason && <p>{c.reason}</p>}
               {c.job_id && (
-                <Link className="plain-link" to={'/runs?project=' + enc(id)}>
-                  Открыть задачи проекта →
+                <Link className="plain-link" to={'/runs?project=' + enc(id) + '&run=' + enc(c.job_id) + '#task-details'}>
+                  Открыть текущую задачу →
                 </Link>
               )}
               <div className="row-actions">

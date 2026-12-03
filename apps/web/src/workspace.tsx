@@ -14,6 +14,7 @@ import { WorldObservations } from './WorldObservations';
 import { TextSuggestions } from './TextSuggestions';
 import { availableJobActions, jobStatus } from './jobStatus';
 import { TaskGuidance } from './TaskGuidance';
+import { ProjectDescription } from './ProjectDescription';
 import { BookProgress } from './BookProgress';
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
@@ -489,7 +490,7 @@ function ProjectPage() {
         <div>
           <div className="crumb">Проект</div>
           <h1>{project.data.title}</h1>
-          <p>{project.data.description || 'Описание проекта пока не добавлено.'}</p>
+          <ProjectDescription description={project.data.description} />
         </div>
       </div>
       <div className="tabs">

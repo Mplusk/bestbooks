@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import { RecentActivity } from './RecentActivity';
@@ -18,6 +18,8 @@ it('shows a pending retry and its scheduled time', async () => {
           items: [
             {
               id: 'run',
+              project_id: 'p',
+              scene_title: 'Сцена',
               kind: 'write',
               stage: 'writer',
               status: 'waiting_retry',
@@ -39,5 +41,9 @@ it('shows a pending retry and its scheduled time', async () => {
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  expect((await screen.findByText(/ожидает повторного запроса/)).textContent).toContain('после');
+  fireEvent.click(screen.getByText(/События задач/));
+  expect((await screen.findByText(/ожидает повторного запроса/)).closest('p')?.textContent).toContain('после');
+  const link = screen.getByRole('link', {name: /Написание или редактура · Сцена/});
+  expect(link.getAttribute('href')).toBe('/runs?project=p&run=run#task-details');
+  expect(screen.queryByText(/rate_limit/)).toBeNull();
 });

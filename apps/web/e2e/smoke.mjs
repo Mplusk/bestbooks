@@ -135,7 +135,7 @@ try {
   await keyboardSave;
   await expect(page.getByRole('button', { name: 'Проверить сцену' })).toBeEnabled();
   await activate(page.getByRole('button', { name: 'Проверить сцену' }));
-  await page.getByText('Проверка: INCONCLUSIVE').waitFor();
+  await page.getByText('Проверка: Недостаточно данных').waitFor();
   await page.getByLabel('Текст сцены').press('ControlOrMeta+a');
   await page.getByRole('button', { name: 'Полужирный' }).click();
   await page.getByText('Сохранено', { exact: false }).waitFor();
@@ -169,7 +169,7 @@ try {
   await page.getByRole('button', { name: 'Защитить выделенный фрагмент' }).click();
   await page.getByText('Фрагмент защищён.').waitFor();
   await page.getByRole('button', { name: 'Проверить сцену' }).click();
-  await page.getByText('Проверка: INCONCLUSIVE').waitFor();
+  await page.getByText('Проверка: Недостаточно данных').waitFor();
   if (await page.getByRole('button', { name: 'Принять сцену' }).isEnabled())
     throw new Error('Неполная проверка не должна разрешать принятие');
   await page.getByRole('link', { name: 'К проекту' }).click();
@@ -355,10 +355,10 @@ try {
   await page.getByRole('button', { name: 'Проверить главу' }).click();
   await page.getByText('Аудит: INCONCLUSIVE').waitFor();
   await page.getByRole('checkbox', { name: 'Начало' }).check();
-  await page.getByRole('button', { name: 'Запустить кампанию' }).click();
-  await page.getByText(/queued · обработано 0 из 1/).waitFor();
+  await page.getByRole('button', { name: 'Начать последовательную работу' }).click();
+  await page.getByText(/В очереди · обработано 0 из 1/).waitFor();
   await page.request.post(`http://127.0.0.1:${apiPort}/test/tick`);
-  await page.getByText(/paused_provider · обработано 0 из 1/).waitFor({ timeout: 10000 });
+  await page.getByText(/Приостановлена из-за ошибки модели · обработано 0 из 1/).waitFor({ timeout: 10000 });
   await page.getByRole('link', { name: 'К проекту' }).click();
   await page.getByRole('link', { name: 'Мир и хронология' }).click();
   await page.getByLabel('Имя или название').fill('Лина');

@@ -626,6 +626,10 @@ def accept_local_step(db: Session, obj: Campaign, run: jobs.Run):
     """Only a current, fully validated branch revision enters working memory."""
     from .branches import Branch, BranchHead, get_branch
     from .literature import Fact, Validation, manifest_hash
+    from .qualification import independent_review_evidence
+
+    if not independent_review_evidence(run.steps):
+        raise HTTPException(409, "Нет независимой проверки другой моделью. Проверьте назначения моделей и запустите новую кампанию.")
 
     branch = get_branch(db, obj.project_id, obj.branch_id, True)
     parent = db.scalar(

@@ -48,7 +48,12 @@ def test_gold_is_hidden_and_invalid_quotes_cannot_qualify(monkeypatch):
 
 
 def test_no_qualified_path_for_stale_profile_or_fallback(monkeypatch):
-    source = {"bindings": {"writer": {"model": "m", "provider": "openai", "resolved": "v"}}}
+    source = {"bindings": {
+        "writer": {"model": "m", "provider": "openai", "resolved": "v"},
+        "extractor": {"model": "m", "provider": "openai", "resolved": "v"},
+        "continuity_reviewer": {"model": "r", "provider": "gemini", "resolved": "rv"},
+        "style_reviewer": {"model": "r", "provider": "gemini", "resolved": "rv"},
+    }}
     monkeypatch.setattr(q, "configuration", lambda *a: source)
     monkeypatch.setattr(q, "current", lambda *a: {"status": "qualified"})
     run = SimpleNamespace(
@@ -63,6 +68,8 @@ def test_no_qualified_path_for_stale_profile_or_fallback(monkeypatch):
                 "provider": "openai",
                 "status": "succeeded",
             },
+            {"role": "extractor", "model": "m", "actual_model": "v", "provider": "openai", "status": "succeeded"},
+            *[{"role": role, "model": "r", "actual_model": "rv", "provider": "gemini", "status": "succeeded"} for role in ("continuity_reviewer", "style_reviewer")],
             {"role": "final_validate", "status": "PASS"},
         ],
     )
@@ -72,3 +79,19 @@ def test_no_qualified_path_for_stale_profile_or_fallback(monkeypatch):
     run.steps[0].pop("fallback_index")
     source["bindings"]["writer"]["resolved"] = "changed"
     assert not q.qualifies_for_automatic_acceptance(None, run, "b")
+
+
+def test_independent_reviews_are_required_after_each_generated_version():
+    def step(role, provider="writer", model="v1"):
+        return {"role": role, "status": "succeeded", "provider": provider, "actual_model": model}
+    writer, extractor = step("writer"), step("extractor")
+    reviewers = [step(role, "critic", "v2") for role in ("continuity_reviewer", "style_reviewer")]
+    editor = step("editor")
+    regressions = [step(role, "critic", "v2") for role in ("regression_previous", "regression_original")]
+    assert q.independent_review_evidence([writer, extractor, *reviewers, editor, *regressions, extractor, *reviewers])
+    assert not q.independent_review_evidence([writer, extractor, *reviewers, editor, *regressions])
+    assert not q.independent_review_evidence([writer, extractor, reviewers[0]])
+    assert not q.independent_review_evidence([writer, extractor, *[step(r) for r in ("continuity_reviewer", "style_reviewer")]])
+    assert not q.independent_review_evidence([writer, extractor, *reviewers, editor, *[step(r) for r in ("regression_previous", "regression_original")], extractor, *reviewers])
+    assert not q.independent_review_evidence([writer, extractor, reviewers[0], {**reviewers[1], "actual_model": None}])
+    assert not q.independent_review_evidence([writer, extractor, reviewers[0], {**reviewers[1], "fallback_index": 0}])

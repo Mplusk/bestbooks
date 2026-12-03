@@ -467,10 +467,28 @@ def test_branch_campaign_advances_only_after_branch_final_validation(client, mon
         assert report["status"] == "PASS"
         from fastapi.encoders import jsonable_encoder
 
-        run.steps = [
+        steps[0].update(provider="openai", actual_model="writer-model")
+        for step in steps[1:]:
+            step.update(provider="gemini", actual_model="reviewer-model")
+        run.steps = steps + [
             {"role": "final_validate", "status": "PASS", "output": jsonable_encoder(report)}
         ]
         run.status = "succeeded"
+        # A reviewer using the extraction model cannot advance the branch.
+        run.steps[1]["provider"] = "openai"
+        run.steps[1]["actual_model"] = "writer-model"
+        from sqlalchemy.orm.attributes import flag_modified
+        flag_modified(run, "steps")
+    with client.factory() as db:
+        campaigns.tick_campaigns(db)
+    blocked = client.get("/api/v1/campaigns/" + cid).json()
+    assert blocked["status"] == "paused_review" and "независимой проверки" in blocked["reason"]
+    with client.factory.begin() as db:
+        obj = db.get(campaigns.Campaign, cid)
+        run = db.get(jobs.Run, obj.job_id)
+        run.steps[1].update(provider="gemini", actual_model="reviewer-model")
+        flag_modified(run, "steps")
+        obj.status = "running"
     with client.factory() as db:
         campaigns.tick_campaigns(db)
     current = client.get("/api/v1/campaigns/" + cid).json()
@@ -525,7 +543,10 @@ def test_branch_campaign_advances_only_after_branch_final_validation(client, mon
         assert report["status"] == "PASS"
         from fastapi.encoders import jsonable_encoder
 
-        run.steps = [
+        steps[0].update(provider="openai", actual_model="writer-model")
+        for step in steps[1:]:
+            step.update(provider="gemini", actual_model="reviewer-model")
+        run.steps = steps + [
             {"role": "final_validate", "status": "PASS", "output": jsonable_encoder(report)}
         ]
         run.status = "succeeded"

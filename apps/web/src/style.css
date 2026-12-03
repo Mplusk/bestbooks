@@ -1496,3 +1496,87 @@ summary:focus-visible,
   background: #e8f4e9;
   color: #275b30;
 }
+
+/* Make the next action on a book or task distinguishable from ordinary text. */
+.book-progress-links a,
+.book-progress-column li a,
+.job-detail a:not(.button) {
+  color: #315a49;
+  text-decoration: underline;
+  text-decoration-color: #9aafa0;
+  text-underline-offset: 3px;
+}
+.book-progress-links a:hover,
+.book-progress-column li a:hover,
+.job-detail a:not(.button):hover {
+  color: #1d3d30;
+  text-decoration-color: currentColor;
+}
+.book-progress-column li a {
+  width: fit-content;
+  line-height: 1.5;
+}
+.book-progress-board {
+  scrollbar-color: #aaa9a1 #f4f3f1;
+  scrollbar-width: thin;
+}
+.job-detail > h3,
+#task-start {
+  scroll-margin-top: 20px;
+}
+.job-detail > h3 {
+  font-size: 18px;
+  line-height: 1.35;
+}
+.job-detail > h3 + p {
+  margin-top: 6px;
+  color: #625e59;
+}
+.job-detail .quality-report[aria-label='Что делать с задачей'] {
+  background: #f3f7f3;
+  border-left-color: #52705c;
+  padding: 16px 18px;
+}
+.job-detail .quality-report[aria-label='Что делать с задачей'] h4 {
+  margin: 0 0 10px;
+}
+.job-detail .quality-report[aria-label='Что делать с задачей'] ul {
+  padding-left: 20px;
+  margin: 8px 0 14px;
+}
+.job-detail .quality-report[aria-label='Что делать с задачей'] li + li {
+  margin-top: 6px;
+}
+.job-detail .quality-report[aria-label='Что делать с задачей'] blockquote {
+  margin: 8px 0;
+  padding-left: 10px;
+  border-left: 2px solid #aebfb0;
+}
+.job-detail .quality-report[aria-label='Что делать с задачей'] .button {
+  margin-top: 8px;
+}
+@media (max-width: 650px) {
+  .job-detail > h3,
+  #task-start {
+    scroll-margin-top: 70px;
+  }
+  .book-progress-column li a,
+  .book-progress-links a {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    margin-top: 0;
+  }
+  .book-progress-links { gap: 0 20px; }
+  .row-actions .button,
+  .nav-link,
+  .mobile-header .icon,
+  .close-menu {
+    min-height: 44px;
+  }
+  .button {
+    white-space: normal;
+    text-align: center;
+    padding-block: 9px;
+  }
+}

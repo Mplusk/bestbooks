@@ -11,6 +11,11 @@ const labels: Record<string, string> = {
   cancelled: 'отменена',
   waiting_retry: 'ожидает повторного запроса',
 };
+const kinds: Record<string, string> = {
+  write: 'Написание или редактура', review: 'Проверка канона и стиля',
+  quality: 'Литературная оценка', compare: 'Сравнение правки', plan: 'Планирование',
+  summarize: 'Краткое содержание', concept: 'Концепция серии', outline: 'План серии',
+};
 export function RecentActivity() {
   const query = useQuery({
     queryKey: ['jobs', 'activity'],
@@ -30,11 +35,13 @@ export function RecentActivity() {
         ) : items.length ? (
           items.map((j) => (
             <p key={j.id}>
-              {j.kind}: {labels[j.status]}
+              <Link to={'/runs?' + new URLSearchParams({ ...(j.project_id ? { project: j.project_id } : {}), run: j.id }).toString() + '#task-details'}>
+                {kinds[j.kind] || 'Задача ИИ'}{j.scene_title ? ` · ${j.scene_title}` : ''}: {labels[j.status]}
+              </Link>
               {j.status === 'waiting_retry' &&
                 j.next_attempt_at &&
                 ` · после ${new Date(j.next_attempt_at).toLocaleString('ru-RU')}`}
-              {j.error && ` · ${j.error}`}
+              {j.error && ' · подробности в задаче'}
             </p>
           ))
         ) : (

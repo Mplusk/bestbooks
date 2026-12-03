@@ -5,6 +5,18 @@ import { BookQuality } from './BookQuality';
 import { Originality } from './Originality';
 import { LiteraryHistory } from './LiteraryHistory';
 type Audit = { id: string; status: string; error: string | null; created_at: string; report: unknown };
+const auditStatuses: Record<string, string> = {
+  queued: 'Ожидает запуска', running: 'Аудит выполняется', waiting_retry: 'Ожидает повторного запроса',
+  paused_review: 'Нужна проверка автора', paused_provider: 'Проблема с подключением к модели',
+  unknown_remote_outcome: 'Результат запроса неизвестен', failed: 'Аудит завершился с ошибкой',
+  PASS: 'Аудит пройден', FAIL: 'Есть существенные замечания', INCONCLUSIVE: 'Аудит не завершён', STALE: 'Результат устарел',
+};
+const severityLabels: Record<string, string> = { blocker: 'Блокирует выпуск', major: 'Существенное замечание', minor: 'Небольшое замечание', info: 'Информация' };
+function auditSummary(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  return value as { summary?: unknown; findings?: unknown; chapter_coverage?: unknown; series_coverage?: unknown; limitations?: unknown; problems?: unknown };
+}
+function text(value: unknown): string { return typeof value === 'string' ? value : ''; }
 type Release = {
   id: string;
   created_at: string;
@@ -63,15 +75,42 @@ export function BookReleases({ projectId, bookId }: { projectId: string; bookId:
       )}
       {message && <p role="status">{message}</p>}
       {audits.error && <p className="error">Не удалось загрузить аудиты.</p>}
-      {audits.data?.map((a) => (
+      {audits.isLoading && <p role="status">Загружаем аудиты…</p>}
+      {audits.data?.length === 0 && <p>Аудитов пока нет.</p>}
+      {audits.data?.map((a) => {
+        const report = auditSummary(a.report);
+        const findings = Array.isArray(report?.findings) ? report.findings : [];
+        const limitations = Array.isArray(report?.limitations) ? report.limitations.filter((x): x is string => typeof x === 'string') : [];
+        const coverage = [ ['Проверка глав', report?.chapter_coverage], ['Проверка серии', report?.series_coverage] ] as const;
+        return (
         <div className="document-row" key={a.id}>
           <strong>
-            {a.status} · {new Date(a.created_at).toLocaleString('ru-RU')}
+            {auditStatuses[a.status] || `Состояние аудита: ${a.status}`} · {new Date(a.created_at).toLocaleString('ru-RU')}
           </strong>
           {a.error && <p>{a.error}</p>}
+          {a.status === 'unknown_remote_outcome' && <p>Ответ от провайдера не получен. Неизвестно, завершился ли запрос и был ли он тарифицирован.</p>}
+          {report && <>
+            {text(report.summary) && <p>{text(report.summary)}</p>}
+            {coverage.map(([label, item]) => {
+              if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+              const row = item as { status?: unknown; reason?: unknown };
+              return <p key={label}>{label}: {auditStatuses[text(row.status)] || text(row.status) || 'нет результата'}{text(row.reason) && ` · ${text(row.reason)}`}</p>;
+            })}
+            {!!findings.length && <><p>Замечания аудитора:</p><ul>{findings.map((item, i) => {
+              if (!item || typeof item !== 'object' || Array.isArray(item)) return <li key={i}>Некорректное замечание. Подробности в технических данных.</li>;
+              const f = item as { severity?: unknown; description?: unknown; message?: unknown; quote?: unknown; suggestion?: unknown };
+              return <li key={i}><strong>{severityLabels[text(f.severity)] || text(f.severity) || 'Замечание'}</strong>
+                {(text(f.description) || text(f.message)) && <p>{text(f.description) || text(f.message)}</p>}
+                {text(f.quote) && <blockquote>«{text(f.quote)}»</blockquote>}
+                {text(f.suggestion) && <p>Предложение: {text(f.suggestion)}</p>}</li>;
+            })}</ul></>}
+            {limitations.map((note, i) => <p key={i}>{note}</p>)}
+          </>}
+          {a.status === 'FAIL' || a.status === 'INCONCLUSIVE' || a.status === 'paused_review' ?
+            <p>Разберите замечания и причины, затем запустите аудит заново для актуального текста.</p> : null}
           {a.report != null && (
             <details>
-              <summary>Отчёт</summary>
+              <summary>Полные технические данные аудита</summary>
               <pre className="report-json">{JSON.stringify(a.report, null, 2)}</pre>
             </details>
           )}
@@ -85,7 +124,7 @@ export function BookReleases({ projectId, bookId }: { projectId: string; bookId:
             </button>
           )}
         </div>
-      ))}
+      ); })}
       <h3>Выпуски</h3>
       {releases.error ? (
         <p className="error">Не удалось загрузить выпуски.</p>

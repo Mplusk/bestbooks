@@ -10,6 +10,7 @@ import { api, json, ApiError, type Scene, type Revision, type Check } from './ap
 import { SceneReports } from './SceneReports';
 import { SceneScope } from './SceneScope';
 import { StyleMetrics } from './StyleMetrics';
+import { jobStatus } from './jobStatus';
 
 export const blockIds = Extension.create({
   name: 'blockIds',
@@ -489,7 +490,7 @@ export function RichScene({ projectId, initial }: { projectId: string; initial: 
           </button>
           {check && (
             <div className="check-result">
-              <strong>Проверка: {check.status}</strong>
+              <strong>Проверка: {jobStatus(check.status)}</strong>
               <p>Замечаний: {check.issues?.length ?? 0}</p>
               <button
                 className="button"
