@@ -98,6 +98,30 @@ def stage(db, p, b, s, anchored):
     return audit.id
 
 
+def test_archive_preserves_reviewed_edit_source_and_rejects_unknown_source(client):
+    project, _, scene = make_scene(client)
+    with client.factory.begin() as db:
+        db.get(literature.Revision, scene["revision_id"]).source = "reviewed_edit"
+    base = "/api/v1/projects/" + project["id"]
+    for _ in range(2):
+        archived = client.get(base + "/archive-export?include_history_payload=true")
+        assert archived.status_code == 200
+        data = archive_full.Archive.model_validate_json(
+            zipfile.ZipFile(io.BytesIO(archived.content)).read("project.json")
+        )
+        assert data.revisions[0].source == "reviewed_edit"
+        archive_full.validate_archive(data)
+        data.revisions[0].source = "unexpected"
+        with pytest.raises(ValueError, match="Неизвестный источник ревизии"):
+            archive_full.validate_archive(data)
+        restored = client.post(
+            "/api/v1/archives/import",
+            files={"file": ("project.zip", archived.content, "application/zip")},
+        )
+        assert restored.status_code == 201, restored.text
+        base = "/api/v1/projects/" + restored.json()["id"]
+
+
 def test_release_inherits_and_restores_checked_chronology(client, monkeypatch):
     monkeypatch.setattr(jobs, "scene_context", lambda db, p, s: {"scene_id": s})
     project, first, scene = make_scene(client)

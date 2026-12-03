@@ -1058,7 +1058,8 @@ def export_archive(
     if sum(sizes.values()) + len(payload) > MAX_UNPACKED:
         raise HTTPException(413, "Архив превышает лимит распакованного размера")
     out = io.BytesIO()
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    # Restored objects may carry the Unix epoch, outside the ZIP date range.
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as z:
         z.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False))
         z.writestr("project.json", payload)
         z.writestr(
@@ -1470,7 +1471,7 @@ def validate_archive(data: Archive):
     for r in data.revisions:
         if r.scene_id not in scenes or digest(r.text) != r.sha256:
             raise ValueError("Ревизия или её хеш неверны")
-        if r.source not in ("human", "ai", "import", "restore"):
+        if r.source not in ("human", "ai", "import", "restore", "reviewed_edit"):
             raise ValueError("Неизвестный источник ревизии")
         if r.parent_id and (
             r.parent_id not in revs

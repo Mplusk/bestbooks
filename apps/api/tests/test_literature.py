@@ -440,6 +440,7 @@ def test_original_blob_style_and_source_link_survive_portable_archive(
     original_docx = docx_buffer.getvalue()
     with client.factory.begin() as db:
         obj = save(db, p["id"], original, "источник.txt", "text/plain", "import_source")
+        os.utime(storage_path(obj.sha256), (0, 0))
         docx_file = save(
             db,
             p["id"],
