@@ -44,6 +44,7 @@ class Entity(Base):
     name: Mapped[str] = mapped_column(String(300))
     kind: Mapped[str] = mapped_column(String(32))
     description: Mapped[str] = mapped_column(Text, default="")
+    aliases: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
 
 
 class WorldEvent(Base):
@@ -80,6 +81,27 @@ class EntityBody(BaseModel):
     name: str = Field(min_length=1, max_length=300)
     kind: EntityKind
     description: str = Field(default="", max_length=8000)
+
+
+class EntityAliasesBody(BaseModel):
+    aliases: list[str] = Field(default_factory=list, max_length=100)
+
+
+def entity_name_key(value):
+    from .literature import normalized
+
+    return normalized(value).strip().casefold()
+
+
+def entity_index(entities):
+    """Resolve exact names/approved aliases only; collisions remain ambiguous."""
+    result = {}
+    for entity in entities:
+        for value in [entity.name, *(entity.aliases or [])]:
+            key = entity_name_key(value)
+            if key:
+                result.setdefault(key, {})[entity.id] = entity
+    return result
 
 
 class WorldBody(BaseModel):
@@ -137,10 +159,48 @@ def entities(project_id: str, db: Session = Depends(get_db)):
 @router.post("/entities", status_code=201)
 def add_entity(project_id: str, body: EntityBody, db: Session = Depends(get_db)):
     project(db, project_id, True)
+    existing = db.scalars(select(Entity).where(Entity.project_id == project_id)).all()
+    if entity_name_key(body.name) in entity_index(existing):
+        raise HTTPException(409, "Имя уже используется сущностью или её псевдонимом")
     e = Entity(project_id=project_id, **body.model_dump())
     db.add(e)
+    db.flush()
+    from .revalidation import enqueue_snapshot_change
+    enqueue_snapshot_change(db, project_id, "entity:" + e.id, "entity")
     db.commit()
     return record(e)
+
+
+@router.put("/entities/{entity_id}/aliases")
+def set_entity_aliases(project_id: str, entity_id: str, body: EntityAliasesBody, db: Session = Depends(get_db)):
+    project(db, project_id, True)
+    entity = scoped_entity(db, project_id, entity_id)
+    existing = db.scalars(select(Entity).where(Entity.project_id == project_id)).all()
+    index = entity_index([e for e in existing if e.id != entity_id])
+    own_name = entity_name_key(entity.name)
+    seen = set()
+    cleaned = []
+    for alias in body.aliases:
+        if not isinstance(alias, str) or not alias.strip() or len(alias) > 300:
+            raise HTTPException(422, "Некорректный псевдоним")
+        alias = alias.strip()
+        key = entity_name_key(alias)
+        if key == own_name or key in seen or key in index:
+            raise HTTPException(409, "Псевдоним неоднозначен или повторяется")
+        seen.add(key)
+        cleaned.append(alias)
+    # Facts and branch proposals retain literal names, so removing or renaming an
+    # alias could stop recognizing an already recorded secret. Until references
+    # are versioned by entity ID, confirmed aliases are strictly additive.
+    if not set(entity.aliases or []).issubset(cleaned):
+        raise HTTPException(409, "Подтверждённые псевдонимы нельзя удалять или переименовывать")
+    changed = (entity.aliases or []) != cleaned
+    entity.aliases = cleaned
+    if changed:
+        from .revalidation import enqueue_snapshot_change
+        enqueue_snapshot_change(db, project_id, "alias:" + uid(), "alias")
+    db.commit()
+    return record(entity)
 
 
 @router.get("/timeline")
@@ -201,6 +261,8 @@ def add_event(project_id: str, body: WorldBody, db: Session = Depends(get_db)):
         )
     event = WorldEvent(id=event_id, project_id=project_id, **values)
     db.add(event)
+    from .revalidation import enqueue_snapshot_change
+    enqueue_snapshot_change(db, project_id, "event:" + event_id, "world_event")
     db.commit()
     return public_clock(record(event))
 
@@ -354,9 +416,14 @@ def set_scope(project_id: str, scene_id: str, body: ScopeBody, db: Session = Dep
     if body.pov_id:
         scoped_entity(db, project_id, body.pov_id, "character")
     row = db.get(SceneScope, scene_id) or SceneScope(project_id=project_id, scene_id=scene_id)
-    for k, v in body.model_dump().items():
+    values = body.model_dump()
+    changed = any(getattr(row, k, None) != v for k, v in values.items())
+    for k, v in values.items():
         setattr(row, k, v)
     db.add(row)
+    if changed:
+        from .revalidation import enqueue_snapshot_change
+        enqueue_snapshot_change(db, project_id, "scope:" + uid(), "scene_scope")
     db.commit()
     return public_clock(record(row))
 
@@ -389,6 +456,22 @@ def scene_memory(db, project_id, scene_id):
             "scope": sorted((s.scene_id, s.reading_order) for s in scopes),
         },
     }
+    # Anchors are author declarations which affect formal validation.  Include
+    # them in every scene's world hash so old checks cannot survive an edit.
+    from .assertion_anchors import AssertionTimeAnchor
+
+    anchors = db.scalars(select(AssertionTimeAnchor).where(
+        AssertionTimeAnchor.project_id == project_id
+    )).all()
+    if anchors:
+        source["assertion_time_anchors"] = sorted(
+            (record(a) for a in anchors), key=lambda a: a["id"]
+        )
+        # A change in another scene's story time/calendar/layer can alter
+        # cross-scene temporal visibility even when reading order is unchanged.
+        source["anchored_scope_manifest"] = sorted(
+            (record(s) for s in scopes), key=lambda s: s["scene_id"]
+        )
     source_hash = hashlib.sha256(
         json.dumps(source, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode(
             "utf-8"

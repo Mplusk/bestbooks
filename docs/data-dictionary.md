@@ -46,6 +46,7 @@ erDiagram
     storyline_deadlines
     style_card_revisions
     workspace_config_revisions
+    world_assertion_time_anchors
     world_entities
     world_events
     world_scene_scopes
@@ -54,7 +55,7 @@ erDiagram
     literature_projects ||--o{ canon_change_requests : "project_id"
     literature_facts |o--o{ canon_change_requests : "proposed_id"
     literature_facts |o--o{ canon_change_requests : "result_id"
-    canon_change_requests ||--o{ canon_revalidations : "change_id"
+    canon_change_requests |o--o{ canon_revalidations : "change_id"
     literature_projects ||--o{ canon_revalidations : "project_id"
     literature_revisions ||--o{ canon_revalidations : "revision_id"
     editorial_runs |o--o{ canon_revalidations : "run_id"
@@ -116,6 +117,10 @@ erDiagram
     literature_projects ||--o{ storyline_deadlines : "project_id"
     style_card_revisions |o--o{ style_card_revisions : "parent_id"
     literature_projects ||--o{ style_card_revisions : "project_id"
+    literature_facts ||--o{ world_assertion_time_anchors : "fact_id"
+    literature_projects ||--o{ world_assertion_time_anchors : "project_id"
+    literature_revisions ||--o{ world_assertion_time_anchors : "revision_id"
+    literature_scenes ||--o{ world_assertion_time_anchors : "scene_id"
     literature_projects ||--o{ world_entities : "project_id"
     world_events |o--o{ world_events : "basis_id"
     world_entities ||--o{ world_events : "entity_id"
@@ -161,7 +166,9 @@ erDiagram
 | --- | --- | --- | --- |
 | `id` | VARCHAR(36) | нет | PK |
 | `project_id` | VARCHAR(36) | нет | literature_projects.id |
-| `change_id` | VARCHAR(36) | нет | canon_change_requests.id |
+| `change_id` | VARCHAR(36) | да | canon_change_requests.id |
+| `trigger_id` | VARCHAR(100) | да | — |
+| `trigger_kind` | VARCHAR(40) | да | — |
 | `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
 | `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
 | `status` | VARCHAR(32) | нет | — |
@@ -635,6 +642,22 @@ erDiagram
 | `payload` | JSON | нет | — |
 | `created_at` | INTEGER | нет | — |
 
+## world_assertion_time_anchors
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `fact_id` | VARCHAR(36) | нет | literature_facts.id |
+| `fingerprint` | VARCHAR(64) | нет | — |
+| `at` | BIGINT | нет | — |
+| `calendar_id` | VARCHAR(80) | нет | — |
+| `layer` | VARCHAR(24) | нет | — |
+| `justification` | TEXT | нет | — |
+| `version` | INTEGER | нет | — |
+
 ## world_entities
 
 | Столбец | Тип | NULL | Ключ или ссылка |
@@ -644,6 +667,7 @@ erDiagram
 | `name` | VARCHAR(300) | нет | — |
 | `kind` | VARCHAR(32) | нет | — |
 | `description` | TEXT | нет | — |
+| `aliases` | JSON | нет | — |
 
 ## world_events
 

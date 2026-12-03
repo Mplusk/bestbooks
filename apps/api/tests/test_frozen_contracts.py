@@ -1,6 +1,7 @@
 """Frozen instructions, structured responses and conservative context preflight."""
 
 import hashlib
+import json
 import os
 from types import SimpleNamespace
 import pytest
@@ -35,6 +36,43 @@ def test_extractor_instruction_preserves_unclassified_assertions():
     assert all(predicate in instruction for predicate in FORMAL_PREDICATES)
     assert "predicate unclassified" in instruction
     assert "Не скрывай значимые утверждения" in instruction
+
+
+def test_style_reviewer_receives_counted_scene_words_only(isolated_engine, monkeypatch):
+    from bookfactory import literature
+
+    with Session(isolated_engine) as db:
+        project = literature.create_project(literature.ProjectCreate(title="Книга"), db)["id"]
+        book = literature.create_book(project, literature.BookCreate(title="История"), db)["id"]
+        scene = literature.create_scene(
+            project,
+            book,
+            literature.SceneCreate(title="Сцена", text="— Привет, кот-почтальон!\n... 42 —"),
+            db,
+        )["id"]
+        source = jobs.scene_context(db, project, scene)
+    assert source["style_scene_word_count"] == 3
+
+    class CapturingTransport(Transport):
+        def generate(self, model, family, instruction, payload, limit, schema, stream=False):
+            self.payload = json.loads(payload)
+            return super().generate(model, family, instruction, payload, limit, schema, stream)
+
+    configuration = {}
+    for role, response in (("style_reviewer", '{"findings":[],"summary":"ok"}'), ("writer", "Текст")):
+        transport = CapturingTransport(5, response)
+        monkeypatch.setattr(jobs, "adapter", lambda _: transport)
+        jobs.call(
+            {"family": "responses", "model": role, "input_limit": 10000},
+            SimpleNamespace(provider="openai"), role, source, "", [], configuration,
+        )
+        assert "style_scene_word_count" not in transport.payload["источники"]
+        if role == "style_reviewer":
+            assert transport.payload["объём_сцены"]["количество"] == 3
+            assert "отдельно стоящее тире не считается" in transport.payload["объём_сцены"]["метод"]
+        else:
+            assert "объём_сцены" not in transport.payload
+    assert "без изменений и сокращений" in jobs.PROMPTS["style_reviewer"]
 
 
 def invoke(role, transport, configuration, monkeypatch, input_limit=10000):

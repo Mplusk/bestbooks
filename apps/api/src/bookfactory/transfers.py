@@ -459,6 +459,14 @@ def import_text(project_id: str, book_id: str, body: ImportedText, db: Session =
 
 def export_project_drafts(project_id: str, db: Session = Depends(get_db)):
     obj = project(db, project_id)
+    # This legacy format cannot represent evidence-bound story times.  Refuse
+    # rather than silently convert a time-bound assertion to a timeless fact.
+    from .assertion_anchors import AssertionTimeAnchor
+
+    if db.scalar(select(AssertionTimeAnchor.id).where(
+        AssertionTimeAnchor.project_id == project_id
+    ).limit(1)):
+        raise HTTPException(409, "Черновой перенос не сохраняет временные привязки; используйте полный архив проекта")
     books = db.scalars(
         select(Book).where(Book.project_id == project_id).order_by(Book.order, Book.id)
     ).all()

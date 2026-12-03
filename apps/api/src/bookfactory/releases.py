@@ -60,7 +60,7 @@ def list_releases(project_id: str, book_id: str, db: Session = Depends(get_db)):
 def create_release(
     project_id: str, book_id: str, body: ReleaseRequest, db: Session = Depends(get_db)
 ):
-    from .book_audits import BookAudit, build_book_manifest
+    from .book_audits import BookAudit, build_book_manifest, manifest_anchors
 
     p = project(db, project_id, True)
     b = book(db, project_id, book_id)
@@ -76,6 +76,14 @@ def create_release(
         or audit.report.get("manifest_sha256") != audit.manifest_sha256
     ):
         raise HTTPException(409, "Аудит книги не пройден")
+    if not isinstance(audit.manifest, dict) or manifest_hash(audit.manifest) != audit.manifest_sha256:
+        raise HTTPException(409, "Сохранённый снимок аудита повреждён")
+    try:
+        anchored = manifest_anchors(audit.manifest)
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise HTTPException(409, "Некорректный снимок временных привязок") from exc
+    if anchored:
+        raise HTTPException(409, "Выпуск книг с временными привязками ещё не поддерживается")
     current = build_book_manifest(db, project_id, book_id, audit.manifest)
     if manifest_hash(current) != audit.manifest_sha256:
         raise HTTPException(409, "После аудита изменился снимок книги")

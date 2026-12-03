@@ -184,6 +184,7 @@ class EntityRecord(BaseModel):
     name: str = Field(min_length=1, max_length=300)
     kind: str
     description: str
+    aliases: list[str] = Field(default_factory=list, max_length=100)
 
 
 class EventRecord(BaseModel):
@@ -208,6 +209,19 @@ class ScopeRecord(BaseModel):
     layer: str
     pov_id: str | None
     plan_id: str | None = None
+
+
+class AssertionAnchorRecord(BaseModel):
+    id: str
+    scene_id: str
+    revision_id: str
+    fact_id: str
+    fingerprint: str
+    at: int
+    calendar_id: str = Field(min_length=1, max_length=80)
+    layer: str
+    justification: str = Field(min_length=1, max_length=8000)
+    version: int = Field(ge=1)
 
 
 class ProtectedRecord(BaseModel):
@@ -274,7 +288,9 @@ class StorylineRecord(BaseModel):
 
 class RevalidationRecord(BaseModel):
     id: str
-    change_id: str
+    change_id: str | None = None
+    trigger_id: str | None = Field(default=None, max_length=100)
+    trigger_kind: str | None = Field(default=None, max_length=40)
     scene_id: str
     revision_id: str
     status: str
@@ -319,6 +335,7 @@ class Archive(BaseModel):
     entities: list[EntityRecord] = Field(default_factory=list, max_length=50000)
     world_events: list[EventRecord] = Field(default_factory=list, max_length=100000)
     scene_scopes: list[ScopeRecord] = Field(default_factory=list, max_length=50000)
+    assertion_time_anchors: list[AssertionAnchorRecord] = Field(default_factory=list, max_length=100000)
     protected_spans: list[ProtectedRecord] = Field(default_factory=list, max_length=100000)
     canon_changes: list[ChangeRecord] = Field(default_factory=list, max_length=100000)
     attestations: list[AttestationRecord] = Field(default_factory=list, max_length=50000)
@@ -385,7 +402,12 @@ def content_hash(data: Archive) -> str:
         ),
     )
     label(data.documents, "d:", lambda x: (x.created_at.isoformat(), x.kind, x.title, x.sha256))
-    label(data.entities, "e:", lambda x: (x.kind, x.name, x.description))
+    label(
+        data.entities,
+        "e:",
+        lambda x: (x.kind, x.name, x.description, tuple(x.aliases))
+        if x.aliases else (x.kind, x.name, x.description),
+    )
     label(
         data.world_events,
         "w:",
@@ -483,6 +505,11 @@ def content_hash(data: Archive) -> str:
     }
     if data.storyline_deadlines:
         fields["storyline_deadlines"] = data.storyline_deadlines
+    if data.assertion_time_anchors:
+        # The fingerprint contains revision IDs, which change at import.  It is
+        # verified separately and derived again after remapping.
+        label(data.assertion_time_anchors, "anchor:", lambda x: (ref(x.scene_id), ref(x.revision_id), ref(x.fact_id), x.at, x.calendar_id, x.layer))
+        fields["assertion_time_anchors"] = data.assertion_time_anchors
     normalized = {
         "title": data.title,
         "description": data.description,
@@ -492,10 +519,14 @@ def content_hash(data: Archive) -> str:
         rows = []
         for item in records:
             row = item.model_dump(mode="json")
+            if name == "entities" and not row.get("aliases"):
+                row.pop("aliases", None)
             if name == "world_events" and row.get("timing") is None:
                 row.pop("timing", None)
             if name == "scene_scopes" and row.get("calendar_id") is None:
                 row.pop("calendar_id", None)
+            if name == "assertion_time_anchors":
+                row.pop("fingerprint", None)
             if name == "facts":
                 # Preserve the hash of older archives which lack these fields.
                 row = {
@@ -519,6 +550,7 @@ def export_archive(
     project_id: str, db: Session = Depends(get_db), include_history_payload: bool = False
 ):
     from .semantic import Entity, WorldEvent, SceneScope
+    from .assertion_anchors import AssertionTimeAnchor
     from .campaigns import Chapter, ChapterScene
     from .book_audits import BookAudit
     from .editor import ProtectedSpan, text_doc
@@ -583,6 +615,7 @@ def export_archive(
     entities = db.scalars(select(Entity).where(Entity.project_id == project_id)).all()
     events = db.scalars(select(WorldEvent).where(WorldEvent.project_id == project_id)).all()
     scopes = db.scalars(select(SceneScope).where(SceneScope.project_id == project_id)).all()
+    anchors = db.scalars(select(AssertionTimeAnchor).where(AssertionTimeAnchor.project_id == project_id)).all()
     protected = db.scalars(
         select(ProtectedSpan).where(ProtectedSpan.project_id == project_id)
     ).all()
@@ -749,7 +782,7 @@ def export_archive(
             }
             for x in audits
         ],
-        entities=[values(x, ("id", "name", "kind", "description")) for x in entities],
+        entities=[values(x, ("id", "name", "kind", "description", "aliases")) for x in entities],
         world_events=[
             values(
                 x,
@@ -775,6 +808,7 @@ def export_archive(
             )
             for x in scopes
         ],
+        assertion_time_anchors=[values(x, ("id", "scene_id", "revision_id", "fact_id", "fingerprint", "at", "calendar_id", "layer", "justification", "version")) for x in anchors],
         protected_spans=[
             values(
                 x, ("id", "scene_id", "revision_id", "quote", "sha256", "start_offset", "active")
@@ -832,7 +866,7 @@ def export_archive(
         ],
         revalidations=[
             values(
-                x, ("id", "change_id", "scene_id", "revision_id", "status", "reason", "created_at")
+                x, ("id", "change_id", "trigger_id", "trigger_kind", "scene_id", "revision_id", "status", "reason", "created_at")
             )
             for x in revalidations
         ],
@@ -903,6 +937,7 @@ def validate_archive(data: Archive):
         data.branches,
         data.entities,
         data.world_events,
+        data.assertion_time_anchors,
         data.canon_commits,
         data.releases,
         data.chapters,
@@ -936,6 +971,7 @@ def validate_archive(data: Archive):
     files = {x.id: x for x in data.files}
     styles = {x.id: x for x in data.style_cards}
     fact_ids = {x.id for x in data.facts}
+    facts_by_id = {x.id: x for x in data.facts}
     for historical in data.historical_books:
         if (
             historical.book_id not in books
@@ -968,14 +1004,22 @@ def validate_archive(data: Archive):
         ):
             raise ValueError("Некорректный срок сюжетной линии")
     change_ids = {x.id for x in data.canon_changes}
+    revalidation_keys = set()
     for task in data.revalidations:
         if (
-            task.change_id not in change_ids
+            not (
+                (task.change_id in change_ids and task.trigger_id is None and task.trigger_kind is None)
+                or (task.change_id is None and task.trigger_id and task.trigger_kind)
+            )
             or task.scene_id not in scenes
             or task.revision_id not in revs
             or revs[task.revision_id].scene_id != task.scene_id
         ):
             raise ValueError("Некорректная очередь перепроверки")
+        key = (task.change_id or task.trigger_id, task.scene_id)
+        if key in revalidation_keys:
+            raise ValueError("Повторяющаяся задача перепроверки")
+        revalidation_keys.add(key)
     allowed_history = {
         "run": {
             "origin_ref",
@@ -1111,6 +1155,18 @@ def validate_archive(data: Archive):
     }
     if any(x.kind not in kinds for x in data.entities):
         raise ValueError("Некорректный тип сущности")
+    from .semantic import entity_index, entity_name_key
+
+    aliases_index = entity_index(data.entities)
+    for entity in data.entities:
+        keys = [entity_name_key(x) for x in entity.aliases]
+        if (
+            any(not key or len(alias) > 300 for key, alias in zip(keys, entity.aliases))
+            or len(keys) != len(set(keys))
+            or entity_name_key(entity.name) in keys
+            or any(len(aliases_index[key]) != 1 for key in keys)
+        ):
+            raise ValueError("Некорректные или неоднозначные псевдонимы")
     from .story_time import validate_archive
 
     validate_archive(events)
@@ -1165,6 +1221,32 @@ def validate_archive(data: Archive):
         ):
             raise ValueError("Некорректный план сцены")
         scope_ids.add(scope.scene_id)
+    from .assertion_anchors import assertion_fingerprint
+
+    anchor_keys = set()
+    for anchor in data.assertion_time_anchors:
+        fact = facts_by_id.get(anchor.fact_id)
+        revision = revs.get(anchor.revision_id)
+        if (
+            anchor.scene_id not in scenes
+            or not revision
+            or revision.scene_id != anchor.scene_id
+            or not fact
+            or fact.source_revision_id != anchor.revision_id
+            or anchor.layer not in layers
+            or not anchor.calendar_id.strip()
+            or not anchor.justification.strip()
+            or not -(2**63) <= anchor.at <= 2**63 - 1
+        ):
+            raise ValueError("Некорректная временная привязка")
+        try:
+            actual = assertion_fingerprint(fact, revision)
+        except HTTPException as exc:
+            raise ValueError("Некорректное доказательство временной привязки") from exc
+        key = (anchor.revision_id, anchor.fingerprint)
+        if anchor.fingerprint != actual or key in anchor_keys:
+            raise ValueError("Некорректный или повторяющийся отпечаток временной привязки")
+        anchor_keys.add(key)
     for span in data.protected_spans:
         if (
             span.scene_id not in scenes
@@ -1338,6 +1420,7 @@ def validate_archive(data: Archive):
 @router.post("/archives/import", status_code=201)
 async def import_archive(file: UploadFile = File(...), db: Session = Depends(get_db)):
     from .semantic import Entity, WorldEvent, SceneScope
+    from .assertion_anchors import AssertionTimeAnchor, assertion_fingerprint
     from .campaigns import Chapter, ChapterScene
     from .book_audits import BookAudit
     from .editor import ProtectedSpan
@@ -1404,6 +1487,7 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
                 data.branches,
                 data.entities,
                 data.world_events,
+                data.assertion_time_anchors,
                 data.canon_commits,
                 data.releases,
                 data.chapters,
@@ -1742,6 +1826,7 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
                     name=x.name,
                     kind=x.kind,
                     description=x.description,
+                    aliases=x.aliases,
                 )
             )
         db.flush()
@@ -1796,6 +1881,16 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
         db.flush()
         for event, original in imported_events:
             event.basis_id = ids.get(original.basis_id)
+        for x in data.assertion_time_anchors:
+            fact = db.get(Fact, ids[x.fact_id])
+            revision = db.get(Revision, ids[x.revision_id])
+            db.add(AssertionTimeAnchor(
+                id=ids[x.id], project_id=p.id, scene_id=ids[x.scene_id],
+                revision_id=revision.id, fact_id=fact.id,
+                fingerprint=assertion_fingerprint(fact, revision), at=x.at,
+                calendar_id=x.calendar_id, layer=x.layer, justification=x.justification,
+                version=x.version,
+            ))
         for x in data.scene_scopes:
             db.add(
                 SceneScope(
@@ -1847,7 +1942,9 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
                 Revalidation(
                     id=ids[x.id],
                     project_id=p.id,
-                    change_id=ids[x.change_id],
+                    change_id=ids.get(x.change_id),
+                    trigger_id=x.trigger_id,
+                    trigger_kind=x.trigger_kind,
                     scene_id=ids[x.scene_id],
                     revision_id=ids[x.revision_id],
                     status="pending",

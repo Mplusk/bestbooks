@@ -6,6 +6,7 @@ os.environ.setdefault("DATABASE_URL", "sqlite://")
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy import select
 from bookfactory.db import get_db
 from bookfactory import literature, changes, revalidation, semantic, storylines
 
@@ -207,5 +208,181 @@ def test_revalidation_success_tracks_fresh_real_job(isolated_engine, monkeypatch
         with c.factory.begin() as db:
             run = db.get(jobs.Run, queued["run_id"])
             run.status = "succeeded"
-            run.steps = [{"role": "final_validate", "status": "PASS"}]
+            validation = Validation(
+                id=uid(), project_id=p["id"], scene_id=s["id"], revision_id=s["revision_id"],
+                status="PASS", coverage={"kind": "final_validation", "not_run": [],
+                    "source_manifest_hash": literature.manifest_hash(run.source)}, issues=[],
+            )
+            db.add(validation)
+            db.flush()
+            run.steps = [{"role": "final_validate", "status": "PASS", "output": {"id": validation.id}}]
         assert c.get(base + "/revalidations").json()[0]["status"] == "succeeded"
+
+
+def test_world_change_queue_atomic_idempotent_and_archived(isolated_engine):
+    from sqlalchemy import select
+    from bookfactory import branches
+
+    with client_for(isolated_engine) as c:
+        p = c.post('/api/v1/projects', json={'title': 'Мир'}).json()['id']
+        base = '/api/v1/projects/' + p
+        b = c.post(base + '/books', json={'title': 'Книга'}).json()['id']
+        scenes = [c.post(base + f'/books/{b}/scenes', json={'title': str(i), 'text': 'История'}).json() for i in range(2)]
+        entity = c.post(base + '/entities', json={'name': 'Ручей', 'kind': 'place'}).json()
+        with c.factory.begin() as db:
+            row = db.get(literature.Scene, scenes[0]['id'])
+            row.accepted_revision_id = row.revision_id
+            head = db.get(branches.BranchHead, (branches.main_branch(db, p).id, row.id))
+            head.accepted_revision_id = row.revision_id
+        event = c.post(base + '/timeline', json={'entity_id': entity['id'], 'predicate': 'status',
+            'value': 'течёт', 'at': 10, 'layer': 'reality', 'source': 'Текст сцены'})
+        assert event.status_code == 201
+        tasks = c.get(base + '/revalidations').json()
+        assert len(tasks) == 1 and tasks[0]['scene_id'] == scenes[0]['id']
+        assert tasks[0]['trigger_kind'] == 'world_event' and tasks[0]['change_id'] is None
+        with c.factory.begin() as db:
+            revalidation.enqueue_snapshot_change(db, p, tasks[0]['trigger_id'], 'world_event')
+        assert len(c.get(base + '/revalidations').json()) == 1
+        try:
+            with c.factory.begin() as db:
+                revalidation.enqueue_snapshot_change(db, p, 'rollback:case', 'world_event')
+                raise RuntimeError('rollback')
+        except RuntimeError:
+            pass
+        with c.factory() as db:
+            assert db.scalar(select(revalidation.Revalidation.id).where(
+                revalidation.Revalidation.trigger_id == 'rollback:case')) is None
+        archive = c.get(base + '/archive-export')
+        restored = c.post('/api/v1/archives/import', files={'file': ('project.zip', archive.content, 'application/zip')})
+        assert restored.status_code == 201, restored.text
+        copied = c.get('/api/v1/projects/' + restored.json()['id'] + '/revalidations').json()
+        assert len(copied) == 1 and copied[0]['trigger_kind'] == 'world_event'
+        assert copied[0]['status'] == 'pending' and copied[0]['run_id'] is None
+
+
+def test_stale_run_and_unverified_pass_do_not_mark_task_succeeded(isolated_engine):
+    from bookfactory import jobs
+
+    with client_for(isolated_engine) as c:
+        p = c.post('/api/v1/projects', json={'title': 'Мир'}).json()['id']
+        base = '/api/v1/projects/' + p
+        b = c.post(base + '/books', json={'title': 'Книга'}).json()['id']
+        scene = c.post(base + f'/books/{b}/scenes', json={'title': 'Сцена', 'text': 'Текст'}).json()
+        with c.factory.begin() as db:
+            row = db.get(literature.Scene, scene['id'])
+            row.accepted_revision_id = row.revision_id
+            revalidation.enqueue_snapshot_change(db, p, 'event:test', 'world_event')
+            task = db.scalar(select(revalidation.Revalidation).where(revalidation.Revalidation.project_id == p))
+            run = jobs.Run(id=literature.uid(), project_id=p, scene_id=scene['id'], kind='review',
+                body_hash='test', status='paused_stale', stage=0, source={'scene_revision_id': row.revision_id},
+                routing={}, instructions='', steps=[])
+            db.add(run)
+            db.flush()
+            task.status, task.run_id = 'running', run.id
+        task = c.get(base + '/revalidations').json()[0]
+        assert task['status'] == 'paused_review'
+        with c.factory.begin() as db:
+            row = db.get(revalidation.Revalidation, task['id'])
+            run = db.get(jobs.Run, row.run_id)
+            run.status = 'succeeded'
+            run.steps = [{'role': 'final_validate', 'status': 'PASS'}]
+            row.status = 'running'
+        assert c.get(base + '/revalidations').json()[0]['status'] == 'paused_review'
+
+
+def test_anchored_revalidation_never_silently_starts_new_extraction(isolated_engine, monkeypatch):
+    from fastapi import HTTPException
+    from bookfactory import assertion_anchors, jobs
+
+    with client_for(isolated_engine) as c:
+        p = c.post('/api/v1/projects', json={'title': 'Мир'}).json()['id']
+        base = '/api/v1/projects/' + p
+        b = c.post(base + '/books', json={'title': 'Книга'}).json()['id']
+        scene = c.post(base + f'/books/{b}/scenes', json={
+            'title': 'Сцена', 'text': 'Письмо лежало на столе.'}).json()
+        with c.factory.begin() as db:
+            fact_id = literature.save_ai_extractions(db, p, scene['id'], scene['revision_id'], [{
+                'subject': 'письмо', 'predicate': 'location', 'value': 'стол',
+                'quote': 'Письмо лежало на столе.', 'modality': 'narrated_observation',
+                'holder': None, 'basis_event_id': None,
+            }])['ids'][0]
+            fact = db.get(literature.Fact, fact_id)
+            revision = db.get(literature.Revision, scene['revision_id'])
+            db.add(assertion_anchors.AssertionTimeAnchor(
+                project_id=p, scene_id=scene['id'], revision_id=revision.id, fact_id=fact.id,
+                fingerprint=assertion_anchors.assertion_fingerprint(fact, revision),
+                at=10, calendar_id='story', layer='reality', justification='Текст', version=1))
+            original = jobs.Run(id=literature.uid(), project_id=p, scene_id=scene['id'],
+                kind='review', body_hash='test', status='paused_review', stage=1,
+                source={'scene_revision_id': revision.id}, routing={}, instructions='', steps=[])
+            db.add(original)
+            db.get(literature.Scene, scene['id']).accepted_revision_id = revision.id
+            revalidation.enqueue_snapshot_change(db, p, 'event:test', 'world_event')
+            original_id = original.id
+        attempts = []
+        def incompatible(db, data, key=None, commit=False):
+            attempts.append(data.reuse_extraction_run_id)
+            raise HTTPException(409, 'Исходное извлечение или его вход изменились')
+        monkeypatch.setattr(jobs, 'start', incompatible)
+        task = c.get(base + '/revalidations').json()[0]
+        result = c.post(base + '/revalidations/' + task['id'] + '/run').json()
+        assert result['status'] == 'paused_review' and 'совместимого' in result['reason']
+        assert attempts == [original_id]
+
+        def compatible(db, data, key=None, commit=False):
+            attempts.append(data.reuse_extraction_run_id)
+            job = jobs.Run(id=literature.uid(), project_id=p, scene_id=scene['id'], kind='review',
+                body_hash='test', status='queued', stage=1, source={'scene_revision_id': scene['revision_id']},
+                routing={}, instructions='', steps=[])
+            db.add(job)
+            db.flush()
+            return job
+        monkeypatch.setattr(jobs, 'start', compatible)
+        result = c.post(base + '/revalidations/' + task['id'] + '/run').json()
+        assert result['status'] == 'queued' and result['run_id']
+        assert attempts == [original_id, original_id]
+
+
+def test_parallel_revalidation_for_same_scene_is_blocked(isolated_engine, monkeypatch):
+    from bookfactory import jobs
+
+    with client_for(isolated_engine) as c:
+        p = c.post('/api/v1/projects', json={'title': 'Мир'}).json()['id']
+        base = '/api/v1/projects/' + p
+        b = c.post(base + '/books', json={'title': 'Книга'}).json()['id']
+        scene = c.post(base + f'/books/{b}/scenes', json={'title': 'Сцена', 'text': 'Текст'}).json()
+        with c.factory.begin() as db:
+            db.get(literature.Scene, scene['id']).accepted_revision_id = scene['revision_id']
+            revalidation.enqueue_snapshot_change(db, p, 'event:one', 'world_event')
+            revalidation.enqueue_snapshot_change(db, p, 'event:two', 'world_event')
+        calls = []
+        def fake_start(db, data, key=None, commit=False):
+            calls.append(key)
+            job = jobs.Run(id=literature.uid(), project_id=p, scene_id=scene['id'], kind='review',
+                body_hash='test', status='queued', stage=0, source={'scene_revision_id': scene['revision_id']},
+                routing={}, instructions='', steps=[])
+            db.add(job)
+            db.flush()
+            return job
+        monkeypatch.setattr(jobs, 'start', fake_start)
+        tasks = c.get(base + '/revalidations').json()
+        assert c.post(base + '/revalidations/' + tasks[0]['id'] + '/run').json()['status'] == 'queued'
+        blocked = c.post(base + '/revalidations/' + tasks[1]['id'] + '/run').json()
+        assert blocked['status'] == 'paused_review' and 'уже выполняется' in blocked['reason']
+        assert len(calls) == 1
+
+
+def test_world_event_and_revalidation_roll_back_together(isolated_engine, monkeypatch):
+    import pytest
+
+    with client_for(isolated_engine) as c:
+        p = c.post('/api/v1/projects', json={'title': 'Мир'}).json()['id']
+        base = '/api/v1/projects/' + p
+        entity = c.post(base + '/entities', json={'name': 'Ручей', 'kind': 'place'}).json()
+        def fail(*_args, **_kwargs):
+            raise RuntimeError('queue failure')
+        monkeypatch.setattr(revalidation, 'enqueue_snapshot_change', fail)
+        with pytest.raises(RuntimeError, match='queue failure'):
+            c.post(base + '/timeline', json={'entity_id': entity['id'], 'predicate': 'status',
+                'value': 'течёт', 'at': 10, 'layer': 'reality', 'source': 'Текст'})
+        assert c.get(base + '/timeline').json() == []

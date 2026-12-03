@@ -115,6 +115,76 @@
         "title": "Alternate",
         "type": "object"
       },
+      "AnchorInput": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+$",
+                "type": "string"
+              },
+              {
+                "format": "int64",
+                "type": "integer"
+              }
+            ],
+            "title": "At"
+          },
+          "calendar_id": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Calendar Id",
+            "type": "string"
+          },
+          "expected_revision_id": {
+            "title": "Expected Revision Id",
+            "type": "string"
+          },
+          "expected_version": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Version"
+          },
+          "fact_id": {
+            "title": "Fact Id",
+            "type": "string"
+          },
+          "justification": {
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Justification",
+            "type": "string"
+          },
+          "layer": {
+            "enum": [
+              "reality",
+              "dream",
+              "memory",
+              "plan"
+            ],
+            "title": "Layer",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision_id",
+          "fact_id",
+          "at",
+          "calendar_id",
+          "layer",
+          "justification"
+        ],
+        "title": "AnchorInput",
+        "type": "object"
+      },
       "AuditInput": {
         "properties": {
           "branch_id": {
@@ -763,6 +833,20 @@
           "email"
         ],
         "title": "EmailInput",
+        "type": "object"
+      },
+      "EntityAliasesBody": {
+        "properties": {
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Aliases",
+            "type": "array"
+          }
+        },
+        "title": "EntityAliasesBody",
         "type": "object"
       },
       "EntityBody": {
@@ -1786,6 +1870,17 @@
           "project_id": {
             "title": "Project Id",
             "type": "string"
+          },
+          "reuse_extraction_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reuse Extraction Run Id"
           },
           "routing_override": {
             "anyOf": [
@@ -5170,6 +5265,65 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/entities/{entity_id}/aliases": {
+      "put": {
+        "operationId": "set_entity_aliases_api_v1_projects__project_id__entities__entity_id__aliases_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "entity_id",
+            "required": true,
+            "schema": {
+              "title": "Entity Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EntityAliasesBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set Entity Aliases",
+        "tags": [
+          "Мир"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/facts": {
       "get": {
         "operationId": "list_facts_api_v1_projects__project_id__facts_get",
@@ -5999,6 +6153,114 @@
         "summary": "Accept Scene",
         "tags": [
           "literature"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/assertion-time-anchor": {
+      "put": {
+        "operationId": "set_anchor_api_v1_projects__project_id__scenes__scene_id__assertion_time_anchor_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnchorInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set Anchor",
+        "tags": [
+          "Мир"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/assertion-time-anchors": {
+      "get": {
+        "operationId": "list_anchors_api_v1_projects__project_id__scenes__scene_id__assertion_time_anchors_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Anchors",
+        "tags": [
+          "Мир"
         ]
       }
     },

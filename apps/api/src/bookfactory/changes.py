@@ -50,13 +50,26 @@ def encode(row):
 
 
 def identity(db, project_id):
+    from .semantic import Entity
+    from .assertion_anchors import AssertionTimeAnchor, anchor_json
+
     branch = main_branch(db, project_id)
     rows = db.execute(
         select(Fact.id, Fact.subject, Fact.predicate, Fact.value)
         .where(Fact.project_id == project_id, Fact.status == "accepted")
         .order_by(Fact.id)
     )
-    body = [branch.canon_head_id, [list(r) for r in rows]]
+    aliases = db.execute(
+        select(Entity.id, Entity.name, Entity.aliases)
+        .where(Entity.project_id == project_id)
+        .order_by(Entity.id)
+    )
+    body = [branch.canon_head_id, [list(r) for r in rows], [list(r) for r in aliases]]
+    anchors = db.scalars(select(AssertionTimeAnchor).where(
+        AssertionTimeAnchor.project_id == project_id
+    ).order_by(AssertionTimeAnchor.id)).all()
+    if anchors:
+        body.append([anchor_json(a) for a in anchors])
     return hashlib.sha256(
         json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
     ).hexdigest()
@@ -118,13 +131,24 @@ def propose(project_id: str, body: ChangeInput, db: Session = Depends(get_db)):
                 body.value,
             ):
                 raise HTTPException(422, "Предложение не совпадает с исходным утверждением")
-    if body.old_id is None and db.scalar(
-        select(Fact.id).where(
-            Fact.project_id == project_id,
-            Fact.status == "accepted",
-            Fact.subject == body.subject,
-            Fact.predicate == body.predicate,
-        )
+    from .semantic import Entity, entity_index, entity_name_key
+
+    index = entity_index(db.scalars(select(Entity).where(Entity.project_id == project_id)).all())
+    proposed_subject = index.get(entity_name_key(body.subject), {})
+    if len(proposed_subject) > 1:
+        raise HTTPException(409, "Неоднозначная сущность")
+    existing = db.scalars(
+        select(Fact).where(Fact.project_id == project_id, Fact.status == "accepted")
+    ).all()
+    def same_subject(value):
+        matches = index.get(entity_name_key(value), {})
+        if len(proposed_subject) == 1:
+            return len(matches) == 1 and next(iter(matches)) == next(iter(proposed_subject))
+        return entity_name_key(value) == entity_name_key(body.subject)
+
+    if body.old_id is None and any(
+        same_subject(f.subject) and entity_name_key(f.predicate) == entity_name_key(body.predicate)
+        for f in existing
     ):
         raise HTTPException(409, "Укажите прежнее утверждение для исправления")
     r = CanonChange(
@@ -156,6 +180,13 @@ def decide(project_id: str, id: str, body: Decision, db: Session = Depends(get_d
             db, project_id, change.new_fact["subject"], change.old_id
         ):
             raise HTTPException(409, "Канон или область влияния изменились. Требуется новый анализ")
+        for fact_id in (change.proposed_id, change.old_id):
+            affected = db.get(Fact, fact_id) if fact_id else None
+            if affected and affected.source_revision_id:
+                from .assertion_anchors import block_anchored_acceptance
+                revision = db.get(Revision, affected.source_revision_id)
+                if revision:
+                    block_anchored_acceptance(db, project_id, revision.scene_id, revision.id)
         if change.old_id:
             db.get(Fact, change.old_id).status = "superseded"
         if change.proposed_id:

@@ -67,6 +67,7 @@
 | POST | `/api/v1/projects/{project_id}/documents/{document_id}/approve` | Approve Document |
 | GET | `/api/v1/projects/{project_id}/entities` | Entities |
 | POST | `/api/v1/projects/{project_id}/entities` | Add Entity |
+| PUT | `/api/v1/projects/{project_id}/entities/{entity_id}/aliases` | Set Entity Aliases |
 | GET | `/api/v1/projects/{project_id}/facts` | List Facts |
 | POST | `/api/v1/projects/{project_id}/facts` | Create Fact |
 | GET | `/api/v1/projects/{project_id}/files` | Files |
@@ -84,6 +85,8 @@
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}` | Get Scene |
 | PUT | `/api/v1/projects/{project_id}/scenes/{scene_id}` | Update Scene |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/accept` | Accept Scene |
+| PUT | `/api/v1/projects/{project_id}/scenes/{scene_id}/assertion-time-anchor` | Set Anchor |
+| GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/assertion-time-anchors` | List Anchors |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/checks` | List Checks |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/checks` | Check Scene |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/protected` | List Spans |

@@ -769,6 +769,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/entities/{entity_id}/aliases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set Entity Aliases */
+        put: operations["set_entity_aliases_api_v1_projects__project_id__entities__entity_id__aliases_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/facts": {
         parameters: {
             query?: never;
@@ -1004,6 +1021,40 @@ export interface paths {
         put?: never;
         /** Accept Scene */
         post: operations["accept_scene_api_v1_projects__project_id__scenes__scene_id__accept_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/assertion-time-anchor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set Anchor */
+        put: operations["set_anchor_api_v1_projects__project_id__scenes__scene_id__assertion_time_anchor_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/assertion-time-anchors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Anchors */
+        get: operations["list_anchors_api_v1_projects__project_id__scenes__scene_id__assertion_time_anchors_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1616,6 +1667,26 @@ export interface components {
             /** Reasons */
             reasons: ("rate_limit" | "quota_exhausted" | "model_unavailable" | "permission" | "schema_unsupported")[];
         };
+        /** AnchorInput */
+        AnchorInput: {
+            /** At */
+            at: string | number;
+            /** Calendar Id */
+            calendar_id: string;
+            /** Expected Revision Id */
+            expected_revision_id: string;
+            /** Expected Version */
+            expected_version?: number | null;
+            /** Fact Id */
+            fact_id: string;
+            /** Justification */
+            justification: string;
+            /**
+             * Layer
+             * @enum {string}
+             */
+            layer: "reality" | "dream" | "memory" | "plan";
+        };
         /** AuditInput */
         AuditInput: {
             /** Branch Id */
@@ -1838,6 +1909,11 @@ export interface components {
         EmailInput: {
             /** Email */
             email: string;
+        };
+        /** EntityAliasesBody */
+        EntityAliasesBody: {
+            /** Aliases */
+            aliases?: string[];
         };
         /** EntityBody */
         EntityBody: {
@@ -2230,6 +2306,8 @@ export interface components {
             kind: "write" | "review" | "plan" | "summarize" | "concept" | "outline";
             /** Project Id */
             project_id: string;
+            /** Reuse Extraction Run Id */
+            reuse_extraction_run_id?: string | null;
             /** Routing Override */
             routing_override?: {
                 [key: string]: components["schemas"]["Binding"];
@@ -4360,6 +4438,42 @@ export interface operations {
             };
         };
     };
+    set_entity_aliases_api_v1_projects__project_id__entities__entity_id__aliases_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                entity_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EntityAliasesBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_facts_api_v1_projects__project_id__facts_get: {
         parameters: {
             query?: never;
@@ -4903,6 +5017,74 @@ export interface operations {
                 "application/json": components["schemas"]["Accept"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_anchor_api_v1_projects__project_id__scenes__scene_id__assertion_time_anchor_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnchorInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_anchors_api_v1_projects__project_id__scenes__scene_id__assertion_time_anchors_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

@@ -247,7 +247,7 @@ def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptI
     """Validate the frozen chapter and promote all scene heads in one transaction."""
     from .branches import Branch, BranchHead, CanonCommit, get_branch
     from .chapter_audits import ChapterAudit, build_manifest
-    from .literature import Fact, Validation, manifest_hash, normalized
+    from .literature import Fact, Validation, manifest_hash
 
     project(db, project_id, True)
     obj = chapter(db, project_id, chapter_id)
@@ -316,17 +316,10 @@ def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptI
     reports = {}
     facts_by_scene = {}
     previous_by_scene = {}
-    assertions = {}
+    assertions = []
+    from .temporal_facts import assert_no_temporal_conflicts, fact_identity_factory
 
-    def fact_key(f):
-        return (
-            normalized(f.subject).casefold().strip(),
-            normalized(f.predicate).casefold().strip(),
-            normalized(f.value).casefold().strip(),
-            f.modality,
-            normalized(f.holder or "").casefold().strip(),
-            f.basis_event_id,
-        )
+    comparison_key, dedup_key, _ = fact_identity_factory(db, project_id)
 
     for sid in ids:
         report = db.get(Validation, body.validation_ids[sid])
@@ -375,22 +368,21 @@ def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptI
                     Fact.source_revision_id == scene_row.accepted_revision_id,
                 )
             ).all()
-            if any(fact_key(f) not in {fact_key(x) for x in proposed} for f in previous):
+            if any(comparison_key(f) not in {comparison_key(x) for x in proposed} for f in previous):
                 raise HTTPException(
                     409,
                     "Изменённые или удалённые факты принятой сцены требуют отдельного изменения канона",
                 )
-        for fact in proposed:
-            key = (fact.subject.casefold().strip(), fact.predicate.casefold().strip())
-            if key in assertions and assertions[key] != fact.value:
-                raise HTTPException(
-                    409, "Утверждения сцен требуют отдельного согласования в хронологии"
-                )
-            assertions[key] = fact.value
+        assertions.extend(proposed)
+        assert_no_temporal_conflicts(db, project_id, assertions)
         reports[sid] = report
         facts_by_scene[sid] = proposed
         previous_by_scene[sid] = previous
     parent_by_id = {h.scene_id: h for h in parent_heads}
+    from .assertion_anchors import block_anchored_acceptance
+
+    for sid in ids:
+        block_anchored_acceptance(db, project_id, sid, actual[sid])
     for sid in ids:
         source = db.get(Scene, sid)
         ph = parent_by_id.get(sid)
@@ -406,10 +398,10 @@ def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptI
             fact.status = "superseded"
         unique = {}
         for fact in sorted(facts_by_scene[sid], key=lambda f: f.id):
-            if fact_key(fact) in unique:
+            if dedup_key(fact) in unique:
                 fact.status = "superseded"
             else:
-                unique[fact_key(fact)] = fact
+                unique[dedup_key(fact)] = fact
                 fact.status = "accepted"
         facts_by_scene[sid] = list(unique.values())
     db.flush()
@@ -436,6 +428,8 @@ def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptI
         db.add(commit)
         parent.canon_head_id = commit.id
         commit_ids.append(commit.id)
+    from .revalidation import enqueue_snapshot_change
+    enqueue_snapshot_change(db, project_id, "commit:" + commit_ids[-1], "canon_commit")
     return {
         "chapter_id": chapter_id,
         "branch_id": branch.id,
@@ -651,6 +645,10 @@ def accept_local_step(db: Session, obj: Campaign, run: jobs.Run):
         raise HTTPException(409, "Родительский снимок изменился")
     sid = obj.scene_ids[obj.cursor]
     head = db.get(BranchHead, (branch.id, sid))
+    from .assertion_anchors import block_anchored_acceptance
+
+    if head and head.draft_revision_id:
+        block_anchored_acceptance(db, obj.project_id, sid, head.draft_revision_id)
     steps = [s for s in run.steps if s.get("role") == "final_validate"]
     report = db.get(Validation, steps[-1].get("output", {}).get("id")) if steps else None
     if (

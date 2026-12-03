@@ -754,15 +754,10 @@ def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Dep
     if {f.id for f in proposed} != allowed:
         raise HTTPException(409, "Предложения канона требуют рассмотрения")
 
-    def fact_key(f):
-        return (
-            normalized(f.subject).casefold().strip(),
-            normalized(f.predicate).casefold().strip(),
-            normalized(f.value).casefold().strip(),
-            f.modality,
-            normalized(f.holder or "").casefold().strip(),
-            f.basis_event_id,
-        )
+    from .temporal_facts import assert_no_temporal_conflicts, fact_identity_factory
+
+    comparison_key, dedup_key, _ = fact_identity_factory(db, project_id)
+    assert_no_temporal_conflicts(db, project_id, proposed)
 
     # Revision replacement cannot silently retain an effect which disappeared
     # from the scene. Require a reviewed canon change for removed/altered effects.
@@ -774,8 +769,8 @@ def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Dep
                 Fact.source_revision_id == obj.accepted_revision_id,
             )
         ).all()
-        remaining = {fact_key(f) for f in proposed}
-        if any(fact_key(f) not in remaining for f in previous):
+        remaining = {comparison_key(f) for f in proposed}
+        if any(comparison_key(f) not in remaining for f in previous):
             raise HTTPException(
                 409,
                 "Изменённые или удалённые факты принятой сцены требуют отдельного изменения канона",
@@ -784,10 +779,10 @@ def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Dep
             old.status = "superseded"
     unique = {}
     for fact in sorted(proposed, key=lambda f: f.id):
-        if fact_key(fact) in unique:
+        if dedup_key(fact) in unique:
             fact.status = "superseded"
         else:
-            unique[fact_key(fact)] = fact
+            unique[dedup_key(fact)] = fact
             fact.status = "accepted"
     proposed = list(unique.values())
     head = db.get(BranchHead, (main.id, scene_id))
@@ -817,6 +812,8 @@ def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Dep
     )
     db.add(commit)
     main.canon_head_id = commit.id
+    from .revalidation import enqueue_snapshot_change
+    enqueue_snapshot_change(db, project_id, "commit:" + commit.id, "canon_commit")
     db.commit()
     db.refresh(obj)
     return scene_json(db, obj)
@@ -1154,12 +1151,12 @@ def save_ai_extractions(
 
 
 def final_validate(
-    db: Session, project_id: str, scene_id: str, revision_id: str, source: dict, steps: list[dict]
+    db: Session, project_id: str, scene_id: str, revision_id: str, source: dict, steps: list[dict], run=None
 ) -> dict:
     """Record exact coverage; incomplete formal checks cannot yield an accepting PASS."""
     from .branches import main_branch
-    from .jobs import scene_context
-    from .semantic import Entity, WorldEvent, project_state
+    from .jobs import scene_context, valid_reused_extraction
+    from .semantic import Entity, WorldEvent, project_state, entity_index, entity_name_key
     from .formal_rules import evaluate_rules, known_health_conflict
 
     project(db, project_id, True)
@@ -1181,6 +1178,15 @@ def final_validate(
     if not source.get("plan") or not source.get("style"):
         incomplete.append("approved_plan_and_style")
     scoped = source.get("world", {}).get("frame")
+    from .assertion_anchors import AssertionTimeAnchor, assertion_fingerprint
+
+    has_scene_anchors = bool(db.scalar(select(AssertionTimeAnchor.id).where(
+        AssertionTimeAnchor.project_id == project_id,
+        AssertionTimeAnchor.scene_id == scene_id,
+        AssertionTimeAnchor.revision_id == revision_id,
+    ).limit(1)))
+    if branch_id and has_scene_anchors:
+        incomplete.append("branch_time_anchor_scope")
     roles = ("extractor", "continuity_reviewer", "style_reviewer")
     selected = {}
     for role in roles:
@@ -1188,9 +1194,14 @@ def final_validate(
             s
             for s in steps
             if s.get("role") == role
-            and s.get("status") == "succeeded"
             and s.get("target_revision_id") == revision_id
-            and s.get("source_manifest_hash") == wanted_hash
+            and (
+                (s.get("status") == "succeeded" and s.get("source_manifest_hash") == wanted_hash)
+                or (
+                    role == "extractor" and s.get("status") == "reused" and run is not None
+                    and valid_reused_extraction(db, run, s)
+                )
+            )
         ]
         if not candidates:
             incomplete.append(role)
@@ -1256,9 +1267,7 @@ def final_validate(
         scoped.get("layer", "reality") if scoped else "reality",
     )
     incomplete.extend(rule_incomplete)
-    entity_names = {}
-    for entity in entities:
-        entity_names.setdefault(normalized(entity.name).casefold(), []).append(entity)
+    entity_names = entity_index(entities)
     accepted_candidates = []
     candidate_ids = evidence.get("ids", []) if extracted else []
     proposals = {
@@ -1305,7 +1314,24 @@ def final_validate(
             continue
         if fact.modality != "narrated_observation":
             continue  # Speech, beliefs, hypothetical events and plans are not facts of the world.
-        subjects = entity_names.get(normalized(fact.subject).casefold(), [])
+        fact_scope = dict(scoped) if scoped else None
+        fingerprint = assertion_fingerprint(fact, rev)
+        anchor = db.scalar(select(AssertionTimeAnchor).where(
+            AssertionTimeAnchor.project_id == project_id,
+            AssertionTimeAnchor.scene_id == scene_id,
+            AssertionTimeAnchor.revision_id == revision_id,
+            AssertionTimeAnchor.fingerprint == fingerprint,
+        ))
+        if anchor and branch_id:
+            # Main-branch author declarations do not establish the clock of an
+            # alternate branch, even when both branches share the revision.
+            incomplete.append("branch_time_anchor_scope")
+            anchor = None
+        if anchor:
+            if fact_scope is None:
+                fact_scope = {}
+            fact_scope.update(at=anchor.at, calendar_id=anchor.calendar_id, layer=anchor.layer)
+        subjects = list(entity_names.get(entity_name_key(fact.subject), {}).values())
         if len(subjects) != 1:
             incomplete.append("ambiguous_or_unknown_entity")
             continue
@@ -1313,14 +1339,24 @@ def final_validate(
         if predicate not in FORMAL_PREDICATES:
             incomplete.append("unsupported_formal_predicate")
             continue
+        if anchor and any(e.kind == "rule" for e in entities) and (
+            anchor.calendar_id != "story" or any(getattr(e, "timing", None) for e in events)
+        ):
+            # The current rule evaluator only compares integer story ticks; it
+            # cannot prove rule applicability in another calendar/interval.
+            incomplete.append("calendar_rule_scope")
+            continue
+        if has_scene_anchors and predicate != "decorative_detail" and anchor is None:
+            incomplete.append("fact_time_anchor_missing")
+            continue
         violations, rule_incomplete = evaluate_rules(
             entities,
             events,
             subjects[0].name,
             predicate,
             fact.value,
-            scoped.get("at") if scoped else None,
-            scoped.get("layer", "reality") if scoped else "reality",
+            fact_scope.get("at") if fact_scope else None,
+            fact_scope.get("layer", "reality") if fact_scope else "reality",
         )
         incomplete.extend(rule_incomplete)
         if violations:
@@ -1338,7 +1374,7 @@ def final_validate(
         if predicate in {"belief", "revealed"}:
             incomplete.append("knowledge_holder_or_reader_scope")
             continue
-        if not scoped or scoped.get("at") is None:
+        if not fact_scope or fact_scope.get("at") is None:
             incomplete.append("scene_time_scope")
             continue
         if predicate == "decorative_detail":
@@ -1362,7 +1398,7 @@ def final_validate(
             accepted_candidates.append(fact.id)
             continue
         if predicate in {"knows", "holds_clue", "inferred"}:
-            holders = entity_names.get(normalized(fact.holder or "").casefold(), [])
+            holders = list(entity_names.get(entity_name_key(fact.holder or ""), {}).values())
             if len(holders) != 1 or holders[0].kind != "character":
                 incomplete.append("knowledge_holder_ambiguous_or_missing")
                 continue
@@ -1371,16 +1407,16 @@ def final_validate(
                 for e in events
                 if e.entity_id == subjects[0].id
                 and e.holder_id == holders[0].id
-                and e.layer == scoped.get("layer", "reality")
+                and e.layer == fact_scope.get("layer", "reality")
                 and e.predicate
                 in ({"knows", "inferred"} if predicate in {"knows", "inferred"} else {"holds_clue"})
             ]
             state = project_state(
                 knowledge_events,
-                scoped["at"],
-                scoped.get("layer", "reality"),
-                scoped.get("reading_order"),
-                scoped.get("calendar_id") or "story",
+                fact_scope["at"],
+                fact_scope.get("layer", "reality"),
+                fact_scope.get("reading_order"),
+                fact_scope.get("calendar_id") or "story",
             )
             if state["uncertain"]:
                 incomplete.append("knowledge_time_or_state_uncertain")
@@ -1423,15 +1459,15 @@ def final_validate(
             e
             for e in events
             if e.entity_id == subjects[0].id
-            and e.layer == scoped.get("layer", "reality")
+            and e.layer == fact_scope.get("layer", "reality")
             and e.predicate in relevant_predicates
         ]
         state = project_state(
             relevant,
-            scoped["at"],
-            scoped.get("layer", "reality"),
-            scoped.get("reading_order"),
-            scoped.get("calendar_id") or "story",
+            fact_scope["at"],
+            fact_scope.get("layer", "reality"),
+            fact_scope.get("reading_order"),
+            fact_scope.get("calendar_id") or "story",
         )
         if state["uncertain"]:
             incomplete.append("world_state_conflicts_or_unknown_time")
@@ -1467,7 +1503,7 @@ def final_validate(
                     }
                 )
                 continue
-            future = [e for e in relevant if e.at is not None and e.at > scoped["at"]]
+            future = [e for e in relevant if e.at is not None and e.at > fact_scope["at"]]
             if future:
                 issues.append(
                     {
@@ -1492,8 +1528,7 @@ def final_validate(
             declarations = [
                 d
                 for d in declarations
-                if normalized(d.subject).casefold().strip()
-                == normalized(fact.subject).casefold().strip()
+                if list(entity_names.get(entity_name_key(d.subject), {}).keys()) == [subjects[0].id]
                 and normalized(d.predicate).casefold().strip() == predicate
             ]
             declared_values = {normalized(d.value).casefold().strip() for d in declarations}
@@ -1510,7 +1545,7 @@ def final_validate(
         value = normalized(fact.value).casefold().strip()
         if value not in known_values:
             prior = next(iter(known_values))
-            future = [e for e in relevant if e.at is not None and e.at > scoped["at"]]
+            future = [e for e in relevant if e.at is not None and e.at > fact_scope["at"]]
             if future:
                 issues.append(
                     {

@@ -1,5 +1,44 @@
 {
   "$defs": {
+    "AnchorCoverage": {
+      "additionalProperties": false,
+      "properties": {
+        "anchor_id": {
+          "title": "Anchor Id",
+          "type": "string"
+        },
+        "quote": {
+          "title": "Quote",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "revision_id": {
+          "title": "Revision Id",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "PASS",
+            "FAIL",
+            "INCONCLUSIVE"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "anchor_id",
+        "revision_id",
+        "quote",
+        "status",
+        "reason"
+      ],
+      "title": "AnchorCoverage",
+      "type": "object"
+    },
     "AuditFinding": {
       "additionalProperties": false,
       "properties": {
@@ -72,6 +111,13 @@
   },
   "additionalProperties": false,
   "properties": {
+    "anchor_coverage": {
+      "items": {
+        "$ref": "#/$defs/AnchorCoverage"
+      },
+      "title": "Anchor Coverage",
+      "type": "array"
+    },
     "chapter_coverage": {
       "$ref": "#/$defs/Coverage"
     },
@@ -94,7 +140,8 @@
     "summary",
     "findings",
     "chapter_coverage",
-    "series_coverage"
+    "series_coverage",
+    "anchor_coverage"
   ],
   "title": "AuditReport",
   "type": "object"

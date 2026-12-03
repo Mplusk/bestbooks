@@ -1429,6 +1429,17 @@ def test_creative_detail_requires_independent_evidence_and_place(client, monkeyp
         )
         assert report["status"] == "INCONCLUSIVE"
         assert "unsupported_formal_predicate" in report["coverage"]["not_run"]
+        # A reviewer may not fabricate an abbreviated citation using ellipsis.
+        invalid_quote_steps = [dict(step) for step in steps]
+        invalid_quote_steps[2] = {
+            **steps[2],
+            "output": {"findings": [{"severity": "minor", "quote": "Ё..."}]},
+        }
+        bad_quote = final_validate(
+            db, p["id"], s["id"], s["revision_id"], source, invalid_quote_steps
+        )
+        assert bad_quote["status"] == "INCONCLUSIVE"
+        assert "style_reviewer_evidence" in bad_quote["coverage"]["not_run"]
         location.kind = "character"
         db.flush()
         assert (

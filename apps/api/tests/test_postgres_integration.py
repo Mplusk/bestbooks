@@ -10,6 +10,7 @@ from sqlalchemy.orm import sessionmaker
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 from bookfactory import dispatcher, jobs, literature, providers
+from bookfactory import main  # noqa: F401 — register every model for isolated metadata creation
 from bookfactory.db import Base
 
 

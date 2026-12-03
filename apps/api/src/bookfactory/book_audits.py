@@ -10,12 +10,131 @@ from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .db import Base, get_db
-from .literature import Book, Revision, Scene, Validation, book, manifest_hash, now, project, uid
+from .literature import Book, Fact, Revision, Scene, Validation, book, manifest_hash, now, project, uid
 from .branches import main_branch
 from .releases import BookRelease
 from .providers import effective, get_binding
 
 router = APIRouter(tags=["book-audits"])
+
+
+def accepted_anchor_manifest(db, project_id, scenes):
+    """Resolve each author anchor to one accepted, evidence-backed assertion."""
+    from .assertion_anchors import AssertionTimeAnchor, assertion_fingerprint
+
+    revision_scenes = {s.accepted_revision_id: s.id for s in scenes if s.accepted_revision_id}
+    anchors = db.scalars(select(AssertionTimeAnchor).where(
+        AssertionTimeAnchor.project_id == project_id,
+        AssertionTimeAnchor.revision_id.in_(revision_scenes),
+    ).order_by(AssertionTimeAnchor.id)).all()
+    if not anchors:
+        return []
+    anchored_revisions = {a.revision_id for a in anchors}
+    facts = db.scalars(select(Fact).where(
+        Fact.project_id == project_id, Fact.status == "accepted",
+        Fact.source_revision_id.in_(anchored_revisions), Fact.source_type == "model_extraction",
+        Fact.modality == "narrated_observation",
+    )).all()
+    indexed = {}
+    for fact in facts:
+        revision = db.get(Revision, fact.source_revision_id)
+        if not revision or revision.scene_id != revision_scenes.get(fact.source_revision_id):
+            raise HTTPException(409, "Нарушена связь принятого факта с ревизией")
+        try:
+            fingerprint = assertion_fingerprint(fact, revision)
+        except HTTPException as exc:
+            raise HTTPException(409, "Нет проверяемого доказательства временного факта") from exc
+        indexed.setdefault((revision.id, fingerprint), []).append(fact)
+    result = []
+    for anchor in anchors:
+        if (anchor.scene_id != revision_scenes.get(anchor.revision_id)
+            or not anchor.calendar_id.strip()
+            or not anchor.justification.strip()
+            or anchor.version < 1
+            or anchor.layer not in {"reality", "dream", "memory", "plan"}
+            or not -(2**63) <= anchor.at <= 2**63 - 1):
+            raise HTTPException(409, "Временная привязка относится к другой сцене")
+        original = db.get(Fact, anchor.fact_id)
+        revision = db.get(Revision, anchor.revision_id)
+        if (not original or original.project_id != project_id or not revision
+            or assertion_fingerprint(original, revision) != anchor.fingerprint):
+            raise HTTPException(409, "Нарушена связь привязки с исходным доказательством")
+        found = indexed.get((anchor.revision_id, anchor.fingerprint), [])
+        if len(found) != 1:
+            raise HTTPException(409, "Неоднозначный принятый факт временной привязки")
+        fact = found[0]
+        result.append({
+            "id": anchor.id, "scene_id": anchor.scene_id, "revision_id": anchor.revision_id,
+            "fact_id": fact.id, "fingerprint": anchor.fingerprint, "at": str(anchor.at),
+            "calendar_id": anchor.calendar_id, "layer": anchor.layer,
+            "justification": anchor.justification, "version": anchor.version,
+            "assertion": {"subject": fact.subject, "predicate": fact.predicate,
+                          "value": fact.value, "quote": fact.quote},
+        })
+    anchored_keys = {(a.revision_id, a.fingerprint) for a in anchors}
+    for key, matching in indexed.items():
+        if any(f.predicate.strip().casefold() != "decorative_detail" for f in matching) and key not in anchored_keys:
+            raise HTTPException(409, "Принятый временной факт не имеет привязки")
+    return result
+
+
+def manifest_anchors(manifest):
+    groups = [manifest.get("assertion_time_anchors", [])]
+    groups.extend(p.get("manifest", {}).get("assertion_time_anchors", [])
+                  for p in manifest.get("previous_releases", []))
+    if not all(isinstance(group, list) for group in groups):
+        raise ValueError("Invalid anchor manifest")
+    return [item for group in groups for item in group]
+
+
+def validate_anchor_coverage(anchors, coverage):
+    """Require one evidence-backed assessment for every frozen anchor."""
+    if not isinstance(anchors, list) or not isinstance(coverage, list):
+        return ["ANCHOR_COVERAGE_INCOMPLETE"], False
+    expected = {}
+    for anchor in anchors:
+        if not isinstance(anchor, dict) or not isinstance(anchor.get("id"), str) or not anchor["id"]:
+            return ["ANCHOR_MANIFEST_INVALID"], False
+        key = anchor["id"]
+        assertion = anchor.get("assertion")
+        tick = anchor.get("at")
+        try:
+            valid_tick = isinstance(tick, str) and str(int(tick)) == tick and -(2**63) <= int(tick) <= 2**63 - 1
+        except ValueError:
+            valid_tick = False
+        if (key in expected or not isinstance(assertion, dict)
+            or not isinstance(assertion.get("quote"), str) or not assertion["quote"]
+            or not isinstance(anchor.get("revision_id"), str) or not anchor["revision_id"]
+            or not isinstance(anchor.get("calendar_id"), str) or not anchor["calendar_id"].strip()
+            or anchor.get("layer") not in {"reality", "dream", "memory", "plan"}
+            or not valid_tick):
+            return ["ANCHOR_MANIFEST_INVALID"], False
+        expected[key] = anchor
+    seen = set()
+    failed = False
+    problems = []
+    for item in coverage:
+        if (not isinstance(item, dict) or not isinstance(item.get("anchor_id"), str)
+            or item["anchor_id"] not in expected):
+            problems.append("ANCHOR_COVERAGE_INVALID")
+            continue
+        key = item["anchor_id"]
+        anchor = expected[key]
+        if (key in seen or item.get("revision_id") != anchor.get("revision_id")
+            or item.get("quote") != anchor["assertion"].get("quote")
+            or not isinstance(item.get("quote"), str) or not item["quote"]
+            or not isinstance(item.get("reason"), str) or not item["reason"].strip()
+            or item.get("status") not in {"PASS", "FAIL", "INCONCLUSIVE"}):
+            problems.append("ANCHOR_COVERAGE_INVALID")
+            continue
+        seen.add(key)
+        if item["status"] == "INCONCLUSIVE":
+            problems.append("ANCHOR_COVERAGE_INCOMPLETE")
+        if item["status"] == "FAIL":
+            failed = True
+    if seen != set(expected):
+        problems.append("ANCHOR_COVERAGE_INCOMPLETE")
+    return sorted(set(problems)), failed
 
 
 class BookAudit(Base):
@@ -254,6 +373,7 @@ def build_book_manifest(
     events = db.scalars(
         select(WorldEvent).where(WorldEvent.project_id == project_id).order_by(WorldEvent.id)
     ).all()
+    anchors = accepted_anchor_manifest(db, project_id, scenes)
 
     def values(obj, fields):
         return {name: getattr(obj, name) for name in fields}
@@ -269,7 +389,8 @@ def build_book_manifest(
             "scenes": items,
             "previous_releases": previous,
             "storyline_checks": storyline_checks,
-            "entities": [values(x, ("id", "name", "kind", "description")) for x in entities],
+            "entities": [values(x, ("id", "name", "kind", "description", "aliases")) for x in entities],
+            **({"assertion_time_anchors": anchors} if anchors else {}),
             "world_events": [
                 values(
                     x,
@@ -354,6 +475,8 @@ def claim_book_audit(db: Session, audit_id: str) -> dict | None:
     if not item or item.status != "queued":
         return None
     try:
+        if manifest_hash(item.manifest) != item.manifest_sha256:
+            raise HTTPException(409, "Сохранённый снимок книги повреждён")
         current = build_book_manifest(db, item.project_id, item.book_id, item.manifest)
         if manifest_hash(current) != item.manifest_sha256:
             raise HTTPException(409, "Снимок книги изменился")
@@ -388,6 +511,9 @@ def complete_book_audit(
     item = db.scalar(select(BookAudit).where(BookAudit.id == audit_id).with_for_update())
     if item is None or item.status != "running" or item.fence != fence:
         return None
+    if manifest_hash(item.manifest) != item.manifest_sha256:
+        item.status, item.error, item.lease = "paused_stale", "Сохранённый снимок книги повреждён", 0
+        return encoded(item, True)
     if error:
         item.status = (
             "unknown_remote_outcome" if error == "unknown_remote_outcome" else "paused_provider"
@@ -410,6 +536,23 @@ def complete_book_audit(
             {x["revision_id"]: x["text"] for x in previous["manifest"].get("scenes", [])}
         )
     problems = []
+    try:
+        anchors = manifest_anchors(item.manifest)
+        anchor_problems, anchor_failed = validate_anchor_coverage(
+            anchors, report.get("anchor_coverage", [])
+        )
+        for anchor in anchors:
+            if not isinstance(anchor, dict):
+                continue
+            text = revisions.get(anchor.get("revision_id"))
+            assertion = anchor.get("assertion")
+            quote = assertion.get("quote") if isinstance(assertion, dict) else None
+            if not isinstance(text, str) or not isinstance(quote, str) or not quote or text.count(quote) != 1:
+                anchor_problems.append("ANCHOR_MANIFEST_INVALID")
+        problems.extend(anchor_problems)
+    except (ValueError, TypeError, AttributeError):
+        problems.append("ANCHOR_MANIFEST_INVALID")
+        anchor_failed = False
     for finding in report["findings"]:
         if not isinstance(finding, dict) or finding.get("severity") not in (
             "minor",
@@ -445,6 +588,7 @@ def complete_book_audit(
         "findings": report["findings"],
         "chapter_coverage": report.get("chapter_coverage"),
         "series_coverage": report.get("series_coverage"),
+        "anchor_coverage": report.get("anchor_coverage", []),
         "problems": problems,
         "manifest_sha256": item.manifest_sha256,
         "method": report.get("method"),
@@ -464,7 +608,7 @@ def complete_book_audit(
         "INCONCLUSIVE"
         if problems
         else "FAIL"
-        if coverage_failed
+        if coverage_failed or anchor_failed
         or any(
             f.get("severity") in ("major", "blocker")
             for f in report["findings"]

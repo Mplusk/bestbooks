@@ -13,6 +13,7 @@ from sqlalchemy import (
     event,
     func,
     literal_column,
+    or_,
     select,
     text,
 )
@@ -108,6 +109,53 @@ def selected_branch(db, project_id, id=None):
     return main_branch(db, project_id)
 
 
+def uncovered_anchor_revisions(db, project_id):
+    """Find anchored revisions with accepted observations lacking sound evidence."""
+    from .assertion_anchors import AssertionTimeAnchor, assertion_fingerprint
+    from .literature import Fact
+
+    anchors = db.scalars(select(AssertionTimeAnchor).where(
+        AssertionTimeAnchor.project_id == project_id
+    )).all()
+    if not anchors:
+        return set()
+    if len(anchors) > 500:
+        # Avoid unbounded evidence lookups; excluding more text is safer than
+        # showing a revision whose coverage has not been checked.
+        return {anchor.revision_id for anchor in anchors}
+    grouped = {}
+    unsafe = set()
+    for anchor in anchors:
+        revision = db.get(Revision, anchor.revision_id)
+        original = db.get(Fact, anchor.fact_id)
+        try:
+            if (not revision or revision.scene_id != anchor.scene_id or not original
+                or original.project_id != project_id
+                or assertion_fingerprint(original, revision) != anchor.fingerprint):
+                raise ValueError("Invalid anchor")
+        except (HTTPException, ValueError):
+            unsafe.add(anchor.revision_id)
+            continue
+        grouped.setdefault(anchor.revision_id, set()).add(anchor.fingerprint)
+    facts = db.scalars(select(Fact).where(
+        Fact.project_id == project_id,
+        Fact.status == "accepted",
+        Fact.modality == "narrated_observation",
+        Fact.source_revision_id.in_(select(AssertionTimeAnchor.revision_id).where(
+            AssertionTimeAnchor.project_id == project_id
+        )),
+    )).all()
+    for fact in facts:
+        revision = db.get(Revision, fact.source_revision_id)
+        try:
+            fingerprint = assertion_fingerprint(fact, revision) if revision else None
+        except HTTPException:
+            fingerprint = None
+        if not fingerprint or fingerprint not in grouped.get(fact.source_revision_id, set()):
+            unsafe.add(fact.source_revision_id)
+    return unsafe
+
+
 def matched(
     db,
     project_id,
@@ -138,6 +186,37 @@ def matched(
             func.coalesce(SceneScope.calendar_id, "story") == calendar,
             SceneScope.layer == layer,
         )
+        # A previous scene can contain facts later than its starting time. A
+        # whole returned excerpt could reveal any of them, so exclude the
+        # entire revision unless every explicit anchor is visible at this
+        # clock and in this world. Anchor declarations currently belong only
+        # to main; they cannot establish an alternative branch's chronology.
+        from .assertion_anchors import AssertionTimeAnchor
+
+        branch = get_branch(db, project_id, branch_id)
+        anchors = select(AssertionTimeAnchor.id).where(
+            AssertionTimeAnchor.project_id == project_id,
+            AssertionTimeAnchor.scene_id == Scene.id,
+            AssertionTimeAnchor.revision_id == Revision.id,
+        )
+        if branch.is_main:
+            anchors = anchors.where(or_(
+                AssertionTimeAnchor.at > clock,
+                AssertionTimeAnchor.calendar_id != calendar,
+                AssertionTimeAnchor.layer != layer,
+            ))
+        query = query.where(~anchors.exists())
+        uncovered = uncovered_anchor_revisions(db, project_id)
+        if len(uncovered) > 500:
+            # Bound SQL parameter counts conservatively for very large projects.
+            any_anchor = select(AssertionTimeAnchor.id).where(
+                AssertionTimeAnchor.project_id == project_id,
+                AssertionTimeAnchor.scene_id == Scene.id,
+                AssertionTimeAnchor.revision_id == Revision.id,
+            )
+            query = query.where(~any_anchor.exists())
+        elif uncovered:
+            query = query.where(~Revision.id.in_(uncovered))
     if db.get_bind().dialect.name == "postgresql":
         lexical = literal_column("literature_revisions.search_vector")
         tsquery = func.websearch_to_tsquery(text("'russian'::regconfig"), q)

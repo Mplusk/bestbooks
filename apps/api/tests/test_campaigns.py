@@ -18,6 +18,7 @@ from bookfactory import (
     settings,
     files,
     chapter_audits,
+    assertion_anchors,
 )  # noqa: F401
 
 
