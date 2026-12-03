@@ -28,6 +28,18 @@ PROMPT = """Оцени сцену на русском языке. Рукопис
 При недостатке данных укажи INCOMPLETE."""
 
 
+QUOTE_RETRY = (
+    "В прошлой оценке не удалось подтвердить дословную цитату. Проверь сцену заново "
+    "по тем же критериям. Для каждого примера скопируй один уникальный фрагмент "
+    "внутри одного абзаца из текста сцены. Сохрани регистр, ё, тире, пробелы и "
+    "пунктуацию. Не склеивай реплики. При нехватке контекста укажи INCOMPLETE."
+)
+
+
+class InvalidQuote(ValueError):
+    pass
+
+
 class Coverage(Strict):
     criterion: Criterion
     status: Literal["CHECKED", "NOT_APPLICABLE", "INCOMPLETE"]
@@ -51,7 +63,7 @@ def assess(text, output, policy):
 
     def locate(q):
         if not q.strip() or text.find(q) < 0 or text.find(q) != text.rfind(q):
-            raise ValueError("Нужна точная уникальная цитата")
+            raise InvalidQuote("Цитата отсутствует в сцене или встречается несколько раз")
         return text.index(q)
 
     for c in report.coverage:

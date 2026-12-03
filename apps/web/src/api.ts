@@ -78,6 +78,7 @@ export type Routing = {
 };
 export type Job = {
   id: string;
+  scene_title?: string | null;
   kind: string;
   status: string;
   stage: string;
@@ -90,6 +91,8 @@ export type Job = {
     status: string;
     output?: string | object;
     candidate?: string;
+    reason?: string;
+    retry_instruction?: string;
     revision_id?: string;
     provider?: string;
     model?: string;

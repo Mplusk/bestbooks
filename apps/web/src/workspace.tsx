@@ -1076,6 +1076,7 @@ function RunsPage() {
               >
                 <span>
                   <strong>{j.kind === 'quality' ? 'Литературная оценка' : j.kind}</strong>
+                  {j.scene_title && <small>{j.scene_title}</small>}
                   <small>
                     {j.stage} · {new Date(j.created_at).toLocaleString('ru-RU')}
                   </small>
@@ -1106,6 +1107,8 @@ function RunsPage() {
               {details.data.steps?.map((s, i) => (
                 <div key={i}>
                   <strong>{roleLabels[s.role] || s.role}</strong> · {s.status}
+                  {s.reason && <p>{s.reason}</p>}
+                  {s.retry_instruction && <p>Назначена одна повторная проверка с уточнением требований к цитатам.</p>}
                   {s.quality && <QualityReport report={s.quality} job={selected} step={i + 1}
                     revision={s.revision_id} provider={s.provider} model={s.actual_model || s.model}
                     created={details.data?.created_at} review={s.output} />}

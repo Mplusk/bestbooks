@@ -255,6 +255,7 @@ def show(r, full=False):
         id=r.id,
         project_id=r.project_id,
         scene_id=r.scene_id,
+        scene_title=r.source.get("scene_title"),
         branch_id=r.source.get("branch_id"),
         kind=r.kind,
         status=r.status,
@@ -1009,12 +1010,18 @@ def execute(id):
                 call_source = pair_source if role in PAIRS else r.source
                 if role == "editor":
                     previous = lqe_edits.targets(r)
+                instructions = r.instructions
+                if role == "quality" and any(
+                    step.get("stage_index") == r.stage and step.get("status") == "invalid_quote"
+                    for step in r.steps
+                ):
+                    instructions += "\n" + lqe_quality.QUOTE_RETRY
                 record = call(
                     binding,
                     c,
                     role,
                     call_source,
-                    r.instructions,
+                    instructions,
                     previous,
                     {**r.routing.get("configuration", {}), "retry_attempts_used": attempts_used},
                     preview.add,
@@ -1101,8 +1108,19 @@ def execute(id):
                         if role == "quality":
                             try:
                                 record["quality"] = lqe_quality.assess(r.source["text"], record["output"], lqe_edits.policy(r))
-                            except ValueError:
-                                r.status, r.error, r.lease = "paused_review", "Литературная проверка неполна или цитаты не подтверждены", 0
+                            except ValueError as exc:
+                                invalid = isinstance(exc, lqe_quality.InvalidQuote)
+                                retry = invalid and not any(
+                                    s.get("stage_index") == r.stage and s.get("status") == "invalid_quote"
+                                    for s in r.steps
+                                )
+                                record["status"] = "invalid_quote" if invalid else "incomplete"
+                                record["reason"] = str(exc) if invalid else "Неполная проверка критериев или замечаний"
+                                if retry:
+                                    record["retry_instruction"] = lqe_quality.QUOTE_RETRY
+                                r.steps = [*r.steps[:-1], dict(record)]
+                                r.status = ("paused_user" if pending == "pause_requested" else "queued") if retry else "paused_review"
+                                r.error, r.lease, r.due = (None if retry else record["reason"]), 0, 0
                                 log(db, r)
                                 return
                         else:

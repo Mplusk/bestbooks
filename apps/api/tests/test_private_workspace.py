@@ -119,6 +119,7 @@ def test_catalog_routing_and_durable_jobs(
     login(client, mailbox)
     continuity_checks = []
     pairs = []
+    bad_quotes = []
     # Synthetic transport. Each local correction changes one word. Use the
     # immutable first text to detect cumulative loss even after two local wins.
     originals = ["вчерась", "оттудова", "здеся", "ихний"]
@@ -154,6 +155,7 @@ def test_catalog_routing_and_durable_jobs(
             elif "facts" in schema["properties"]:
                 content = json.dumps({"facts": []})
             elif "coverage" in schema["properties"]:
+                quote = bad_quotes.pop(0) if bad_quotes else "серебряная нить"
                 content = json.dumps(
                     {
                         "spelling": "CLEAR",
@@ -163,7 +165,7 @@ def test_catalog_routing_and_durable_jobs(
                             {
                                 "criterion": key,
                                 "status": "CHECKED",
-                                "quote": "серебряная нить",
+                                "quote": quote,
                                 "reason": "Синтетическая проверка",
                             }
                             for key in KEYS
@@ -359,6 +361,19 @@ def test_catalog_routing_and_durable_jobs(
     assert roles.count("regression_original") == max(0, applied - 1)
     assert roles[-1] == "final_validate"
     assert (steps[-1]["status"] == "PASS") == (scenario == "normal")
+    if preset == "openai_gemini" and not required_repairs:
+        for misses in (1, 2):
+            bad_quotes.extend(["Несуществующая цитата"] * misses)
+            check = client.post(P + "/jobs", json={**data, "kind": "quality"}).json()
+            assert check["scene_title"]
+            for _ in range(3):
+                jobs.execute.run(check["id"])
+            report = client.get(P + "/jobs/" + check["id"]).json()
+            assert len(report["steps"]) == 2
+            assert report["steps"][0]["status"] == "invalid_quote"
+            assert report["steps"][0]["retry_instruction"]
+            assert report["status"] == ("succeeded" if misses == 1 else "paused_review")
+            assert client.get(scene_url).json()["revision_id"] == head["revision_id"]
 
 
 def test_interactions_controlled_continuation():
