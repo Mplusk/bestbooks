@@ -264,6 +264,11 @@ def ensure_current(db, row):
         or literature.manifest_hash(current_manifest(db, row)) != row.manifest_sha256
     ):
         return False
+    if "segments" in row.report:
+        from .lqe_segments import combine
+
+        verified = combine(row.manifest, row.report["segments"], row.report["synthesis"])
+        return verified == row.report and not verified["quality"]["blockers"]
     verified = assess(row.manifest, row.report["output"])
     saved = {
         k: v

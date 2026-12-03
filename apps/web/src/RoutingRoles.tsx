@@ -1,4 +1,5 @@
 import { Readiness } from './Readiness';
+import { ReplaceModels } from './ReplaceModels';
 import { specialistRoles } from './specialistRoles';
 import { useQuery } from '@tanstack/react-query';
 import { Qualification } from './Qualification';
@@ -277,6 +278,7 @@ function RoleEditor({
           ))}
         </select>
       </label>
+      <ReplaceModels bindings={bindings} cache={cache} labels={labels} change={update} />
       <div className="role-list">
         {initial.roles.map((role) => {
           const binding = bindings[role] ?? { connection_id: '', model: '', fallbacks: [] };

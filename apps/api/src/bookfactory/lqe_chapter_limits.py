@@ -43,7 +43,7 @@ def measure(db, run, candidate=None):
     members = db.scalars(
         select(ChapterScene.scene_id)
         .where(ChapterScene.chapter_id == chapter_id)
-        .order_by(ChapterScene.scene_id)
+        .order_by(ChapterScene.order, ChapterScene.scene_id)
     ).all()
     preview = candidate is not None
     rounds = int(preview)

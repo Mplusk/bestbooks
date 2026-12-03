@@ -13,7 +13,7 @@ type Quality = {
 type Audit = {
   id:string; current:boolean; status:string; error?:string; created_at:string;
   provider:string; model:string; revisions:Scene[];
-  report?:{quality?:Quality; output?:{transitions?:Transition[]; _actual_model?:string}};
+  report?:{quality?:Quality; segments?:unknown[]; synthesis?:unknown; output?:{transitions?:Transition[]; _actual_model?:string}};
 };
 type Data = {title:string; scenes:Scene[]; reports:Audit[]};
 const labels:Record<string,string> = {
@@ -40,6 +40,8 @@ export function ChapterResult({title,row}:{title:string;row:Audit}) {
     {!row.current && <p className="notice">Историческая оценка. Актуальность не подтверждена.</p>}
     <p>{new Date(row.created_at).toLocaleString('ru-RU')} · {row.provider} · {row.report?.output?._actual_model||row.model}</p>
     {row.error && <p className="error">{row.error}</p>}
+    {row.report?.segments && <p>Проверка по целым сценам · {row.report.segments.length} из {row.revisions.length}.
+      {' '}{row.report.synthesis ? 'Итоговая оценка учитывает отчёты всех сцен и отрывки на стыках.' : 'Итоговая оценка пока не подтверждена.'}</p>}
     {q && <>
       <h4>Оценка главы · {q.total} из 100</h4>
       <table><thead><tr><th>Критерий</th><th>Баллы</th><th>Порог</th></tr></thead>
@@ -80,7 +82,7 @@ export function ChapterQuality({base,chapterId,sceneIds}:{base:string;chapterId:
   }
   return <section className="campaign-form">
     <h3>Литературная оценка главы</h3>
-    <p>Критик прочитает текущие версии основной ветки в порядке главы, проверит переходы и оценит текст по десяти критериям. Рукопись останется без изменений.</p>
+    <p>Критик проверит текущие версии основной ветки и переходы. Для длинной главы возможны отдельные платные запросы по каждой сцене и итоговая проверка по отчётам и отрывкам. Рукопись останется без изменений.</p>
     {query.error && <p className="error">Не удалось получить свежую оценку.</p>}
     {error && <p role="alert" className="error">{error}</p>}
     <div className="row-actions">

@@ -3,7 +3,7 @@
 import pytest
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select
-from test_assertion_anchors import client, make_assertion
+from test_assertion_anchors import client, make_assertion  # noqa: F401
 
 from bookfactory import (
     assertion_anchors,
@@ -15,7 +15,7 @@ from bookfactory import (
 
 
 @pytest.fixture
-def case(client):
+def case(client, request):  # noqa: F811
     client.app.include_router(world_observations.router, prefix="/api/v1")
     project, scene, _ = make_assertion(client)
     p, s, r = project["id"], scene["id"], scene["revision_id"]
@@ -32,6 +32,23 @@ def case(client):
         == 200
     )
     with client.factory.begin() as db:
+        if getattr(request, "param", None):
+            entity = db.scalar(
+                select(semantic.Entity).where(semantic.Entity.name == "конверт")
+            )
+            semantic.stage_event(
+                p,
+                semantic.WorldBody(
+                    entity_id=entity.id,
+                    predicate="holder",
+                    value=request.param,
+                    at=1,
+                    layer="reality",
+                    source="Прошлая сцена",
+                ),
+                db,
+            )
+            db.flush()
         source = jobs.scene_context(db, p, s)
         first, second = "Сначала конверт лежал.", "Потом Тим взял письмо."
 
@@ -120,7 +137,12 @@ def case(client):
     response = client.get(path)
     assert response.status_code == 200, response.text
     view = response.json()
-    assert [x["mode"] for x in view["rows"]] == ["event", "anchor", "anchor", None]
+    mode = {"Тим": "anchor", "Соня": "transition"}.get(
+        getattr(request, "param", None), "event"
+    )
+    # A different claim sharing the disputed quote stays blocked until re-review.
+    other = None if mode == "transition" else "anchor"
+    assert [x["mode"] for x in view["rows"]] == [mode, other, "anchor", None]
     rows = [
         dict(
             fact_id=x["fact_id"],
@@ -157,6 +179,38 @@ def test_explicit_observations_only(case):
             db.get(lit.Fact, r["fact_id"]).status == "proposal" for r in body["rows"]
         )
     assert c.post(path, json=body).status_code == 409
+
+
+@pytest.mark.parametrize("case", ["Тим", "Соня"], indirect=True)
+def test_existing_holder_requires_exact_confirmation_or_unchanged_anchor(case):
+    c, path, body = case
+    body["rows"] = body["rows"][:1]
+    row = body["rows"][0]
+    previous = c.get(path).json()["rows"][0]["previous"]
+    transition = previous["value"] != "Тим"
+    if transition:
+        assert c.post(path, json=body).status_code == 409
+        row["mode"] = "anchor"
+        assert c.post(path, json=body).status_code == 409
+        row.update(mode="transition", expected_prior=previous, confirm_transition=True)
+    else:
+        row["mode"] = "transition"
+        assert c.post(path, json=body).status_code == 409
+        row["mode"] = "anchor"
+    result = c.post(path, json=body)
+    assert result.status_code == 201, result.text
+    assert result.json()["events"] == int(transition)
+    with c.factory() as db:
+        events = db.scalars(
+            select(semantic.WorldEvent).order_by(semantic.WorldEvent.at)
+        ).all()
+        assert len(events) == 1 + int(transition)
+        assert (
+            events[0].id == previous["reference"]
+            and events[0].value == previous["value"]
+        )
+        if transition:
+            assert events[0].id in events[1].source
 
 
 @pytest.mark.parametrize(

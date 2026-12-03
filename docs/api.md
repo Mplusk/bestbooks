@@ -76,6 +76,8 @@
 | GET | `/api/v1/projects/{project_id}/chapters/{chapter_id}/quality` | Results |
 | POST | `/api/v1/projects/{project_id}/chapters/{chapter_id}/quality` | Start |
 | POST | `/api/v1/projects/{project_id}/chapters/{chapter_id}/quality/protect` | Protect |
+| GET | `/api/v1/projects/{project_id}/chapters/{chapter_id}/revision-plans` | Plans |
+| POST | `/api/v1/projects/{project_id}/chapters/{chapter_id}/revision-plans/{run_id}` | Decide |
 | POST | `/api/v1/projects/{project_id}/chapters/{chapter_id}/scenes` | Attach Scene |
 | DELETE | `/api/v1/projects/{project_id}/chapters/{chapter_id}/scenes/{scene_id}` | Detach Scene |
 | GET | `/api/v1/projects/{project_id}/documents` | List Documents |

@@ -56,11 +56,56 @@ it('requires the exact snapshot, entity, allowed action, reason, quote and signe
     ),
   ).toThrow();
 });
-it.each([false, true])('does not save before explicit confirmation, JSON mode %s', async (importing) => {
+it.each([false, true])(
+  'does not save before explicit confirmation, JSON mode %s',
+  async (importing) => {
+    const fetcher = vi.fn(
+      async (_url: string, init?: RequestInit) =>
+        new Response(
+          JSON.stringify(init?.method === 'POST' ? { registered: 1, events: 0, anchors: 1 } : source),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    );
+    vi.stubGlobal('fetch', fetcher);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <WorldObservations project="p" scene="s" run="r" />
+      </QueryClientProvider>,
+    );
+    expect(fetcher).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Разобрать события и время по цитатам'));
+    await screen.findByText('Нужен разбор');
+    if (importing) {
+      fireEvent.click(screen.getByLabelText(/Вставить редакторский/));
+      fireEvent.change(screen.getByLabelText('Черновик решений JSON'), {
+        target: { value: JSON.stringify(batch) },
+      });
+    } else {
+      fireEvent.click(screen.getByLabelText('Включить утверждение 1'));
+      fireEvent.change(screen.getByLabelText('Вид записи'), { target: { value: 'anchor' } });
+      fireEvent.change(screen.getByLabelText('Общая отметка времени'), { target: { value: row.at } });
+      fireEvent.change(screen.getByLabelText('Общее основание'), { target: { value: row.reason } });
+    }
+    fireEvent.click(screen.getByText('Проверить и показать перед записью'));
+    expect(await screen.findByText(/Предпросмотр/)).toBeTruthy();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText('Зарегистрировать показанные записи'));
+    await screen.findByText(/Зарегистрировано утверждений/);
+    const [url, init] = fetcher.mock.calls[1];
+    expect(url).toBe('/api/v1/projects/p/scenes/s/reviews/r/world-observations');
+    expect(JSON.parse(String(init?.body))).toEqual({
+      ...batch,
+      rows: [{ ...row, quote: fact.quote }],
+    });
+  },
+);
+it('requires separate confirmation and sends the previous state shown for each transition', async () => {
+  const previous = { reference: 'old', predicate: 'location', value: 'Дом', at: '2' };
+  const data = { ...source, rows: [{ ...fact, mode: 'anchor', previous }] };
   const fetcher = vi.fn(
     async (_url: string, init?: RequestInit) =>
       new Response(
-        JSON.stringify(init?.method === 'POST' ? { registered: 1, events: 0, anchors: 1 } : source),
+        JSON.stringify(init?.method === 'POST' ? { registered: 1, events: 1, anchors: 1 } : data),
         { headers: { 'content-type': 'application/json' } },
       ),
   );
@@ -70,26 +115,24 @@ it.each([false, true])('does not save before explicit confirmation, JSON mode %s
       <WorldObservations project="p" scene="s" run="r" />
     </QueryClientProvider>,
   );
-  expect(fetcher).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText('Разобрать события и время по цитатам'));
-  await screen.findByText('Нужен разбор');
-  if (importing) {
-    fireEvent.click(screen.getByLabelText(/Вставить редакторский/));
-    fireEvent.change(screen.getByLabelText('Черновик решений JSON'), {
-      target: { value: JSON.stringify(batch) },
-    });
-  } else {
-    fireEvent.click(screen.getByLabelText('Включить утверждение 1'));
-    fireEvent.change(screen.getByLabelText('Вид записи'), { target: { value: 'anchor' } });
-    fireEvent.change(screen.getByLabelText('Общая отметка времени'), { target: { value: row.at } });
-    fireEvent.change(screen.getByLabelText('Общее основание'), { target: { value: row.reason } });
-  }
+  fireEvent.click(await screen.findByLabelText('Включить утверждение 1'));
+  fireEvent.change(screen.getByLabelText('Вид записи'), { target: { value: 'transition' } });
+  fireEvent.change(screen.getByLabelText('Общая отметка времени'), { target: { value: row.at } });
+  fireEvent.change(screen.getByLabelText('Общее основание'), { target: { value: row.reason } });
   fireEvent.click(screen.getByText('Проверить и показать перед записью'));
-  expect(await screen.findByText(/Предпросмотр/)).toBeTruthy();
+  const submit = await screen.findByText('Зарегистрировать показанные записи');
+  expect(screen.getByText(/Переход от location/)).toBeTruthy();
+  fireEvent.click(submit);
   expect(fetcher).toHaveBeenCalledTimes(1);
-  fireEvent.click(screen.getByText('Зарегистрировать показанные записи'));
+  fireEvent.click(screen.getByLabelText(/Подтверждаю каждый переход/));
+  fireEvent.click(submit);
   await screen.findByText(/Зарегистрировано утверждений/);
-  const [url, init] = fetcher.mock.calls[1];
-  expect(url).toBe('/api/v1/projects/p/scenes/s/reviews/r/world-observations');
-  expect(JSON.parse(String(init?.body))).toEqual({ ...batch, rows: [{ ...row, quote: fact.quote }] });
+  expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body)).rows[0]).toEqual({
+    ...row,
+    mode: 'transition',
+    quote: fact.quote,
+    expected_prior: previous,
+    confirm_transition: true,
+  });
 });

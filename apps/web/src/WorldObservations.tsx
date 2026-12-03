@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, json } from './api';
 
-type Mode = 'anchor' | 'event';
+type Mode = 'anchor' | 'event' | 'transition';
+type Prior = { reference: string; predicate: string; value: string; at: string };
 type Entity = { id: string; name: string; kind: string };
 type Fact = {
   fact_id: string;
@@ -13,6 +14,8 @@ type Fact = {
   mode: Mode | null;
   entities: Entity[];
   blocked: string | null;
+  previous?: Prior | null;
+  transition_only?: boolean;
 };
 type Source = {
   revision_id: string;
@@ -29,15 +32,26 @@ type Item = {
   mode: Mode;
   at: string;
   reason: string;
+  expected_prior?: Prior;
+  confirm_transition?: true;
 };
 type Batch = { expected_revision_id: string; snapshot: string; rows: Item[] };
 type Result = { registered: number; events: number; anchors: number };
-const modes = { anchor: 'Только привязка времени', event: 'Событие мира и привязка времени' };
+const modes = {
+  anchor: 'Только привязка времени',
+  event: 'Событие мира и привязка времени',
+  transition: 'Подтвердить смену состояния',
+};
 function eligible(row: Fact) {
   return !row.blocked && !!row.mode && row.entities.length === 1;
 }
 function record(v: unknown, keys: string[]) {
-  if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).some((k) => !keys.includes(k)))
+  if (
+    !v ||
+    typeof v !== 'object' ||
+    Array.isArray(v) ||
+    Object.keys(v).some((k) => !keys.includes(k))
+  )
     throw new Error('Проверьте поля JSON по шаблону.');
   return v as Record<string, unknown>;
 }
@@ -57,7 +71,11 @@ export function validateBatch(source: Source, input: unknown): Batch {
     seen.add(f.fact_id);
     if (r.entity_id !== f.entities[0].id || ('quote' in r && r.quote !== f.quote))
       throw new Error(prefix + 'Не совпадает карточка или точная цитата.');
-    if (r.mode !== 'anchor' && !(r.mode === 'event' && f.mode === 'event'))
+    if (
+      !(r.mode === 'anchor' && !f.transition_only) &&
+      !(r.mode === 'event' && f.mode === 'event') &&
+      !(r.mode === 'transition' && f.previous)
+    )
       throw new Error(prefix + 'Проверьте вид записи.');
     if (
       typeof r.at !== 'string' ||
@@ -77,6 +95,23 @@ export function validateBatch(source: Source, input: unknown): Batch {
       reason: r.reason.trim(),
     };
   });
+  const latest = new Map<string, Prior>();
+  rows.sort((a, b) => (BigInt(a.at) < BigInt(b.at) ? -1 : BigInt(a.at) > BigInt(b.at) ? 1 : 0));
+  for (const r of rows) {
+    const f = source.rows.find((x) => x.fact_id === r.fact_id)!;
+    const key = JSON.stringify([r.entity_id, f.predicate === 'lost' ? 'holder' : f.predicate]);
+    if (r.mode === 'anchor') continue;
+    const prior = latest.get(key) ?? f.previous;
+    if (prior && BigInt(prior.at) >= BigInt(r.at))
+      throw new Error('Каждое новое состояние должно следовать за предыдущим.');
+    if (r.mode === 'transition' && prior) r.expected_prior = prior;
+    latest.set(key, {
+      reference: 'fact:' + r.fact_id,
+      predicate: f.predicate,
+      value: f.value,
+      at: r.at,
+    });
+  }
   return { expected_revision_id: source.revision_id, snapshot: source.snapshot, rows };
 }
 function Evidence({ fact: f }: { fact: Fact }) {
@@ -86,6 +121,12 @@ function Evidence({ fact: f }: { fact: Fact }) {
         {f.subject} · {f.predicate} · {f.value}
       </p>
       <blockquote style={{ whiteSpace: 'pre-wrap' }}>{f.quote}</blockquote>
+      {f.previous && (
+        <p>
+          Последнее записанное состояние · {f.previous.at} · {f.previous.predicate} ·{' '}
+          {f.previous.value}
+        </p>
+      )}
       <p>
         Утверждение · <code>{f.fact_id}</code>
       </p>
@@ -140,10 +181,15 @@ export function WorldObservations({
         <>
           <p>
             Отметьте только подтверждённые наблюдения. Для уже зарегистрированного события выберите
-            только время. Неоднозначные имена разберите отдельно в разделе «Авторский разбор извлечения».
-            Не назначайте общее имя всей серии ради одной цитаты.
+            только время. Неоднозначные имена разберите отдельно в разделе «Авторский разбор
+            извлечения». Не назначайте общее имя всей серии ради одной цитаты.
           </p>
-          <button type="button" className="button" disabled={q.isFetching} onClick={() => q.refetch()}>
+          <button
+            type="button"
+            className="button"
+            disabled={q.isFetching}
+            onClick={() => q.refetch()}
+          >
             Обновить доказательства
           </button>
           {q.isFetching ? (
@@ -170,6 +216,7 @@ function Editor({
   const qc = useQueryClient();
   const [preview, setPreview] = useState<Batch>(),
     [busy, setBusy] = useState(false),
+    [confirmed, setConfirmed] = useState(false),
     [error, setError] = useState(''),
     [importing, setImporting] = useState(false);
   const wrap = (rows: unknown[]) => ({
@@ -187,6 +234,7 @@ function Editor({
     })),
   );
   function prepare(form: FormData) {
+    setConfirmed(false);
     setError('');
     try {
       const draft = importing
@@ -201,7 +249,8 @@ function Editor({
                 at:
                   String(form.get('at-' + f.fact_id) ?? '').trim() ||
                   String(form.get('commonAt') ?? '').trim(),
-                reason: String(form.get('reason-' + f.fact_id) ?? '').trim() || form.get('commonReason'),
+                reason:
+                  String(form.get('reason-' + f.fact_id) ?? '').trim() || form.get('commonReason'),
               })),
           );
       setPreview(validateBatch(s, draft));
@@ -216,11 +265,19 @@ function Editor({
     }
   }
   async function submit(batch: Batch) {
-    if (busy) return;
+    if (busy || (!confirmed && batch.rows.some((r) => r.mode === 'transition'))) return;
     setBusy(true);
     setError('');
     try {
-      const result = await api<Result>(path, json(batch));
+      const result = await api<Result>(
+        path,
+        json({
+          ...batch,
+          rows: batch.rows.map((r) =>
+            r.mode === 'transition' ? { ...r, confirm_transition: true } : r,
+          ),
+        }),
+      );
       applied(result);
       for (const k of [
         'timeline',
@@ -277,8 +334,10 @@ function Editor({
           <fieldset hidden={!importing} disabled={!importing}>
             <p>
               Скопируйте шаблон, оставьте только проверенные строки, заполните at строкой и reason
-              пояснением. Поле quote необязательно. Точная цитата будет взята из этого снимка и показана
-              перед записью. Можно заменить event на anchor для привязки без нового события.
+              пояснением. Поле quote необязательно. Точная цитата будет взята из этого снимка и
+              показана перед записью. Можно заменить event на anchor для привязки без нового события.
+              Для изменения ранее записанного состояния укажите transition. Проверьте переход в
+              предпросмотре.
             </p>
             <label>
               Шаблон доступных строк
@@ -319,13 +378,15 @@ function Editor({
               ) : (
                 <fieldset hidden={importing} disabled={importing}>
                   <label>
-                    <input type="checkbox" name={'choose-' + f.fact_id} /> Включить утверждение {i + 1}
+                    <input type="checkbox" name={'choose-' + f.fact_id} /> Включить утверждение{' '}
+                    {i + 1}
                   </label>
                   <label>
                     Вид записи
                     <select name={'mode-' + f.fact_id} defaultValue={f.mode!}>
                       {f.mode === 'event' && <option value="event">{modes.event}</option>}
-                      <option value="anchor">{modes.anchor}</option>
+                      {f.previous && <option value="transition">{modes.transition}</option>}
+                      {!f.transition_only && <option value="anchor">{modes.anchor}</option>}
                     </select>
                   </label>
                   <label>
@@ -352,8 +413,8 @@ function Editor({
         <section>
           <h4>Предпросмотр · утверждений {preview.rows.length}</h4>
           <p>
-            Проверьте каждую цитату, карточку, время и основание. Запись изменит данные мира. Текст сцены
-            останется прежним.
+            Проверьте каждую цитату, карточку, время и основание. Запись изменит данные мира. Текст
+            сцены останется прежним.
           </p>
           {preview.rows.map((r) => (
             <article key={r.fact_id}>
@@ -362,12 +423,40 @@ function Editor({
                 {modes[r.mode]} · {r.at}
               </strong>
               <p>{r.reason}</p>
+              {r.expected_prior && (
+                <p>
+                  Переход от {r.expected_prior.predicate} «{r.expected_prior.value}» в момент{' '}
+                  {r.expected_prior.at} ({r.expected_prior.reference}) к «
+                  {s.rows.find((f) => f.fact_id === r.fact_id)!.value}» в момент {r.at}. История
+                  сохранится.
+                </p>
+              )}
             </article>
           ))}
-          <button type="button" className="button" disabled={busy} onClick={() => setPreview(undefined)}>
+          <button
+            type="button"
+            className="button"
+            disabled={busy}
+            onClick={() => setPreview(undefined)}
+          >
             Вернуться без записи
           </button>
-          <button type="button" className="button" disabled={busy} onClick={() => submit(preview)}>
+          {preview.rows.some((r) => r.mode === 'transition') && (
+            <label>
+              <input
+                type="checkbox"
+                checked={confirmed}
+                onChange={(e) => setConfirmed(e.target.checked)}
+              />
+              Подтверждаю каждый переход по цитате и предыдущему состоянию
+            </label>
+          )}
+          <button
+            type="button"
+            className="button"
+            disabled={busy || (!confirmed && preview.rows.some((r) => r.mode === 'transition'))}
+            onClick={() => submit(preview)}
+          >
             Зарегистрировать показанные записи
           </button>
         </section>

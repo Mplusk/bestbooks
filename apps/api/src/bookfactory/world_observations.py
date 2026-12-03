@@ -14,7 +14,7 @@ from . import semantic as world
 from .db import get_db
 from .formal_rules import evaluate_rules
 from .revalidation import enqueue_snapshot_change
-from .story_time import Tick, Timing
+from .story_time import Tick, Timing, timing_of
 
 router = APIRouter(tags=["Мир"])
 PATH = "/projects/{project_id}/scenes/{scene_id}/reviews/{run_id}/world-observations"
@@ -31,7 +31,15 @@ STATE = {
     "ability",
 }
 LOCAL = {"scene_occurrence": "character", "decorative_detail": "place"}
-Mode = Literal["event", "anchor"]
+Mode = Literal["event", "anchor", "transition"]
+
+
+class Prior(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reference: str
+    predicate: str
+    value: str
+    at: str
 
 
 class Choice(BaseModel):
@@ -42,6 +50,8 @@ class Choice(BaseModel):
     at: Tick
     reason: str = Field(min_length=1, max_length=1000)
     mode: Mode
+    expected_prior: Prior | None = None
+    confirm_transition: Literal[True] | None = None
 
     @field_validator("at", mode="before")
     @classmethod
@@ -73,6 +83,8 @@ class Candidate(BaseModel):
     mode: Mode | None
     entities: list[EntityChoice]
     blocked: str | None
+    previous: Prior | None
+    transition_only: bool
 
 
 class Preview(BaseModel):
@@ -220,14 +232,15 @@ def candidates(db, p, s, rid):
         select(world.Entity).where(world.Entity.project_id == p)
     ).all()
     names = world.entity_index(entities)
-    properties = {
-        (entity_id, "holder" if predicate == "lost" else predicate)
-        for entity_id, predicate in db.execute(
-            select(world.WorldEvent.entity_id, world.WorldEvent.predicate).where(
-                world.WorldEvent.project_id == p, world.WorldEvent.layer == frame["layer"]
-            )
+    properties = {}
+    for event in db.scalars(
+        select(world.WorldEvent).where(
+            world.WorldEvent.project_id == p, world.WorldEvent.layer == frame["layer"]
         )
-    }
+    ):
+        properties.setdefault(
+            property_key(event.entity_id, event.predicate), []
+        ).append(event)
     existing = set(
         db.scalars(
             select(anchors.AssertionTimeAnchor.fingerprint).where(
@@ -264,6 +277,15 @@ def candidates(db, p, s, rid):
             key=lambda e: e.id,
         )
         blocked = None
+        previous = None
+        transition_only = False
+        history = (
+            properties.get(property_key(matches[0].id, pred), [])
+            if len(matches) == 1
+            else []
+        )
+        if simple_history(history, frame.get("calendar_id") or "story"):
+            previous = prior(max(history, key=lambda e: e.at))
         if (
             fact.modality != "narrated_observation"
             or fact.holder
@@ -280,8 +302,10 @@ def candidates(db, p, s, rid):
             blocked = "Уточните имя или псевдоним сущности мира и повторите проверку"
         elif pred in LOCAL and matches[0].kind != LOCAL[pred]:
             blocked = "Тип сущности не подходит этому наблюдению"
-        elif not fact.quote or revision.text.find(fact.quote) != revision.text.rfind(
-            fact.quote
+        elif (
+            not fact.quote
+            or fact.quote not in revision.text
+            or revision.text.find(fact.quote) != revision.text.rfind(fact.quote)
         ):
             blocked = "Нужна однозначная цитата"
         else:
@@ -329,6 +353,20 @@ def candidates(db, p, s, rid):
                     or q in fact.quote
                     or fact.quote in q
                 ):
+                    if (
+                        previous
+                        and pred in {"owner", "holder"}
+                        and previous.predicate == pred
+                        and issue.get("category") == "FORMAL_CANON"
+                        and issue.get("severity") == "major"
+                        and issue.get("fact_id") == fid
+                        and q == fact.quote
+                        and issue.get("source_ids") == [previous.reference]
+                        and issue.get("description")
+                        == "Утверждение противоречит зарегистрированному состоянию"
+                    ):
+                        transition_only = True
+                        continue
                     blocked = (
                         "Сначала разберите существенное замечание к этому фрагменту"
                     )
@@ -336,6 +374,8 @@ def candidates(db, p, s, rid):
         if not blocked:
             key = matches[0].id, "holder" if pred == "lost" else pred
             mode = "anchor" if pred in LOCAL or key in properties else "event"
+            if transition_only:
+                mode = "transition"
         rows.append(
             Candidate(
                 fact_id=fid,
@@ -348,6 +388,8 @@ def candidates(db, p, s, rid):
                     EntityChoice(id=e.id, name=e.name, kind=e.kind) for e in matches
                 ],
                 blocked=blocked,
+                previous=previous,
+                transition_only=transition_only,
             )
         )
     snapshot = lit.manifest_hash(
@@ -383,32 +425,121 @@ def preview(project_id: str, scene_id: str, run_id: str, db: Database) -> Previe
     return candidates(db, project_id, scene_id, run_id)[0]
 
 
+def property_key(entity, predicate):
+    return entity, "holder" if predicate == "lost" else predicate
+
+
+def simple_history(events, calendar):
+    if not events or len({e.at for e in events}) != len(events):
+        return False
+    for e in events:
+        t = timing_of(e)
+        if (
+            e.at is None
+            or e.holder_id
+            or t.calendar_id != calendar
+            or t.time_kind != "exact"
+            or t.start_min != e.at
+            or t.start_max != e.at
+            or t.event_shape != "instant"
+            or t.links
+            or t.anchor_event_id
+            or t.open_started
+            or t.open_ended
+            or t.end_min is not None
+            or t.end_max is not None
+        ):
+            return False
+    return True
+
+
+def prior(event, references=None):
+    return Prior(
+        reference=(references or {}).get(event.id, event.id),
+        predicate=event.predicate,
+        value=event.value,
+        at=str(event.at),
+    )
+
+
+def same_state(event, row):
+    return (
+        event.predicate == row.predicate
+        and lit.normalized(event.value).strip().casefold()
+        == lit.normalized(row.value).strip().casefold()
+    )
+
+
+def check_transition(choice, row, events, view, references):
+    relevant = [
+        e
+        for e in events
+        if e.layer == view.layer
+        and property_key(e.entity_id, e.predicate)
+        == property_key(choice.entity_id, row.predicate)
+    ]
+    if choice.mode != "transition" and (
+        choice.expected_prior or choice.confirm_transition
+    ):
+        conflict("Подтверждение перехода допустимо только при смене состояния")
+    if choice.mode == "anchor":
+        if row.transition_only:
+            conflict("Нужно отдельно подтвердить смену состояния")
+        if relevant and row.predicate in STATE:
+            state = world.project_state(
+                relevant, choice.at, view.layer, None, view.calendar_id
+            )
+            ids = {x["id"] for x in state["items"]}
+            if (
+                state["uncertain"]
+                or len(ids) != 1
+                or not any(e.id in ids and same_state(e, row) for e in relevant)
+            ):
+                conflict(
+                    "В этот момент состояние не совпадает. Проверьте время или оформите переход"
+                )
+        return ""
+    if not relevant:
+        if choice.mode != "event":
+            conflict("Нет исходного состояния для перехода")
+        return ""
+    if not simple_history(relevant, view.calendar_id) or any(
+        e.at >= choice.at for e in relevant
+    ):
+        conflict(
+            "Есть совпадающее или более позднее событие, неоднозначное время либо другой календарь. Проверьте хронологию отдельно"
+        )
+    last = max(relevant, key=lambda e: e.at)
+    if same_state(last, row):
+        conflict("Состояние не изменилось. Выберите только привязку времени")
+    if choice.mode == "event" and all(e.id in references for e in relevant):
+        return "\nПредыдущее событие " + last.id
+    expected = prior(last, references)
+    if (
+        choice.mode != "transition"
+        or choice.confirm_transition is not True
+        or choice.expected_prior != expected
+    ):
+        conflict("Подтвердите переход от точного предыдущего состояния")
+    return (
+        "\nПодтверждён переход от события "
+        + last.id
+        + " · "
+        + expected.model_dump_json()
+    )
+
+
 def add_observation(db, p, preview, row, choice, entities, events, frame, proof):
+    from .temporal_facts import temporal_marker
 
     pred = row.predicate
     if not row.value.strip() or len(row.value) > 2000:
         conflict("Слишком длинное или пустое значение события")
     related = {"holder", "lost"} if pred in ("holder", "lost") else {pred}
-    relevant = [
-        e
-        for e in events
-        if e.entity_id == choice.entity_id
-        and e.layer == preview.layer
-        and e.predicate in related
-    ]
-    if any(e.at is None or e.at >= choice.at or e.timing for e in relevant):
-        conflict(
-            "Уже есть событие в этот или более поздний момент либо сложная датировка. Проверьте хронологию отдельно"
-        )
-    if relevant:
-        conflict(
-            "Уже есть состояние этого свойства. Для неизменного состояния выберите только время, переход зарегистрируйте отдельно"
-        )
     aliases = world.entity_index(entities)
     for declaration in db.scalars(
         select(lit.Fact).where(
             lit.Fact.project_id == p,
-            lit.Fact.source_type == "author_declaration",
             lit.Fact.status == "accepted",
         )
     ):
@@ -417,9 +548,20 @@ def add_observation(db, p, preview, row, choice, entities, events, frame, proof)
             in aliases.get(world.entity_name_key(declaration.subject), {})
             and declaration.predicate.strip().casefold() in related
         ):
-            conflict(
-                "Есть авторское утверждение этого свойства. Проверьте его отдельно"
-            )
+            if declaration.source_type == "author_declaration":
+                conflict(
+                    "Есть авторское утверждение этого свойства. Проверьте его отдельно"
+                )
+            if declaration.modality != "narrated_observation":
+                continue
+            marker = temporal_marker(db, p, declaration)
+            if not marker or (
+                marker[1] == preview.layer
+                and (marker[0] != preview.calendar_id or marker[2] >= choice.at)
+            ):
+                conflict(
+                    "Время принятого факта не подтверждено или изменение может затронуть его. Проверьте канон отдельно"
+                )
     problems, missing = evaluate_rules(
         entities,
         events,
@@ -476,8 +618,9 @@ def register(
         select(world.WorldEvent).where(world.WorldEvent.project_id == project_id)
     ).all()
     created = []
+    references = {}
     selected = set()
-    for choice in sorted(body.rows, key=lambda item: item.at):
+    for choice in sorted(body.rows, key=lambda item: (item.at, item.mode == "anchor")):
         row = options.get(choice.fact_id)
         if (
             not row
@@ -487,6 +630,7 @@ def register(
             or len(row.entities) != 1
             or choice.entity_id != row.entities[0].id
             or (choice.mode == "event" and row.mode != "event")
+            or (choice.mode == "transition" and not row.previous)
         ):
             conflict(
                 "Проверьте выбранное утверждение, сущность, цитату, режим и основание"
@@ -508,6 +652,7 @@ def register(
             + " · сущность "
             + choice.entity_id
         )
+        proof += check_transition(choice, row, [*existing, *created], view, references)
         anchors.stage_anchor(
             project_id,
             scene_id,
@@ -522,24 +667,20 @@ def register(
             ),
             db,
         )
-        if choice.mode == "event":
-            if any(
-                e.entity_id == choice.entity_id
-                and e.at == choice.at
-                and (
-                    e.predicate == row.predicate
-                    or {e.predicate, row.predicate} == {"holder", "lost"}
-                )
-                for e in created
-            ):
-                conflict(
-                    "Два состояния одного свойства в один момент. Уточните время или выберите только привязку"
-                )
-            created.append(
-                add_observation(
-                    db, project_id, view, row, choice, entities, existing, frame, proof
-                )
+        if choice.mode in {"event", "transition"}:
+            event = add_observation(
+                db,
+                project_id,
+                view,
+                row,
+                choice,
+                entities,
+                [*existing, *created],
+                frame,
+                proof,
             )
+            created.append(event)
+            references[event.id] = "fact:" + row.fact_id
     enqueue_snapshot_change(
         db, project_id, "observations:" + view.snapshot, "world_observations"
     )

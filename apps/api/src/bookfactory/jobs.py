@@ -1305,7 +1305,14 @@ def execute(id):
                             record["regression"] = report
                             if report["status"] in {"REVIEW", "REJECT"}:
                                 r.steps = [*r.steps[:-1], dict(record)]
-                                r.status, r.error, r.lease = "paused_review", "Правка не применена. " + " ".join(report["reasons"]), 0
+                                # Full evidence stays on the step. PostgreSQL limits the
+                                # queue summary to 160 characters, even for several blockers.
+                                notice = (
+                                    "План переработки в разделе «Главы». "
+                                    if role == "editor" and report.get("chapter_limits")
+                                    else "Правка не применена. "
+                                )
+                                r.status, r.error, r.lease = "paused_review", (notice + " ".join(report["reasons"]))[:160], 0
                                 log(db, r)
                                 return
                             if report["status"] == "PASS" and r.kind == "compare":
@@ -1456,7 +1463,8 @@ def execute(id):
                             # expects each model step to have an actual provider.
                             r.steps = [*r.steps[:-1], {**r.steps[-1], "chapter_limits": budget}]
                             if budget["reasons"]:
-                                r.status, r.error = "paused_review", " ".join(budget["reasons"])
+                                notice = "План переработки в разделе «Главы». " if budget.get("chapter_id") else ""
+                                r.status, r.error = "paused_review", (notice + " ".join(budget["reasons"]))[:160]
                                 r.lease = 0
                                 log(db, r)
                                 return

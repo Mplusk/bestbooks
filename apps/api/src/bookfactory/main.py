@@ -35,6 +35,7 @@ from . import assertion_anchors
 from . import world_observations
 from . import extraction_decisions
 from . import lqe_textru
+from . import lqe_plans
 from . import archived_decisions
 from . import decision_canon  # Register provenance table for migrations and fresh schemas.
 
@@ -60,6 +61,7 @@ for module in (
     lqe_originality,
     lqe_external,
     lqe_textru,
+    lqe_plans,
     lqe_history,
     revalidation,
     storylines,

@@ -189,3 +189,83 @@ def test_protect_snapshot_atomic(client, monkeypatch):  # noqa: F811
         ).status_code
         == 404
     )
+
+
+def test_segmented_chapter_queue_and_replay(client, monkeypatch):  # noqa: F811
+    import copy
+
+    _, path, first, second, raw, p, b = setup(client, monkeypatch)
+    calls = []
+    block = False
+
+    class Transport:
+        def count_tokens(self, model, material):
+            return (
+                100000
+                if first["text"] in material
+                and second["text"] in material
+                and "opening" not in material
+                else 100
+            )
+
+        def generate(self, model, family, system, payload, limit, schema):
+            scenes = json.loads(payload)["scenes"]
+            calls.append(scenes)
+            out = copy.deepcopy(raw)
+            if len(scenes) == 1:
+                out["transitions"] = []
+                if block and scenes[0]["text"] == first["text"]:
+                    out["contradictions"] = "ISSUES"
+                    out["findings"] = [
+                        dict(
+                            criterion="plot",
+                            severity="HIGH",
+                            quote=first["text"],
+                            explanation="Разрыв",
+                            recommendation="Сверить",
+                        )
+                    ]
+                for item in out["coverage"]:
+                    item["quote"] = "Выдумка" if len(calls) == 1 else scenes[0]["text"]
+            else:
+                assert [s["opening"] for s in scenes] == [first["text"], second["text"]]
+                assert all(s["review"]["coverage"] for s in scenes)
+            return SimpleNamespace(
+                text=json.dumps(out), model="resolved", response_id="fixture"
+            )
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(audits, "adapter", lambda _: Transport())
+    rid = client.post(path).json()["id"]
+    for expected in ["queued", "queued", "queued", "PASS"]:
+        audits.audit_chapter.run(rid)
+        row = client.get(path).json()["reports"][0]
+        assert row["status"] == expected, row
+    assert len(calls) == 4
+    assert row["report"]["segments"][0]["first_invalid"]
+    with client.factory.begin() as db:
+        assert not chapters.publication_blockers(db, p, b)
+        audit = db.get(audits.ChapterAudit, rid)
+        audit.report = {**audit.report, "segments": audit.report["segments"][::-1]}
+        assert chapters.publication_blockers(db, p, b)
+
+    block = True
+    rid = client.post(path).json()["id"]
+    for _ in range(3):
+        audits.audit_chapter.run(rid)
+    row = client.get(path).json()["reports"][0]
+    assert row["status"] == "FAIL"
+    assert row["report"]["quality"]["checks"]["contradictions"] == "ISSUES"
+    assert (
+        row["report"]["quality"]["evidence"][0]["revision_id"] == first["revision_id"]
+    )
+
+    # A single scene that cannot fit must never be silently cut.
+    monkeypatch.setattr(Transport, "count_tokens", lambda *_: 100000)
+    rid = client.post(path).json()["id"]
+    audits.audit_chapter.run(rid)
+    row = client.get(path).json()["reports"][0]
+    assert row["status"] == "paused_provider"
+    assert len(calls) == 7

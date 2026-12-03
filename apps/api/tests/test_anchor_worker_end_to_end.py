@@ -9,11 +9,11 @@ from types import SimpleNamespace
 from test_assertion_anchors import client, make_assertion  # noqa: F401
 
 
-@pytest.mark.parametrize("movement", [False, True])
+@pytest.mark.parametrize("movement", [False, True, "prior"])
 def test_worker_reuses_extraction_checks_new_context_and_hides_future(
-    client,
+    client,  # noqa: F811
     monkeypatch,
-    movement,  # noqa: F811
+    movement,
 ):
     from sqlalchemy import select
 
@@ -37,6 +37,23 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
         pencil = client.post(
             base + "/entities", json={"name": "карандаш", "kind": "item"}
         ).json()
+        if movement == "prior":
+            from bookfactory import semantic
+
+            with client.factory.begin() as db:
+                prior = semantic.stage_event(
+                    project,
+                    semantic.WorldBody(
+                        entity_id=pencil["id"],
+                        predicate="location",
+                        value="стол",
+                        at=0,
+                        layer="reality",
+                        source="Предыдущая сцена",
+                    ),
+                    db,
+                )
+                prior_id = prior.id
         text = " ".join(q for q, _, _ in positions) + " " + s["text"]
         changed = client.put(
             base + f"/scenes/{scene}",
@@ -247,6 +264,32 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
         same = copy.deepcopy(batch)
         same["rows"][2]["at"] = same["rows"][1]["at"]
         assert client.post(batch_url, json=same).status_code == 409
+        if movement == "prior":
+            previous = review.json()["rows"][1]["previous"]
+            assert previous == dict(
+                reference=prior_id, predicate="location", value="стол", at="0"
+            )
+            assert client.post(batch_url, json=batch).status_code == 409
+            for item, (_, value, tick) in zip(
+                batch["rows"][1:], positions, strict=True
+            ):
+                item.update(
+                    mode="transition", expected_prior=previous, confirm_transition=True
+                )
+                previous = dict(
+                    reference="fact:" + item["fact_id"],
+                    predicate="location",
+                    value=value,
+                    at=tick,
+                )
+            for change in (
+                dict(confirm_transition=None),
+                dict(expected_prior=previous),
+                dict(at="0"),
+            ):
+                wrong = copy.deepcopy(batch)
+                wrong["rows"][-1].update(change)
+                assert client.post(batch_url, json=wrong).status_code == 409
     created = client.post(batch_url, json=batch)
     assert created.status_code == 201, created.text
     assert created.json() == dict.fromkeys(

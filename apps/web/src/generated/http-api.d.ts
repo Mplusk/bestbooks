@@ -890,6 +890,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/chapters/{chapter_id}/revision-plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Plans */
+        get: operations["plans_api_v1_projects__project_id__chapters__chapter_id__revision_plans_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/chapters/{chapter_id}/revision-plans/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Decide */
+        post: operations["decide_api_v1_projects__project_id__chapters__chapter_id__revision_plans__run_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/chapters/{chapter_id}/scenes": {
         parameters: {
             query?: never;
@@ -2001,7 +2035,7 @@ export interface components {
             /** Expected Revision Id */
             expected_revision_id: string;
             /** Rows */
-            rows: components["schemas"]["Choice"][];
+            rows: components["schemas"]["bookfactory__world_observations__Choice"][];
             /** Snapshot */
             snapshot: string;
         };
@@ -2108,13 +2142,16 @@ export interface components {
             /** Fact Id */
             fact_id: string;
             /** Mode */
-            mode: ("event" | "anchor") | null;
+            mode: ("event" | "anchor" | "transition") | null;
             /** Predicate */
             predicate: string;
+            previous: components["schemas"]["Prior"] | null;
             /** Quote */
             quote: string;
             /** Subject */
             subject: string;
+            /** Transition Only */
+            transition_only: boolean;
             /** Value */
             value: string;
         };
@@ -2204,24 +2241,6 @@ export interface components {
             order: number;
             /** Title */
             title: string;
-        };
-        /** Choice */
-        Choice: {
-            /** At */
-            at: string | number;
-            /** Entity Id */
-            entity_id: string;
-            /** Fact Id */
-            fact_id: string;
-            /**
-             * Mode
-             * @enum {string}
-             */
-            mode: "event" | "anchor";
-            /** Quote */
-            quote: string;
-            /** Reason */
-            reason: string;
         };
         /** ComparisonRequest */
         ComparisonRequest: {
@@ -2589,6 +2608,17 @@ export interface components {
             rows: components["schemas"]["Candidate"][];
             /** Snapshot */
             snapshot: string;
+        };
+        /** Prior */
+        Prior: {
+            /** At */
+            at: string;
+            /** Predicate */
+            predicate: string;
+            /** Reference */
+            reference: string;
+            /** Value */
+            value: string;
         };
         /** Probe */
         Probe: {
@@ -3096,6 +3126,18 @@ export interface components {
             /** Target */
             target: string;
         };
+        /** Choice */
+        bookfactory__lqe_plans__Choice: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "approve_plan" | "reject_plan";
+            /** Reason */
+            reason: string;
+            /** Snapshot */
+            snapshot: string;
+        };
         /** Consent */
         bookfactory__lqe_textru__Consent: {
             /** Fingerprint */
@@ -3130,6 +3172,27 @@ export interface components {
             due_book_id: string;
             /** Entity Id */
             entity_id: string;
+        };
+        /** Choice */
+        bookfactory__world_observations__Choice: {
+            /** At */
+            at: string | number;
+            /** Confirm Transition */
+            confirm_transition?: true | null;
+            /** Entity Id */
+            entity_id: string;
+            expected_prior?: components["schemas"]["Prior"] | null;
+            /** Fact Id */
+            fact_id: string;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "event" | "anchor" | "transition";
+            /** Quote */
+            quote: string;
+            /** Reason */
+            reason: string;
         };
     };
     responses: never;
@@ -5407,6 +5470,75 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ProtectChapter"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    plans_api_v1_projects__project_id__chapters__chapter_id__revision_plans_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                chapter_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    decide_api_v1_projects__project_id__chapters__chapter_id__revision_plans__run_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                chapter_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["bookfactory__lqe_plans__Choice"];
             };
         };
         responses: {

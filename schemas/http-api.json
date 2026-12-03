@@ -355,7 +355,7 @@
           },
           "rows": {
             "items": {
-              "$ref": "#/components/schemas/Choice"
+              "$ref": "#/components/schemas/bookfactory__world_observations__Choice"
             },
             "maxItems": 100,
             "minItems": 1,
@@ -665,7 +665,8 @@
               {
                 "enum": [
                   "event",
-                  "anchor"
+                  "anchor",
+                  "transition"
                 ],
                 "type": "string"
               },
@@ -679,6 +680,16 @@
             "title": "Predicate",
             "type": "string"
           },
+          "previous": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Prior"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "quote": {
             "title": "Quote",
             "type": "string"
@@ -686,6 +697,10 @@
           "subject": {
             "title": "Subject",
             "type": "string"
+          },
+          "transition_only": {
+            "title": "Transition Only",
+            "type": "boolean"
           },
           "value": {
             "title": "Value",
@@ -700,7 +715,9 @@
           "quote",
           "mode",
           "entities",
-          "blocked"
+          "blocked",
+          "previous",
+          "transition_only"
         ],
         "title": "Candidate",
         "type": "object"
@@ -975,61 +992,6 @@
           "title"
         ],
         "title": "ChapterInput",
-        "type": "object"
-      },
-      "Choice": {
-        "additionalProperties": false,
-        "properties": {
-          "at": {
-            "anyOf": [
-              {
-                "pattern": "^-?[0-9]+$",
-                "type": "string"
-              },
-              {
-                "format": "int64",
-                "type": "integer"
-              }
-            ],
-            "title": "At"
-          },
-          "entity_id": {
-            "title": "Entity Id",
-            "type": "string"
-          },
-          "fact_id": {
-            "title": "Fact Id",
-            "type": "string"
-          },
-          "mode": {
-            "enum": [
-              "event",
-              "anchor"
-            ],
-            "title": "Mode",
-            "type": "string"
-          },
-          "quote": {
-            "minLength": 1,
-            "title": "Quote",
-            "type": "string"
-          },
-          "reason": {
-            "maxLength": 1000,
-            "minLength": 1,
-            "title": "Reason",
-            "type": "string"
-          }
-        },
-        "required": [
-          "fact_id",
-          "entity_id",
-          "quote",
-          "at",
-          "reason",
-          "mode"
-        ],
-        "title": "Choice",
         "type": "object"
       },
       "ComparisonRequest": {
@@ -1915,6 +1877,35 @@
           "rows"
         ],
         "title": "Preview",
+        "type": "object"
+      },
+      "Prior": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "predicate": {
+            "title": "Predicate",
+            "type": "string"
+          },
+          "reference": {
+            "title": "Reference",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reference",
+          "predicate",
+          "value",
+          "at"
+        ],
+        "title": "Prior",
         "type": "object"
       },
       "Probe": {
@@ -3428,6 +3419,38 @@
         "title": "Input",
         "type": "object"
       },
+      "bookfactory__lqe_plans__Choice": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "approve_plan",
+              "reject_plan"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "snapshot": {
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Snapshot",
+            "type": "string"
+          }
+        },
+        "required": [
+          "snapshot",
+          "action",
+          "reason"
+        ],
+        "title": "Choice",
+        "type": "object"
+      },
       "bookfactory__lqe_textru__Consent": {
         "additionalProperties": false,
         "properties": {
@@ -3514,6 +3537,84 @@
           "due_book_id"
         ],
         "title": "Input",
+        "type": "object"
+      },
+      "bookfactory__world_observations__Choice": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+$",
+                "type": "string"
+              },
+              {
+                "format": "int64",
+                "type": "integer"
+              }
+            ],
+            "title": "At"
+          },
+          "confirm_transition": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirm Transition"
+          },
+          "entity_id": {
+            "title": "Entity Id",
+            "type": "string"
+          },
+          "expected_prior": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Prior"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fact_id": {
+            "title": "Fact Id",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "event",
+              "anchor",
+              "transition"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "quote": {
+            "minLength": 1,
+            "title": "Quote",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fact_id",
+          "entity_id",
+          "quote",
+          "at",
+          "reason",
+          "mode"
+        ],
+        "title": "Choice",
         "type": "object"
       }
     }
@@ -6988,6 +7089,123 @@
         "summary": "Protect",
         "tags": [
           "chapter-audits"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/chapters/{chapter_id}/revision-plans": {
+      "get": {
+        "operationId": "plans_api_v1_projects__project_id__chapters__chapter_id__revision_plans_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "chapter_id",
+            "required": true,
+            "schema": {
+              "title": "Chapter Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Plans",
+        "tags": [
+          "План переработки главы"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/chapters/{chapter_id}/revision-plans/{run_id}": {
+      "post": {
+        "operationId": "decide_api_v1_projects__project_id__chapters__chapter_id__revision_plans__run_id__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "chapter_id",
+            "required": true,
+            "schema": {
+              "title": "Chapter Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/bookfactory__lqe_plans__Choice"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Decide",
+        "tags": [
+          "План переработки главы"
         ]
       }
     },

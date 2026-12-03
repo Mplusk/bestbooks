@@ -1,5 +1,6 @@
 import { BranchChapter } from './BranchChapter';
 import { ChapterQuality } from './ChapterQuality';
+import { RevisionPlans } from './RevisionPlans';
 import { ChapterDashboard } from './ChapterDashboard';
 import { SeriesDrift } from './SeriesDrift';
 import { useRef, useState } from 'react';
@@ -237,6 +238,7 @@ export function Chapters() {
                 </div>
               )}
               <ChapterQuality key={current.id} base={base} chapterId={current.id} sceneIds={current.scene_ids} />
+              <RevisionPlans key={'plans-' + current.id} path={base + '/chapters/' + enc(current.id) + '/revision-plans'} />
               <BranchChapter
                 projectId={id}
                 chapterId={current.id}

@@ -230,7 +230,8 @@ def claim(db, audit_id):
     row.lease = int(time.time()) + 99
     db.flush()
     return {"id": row.id, "binding": row.binding, "manifest": row.manifest, "fence": row.fence,
-            "retry_instruction": (row.report or {}).get("retry_instruction", "")}
+            "retry_instruction": (row.report or {}).get("retry_instruction", ""),
+            "segments": (row.report or {}).get("segments")}
 
 
 def complete(db, audit_id, fence, report=None, error=None):
@@ -254,6 +255,10 @@ def complete(db, audit_id, fence, report=None, error=None):
         row.status, row.error, row.lease = "paused_stale", str(exc.detail), 0
         return encoded(row)
     if row.manifest.get("kind") == lqe_chapters.KIND:
+        if isinstance(report, dict) and report.get("_segmented_step"):
+            from .lqe_segments import finish_step
+            finish_step(row, report)
+            return encoded(row)
         lqe_chapters.finish(row, report)
         return encoded(row)
     try:
@@ -326,13 +331,26 @@ def audit_chapter(audit_id):
                     {"revision_id": s["revision_id"], "title": s["title"], **s["source"]}
                     for s in manifest["scenes"]
                 ]}
-            payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-            material = system + payload + json.dumps(schema, ensure_ascii=False)
-            try:
-                count = api.count_tokens(work["binding"]["model"], material)
-            except Exception:
-                count = len(material.encode())
-            if count > min(model.input_limit or 16000, limits.get("context_tokens",64000)) * 0.9:
+            def prepare(instruction, body):
+                payload = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+                material = instruction + payload + json.dumps(schema, ensure_ascii=False)
+                try:
+                    count = api.count_tokens(work["binding"]["model"], material)
+                except Exception:
+                    count = len(material.encode())
+                return payload, count <= min(model.input_limit or 16000, limits.get("context_tokens",64000)) * 0.9
+
+            segmented = literary and work["segments"] is not None
+            if not segmented:
+                payload, fits = prepare(system, data)
+                segmented = literary and not fits and len(manifest["scenes"]) > 1 and not work["retry_instruction"]
+            if segmented:
+                from .lqe_segments import request
+                system, data = request(manifest, work["segments"] or [])
+                if work["retry_instruction"]:
+                    system += "\n" + work["retry_instruction"]
+                payload, fits = prepare(system, data)
+            if not fits:
                 raise ProviderError("context_overflow_required")
             result = api.generate(
                 work["binding"]["model"],
@@ -346,6 +364,8 @@ def audit_chapter(audit_id):
             report = (lqe_chapters.ChapterQuality if literary else ChapterReport).model_validate_json(result.text).model_dump()
             report["_actual_model"] = result.model
             report["_response_id"] = result.response_id
+            if segmented:
+                report = {"_segmented_step": True, "output": report}
     except Exception as exc:
         error = normalize_error(exc)
     finally:
