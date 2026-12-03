@@ -46,7 +46,7 @@ from .providers import (
 router = APIRouter(tags=["Редакционные задания"])
 celery = Celery(
     "bookfactory",
-    include=["bookfactory.audit_worker", "bookfactory.chapter_audits"],
+    include=["bookfactory.main", "bookfactory.audit_worker", "bookfactory.chapter_audits"],
     broker=os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
 )
 celery.conf.update(
