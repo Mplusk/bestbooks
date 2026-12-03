@@ -19,10 +19,12 @@ erDiagram
     decision_canon_provenance
     editorial_events
     editorial_runs
+    external_origin_reviews
     extraction_decisions
     file_objects
     historical_book_sources
     literary_decisions
+    literary_diagnostics
     literature_book_audits
     literature_book_releases
     literature_books
@@ -53,6 +55,7 @@ erDiagram
     routing_revisions
     storyline_deadlines
     style_card_revisions
+    text_ru_checks
     workspace_config_revisions
     world_assertion_time_anchors
     world_entities
@@ -108,6 +111,7 @@ erDiagram
     editorial_runs ||--o{ editorial_events : "run_id"
     literature_projects ||--o{ editorial_runs : "project_id"
     literature_scenes |o--o{ editorial_runs : "scene_id"
+    literature_books ||--o{ external_origin_reviews : "book_id"
     literature_facts ||--o{ extraction_decisions : "fact_id"
     literature_projects ||--o{ extraction_decisions : "project_id"
     literature_revisions ||--o{ extraction_decisions : "revision_id"
@@ -121,6 +125,7 @@ erDiagram
     literature_revisions |o--o{ literary_decisions : "result_id"
     literature_revisions ||--o{ literary_decisions : "revision_id"
     editorial_runs ||--o{ literary_decisions : "run_id"
+    literature_books ||--o{ literary_diagnostics : "book_id"
     literature_books ||--o{ literature_book_audits : "book_id"
     literature_projects ||--o{ literature_book_audits : "project_id"
     literature_books ||--o{ literature_book_releases : "book_id"
@@ -171,6 +176,7 @@ erDiagram
     literature_projects ||--o{ storyline_deadlines : "project_id"
     style_card_revisions |o--o{ style_card_revisions : "parent_id"
     literature_projects ||--o{ style_card_revisions : "project_id"
+    literature_books ||--o{ text_ru_checks : "book_id"
     literature_facts ||--o{ world_assertion_time_anchors : "fact_id"
     literature_projects ||--o{ world_assertion_time_anchors : "project_id"
     literature_revisions ||--o{ world_assertion_time_anchors : "revision_id"
@@ -360,6 +366,15 @@ erDiagram
 | `preview` | TEXT | да | — |
 | `retry_of` | VARCHAR(36) | да | — |
 
+## external_origin_reviews
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `book_id` | VARCHAR(36) | нет | literature_books.id |
+| `checked_at` | VARCHAR(48) | нет | — |
+| `report` | JSON | нет | — |
+
 ## extraction_decisions
 
 | Столбец | Тип | NULL | Ключ или ссылка |
@@ -421,6 +436,15 @@ erDiagram
 | `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
 | `result_id` | VARCHAR(36) | да | literature_revisions.id |
 | `payload` | JSON | нет | — |
+
+## literary_diagnostics
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `book_id` | VARCHAR(36) | нет | literature_books.id |
+| `checked_at` | VARCHAR(48) | нет | — |
+| `report` | JSON | нет | — |
 
 ## literature_book_audits
 
@@ -810,6 +834,16 @@ erDiagram
 | `samples` | JSON | нет | — |
 | `created_at` | INTEGER | нет | — |
 | `approved_at` | INTEGER | да | — |
+
+## text_ru_checks
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `book_id` | VARCHAR(36) | нет | literature_books.id |
+| `created_at` | VARCHAR(48) | нет | — |
+| `remote_id` | VARCHAR(100) | да | — |
+| `report` | JSON | нет | — |
 
 ## workspace_config_revisions
 

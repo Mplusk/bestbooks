@@ -1,10 +1,12 @@
 import { useState } from 'react';
+import { specialistRoles } from './specialistRoles';
 import { useQuery } from '@tanstack/react-query';
 import { allModels, api, type Binding, type Provider } from './api';
 const roles: Record<string, [string, string][]> = {
   compare: [['regression_reviewer', 'Независимое сравнение версий']],
-  quality: [['style_reviewer', 'Литературная оценка']],
+  quality: [['style_reviewer', 'Литературная оценка по умолчанию'], ...Object.entries(specialistRoles)],
   write: [
+    ...Object.entries(specialistRoles),
     ['writer', 'Автор'],
     ['extractor', 'Извлечение фактов'],
     ['continuity_reviewer', 'Проверка канона'],

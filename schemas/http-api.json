@@ -689,6 +689,11 @@
             ],
             "title": "Parent Id"
           },
+          "sample_rights_confirmed": {
+            "default": false,
+            "title": "Sample Rights Confirmed",
+            "type": "boolean"
+          },
           "samples": {
             "items": {
               "$ref": "#/components/schemas/Sample"
@@ -702,6 +707,7 @@
               "author",
               "series",
               "book",
+              "chapter",
               "scene",
               "voice"
             ],
@@ -1058,30 +1064,6 @@
           "title"
         ],
         "title": "CreateBranch",
-        "type": "object"
-      },
-      "Decision": {
-        "properties": {
-          "base_hash": {
-            "maxLength": 64,
-            "minLength": 64,
-            "title": "Base Hash",
-            "type": "string"
-          },
-          "decision": {
-            "enum": [
-              "approve",
-              "reject"
-            ],
-            "title": "Decision",
-            "type": "string"
-          }
-        },
-        "required": [
-          "decision",
-          "base_hash"
-        ],
-        "title": "Decision",
         "type": "object"
       },
       "DecisionBody": {
@@ -1953,6 +1935,17 @@
             "title": "Chapters",
             "type": "object"
           },
+          "external_review_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Review Id"
+          },
           "fingerprint": {
             "anyOf": [
               {
@@ -1970,6 +1963,20 @@
             },
             "title": "Limitations",
             "type": "array"
+          },
+          "originality_review": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Originality Review"
           },
           "policy": {
             "additionalProperties": true,
@@ -2245,6 +2252,11 @@
             ],
             "title": "Purpose",
             "type": "string"
+          },
+          "rights_confirmed": {
+            "default": false,
+            "title": "Rights Confirmed",
+            "type": "boolean"
           },
           "source": {
             "maxLength": 1000,
@@ -3022,6 +3034,61 @@
         "title": "WorldBody",
         "type": "object"
       },
+      "bookfactory__changes__Decision": {
+        "properties": {
+          "base_hash": {
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Base Hash",
+            "type": "string"
+          },
+          "decision": {
+            "enum": [
+              "approve",
+              "reject"
+            ],
+            "title": "Decision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision",
+          "base_hash"
+        ],
+        "title": "Decision",
+        "type": "object"
+      },
+      "bookfactory__lqe_external__Consent": {
+        "additionalProperties": false,
+        "properties": {
+          "fingerprint": {
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "previous_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Id"
+          },
+          "send_to": {
+            "const": "GPTZero",
+            "title": "Send To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "send_to",
+          "fingerprint"
+        ],
+        "title": "Consent",
+        "type": "object"
+      },
       "bookfactory__lqe_history__Input": {
         "additionalProperties": false,
         "properties": {
@@ -3031,10 +3098,25 @@
               "reject",
               "false_positive",
               "confirm",
-              "reopen"
+              "reopen",
+              "start_fix",
+              "fixed",
+              "dismiss",
+              "accept_as_is"
             ],
             "title": "Action",
             "type": "string"
+          },
+          "expected_current_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Current Revision"
           },
           "previous_id": {
             "anyOf": [
@@ -3069,6 +3151,70 @@
           "reason"
         ],
         "title": "Input",
+        "type": "object"
+      },
+      "bookfactory__lqe_textru__Consent": {
+        "additionalProperties": false,
+        "properties": {
+          "fingerprint": {
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "previous_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Id"
+          },
+          "send_to": {
+            "const": "Text.ru",
+            "title": "Send To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "send_to",
+          "fingerprint",
+          "previous_id"
+        ],
+        "title": "Consent",
+        "type": "object"
+      },
+      "bookfactory__lqe_textru__Decision": {
+        "additionalProperties": false,
+        "properties": {
+          "accepted": {
+            "title": "Accepted",
+            "type": "boolean"
+          },
+          "fingerprint": {
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "previous_count": {
+            "minimum": 0.0,
+            "title": "Previous Count",
+            "type": "integer"
+          },
+          "reason": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fingerprint",
+          "accepted",
+          "reason",
+          "previous_count"
+        ],
+        "title": "Decision",
         "type": "object"
       },
       "bookfactory__storylines__Input": {
@@ -4640,6 +4786,106 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/books/{book_id}/lqe/external-origin": {
+      "get": {
+        "operationId": "state_api_v1_projects__project_id__books__book_id__lqe_external_origin_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "title": "Book Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "State"
+      },
+      "post": {
+        "operationId": "run_api_v1_projects__project_id__books__book_id__lqe_external_origin_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "title": "Book Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/bookfactory__lqe_external__Consent"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Run"
+      }
+    },
     "/api/v1/projects/{project_id}/books/{book_id}/lqe/history": {
       "get": {
         "operationId": "history_api_v1_projects__project_id__books__book_id__lqe_history_get",
@@ -4690,6 +4936,53 @@
       }
     },
     "/api/v1/projects/{project_id}/books/{book_id}/lqe/originality": {
+      "get": {
+        "operationId": "latest_api_v1_projects__project_id__books__book_id__lqe_originality_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "title": "Book Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Latest",
+        "tags": [
+          "Литературное качество"
+        ]
+      },
       "post": {
         "operationId": "check_api_v1_projects__project_id__books__book_id__lqe_originality_post",
         "parameters": [
@@ -4860,6 +5153,293 @@
         "tags": [
           "Литературное качество"
         ]
+      }
+    },
+    "/api/v1/projects/{project_id}/books/{book_id}/lqe/report": {
+      "get": {
+        "operationId": "export_report_api_v1_projects__project_id__books__book_id__lqe_report_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "title": "Book Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "json",
+              "enum": [
+                "json",
+                "md",
+                "txt",
+                "docx",
+                "epub",
+                "pdf"
+              ],
+              "title": "Format",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Export Report",
+        "tags": [
+          "Редакторские решения"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/books/{book_id}/lqe/text-ru": {
+      "get": {
+        "operationId": "state_api_v1_projects__project_id__books__book_id__lqe_text_ru_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "title": "Book Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "State"
+      },
+      "post": {
+        "operationId": "submit_api_v1_projects__project_id__books__book_id__lqe_text_ru_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "title": "Book Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/bookfactory__lqe_textru__Consent"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Submit"
+      }
+    },
+    "/api/v1/projects/{project_id}/books/{book_id}/lqe/text-ru/{rid}/decision": {
+      "post": {
+        "operationId": "decide_api_v1_projects__project_id__books__book_id__lqe_text_ru__rid__decision_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "title": "Book Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rid",
+            "required": true,
+            "schema": {
+              "title": "Rid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/bookfactory__lqe_textru__Decision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Decide"
+      }
+    },
+    "/api/v1/projects/{project_id}/books/{book_id}/lqe/text-ru/{rid}/poll": {
+      "post": {
+        "operationId": "poll_api_v1_projects__project_id__books__book_id__lqe_text_ru__rid__poll_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "title": "Book Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rid",
+            "required": true,
+            "schema": {
+              "title": "Rid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Poll"
       }
     },
     "/api/v1/projects/{project_id}/books/{book_id}/releases": {
@@ -5625,7 +6205,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Decision"
+                "$ref": "#/components/schemas/bookfactory__changes__Decision"
               }
             }
           },

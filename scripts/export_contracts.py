@@ -14,6 +14,7 @@ from sqlalchemy.dialects.postgresql import dialect
 from bookfactory.audit_worker import AuditReport
 from bookfactory.chapter_audits import ChapterReport
 from bookfactory.lqe_chapters import ChapterQuality
+from bookfactory import lqe_specialists
 from bookfactory.db import Base
 from bookfactory.jobs import (
     EDITORIAL_INSTRUCTION,
@@ -107,6 +108,9 @@ def main():
         "docs/api.md": api_document(spec),
         "docs/data-dictionary.md": data_dictionary(),
         "schemas/http-api.json": as_json(spec),
+        "prompts/specialists.v1.json": as_json(
+            lqe_specialists.contract(dict.fromkeys(lqe_specialists.ROLES), strict_schema)["prompts"]
+        ),
         "prompts/editorial.v1.json": as_json(
             {"version": 1, "instruction": EDITORIAL_INSTRUCTION, "defaults": PROMPTS}
         ),
@@ -119,6 +123,7 @@ def main():
         "book_audit": AuditReport,
         "chapter_audit": ChapterReport,
         "chapter_quality": ChapterQuality,
+        "specialist": lqe_specialists.FocusReview,
         "series_outline": SeriesOutline,
     }
     for name, model in schemas.items():

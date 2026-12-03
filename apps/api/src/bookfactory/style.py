@@ -18,7 +18,9 @@ router = APIRouter(prefix="/projects/{project_id}/style", tags=["Стиль и �
 class StyleCard(Base):
     __tablename__ = "style_card_revisions"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
-    project_id: Mapped[str] = mapped_column(ForeignKey("literature_projects.id"), index=True)
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("literature_projects.id"), index=True
+    )
     scope: Mapped[str] = mapped_column(String(16))
     target_id: Mapped[str] = mapped_column(String(36), index=True)
     parent_id: Mapped[str | None] = mapped_column(ForeignKey("style_card_revisions.id"))
@@ -31,6 +33,20 @@ class StyleCard(Base):
 
 
 FIELDS = {
+    "genre",
+    "emotion",
+    "humor_kind",
+    "complexity",
+    "syntax",
+    "dialogue_share",
+    "detail",
+    "phrases",
+    "comparisons",
+    "openings",
+    "endings",
+    "requirements",
+    "address",
+    "voice_changes",
     "language",
     "spelling",
     "tense",
@@ -58,16 +74,18 @@ class Sample(BaseModel):
     purpose: Literal["dialogue", "description", "action", "interior", "other"]
     text: str = Field(min_length=1, max_length=12000)
     source: str = Field(min_length=1, max_length=1000)
+    rights_confirmed: bool = False
 
 
 class CardBody(BaseModel):
-    scope: Literal["author", "series", "book", "scene", "voice"]
+    scope: Literal["author", "series", "book", "chapter", "scene", "voice"]
     target_id: str | None = None
     parent_id: str | None = None
     title: str = Field(min_length=1, max_length=250)
     fields: dict[str, str]
     locks: list[str] = Field(default_factory=list)
     samples: list[Sample] = Field(default_factory=list, max_length=20)
+    sample_rights_confirmed: bool = False
 
 
 def json_card(row):
@@ -83,20 +101,36 @@ def current(db, p, scope, target):
             StyleCard.target_id == target,
             StyleCard.approved_at.is_not(None),
         )
-        .order_by(StyleCard.approved_at.desc(), StyleCard.created_at.desc(), StyleCard.id.desc())
+        .order_by(
+            StyleCard.approved_at.desc(),
+            StyleCard.created_at.desc(),
+            StyleCard.id.desc(),
+        )
         .limit(1)
     )
 
 
 def chain(db, p, scope, target):
+    from .campaigns import ChapterScene, chapter
+
     ids = [("author", p)]
     if scope != "author":
         ids.append(("series", p))
     if scope == "book":
         ids.append(("book", target))
+    if scope == "chapter":
+        ids.extend([("book", chapter(db, p, target).book_id), ("chapter", target)])
     if scope == "scene":
         s = scene(db, p, target)
-        ids.extend([("book", s.book_id), ("scene", target)])
+        ids.append(("book", s.book_id))
+        cid = db.scalar(
+            select(ChapterScene.chapter_id).where(ChapterScene.scene_id == target)
+        )
+        if cid:
+            if chapter(db, p, cid).book_id != s.book_id:
+                raise HTTPException(409, "Глава и сцена относятся к разным книгам")
+            ids.append(("chapter", cid))
+        ids.append(("scene", target))
     if scope == "voice":
         ids.append(("voice", target))
     return ids
@@ -114,11 +148,41 @@ def combine(cards):
         locked.update({key: row.id for key in row.locks})
         refs.append(row.id)
         samples.extend({**x, "revision_id": row.id} for x in row.samples)
-    return {"fields": fields, "locked": locked, "source_revisions": refs, "samples": samples}
+    return {
+        "fields": fields,
+        "locked": locked,
+        "source_revisions": refs,
+        "samples": samples,
+    }
 
 
 def scene_style(db, p, id):
     return combine(current(db, p, s, t) for s, t in chain(db, p, "scene", id))
+
+
+def named_voices(db, p, hints):
+    """Only literal unambiguous public names. Never expand an alias to its hidden identity."""
+    from .semantic import Entity
+
+    if not hints:
+        return {}
+    result = {}
+    for entity in db.scalars(
+        select(Entity)
+        .where(
+            Entity.project_id == p, Entity.kind == "character", Entity.name.in_(hints)
+        )
+        .order_by(Entity.id)
+    ):
+        row = current(db, p, "voice", entity.id)
+        if row:
+            result[entity.name] = {
+                "revision_id": row.id,
+                "fields": row.fields,
+                "locks": row.locks,
+                "samples": row.samples,
+            }
+    return result
 
 
 @router.get("/cards")
@@ -138,11 +202,16 @@ def cards(project_id: str, db: Session = Depends(get_db)):
 @router.post("/cards", status_code=201)
 def create_card(project_id: str, body: CardBody, db: Session = Depends(get_db)):
     project(db, project_id, True)
+    if body.samples and (
+        not body.sample_rights_confirmed
+        or any(not s.text.strip() or not s.source.strip() for s in body.samples)
+    ):
+        raise HTTPException(422, "Укажите источник и подтвердите права на все образцы")
     if (
         not body.fields
         or set(body.fields) - FIELDS
         or set(body.locks) - set(body.fields)
-        or any(len(v) > 3000 for v in body.fields.values())
+        or any(not v.strip() or len(v) > 3000 for v in body.fields.values())
     ):
         raise HTTPException(422, "Проверьте поля и закреплённые правила паспорта")
     target = body.target_id or project_id
@@ -152,6 +221,8 @@ def create_card(project_id: str, body: CardBody, db: Session = Depends(get_db)):
         scene(db, project_id, target)
     if body.scope == "book":
         book(db, project_id, target)
+    if body.scope == "chapter":
+        chain(db, project_id, "chapter", target)
     if body.scope == "voice":
         scoped_entity(db, project_id, target, "character")
     if body.parent_id:
@@ -163,8 +234,11 @@ def create_card(project_id: str, body: CardBody, db: Session = Depends(get_db)):
         ):
             raise HTTPException(409, "Исходный паспорт изменился")
     row = StyleCard(
-        project_id=project_id, target_id=target, **body.model_dump(exclude={"target_id"})
+        project_id=project_id,
+        target_id=target,
+        **body.model_dump(exclude={"target_id", "sample_rights_confirmed"}),
     )
+    row.samples = [{**sample, "rights_confirmed": True} for sample in row.samples]
     db.add(row)
     db.commit()
     return json_card(row)
@@ -172,17 +246,34 @@ def create_card(project_id: str, body: CardBody, db: Session = Depends(get_db)):
 
 @router.post("/cards/{id}/approve")
 def approve_card(project_id: str, id: str, db: Session = Depends(get_db)):
-    project(db, project_id, True)
+    project(db, project_id, True, lock=True)
     row = db.get(StyleCard, id)
     if not row or row.project_id != project_id:
         raise HTTPException(404, "Паспорт не найден")
     old = current(db, project_id, row.scope, row.target_id)
+    if old and old.id == row.id:
+        return json_card(row)
     if old and row.id != old.id and row.parent_id != old.id:
         raise HTTPException(409, "Утверждена другая ревизия. Создайте вариант от неё")
     ancestors = chain(db, project_id, row.scope, row.target_id)[:-1]
     combine([*(current(db, project_id, s, t) for s, t in ancestors), row])
     # A monotonic approval order handles multiple actions within one second.
-    row.approved_at = max(now(), (old.approved_at + 1) if old and old.id != row.id else 0)
+    row.approved_at = max(
+        now(), (old.approved_at + 1) if old and old.id != row.id else 0
+    )
+    db.flush()
+    if row.locks:
+        descendants = db.execute(
+            select(StyleCard.scope, StyleCard.target_id)
+            .where(
+                StyleCard.project_id == project_id, StyleCard.approved_at.is_not(None)
+            )
+            .distinct()
+        ).all()
+        for scope, target in descendants:
+            lineage = chain(db, project_id, scope, target)
+            if (row.scope, row.target_id) in lineage[:-1]:
+                combine(current(db, project_id, s, t) for s, t in lineage)
     db.commit()
     return json_card(row)
 
@@ -197,7 +288,9 @@ def metrics(text):
         "sentences": len(sentences),
         "paragraphs": len(lines),
         "median_sentence_words": statistics.median(lengths) if lengths else 0,
-        "dialogue_paragraphs": sum(x.lstrip().startswith(("—", "–", "«")) for x in lines),
+        "dialogue_paragraphs": sum(
+            x.lstrip().startswith(("—", "–", "«")) for x in lines
+        ),
     }
 
 

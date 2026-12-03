@@ -1,4 +1,5 @@
 import { Qualification } from './Qualification';
+import { specialistRoles } from './specialistRoles';
 import { QualityFields, qualityValues, type QualityPolicy } from './QualityPolicy';
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -14,6 +15,7 @@ type Limits = {
 };
 type Versioned<T> = { version: number; values: T };
 const roles: Record<string, string> = {
+  ...specialistRoles,
   architect: 'Архитектор',
   planner: 'Планирование',
   writer: 'Написание',

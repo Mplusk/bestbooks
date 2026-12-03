@@ -1780,7 +1780,7 @@ def validate_archive(data: Archive):
 
     for card in data.style_cards:
         if (
-            card.scope not in {"author", "series", "book", "scene", "voice"}
+            card.scope not in {"author", "series", "book", "chapter", "scene", "voice"}
             or not card.fields
             or set(card.fields) - FIELDS
             or set(card.locks) - set(card.fields)
@@ -1793,6 +1793,8 @@ def validate_archive(data: Archive):
             if card.scope in {"author", "series"}
             else card.target_id in books
             if card.scope == "book"
+            else card.target_id in chapters
+            if card.scope == "chapter"
             else card.target_id in scenes
             if card.scope == "scene"
             else card.target_id in entities and entities[card.target_id].kind == "character"

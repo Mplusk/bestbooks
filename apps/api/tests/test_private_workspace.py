@@ -120,6 +120,8 @@ def test_catalog_routing_and_durable_jobs(
     continuity_checks = []
     pairs = []
     bad_quotes = []
+    review_findings = []
+    specialists = preset == "openai_gemini" and required_repairs == 1 and scenario == "normal"
     # Synthetic transport. Each local correction changes one word. Use the
     # immutable first text to detect cumulative loss even after two local wins.
     originals = ["вчерась", "оттудова", "здеся", "ихний"]
@@ -154,8 +156,19 @@ def test_catalog_routing_and_durable_jobs(
                 content = json.dumps({"ok": True})
             elif "facts" in schema["properties"]:
                 content = json.dumps({"facts": []})
+            elif "checks" in schema["properties"]:
+                assert "диалог" in instructions.lower()
+                content = json.dumps({
+                    "coverage": {"criterion":"dialogue","status":"NOT_APPLICABLE",
+                                 "quote":"","reason":"Нет реплик"},
+                    "checks":[], "findings":[],
+                })
             elif "coverage" in schema["properties"]:
                 quote = bad_quotes.pop(0) if bad_quotes else "серебряная нить"
+                if specialists and "итоговое заключение" in instructions:
+                    assert [x["role"] for x in json.loads(payload)["источники"]["specialist_reports"]] == [
+                        "dialogue_expert","literary_critic"
+                    ]
                 content = json.dumps(
                     {
                         "spelling": "CLEAR",
@@ -164,13 +177,13 @@ def test_catalog_routing_and_durable_jobs(
                         "coverage": [
                             {
                                 "criterion": key,
-                                "status": "CHECKED",
-                                "quote": quote,
+                                "status": "NOT_APPLICABLE" if specialists and key=="dialogue" else "CHECKED",
+                                "quote": "" if specialists and key=="dialogue" else quote,
                                 "reason": "Синтетическая проверка",
                             }
                             for key in KEYS
                         ],
-                        "findings": [],
+                        "findings": review_findings,
                     }
                 )
             elif "edits" in schema["properties"]:
@@ -271,8 +284,11 @@ def test_catalog_routing_and_durable_jobs(
             ],
             "model": "fixture-model",
         }
-        for role in providers.ROLES
+        for role in providers.ROLES if role not in providers.SPECIALISTS
     }
+    if specialists:
+        for role in ("dialogue_expert","literary_critic","final_reviewer"):
+            bindings[role] = bindings["style_reviewer"]
     result = client.put(P + "/routing", json={"preset": preset, "bindings": bindings})
     assert result.status_code == 200, result.text
     project = client.post(P + "/projects", json={"title": "Архив"}).json()["id"]
@@ -327,6 +343,12 @@ def test_catalog_routing_and_durable_jobs(
     )
     steps = result["steps"]
     roles = [s["role"] for s in steps]
+    if specialists:
+        assert roles.count("dialogue_expert") == roles.count("literary_critic") == 2
+        for step in steps:
+            if step["role"] == "quality":
+                assert step["reviewer_role"] == "final_reviewer"
+                assert len(step["specialist_hashes"]) == 2
     assert roles.count("writer") == int(not initial)
     for step in steps:
         if "provider" in step:
@@ -362,6 +384,8 @@ def test_catalog_routing_and_durable_jobs(
     assert roles[-1] == "final_validate"
     assert (steps[-1]["status"] == "PASS") == (scenario == "normal")
     if preset == "openai_gemini" and not required_repairs:
+        review_findings.append(dict(criterion="style",severity="LOW",quote=originals[0],
+                                    explanation="Проверить оборот",recommendation="Уточнить формулировку"))
         for misses in (1, 2):
             bad_quotes.extend(["Несуществующая цитата"] * misses)
             check = client.post(P + "/jobs", json={**data, "kind": "quality"}).json()
@@ -389,6 +413,13 @@ def test_catalog_routing_and_durable_jobs(
         assert client.get(scene_url).json()["revision_id"] == head["revision_id"]
         history = client.get(P + f"/projects/{project}/books/{book}/lqe/history").json()
         assert any(row["id"] == result["id"] for row in history)
+        issue = next(i for r in history for i in r["issues"] if i["quote"] == originals[0])
+        assert issue["status"] == "OPEN" and issue["confidence"] is None
+        issue_url = scene_url + "/lqe/" + issue["run_id"] + "/decisions"
+        mark = dict(revision_id=head["revision_id"],target=issue["id"],reason="Сверено с текстом")
+        assert client.post(issue_url,json={**mark,"action":"fixed"}).status_code == 409
+        confirmed = client.post(issue_url,json={**mark,"action":"confirm"})
+        assert confirmed.status_code == 200, confirmed.text
         url = scene_url + "/lqe/" + result["id"] + "/decisions"
         choice = dict(revision_id=head["revision_id"],target="comparison",reason="Проверено автором")
         rejected = client.post(url,json={**choice,"action":"reject"})
@@ -399,6 +430,45 @@ def test_catalog_routing_and_durable_jobs(
         current = client.get(scene_url).json()
         assert current["revision_id"] == applied.json()["result_id"]
         assert current["text"] == versions[1] and current["accepted_revision_id"] is None
+        fixed = client.post(issue_url,json={**mark,"action":"fixed","previous_id":confirmed.json()["id"],
+                                            "expected_current_revision":current["revision_id"]})
+        assert fixed.status_code == 200, fixed.text
+        report_url = P + f"/projects/{project}/books/{book}/lqe/report"
+        exported = client.get(report_url)
+        assert "no-store" in exported.headers["cache-control"]
+        assert next(i for r in exported.json()["runs"] for i in r["issues"] if i["id"]==issue["id"])["status"]=="FIXED"
+        row = next(r for r in exported.json()["runs"] if r["id"] == result["id"])
+        assert [d["action"] for d in row["decisions"]] == ["reject", "apply"]
+        change = row["changes"][0]
+        assert change["before"] == head["revision_id"]
+        assert change["after"] == current["revision_id"]
+        assert change["after_score"] is None
+        assert change["regressions"][-1]["status"] == "PASS"
+        md = client.get(report_url + "?format=md")
+        assert "Проверено автором" in md.text and current["revision_id"] in md.text
+        assert client.get(report_url+"?format=html").status_code == 422
+        import io
+        import sys
+        import zipfile
+
+        for fmt in ("txt", "docx", "epub"):
+            response = client.get(report_url + "?format=" + fmt)
+            assert response.status_code == 200
+            assert "no-store" in response.headers["cache-control"]
+            assert "lqe-report." + fmt in response.headers["content-disposition"]
+            assert "x-bookfactory-quality" not in response.headers
+            content = response.content
+            if fmt != "txt":
+                with zipfile.ZipFile(io.BytesIO(content)) as archive:
+                    content = b" ".join(archive.read(n) for n in archive.namelist()
+                                        if n.endswith((".xml", ".xhtml")))
+            assert "Проверено автором".encode() in content
+            assert current["revision_id"].encode() in content
+            assert "Готовность к публикации".encode() in content
+        # Linux CI ships native Pango libraries. Windows developer machines may lack them.
+        if sys.platform != "win32":
+            pdf = client.get(report_url + "?format=pdf")
+            assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
 
 
 def test_interactions_controlled_continuation():

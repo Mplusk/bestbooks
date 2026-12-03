@@ -109,6 +109,17 @@ def test_incomplete_or_fabricated_data_never_approves(mutate):
     assert verdict(data)["status"] == "INCONCLUSIVE"
 
 
+def test_bad_quote_identifies_side_and_dimension_without_echoing_private_text():
+    data = review()
+    row = data["dimensions"][0]
+    row["quote_b"] = "private fabricated quotation"
+    result = verdict(data)
+    assert result["status"] == "INCONCLUSIVE"
+    assert "Вариант B" in result["reasons"][0]
+    assert row["dimension"] in result["reasons"][0]
+    assert row["quote_b"] not in str(result)
+
+
 def test_target_evidence_must_intersect_finding():
     data = review()
     data["targets"][0].update(quote_a="Снег снег")

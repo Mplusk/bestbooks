@@ -1,4 +1,5 @@
 import { Readiness } from './Readiness';
+import { specialistRoles } from './specialistRoles';
 import { useQuery } from '@tanstack/react-query';
 import { Qualification } from './Qualification';
 import { useEffect, useState } from 'react';
@@ -13,6 +14,7 @@ import {
   type Routing,
 } from './api';
 const labels: Record<string, string> = {
+  ...specialistRoles,
   architect: 'Архитектор',
   planner: 'Планирование',
   writer: 'Написание',
@@ -161,7 +163,7 @@ function RoleEditor({
     const expected =
       preset === 'custom' || role === 'embeddings'
         ? null
-        : ['extractor', 'continuity_reviewer', 'style_reviewer', 'series_auditor', 'regression_reviewer'].includes(role)
+        : role in specialistRoles || ['extractor', 'continuity_reviewer', 'style_reviewer', 'series_auditor', 'regression_reviewer'].includes(role)
           ? preset.split('_').at(-1)
           : preset.split('_')[0];
     const operation =
@@ -169,7 +171,7 @@ function RoleEditor({
         ? 'embeddings'
         : role === 'writer'
           ? 'stream'
-          : ['editor', 'extractor', 'continuity_reviewer', 'style_reviewer', 'series_auditor', 'regression_reviewer'].includes(role)
+          : role in specialistRoles || ['editor', 'extractor', 'continuity_reviewer', 'style_reviewer', 'series_auditor', 'regression_reviewer'].includes(role)
             ? 'structured'
             : 'text';
     const family = binding.family || (provider?.provider === 'openai' ? 'responses' : 'interactions');
@@ -261,7 +263,8 @@ function RoleEditor({
         <div>
           <h2>Назначения ролей</h2>
           <p>Профиль ограничивает выбор провайдеров. Сохранение назначений не запускает генерацию.</p>
-          <p>Литературную оценку и сравнение версий выполняет модель проверки стиля. Для независимого сравнения выберите для неё и редактора разные модели.</p>
+          <p>По умолчанию литературную оценку и сравнение выполняет модель проверки стиля. Назначьте для сравнения модель, независимую от редактора.</p>
+          <p>Каждый назначенный профильный специалист добавляет отдельный платный вызов при оценке сцены и после правок. Итог подводит модель итогового заключения, затем по приоритету литературный критик или модель проверки стиля. Если назначены и критик, и итоговая модель, они работают последовательно.</p>
         </div>
       </div>
       <label>

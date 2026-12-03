@@ -77,6 +77,10 @@ services:
       SMTP_PORT: ${SMTP_PORT:-465}
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      GPTZERO_API_KEY: ${GPTZERO_API_KEY:-}
+      TEXTRU_API_KEY: ${TEXTRU_API_KEY:-}
+      BOOKFACTORY_REQUIRE_TEXTRU: ${BOOKFACTORY_REQUIRE_TEXTRU:-false}
+      BOOKFACTORY_REQUIRE_GPTZERO: ${BOOKFACTORY_REQUIRE_GPTZERO:-false}
     volumes:
       - blobs:/data/blobs
       - ${BOOKFACTORY_SECRETS_DIR:-/opt/bestbooks/shared/provider-secrets}:/run/bookfactory-secrets:ro

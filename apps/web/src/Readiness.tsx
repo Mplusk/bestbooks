@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { specialistRoles } from './specialistRoles';
 import { api } from './api';
 
 type Row = { role: string; ready: boolean; reason?: string; model?: string; family?: string };
@@ -35,7 +36,7 @@ export function Readiness({ project, book }: { project: string; book: string }) 
         <ul>
           {rows.map((row) => (
             <li key={row.role}>
-              <strong>{row.role}</strong> · {row.ready ? row.model + ' · ' + row.family : row.reason}
+              <strong>{specialistRoles[row.role] || row.role}</strong> · {row.ready ? row.model + ' · ' + row.family : row.reason}
             </li>
           ))}
         </ul>

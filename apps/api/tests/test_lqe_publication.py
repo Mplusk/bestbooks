@@ -163,7 +163,13 @@ def test_current_quality_and_audit_required(client, monkeypatch):  # noqa: F811
     releases = f"/api/v1/projects/{p}/books/{b}/releases"
     prepare = path + "/prepare"
     body = {"fingerprint": response["fingerprint"]}
-    assert client.post(prepare, json={"fingerprint": "0"*64}).status_code == 409
+    with monkeypatch.context() as policy:
+        policy.setenv("BOOKFACTORY_REQUIRE_GPTZERO", "true")
+        blocked = client.get(path).json()
+        assert blocked["status"] == "BLOCKED"
+        assert any("GPTZero" in reason for reason in blocked["blockers"])
+        assert client.post(prepare, json=body).status_code == 409
+    assert client.post(prepare, json={"fingerprint": "0" * 64}).status_code == 409
     assert client.get(releases).json() == []
     prepared = client.post(prepare, json=body)
     assert prepared.status_code == 201, prepared.text
@@ -175,7 +181,55 @@ def test_current_quality_and_audit_required(client, monkeypatch):  # noqa: F811
     assert release["publication"] == proof
     assert release["id"] == proof["release_id"]
     assert release["manifest_sha256"] == proof["release_sha256"]
+    # A new independent role makes the old pass stale even if the book-level
+    # routing version did not change (the assignment may be inherited).
+    from bookfactory import lqe_specialists as specialists
+
+    profile["bindings"]["dialogue_expert"] = binding
+    assert client.get(path).json()["status"] == "BLOCKED"
+    expert = dict(
+        role="dialogue_expert",
+        status="succeeded",
+        provider="openai",
+        model="model",
+        target_revision_id=rev,
+        source_manifest_hash=literature.manifest_hash(source),
+        output={
+            "coverage": next(
+                c for c in output["coverage"] if c["criterion"] == "dialogue"
+            ),
+            "checks": [],
+            "findings": [],
+        },
+    )
     with client.factory.begin() as db:
+        run = db.get(jobs.Run, "run")
+        original_routing = run.routing
+        run.routing = {
+            **run.routing,
+            "bindings": {**run.routing["bindings"], "dialogue_expert": binding},
+            "specialists": specialists.contract(
+                profile["bindings"], jobs.strict_schema
+            ),
+        }
+        run.steps = [
+            expert,
+            {
+                **step,
+                "reviewer_role": "style_reviewer",
+                "reviewer_output": output,
+                "specialist_hashes": [literature.manifest_hash(expert)],
+            },
+        ]
+    assert client.get(path).json()["status"] == "READY"
+    with client.factory.begin() as db:
+        run = db.get(jobs.Run, "run")
+        run.steps = [{**expert, "model": "changed"}, run.steps[-1]]
+    assert client.get(path).json()["status"] == "BLOCKED"
+    del profile["bindings"]["dialogue_expert"]
+    with client.factory.begin() as db:
+        run = db.get(jobs.Run, "run")
+        run.routing, run.steps = original_routing, [step]
         audit = db.get(book_audits.BookAudit, "audit")
         audit.report = {
             **audit.report,

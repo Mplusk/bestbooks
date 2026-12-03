@@ -1,4 +1,5 @@
 import { HistoricalSources } from './HistoricalSources';
+import { specialistRoles } from './specialistRoles';
 import { ProjectArchive, ImportArchive } from './PortableArchive';
 import { ProjectFollowups } from './ProjectFollowups';
 import { RecentActivity } from './RecentActivity';
@@ -656,6 +657,7 @@ function ScenePage() {
 }
 const roleLabels: Record<string, string> = {
   author_proposal: 'Предложенная замена',
+  ...specialistRoles,
   quality: 'Литературная оценка',
   regression_previous: 'Сравнение с предыдущей версией',
   regression_original: 'Сравнение с исходной версией',

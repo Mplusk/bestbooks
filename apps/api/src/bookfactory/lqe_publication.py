@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from . import book_audits, jobs, literature, lqe_quality, providers, releases, settings
 from .branches import Branch
+from . import lqe_specialists as specialists
 from .db import get_db
 
 router = APIRouter(tags=["Литературное качество"])
@@ -39,6 +40,8 @@ class Readiness(BaseModel):
     chapters: dict[str, dict[str, str]]
     policy: dict
     audit_sha256: str | None = None
+    external_review_id: str | None = None
+    originality_review: dict[str,str] | None = None
     fingerprint: str | None = None
 
 
@@ -52,6 +55,19 @@ def _route_current(db, frozen, selected):
         and frozen.get("provider") == connection.provider
         and frozen.get("family") == family
         and frozen.get("credential_generation") == connection.generation
+    )
+
+
+def _step_current(db, step, route, selected):
+    index = step.get("fallback_index")
+    if index is not None and (type(index) is not int or index < 0):
+        return False
+    actual = route if index is None else route["fallbacks"][index]
+    return (
+        _route_current(db, route, selected)
+        and (index is None or _route_current(db, actual, selected["fallbacks"][index]))
+        and step.get("provider") == actual["provider"]
+        and step.get("model") == actual["model"]
     )
 
 
@@ -99,22 +115,25 @@ def _quality(db, result, source, config, profile):
     ):
         result.blockers.append("Нет результата для текущей версии сцены")
         return
-    selected = profile["bindings"].get("style_reviewer")
-    route = run.routing["bindings"]["quality"]
-    index = step.get("fallback_index")
-    if index is not None and (type(index) is not int or index < 0):
-        result.blockers.append("Некорректный маршрут проверки")
+    bindings = profile["bindings"]
+    contract = specialists.contract(bindings, jobs.strict_schema)
+    if run.routing.get("specialists") != contract:
+        result.blockers.append("Изменились назначения или инструкции специалистов")
         return
-    actual = route if index is None else route["fallbacks"][index]
-    if (
-        not _route_current(db, route, selected)
-        or (
-            index is not None
-            and not _route_current(db, actual, selected["fallbacks"][index])
-        )
-        or step.get("provider") != actual["provider"]
-        or step.get("model") != actual["model"]
-    ):
+    if contract:
+        prior = specialists.previous(run)
+        if (
+            step.get("reviewer_role") != specialists.terminal(bindings)
+            or [s["role"] for s in prior] != specialists.passes(bindings)
+            or step.get("specialist_hashes") != [literature.manifest_hash(s) for s in prior]
+            or any(not _step_current(db, s, run.routing["bindings"][s["role"]], bindings.get(s["role"])) for s in prior)
+            or specialists.combine(source["text"], step["reviewer_output"], prior, config["policies"]["values"]) != step["output"]
+        ):
+            result.blockers.append("Не подтверждены заключения специалистов или их модели")
+            return
+    selected = bindings.get(specialists.terminal(bindings))
+    route = run.routing["bindings"]["quality"]
+    if not _step_current(db, step, route, selected):
         result.blockers.append("Изменилась модель проверки или её подключение")
         return
     if source.get("provider") == step.get("provider"):
@@ -274,7 +293,22 @@ def publication(
             blockers.append(str(exc.detail))
         except errors:
             blockers.append("Не удалось подтвердить полноту аудита книги и серии")
+    from . import lqe_external
+    from . import lqe_textru
+    originality,problem=lqe_textru.gate(db,project_id,book_id)
+    if problem:
+        blockers.append(problem)
+    external_id = None
+    if lqe_external.required():
+        state = lqe_external.inspect(db, project_id, book_id)
+        review = state["latest"] or {}
+        if not state["current"] or review.get("status") != "COMPLETE" or review.get("classification") != "human":
+            blockers.append("Обязательная проверка GPTZero требует ручного рассмотрения. Не изменяйте текст ради показателя.")
+        else:
+            external_id = review["id"]
     result = Readiness(
+        external_review_id=external_id,
+        originality_review=originality,
         status="BLOCKED" if blockers else "READY",
         blockers=blockers,
         scenes=scenes,
@@ -285,7 +319,7 @@ def publication(
         limitations=[
             "Оценка относится к основной ветке. После изменения канона может потребоваться новая проверка сцен.",
             "Для каждой созданной главы нужна актуальная оценка целого текста и переходов. Аудит книги охватывает предыдущие выпуски серии.",
-            "Внешний поиск заимствований не проводился. Нужны авторская и правовая проверка, а также сверка с правилами площадки.",
+            "Поиск совпадений ограничен доступными источниками. Нужны авторская и правовая проверка, а также сверка с правилами площадки.",
         ],
     )
     if result.status == "READY" and audit_id:

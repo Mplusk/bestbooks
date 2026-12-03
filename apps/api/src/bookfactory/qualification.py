@@ -140,6 +140,8 @@ def qualifies_for_automatic_acceptance(db, run, book_id):
                 return False
             continue
         role = step["role"]
+        if role == "quality" and step.get("reviewer_role"):
+            role = step["reviewer_role"]
         if role in {"quality", "regression_previous", "regression_original"}:
             role = ("regression_reviewer" if role != "quality" and
                     "regression_reviewer" in config["bindings"] else "style_reviewer")

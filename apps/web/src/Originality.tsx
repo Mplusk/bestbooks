@@ -1,11 +1,18 @@
 import {useState} from 'react';
 import {api,json} from './api';
+import {ExternalOrigin} from './ExternalOrigin';
+import {TextRu} from './TextRu';
 
 type Passage={title:string;book?:string;quote:string;start:number;end:number;revision_id:string};
 type Match={kind:string;a:Passage;b:Passage;similarity?:number;words?:number};
 type Report={checked_at:string;documents:number;minimum_words:number;lexical_status:string;matches:Match[];
   semantic:{status:string;matches:Match[];reason?:string};limitations:string[];
-  diagnostics:{title:string;words:number;sentence_sd:number|null;revision_id:string}[]};
+  same_book_revisions?:boolean;
+  diagnostics:{title:string;words:number;sentence_sd:number|null;revision_id:string;origin:{
+    conditional_entropy_bits:number|null;paragraph_length_cv:number|null;
+    markers:Record<string,{count:number;examples:{quote:string;start:number}[]}>;
+    limitations:string[];version:string;
+  }}[]};
 const states:Record<string,string>={COMPLETE:'выполнено',PARTIAL:'частично',NOT_RUN:'не выполнено'};
 export function Originality({base}:{base:string}){
   const [report,setReport]=useState<Report>();
@@ -25,20 +32,36 @@ export function Originality({base}:{base:string}){
         <button className="button">{busy?'Проверяем…':'Найти совпадения'}</button>
       </fieldset>
     </form>
+    <p>Отчёт сохраняется в книге вместе с найденными цитатами. Текст эталона целиком не сохраняется отдельным документом.</p>
+    <button className="button" disabled={busy} onClick={async()=>{
+      setBusy(true);setError('');setReport(undefined);
+      try{const saved=await api<Report|null>(base+'/lqe/originality');
+        if(saved)setReport(saved);else setError('Сохранённых отчётов пока нет.')}
+      catch{setError('Не удалось получить отчёт.')}finally{setBusy(false)}
+    }}>Последний сохранённый отчёт</button>
     {error&&<p role="alert">{error}</p>}
     {report&&<>
+      <p>Снимок от {new Date(report.checked_at).toLocaleString('ru-RU')}. Другие источники могли измениться.</p>
+      {report.same_book_revisions===false&&<p role="alert">После проверки изменился состав сцен или их версии.</p>}
       <p>Источников в сравнении — {report.documents}. Совпадения от {report.minimum_words} слов — {states[report.lexical_status]}. Векторное сравнение — {states[report.semantic.status]}. {report.semantic.reason}</p>
       {report.limitations.map(x=><p className="muted" key={x}>{x}</p>)}
       <h4>Найдено фрагментов — {report.matches.length+report.semantic.matches.length}</h4>
       {[...report.matches,...report.semantic.matches].map((m,i)=><details key={i}><summary>{m.a.title} / {m.b.title} · {m.kind==='semantic'?'косинусное сходство '+m.similarity:m.kind==='exact'?'дословно':'одинаковые слова'} {m.words}</summary>
         {[m.a,m.b].map((p,j)=><div key={j}><small>{p.book} · {p.title} · символы {p.start}–{p.end}</small><blockquote>{p.quote}</blockquote></div>)}</details>)}
       <h4>Ритм сцен</h4>
-      <p>Разброс длины предложений измеряется стандартным отклонением в словах. Внешние детекторы не запускались.</p>
-      {report.diagnostics.map(d=><p key={d.revision_id}>{d.title} · {d.words} слов · разброс {d.sentence_sd?.toFixed(1)??'нет данных'}</p>)}
+      <p>Разброс длины предложений измеряется стандартным отклонением в словах. Этот локальный отчёт не вызывает внешние детекторы.</p>
+      {report.diagnostics.map(d=><details key={d.revision_id}><summary>{d.title} · {d.words} слов · разброс {d.sentence_sd?.toFixed(1)??'нет данных'}</summary>
+        <p>{d.origin.version} · версия сцены {d.revision_id}</p>
+        <p>Условная энтропия соседних слов в битах — {d.origin.conditional_entropy_bits??'мало данных'}. Коэффициент вариации длины абзацев — {d.origin.paragraph_length_cv?.toFixed(2)??'мало данных'}.</p>
+        {Object.entries(d.origin.markers).map(([k,m])=><p key={k}>{k==='formal'?'Формальные обороты':'Пояснения'} — {m.count}. {m.examples.map(e=>'«'+e.quote+'» ('+(e.start+1)+')').join(', ')}</p>)}
+        {d.origin.limitations.map(x=><p className="muted" key={x}>{x}</p>)}
+      </details>)}
       <button type="button" className="button" onClick={()=>{
         const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));
         const a=document.createElement('a');a.href=url;a.download='originality.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
       }}>Скачать отчёт JSON</button>
     </>}
+    <ExternalOrigin base={base}/>
+    <TextRu key={base} base={base}/>
   </details>
 }

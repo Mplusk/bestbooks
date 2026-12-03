@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { api } from './api';
+import { labels } from './StyleCards';
 type Metrics = {
   words: number;
   sentences: number;
@@ -7,7 +8,11 @@ type Metrics = {
   median_sentence_words: number;
   dialogue_paragraphs: number;
 };
-type Summary = { metrics: Metrics; matches: { quote: string; source: string; revision_id: string }[] };
+type Summary = {
+  profile?: { fields: Record<string, string>; locked: Record<string, string> };
+  metrics: Metrics;
+  matches: { quote: string; source: string; revision_id: string }[];
+};
 export function StyleMetrics({
   projectId,
   sceneId,
@@ -20,7 +25,9 @@ export function StyleMetrics({
   const q = useQuery({
     queryKey: ['style-metrics', sceneId, revisionId],
     queryFn: () =>
-      api<Summary>(`/projects/${encodeURIComponent(projectId)}/style/scenes/${encodeURIComponent(sceneId)}`),
+      api<Summary>(
+        `/projects/${encodeURIComponent(projectId)}/style/scenes/${encodeURIComponent(sceneId)}`,
+      ),
   });
   return (
     <details className="style-metrics">
@@ -28,7 +35,7 @@ export function StyleMetrics({
       {q.isLoading ? (
         <p>Загрузка…</p>
       ) : q.error ? (
-        <p className="error">Не удалось получить показатели.</p>
+        <p className="error">{q.error.message || 'Не удалось получить показатели.'}</p>
       ) : (
         q.data && (
           <>
@@ -40,7 +47,19 @@ export function StyleMetrics({
               Медиана слов в предложении: {q.data.metrics.median_sentence_words}; абзацев диалога:{' '}
               {q.data.metrics.dialogue_paragraphs}.
             </p>
-            <p>Это описательные показатели, а не оценка качества.</p>
+            <p>Эти показатели описывают текст и не влияют на оценку.</p>
+            {q.data.profile && (
+              <details>
+                <summary>Действующие правила стиля сцены</summary>
+                {Object.entries(q.data.profile.fields).map(([key, value]) => (
+                  <p key={key}>
+                    {labels[key] ?? key} · {value}
+                    {q.data?.profile?.locked[key] ? ' (закреплено)' : ''}
+                  </p>
+                ))}
+                {!Object.keys(q.data.profile.fields).length && <p>Нет утверждённых полей паспорта.</p>}
+              </details>
+            )}
             {q.data.matches.length ? (
               q.data.matches.map((m, i) => (
                 <blockquote key={i}>

@@ -66,11 +66,14 @@ def snapshot(db, p, c):
     if not rows or any(not rev.text.strip() for _, rev in rows):
         raise HTTPException(409, "Добавьте текст во все сцены главы")
     profile = providers.effective(db, p, ch.book_id)
-    selected = profile["bindings"].get("style_reviewer")
+    from .lqe_specialists import terminal
+
+    role = terminal(profile["bindings"])
+    selected = profile["bindings"].get(role)
     if not selected:
         raise HTTPException(409, "Назначьте модель проверки стиля")
     conn, model, family = providers.get_binding(db, selected)
-    providers.require_operation(conn, model, family, "style_reviewer")
+    providers.require_operation(conn, model, family, role)
     branch = main_branch(db, p)
     scenes = []
     for scene, rev in rows:
@@ -118,6 +121,10 @@ def snapshot(db, p, c):
         "credential_generation": conn.generation,
     }
     policy = settings.policies(db)
+    system = SYSTEM + policy_instructions("chapter", {"policies": policy})
+    if role != "style_reviewer":
+        binding["reviewer_role"] = role
+        system += "\n" + settings.prompts(db)["values"].get(role, "")
     return jsonable_encoder(
         {
             "kind": KIND,
@@ -132,7 +139,7 @@ def snapshot(db, p, c):
             "binding": binding,
             "policy": policy,
             "limits": settings.limits(db),
-            "system": SYSTEM + policy_instructions("chapter", {"policies": policy}),
+            "system": system,
             "schema": jobs.strict_schema(ChapterQuality),
         }
     )

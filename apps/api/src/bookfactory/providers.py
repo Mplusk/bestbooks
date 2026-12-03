@@ -14,6 +14,7 @@ from .adapters import GeminiAdapter, OpenAIAdapter, normalize_error
 from .db import Base, SessionLocal, get_db
 from .provider_keys import decrypt, encrypt, key_hint
 from .model_compatibility import compatibility, category
+from .lqe_specialists import ROLES as SPECIALISTS
 
 router = APIRouter(tags=["ИИ"])
 ROLES = (
@@ -24,6 +25,7 @@ ROLES = (
     "continuity_reviewer",
     "style_reviewer",
     "regression_reviewer",
+    *SPECIALISTS,
     "editor",
     "summarizer",
     "series_auditor",
@@ -347,7 +349,7 @@ def require_operation(conn, model, family, role, operation=None):
         else "embeddings"
         if role == "embeddings"
         else "structured"
-        if role in {*REVIEWERS, "extractor", "architect", "editor", "regression_reviewer"}
+        if role in {*REVIEWERS, *SPECIALISTS, "extractor", "architect", "editor", "regression_reviewer"}
         else "text"
     )
     assessment = compatibility(conn.provider, model.methods, model.raw)[category(desired)]
@@ -369,6 +371,8 @@ def readiness(
     rows = []
     for role in ROLES:
         binding = profile["bindings"].get(role)
+        if role in SPECIALISTS and not binding:
+            continue
         if role == "regression_reviewer" and not binding:
             binding = profile["bindings"].get("style_reviewer")
         if not binding:
@@ -534,12 +538,12 @@ def validate_roles(db, data):
             seen.add(key)
             if (
                 data.preset in {"openai_gemini", "gemini_openai"}
-                and role in (*REVIEWERS, "writer", "editor", "regression_reviewer")
+                and role in (*REVIEWERS, *SPECIALISTS, "writer", "editor", "regression_reviewer")
                 and alt.provider != c.provider
             ):
                 raise HTTPException(422, "Резервный маршрут нарушает независимость проверки")
         if data.preset != "custom" and role != "embeddings":
             pair = data.preset.split("_")
-            expected = pair[-1] if role in (*REVIEWERS, "extractor", "regression_reviewer") else pair[0]
+            expected = pair[-1] if role in (*REVIEWERS, *SPECIALISTS, "extractor", "regression_reviewer") else pair[0]
             if c.provider != expected:
                 raise HTTPException(422, "Подключение не соответствует выбранному профилю")

@@ -16,6 +16,7 @@ from . import retrieval as index
 from .branches import Branch
 from .db import get_db
 from .lqe_metrics import analyze_text
+from .lqe_origin import Diagnostic, signals
 
 router = APIRouter(tags=["Литературное качество"])
 LIMIT = 150
@@ -174,9 +175,35 @@ def semantic(db, project_id, book_id, docs):
     )
 
 
+@router.get("/projects/{project_id}/books/{book_id}/lqe/originality")
+def latest(project_id: str, book_id: str, db: Session = Depends(get_db)):
+    lit.project(db, project_id)
+    lit.book(db, project_id, book_id)
+    row = db.scalar(
+        select(Diagnostic)
+        .where(Diagnostic.book_id == book_id)
+        .order_by(Diagnostic.checked_at.desc(), Diagnostic.id.desc())
+        .limit(1)
+    )
+    if not row:
+        return None
+    current = set(
+        db.scalars(
+            select(lit.Scene.revision_id).where(
+                lit.Scene.project_id == project_id, lit.Scene.book_id == book_id
+            )
+        )
+    )
+    return {
+        **row.report,
+        "same_book_revisions": current
+        == {d["revision_id"] for d in row.report["diagnostics"]},
+    }
+
+
 @router.post("/projects/{project_id}/books/{book_id}/lqe/originality")
 def check(project_id: str, book_id: str, body: Corpus, db: Session = Depends(get_db)):
-    lit.project(db, project_id)
+    lit.project(db, project_id, True, lock=True)
     book = lit.book(db, project_id, book_id)
     query = (
         select(lit.Scene, lit.Book.title, lit.Revision)
@@ -228,13 +255,19 @@ def check(project_id: str, book_id: str, body: Corpus, db: Session = Depends(get
                 mattr=stats["mattr"],
                 repeated_openings=stats["repeated_openings"],
                 repeated_ngrams=stats["repeated_ngrams"],
-                language="ru" if re.search("[а-яё]", d["text"], re.IGNORECASE) else "und",
+                language="ru"
+                if re.search("[а-яё]", d["text"], re.IGNORECASE)
+                else "und",
                 perplexity="NOT_RUN",
                 external_detector="NOT_RUN",
+                origin=signals(d["text"], stats),
                 date=stamp,
             )
         )
-    return dict(
+    report = dict(
+        id=lit.uid(),
+        other_projects=body.other_projects,
+        reference_sha256=lit.digest(body.reference) if body.reference.strip() else None,
         book=book.title,
         checked_at=stamp,
         documents=len(docs),
@@ -254,3 +287,8 @@ def check(project_id: str, book_id: str, body: Corpus, db: Session = Depends(get
             "Равномерность ритма и повторы не устанавливают авторство и не влияют на баллы.",
         ],
     )
+    db.add(
+        Diagnostic(id=report["id"], book_id=book_id, checked_at=stamp, report=report)
+    )
+    db.commit()
+    return report

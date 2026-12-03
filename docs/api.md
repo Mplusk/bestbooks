@@ -40,10 +40,18 @@
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/historical-sources` | Create Source |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/historical-sources/{id}/recognize` | Recognize |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/import` | Import Text |
+| GET | `/api/v1/projects/{project_id}/books/{book_id}/lqe/external-origin` | State |
+| POST | `/api/v1/projects/{project_id}/books/{book_id}/lqe/external-origin` | Run |
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/lqe/history` | History |
+| GET | `/api/v1/projects/{project_id}/books/{book_id}/lqe/originality` | Latest |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/lqe/originality` | Check |
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/lqe/publication` | Publication |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/lqe/publication/prepare` | Prepare |
+| GET | `/api/v1/projects/{project_id}/books/{book_id}/lqe/report` | Export Report |
+| GET | `/api/v1/projects/{project_id}/books/{book_id}/lqe/text-ru` | State |
+| POST | `/api/v1/projects/{project_id}/books/{book_id}/lqe/text-ru` | Submit |
+| POST | `/api/v1/projects/{project_id}/books/{book_id}/lqe/text-ru/{rid}/decision` | Decide |
+| POST | `/api/v1/projects/{project_id}/books/{book_id}/lqe/text-ru/{rid}/poll` | Poll |
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/releases` | List Releases |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/releases` | Create Release |
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/releases/{release_id}/export` | Export Release |

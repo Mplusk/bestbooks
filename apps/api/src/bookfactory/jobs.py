@@ -30,6 +30,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import literature, semantic, lqe_edits, lqe_regression, lqe_quality
+from . import lqe_specialists as specialists
 from .adapters import DeferredRetry, ProviderError, normalize_error
 from .db import Base, SessionLocal, get_db
 from .formal_predicates import FORMAL_PREDICATES
@@ -394,9 +395,13 @@ def scene_context(db, project_id, scene_id, branch_id=None):
     from .editor import passages
 
     snapshot["protected"] = passages(db, project_id, scene_id)
-    from .style import current, scene_style, json_card
+    from .style import current, scene_style, json_card, named_voices
 
     profile = scene_style(db, project_id, scene_id)
+    voices = named_voices(db, project_id, hints)
+    if voices:
+        profile["character_voices"] = voices
+        snapshot["style_cards"] = profile
     if profile["source_revisions"]:
         snapshot["style_cards"] = profile
         if not snapshot.get("style"):
@@ -491,6 +496,14 @@ def start(db, data, key=None, retry_of=None, commit=True):
         # Existing prose is reviewed first. A generation retry cannot reset the baseline.
         routing["sequence"] = ([] if source["text"].strip() else ["writer"]) + [*PIPELINES["review"], "quality"]
     roles = ["style_reviewer"] if data.kind == "quality" else PIPELINES[data.kind]
+    if data.kind in {"quality", "write"}:
+        selected = routing["bindings"]
+        extra = specialists.contract(selected, strict_schema)
+        if extra:
+            routing["specialists"] = extra
+            routing["sequence"][-1:] = [*specialists.passes(selected), "quality"]
+            roles = [*(roles if data.kind == "write" else []),
+                     *specialists.passes(selected), specialists.terminal(selected)]
     if data.kind == "compare":
         selected_role = "regression_reviewer" if "regression_reviewer" in routing["bindings"] else "style_reviewer"
         roles = [selected_role]
@@ -525,11 +538,11 @@ def start(db, data, key=None, retry_of=None, commit=True):
             routing["bindings"][name] = routing["bindings"][selected_role]
     if data.kind in {"write", "quality"}:
         bindings = routing["bindings"]
-        bindings["quality"] = bindings["style_reviewer"]
+        bindings["quality"] = bindings[specialists.terminal(bindings)]
         for name in sorted(PAIRS):
-            bindings[name] = bindings.get("regression_reviewer", bindings["style_reviewer"])
+            bindings[name] = bindings.get("regression_reviewer", bindings.get("style_reviewer"))
     if routing["preset"] in ("openai_gemini", "gemini_openai") and any(
-        role in REVIEWERS for role in roles
+        role in (*REVIEWERS, *specialists.ROLES) for role in roles
     ):
         authors = {source["provider"]} if source.get("provider") else set()
         if data.kind == "write" or not authors:
@@ -538,7 +551,7 @@ def start(db, data, key=None, retry_of=None, commit=True):
                 raise HTTPException(409, "Для независимой проверки настройте Writer")
             authors.add(get_binding(db, writer)[0].provider)
         if any(
-            routing["bindings"][role]["provider"] in authors for role in roles if role in REVIEWERS
+            routing["bindings"][role]["provider"] in authors for role in roles if role in (*REVIEWERS, *specialists.ROLES)
         ):
             raise HTTPException(409, "Профиль требует другого провайдера для проверки этого текста")
     r = Run(
@@ -905,17 +918,23 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
         else None
     )
     cls = LQE_MODELS.get(role, cls)
+    specialist = configuration.get("specialists") or {}
+    if role in specialists.ROLES:
+        cls = specialists.FocusReview if role in specialists.FOCUS else lqe_quality.QualityReview
     if source.get("scope") == "series" and role in {"planner", "architect"}:
         from .planning import SeriesOutline
 
         cls = SeriesOutline
     instructions_snapshot = configuration.get("prompts", {})
     sys_prompt = instructions_snapshot.get("base_instruction", EDITORIAL_INSTRUCTION)
-    sys_prompt += instructions_snapshot.get("base_templates", PROMPTS).get(role, PROMPTS[role])
+    sys_prompt += (specialist.get("prompts", {}).get(role)
+                   or instructions_snapshot.get("base_templates", PROMPTS).get(role, PROMPTS[role]))
     prompt_role = "regression_reviewer" if role in PAIRS else role
+    if role == "quality" and specialist.get("terminal") in specialists.ROLES:
+        prompt_role = specialist["terminal"]
     sys_prompt += "\n" + instructions_snapshot.get("values", {}).get(prompt_role, "")
     from .lqe_profiles import policy_instructions
-    sys_prompt += policy_instructions(role, configuration)
+    sys_prompt += policy_instructions("quality" if role in specialists.ROLES else role, configuration)
     model = binding["model"]
     model_source = {k: v for k, v in source.items() if k not in {"extractor_entity_hints", "style_scene_word_count"}}
     payload_data = {
@@ -939,6 +958,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     schema = None
     if cls:
         schema = configuration.get("output_schemas", {}).get(cls.__name__) or strict_schema(cls)
+        if cls is specialists.FocusReview:
+            schema = specialist["schema"]
     token_material = sys_prompt + payload + json.dumps(schema or {})
     try:
         count = api.count_tokens(model, token_material)
@@ -1136,7 +1157,11 @@ def execute(id):
                                 atom["atom_hash"] = literature.manifest_hash(atom)
                     call_source["extraction_decisions"] = decision_rows
                 instructions = r.instructions
-                if role == "quality" and any(
+                if role == "quality" and r.routing.get("specialists"):
+                    call_source = {**r.source, "specialist_reports": [
+                        {"role": s["role"], "output": s["output"]} for s in specialists.previous(r)
+                    ]}
+                if role in ("quality", *specialists.ROLES) and any(
                     step.get("stage_index") == r.stage and step.get("status") == "invalid_quote"
                     for step in r.steps
                 ):
@@ -1148,7 +1173,8 @@ def execute(id):
                     call_source,
                     instructions,
                     previous,
-                    {**r.routing.get("configuration", {}), "retry_attempts_used": attempts_used},
+                    {**r.routing.get("configuration", {}), "retry_attempts_used": attempts_used,
+                     "specialists": r.routing.get("specialists")},
                     preview.add,
                 )
                 preview.flush()
@@ -1229,10 +1255,20 @@ def execute(id):
                 with db.begin_nested():
                     if scene_context(db, r.project_id, r.scene_id, branch_id) != r.source:
                         raise HTTPException(409, "STALE_SOURCE")
-                    if role in LQE_MODELS:
-                        if role == "quality":
+                    if role in LQE_MODELS or role in specialists.ROLES:
+                        if role == "quality" or role in specialists.ROLES:
                             try:
-                                record["quality"] = lqe_quality.assess(r.source["text"], record["output"], lqe_edits.policy(r))
+                                text, policy = r.source["text"], lqe_edits.policy(r)
+                                if role in specialists.ROLES:
+                                    specialists.validate(role, text, record["output"], policy)
+                                else:
+                                    if r.routing.get("specialists"):
+                                        prior = specialists.previous(r)
+                                        record["reviewer_output"] = record["output"]
+                                        record["reviewer_role"] = specialists.terminal(r.routing["bindings"])
+                                        record["specialist_hashes"] = [literature.manifest_hash(s) for s in prior]
+                                        record["output"] = specialists.combine(text, record["output"], prior, policy)
+                                    record["quality"] = lqe_quality.assess(text, record["output"], policy)
                             except ValueError as exc:
                                 invalid = isinstance(exc, lqe_quality.InvalidQuote)
                                 retry = invalid and not any(
@@ -1275,7 +1311,7 @@ def execute(id):
                                         edit["candidate"],
                                     ))
                                 r.source = scene_context(db, r.project_id, r.scene_id, branch_id)
-                                more = [*PIPELINES["review"], "quality"]
+                                more = [*PIPELINES["review"], *specialists.passes(r.routing["bindings"]), "quality"]
                             else:
                                 more = ["regression_previous" if role == "editor" else "regression_original"]
                             r.routing = {**r.routing, "sequence": [*r.routing["sequence"], *more]}

@@ -1,0 +1,159 @@
+{
+  "$defs": {
+    "Check": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "enum": [
+            "contradictions",
+            "spelling",
+            "punctuation"
+          ],
+          "title": "Name",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "CLEAR",
+            "ISSUES",
+            "INCOMPLETE"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "status"
+      ],
+      "title": "Check",
+      "type": "object"
+    },
+    "Coverage": {
+      "additionalProperties": false,
+      "properties": {
+        "criterion": {
+          "enum": [
+            "narrative",
+            "style",
+            "vocabulary",
+            "dialogue",
+            "emotion",
+            "cliches",
+            "plot",
+            "characters",
+            "originality",
+            "audience"
+          ],
+          "title": "Criterion",
+          "type": "string"
+        },
+        "quote": {
+          "title": "Quote",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "CHECKED",
+            "NOT_APPLICABLE",
+            "INCOMPLETE"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "criterion",
+        "status",
+        "quote",
+        "reason"
+      ],
+      "title": "Coverage",
+      "type": "object"
+    },
+    "Defect": {
+      "additionalProperties": false,
+      "properties": {
+        "criterion": {
+          "enum": [
+            "narrative",
+            "style",
+            "vocabulary",
+            "dialogue",
+            "emotion",
+            "cliches",
+            "plot",
+            "characters",
+            "originality",
+            "audience"
+          ],
+          "title": "Criterion",
+          "type": "string"
+        },
+        "explanation": {
+          "title": "Explanation",
+          "type": "string"
+        },
+        "quote": {
+          "title": "Quote",
+          "type": "string"
+        },
+        "recommendation": {
+          "title": "Recommendation",
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "INFO",
+            "LOW",
+            "MEDIUM",
+            "HIGH",
+            "CRITICAL"
+          ],
+          "title": "Severity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "criterion",
+        "severity",
+        "quote",
+        "explanation",
+        "recommendation"
+      ],
+      "title": "Defect",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "checks": {
+      "items": {
+        "$ref": "#/$defs/Check"
+      },
+      "title": "Checks",
+      "type": "array"
+    },
+    "coverage": {
+      "$ref": "#/$defs/Coverage"
+    },
+    "findings": {
+      "items": {
+        "$ref": "#/$defs/Defect"
+      },
+      "title": "Findings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "coverage",
+    "checks",
+    "findings"
+  ],
+  "title": "FocusReview",
+  "type": "object"
+}

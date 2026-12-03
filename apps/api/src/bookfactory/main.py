@@ -27,12 +27,13 @@ from . import (
 )
 from .db import engine
 from . import qualification
-from . import lqe_publication, lqe_originality, lqe_history
+from . import lqe_publication, lqe_originality, lqe_history, lqe_external
 from . import revalidation, storylines
 from . import history
 from . import historical_books
 from . import assertion_anchors
 from . import extraction_decisions
+from . import lqe_textru
 from . import archived_decisions
 from . import decision_canon  # Register provenance table for migrations and fresh schemas.
 
@@ -56,6 +57,8 @@ for module in (
     qualification,
     lqe_publication,
     lqe_originality,
+    lqe_external,
+    lqe_textru,
     lqe_history,
     revalidation,
     storylines,

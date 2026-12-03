@@ -113,9 +113,13 @@ class PairReview(Strict):
     B: Assessment
 
 
+class EvidenceError(ValueError):
+    """Only fixed messages and validated labels are safe to show in a report."""
+
+
 def _require(ok, reason):
     if not ok:
-        raise ValueError(reason)
+        raise EvidenceError(reason)
 
 
 def blind_pair(
@@ -207,6 +211,8 @@ def evaluate_pair(
             DEFAULT_THRESHOLDS if thresholds is None else thresholds,
             minimum,
         )
+    except EvidenceError as error:
+        return {"status": "INCONCLUSIVE", "reasons": [str(error)]}
     except (ValueError, TypeError, KeyError, OverflowError):
         # Validation errors can contain manuscript fragments. Keep them out of logs.
         return {
@@ -250,8 +256,12 @@ def _evaluate(
         "Не все цели проверены ровно один раз.",
     )
     for row in [*result.dimensions, *result.targets]:
-        _offset(versions["A"], row.quote_a)
-        _offset(versions["B"], row.quote_b)
+        field = row.dimension if isinstance(row, Comparison) else f"цель №{row.index + 1}"
+        for side, quote in (("A", row.quote_a), ("B", row.quote_b)):
+            try:
+                _offset(versions[side], quote)
+            except EvidenceError as error:
+                raise EvidenceError(f"Вариант {side}, {field}. {error}") from error
         _require(row.explanation.strip(), "Нет объяснения сравнения.")
     scores = {
         k: _score(v, getattr(result, k), weights, thresholds, minimum)
