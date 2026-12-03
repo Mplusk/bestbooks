@@ -71,11 +71,17 @@ class AnchorInput(BaseModel):
 
 
 def assertion_fingerprint(fact: Fact, revision: Revision) -> str:
-    """Reject wrong or stale evidence before deriving its reproducible identity."""
+    """Only narrated observations may be anchored to events in the world."""
+    if fact.modality != "narrated_observation":
+        raise HTTPException(409, "Некорректное доказательство утверждения")
+    return extraction_fingerprint(fact, revision)
+
+
+def extraction_fingerprint(fact: Fact, revision: Revision) -> str:
+    """Verify extracted evidence for editorial review, preserving historical hashes."""
     if (
         fact.source_revision_id != revision.id
         or fact.source_type != "model_extraction"
-        or fact.modality != "narrated_observation"
         or not fact.quote
         or fact.start_offset is None
         or fact.end_offset is None

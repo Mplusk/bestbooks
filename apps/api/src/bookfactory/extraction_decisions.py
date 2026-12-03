@@ -198,7 +198,7 @@ def _evidence_snapshot(fact):
 
 
 def _source(db, project_id, scene_id, run_id, fact_id, *, with_context=True):
-    from .assertion_anchors import assertion_fingerprint
+    from .assertion_anchors import extraction_fingerprint
     from .jobs import Run, scene_context
 
     obj = scene(db, project_id, scene_id)
@@ -231,7 +231,7 @@ def _source(db, project_id, scene_id, run_id, fact_id, *, with_context=True):
         "subject", "predicate", "value", "quote", "modality", "holder", "basis_event_id"
     )):
         raise HTTPException(409, "Исходное извлечение не совпадает с доказательством")
-    fingerprint = assertion_fingerprint(fact, revision)
+    fingerprint = extraction_fingerprint(fact, revision)
     context = scene_context(db, project_id, scene_id) if with_context else None
     return run, fact, revision, source_hash, manifest_hash(output), fingerprint, context
 

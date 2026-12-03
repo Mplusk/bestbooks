@@ -932,7 +932,7 @@ def reusable_extraction(db, original, current):
         or len(set(evidence.get("ids", []))) != len(facts)
     ):
         return None
-    from .assertion_anchors import assertion_fingerprint
+    from .assertion_anchors import extraction_fingerprint
 
     revision = db.get(literature.Revision, current.source["scene_revision_id"])
     if not revision or revision.scene_id != current.scene_id:
@@ -944,19 +944,10 @@ def reusable_extraction(db, original, current):
                 "subject", "predicate", "value", "quote", "modality", "holder", "basis_event_id"
             ))):
             return None
-        # Speech/beliefs are valid extraction results, but only narrated
-        # observations can have author time anchors.
-        if (fact.source_revision_id != revision.id or not fact.quote
-            or fact.start_offset is None or fact.end_offset is None
-            or fact.start_offset < 0 or fact.end_offset > len(revision.text)
-            or revision.text[fact.start_offset:fact.end_offset] != fact.quote
-            or hashlib.sha256(fact.quote.encode()).hexdigest() != fact.quote_sha256):
+        try:
+            extraction_fingerprint(fact, revision)
+        except HTTPException:
             return None
-        if fact.modality == "narrated_observation":
-            try:
-                assertion_fingerprint(fact, revision)
-            except HTTPException:
-                return None
     return step
 
 

@@ -15,7 +15,7 @@ from bookfactory.db import get_db
 
 
 @pytest.fixture
-def fixture(isolated_engine):
+def fixture(isolated_engine, request):
     from bookfactory import assertion_anchors
     app = FastAPI()
     app.include_router(assertion_anchors.router, prefix="/api/v1")
@@ -33,14 +33,18 @@ def fixture(isolated_engine):
         p = client.post("/api/v1/projects", json={"title": "Мир"}).json()["id"]
         base = f"/api/v1/projects/{p}"
         b = client.post(base + "/books", json={"title": "Книга"}).json()["id"]
+        modality = getattr(request, "param", "narrated_observation")
+        narrated = modality == "narrated_observation"
         s = client.post(base + f"/books/{b}/scenes", json={
-            "title": "Утро", "text": "Тим открыл ставни, поставил чайник и разобрал письма."
+            "title": "Утро", "text": "Тим открыл ставни, поставил чайник и разобрал письма." if narrated else "— Открыть ставни?"
         }).json()
         actor = client.post(base + "/entities", json={"name": "Тим", "kind": "character"}).json()["id"]
         with factory.begin() as db:
             source = jobs.scene_context(db, p, s["id"])
             raw = {"subject": "Тим", "predicate": "unclassified", "value": "утренние дела",
-                   "quote": s["text"], "modality": "narrated_observation", "holder": None, "basis_event_id": None}
+                   "quote": s["text"], "modality": modality, "holder": None, "basis_event_id": None}
+            if not narrated:
+                raw.update(predicate="opened", value="ставни открыты")
             evidence = literature.save_ai_extractions(db, p, s["id"], s["revision_id"], [raw])
             run = jobs.Run(id=literature.uid(), project_id=p, scene_id=s["id"], kind="review", body_hash="fixture",
                 status="paused_review", stage=3, source=source, routing={}, instructions="", steps=[{
@@ -84,6 +88,31 @@ def preflight(client, path):
     return {"expected_revision_id": source["revision_id"], "expected_manifest_hash": source["original_manifest_hash"],
             "expected_output_hash": source["original_output_hash"], "expected_evidence_fingerprint": source["evidence_fingerprint"],
             "expected_context_hash": source["context_hash"], "expected_version": 0}
+
+
+@pytest.mark.parametrize("fixture", ["dialogue", "belief", "plan", "uncertain_memory"], indirect=True)
+def test_non_narrated_decision_survives_recheck_without_becoming_an_event(fixture):
+    client, factory, project, scene, _, _, fact_id, path = fixture
+    body = {**preflight(client, path), "kind": "reject_inaccurate",
+            "reason": "Вопрос не доказывает, что ставни открыты"}
+    result = client.post(path, json=body)
+    assert result.status_code == 201, result.text
+    assert client.get(path).json()["anchor"] is None
+    url = path.split("/extractions/")[0] + "/assertion-time-anchor"
+    anchor = dict(expected_revision_id=scene["revision_id"], fact_id=fact_id, at="10",
+                  calendar_id="story", layer="reality", justification="Попытка привязки",
+                  expected_evidence_fingerprint=body["expected_evidence_fingerprint"])
+    assert client.put(url, json=anchor).status_code == 409
+    with factory.begin() as db:
+        context = jobs.scene_context(db, project, scene["id"])
+        assert [d["id"] for d in context["extraction_decisions"]] == [result.json()["id"]]
+        fact = db.get(literature.Fact, fact_id)
+        assert fact.status == "proposal"
+        fact.quote_sha256 = "0" * 64
+    assert client.get(path).status_code == 409
+    with factory() as db, pytest.raises(HTTPException) as error:
+        decisions.latest_scene_decisions(db, project, scene["id"], scene["revision_id"])
+    assert error.value.status_code == 409
 
 
 def test_event_atoms_are_evidence_backed_and_do_not_change_canon(fixture):
