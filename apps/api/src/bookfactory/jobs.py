@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -31,6 +32,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from . import literature, semantic
 from .adapters import DeferredRetry, ProviderError, normalize_error
 from .db import Base, SessionLocal, get_db
+from .formal_predicates import FORMAL_PREDICATES
 from .providers import (
     REVIEWERS,
     Binding,
@@ -75,7 +77,25 @@ PROMPTS = {
     "architect": "Предложи концепцию серии и арки книг. Учитывай обещание читателю, жанр и существующие ограничения. Отделяй новые предложения от канона.",
     "writer": "Напиши русскую художественную сцену в рамках данного плана. Верни только прозу.",
     "editor": "Исправь только доказанные замечания к исходной прозе. Сохрани защищённые автором фрагменты. Верни полную исправленную сцену.",
-    "extractor": "Извлеки из исходной прозы атомарные утверждения и точные цитаты. Различай реплику, убеждение, план и установленное событие. Незначительную деталь обстановки обозначь predicate decorative_detail только для локации. Для знания или улики укажи holder — имя персонажа; basis_event_id указывай только если точный ID основания явно известен из контекста, иначе null. Не выдумывай IDs. В остальных случаях оба поля null.",
+    "extractor": (
+        "Извлеки из исходной прозы атомарные утверждения и точные цитаты. "
+        "Различай реплику, убеждение, план и установленное событие. "
+        "Для установленного события используй predicate из формального словаря: "
+        + ", ".join(sorted(FORMAL_PREDICATES))
+        + ". Выбирай предикат только если его смысл точно соответствует утверждению: "
+        "status — состояние, health — здоровье, location — местоположение, "
+        "owner — владелец, holder — текущий держатель, lost — потеря, "
+        "holds_clue — обладание уликой, knows — знание, inferred — вывод из улик, "
+        "revealed — раскрытие читателю, belief — убеждение, opened — открытие, "
+        "resolved — разрешение, exception — исключение из правила, ability — способность. "
+        "Незначительную деталь обстановки обозначь decorative_detail только для локации. "
+        "Не скрывай значимые утверждения и не подгоняй их под неподходящий предикат. "
+        "Если словарь не выражает смысл, используй predicate unclassified и сохрани "
+        "смысл в value и точную цитату: такая запись потребует отдельного рассмотрения. "
+        "Для знания или улики укажи holder — имя персонажа; basis_event_id указывай "
+        "только если точный ID основания явно известен из контекста, иначе null. "
+        "Не выдумывай IDs. В остальных случаях оба поля null."
+    ),
     "continuity_reviewer": "Проверь исходную прозу против принятого канона. Привяжи вывод о выполнении плана к точной цитате текущей сцены. Для каждого замечания приведи дословную цитату из сцены и конкретное основание. Различай порядок событий и порядок повествования. Каждую decorative_detail независимо оцени в creative_details: PASS только если это незначительная деталь локации без длительных или сюжетных последствий, иначе FAIL или INCONCLUSIVE; цитата должна точно совпадать с предложением extractor.",
     "style_reviewer": "Сопоставь исходную прозу, паспорт стиля и голоса. Для каждого замечания приведи точную цитату, основание и возможную правку.",
     "planner": "Предложи план сцены с целью, конфликтом, POV и переходом к следующей сцене.",
@@ -229,6 +249,33 @@ def show(r, full=False):
     return result
 
 
+def extractor_entity_hints(db, project_id, scene_text):
+    """Only unambiguous non-secret names literally present in this scene.
+
+    Hints guide extraction; they never replace identity or canon validation.
+    """
+    entities = db.scalars(
+        select(semantic.Entity).where(semantic.Entity.project_id == project_id)
+    ).all()
+    names = {}
+    for entity in entities:
+        key = literature.normalized(entity.name).casefold()
+        names.setdefault(key, []).append(entity)
+    text = literature.normalized(scene_text).casefold()
+    hints = []
+    for key, matching in names.items():
+        if len(matching) != 1 or matching[0].kind not in {
+            "character",
+            "place",
+            "item",
+            "organization",
+        }:
+            continue
+        if key and re.search(r"(?<!\w)" + re.escape(key) + r"(?!\w)", text):
+            hints.append(matching[0].name)
+    return sorted(hints)
+
+
 def scene_context(db, project_id, scene_id, branch_id=None):
     if scene_id is None:
         from .planning import outline_context
@@ -239,6 +286,9 @@ def scene_context(db, project_id, scene_id, branch_id=None):
 
     snapshot["minor_details"] = policies(db)["values"]["minor_details"]
     snapshot["world"] = semantic.scene_memory(db, project_id, scene_id)
+    hints = extractor_entity_hints(db, project_id, snapshot["text"])
+    if hints:
+        snapshot["extractor_entity_hints"] = hints
     from .editor import passages
 
     snapshot["protected"] = passages(db, project_id, scene_id)
@@ -591,14 +641,20 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     sys_prompt += instructions_snapshot.get("base_templates", PROMPTS)[role]
     sys_prompt += "\n" + instructions_snapshot.get("values", {}).get(role, "")
     model = binding["model"]
-    payload = json.dumps(
-        {
-            "источники": source,
-            "указания_автора": instructions,
-            "извлечения": previous if role in REVIEWERS or role == "editor" else None,
-        },
-        ensure_ascii=False,
-    )
+    model_source = {k: v for k, v in source.items() if k != "extractor_entity_hints"}
+    payload_data = {
+        "источники": model_source,
+        "указания_автора": instructions,
+        "извлечения": previous if role in REVIEWERS or role == "editor" else None,
+    }
+    if role == "extractor" and source.get("extractor_entity_hints"):
+        payload_data["имена_для_извлечения"] = source["extractor_entity_hints"]
+        payload_data["примечание_к_именам"] = (
+            "Это подсказки, а не доказательство тождества. Выбирай зарегистрированное "
+            "имя только если текст однозначно относится к нему; не угадывай и не скрывай "
+            "неизвестные или неоднозначные утверждения."
+        )
+    payload = json.dumps(payload_data, ensure_ascii=False)
     cap = min(binding.get("input_limit") or 16000, limits.get("context_tokens", 64000))
     schema = None
     if cls:

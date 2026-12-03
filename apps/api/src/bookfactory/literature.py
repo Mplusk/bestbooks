@@ -15,6 +15,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .db import Base, get_db
 from .editor import text_doc, validate_document
+from .formal_predicates import FORMAL_PREDICATES
 
 router = APIRouter(tags=["literature"])
 
@@ -1268,24 +1269,6 @@ def final_validate(
     }
     if len(set(candidate_ids)) != len(candidate_ids) or len(proposals) != len(candidate_ids):
         incomplete.append("extraction_evidence")
-    allowed_predicates = {
-        "status",
-        "health",
-        "location",
-        "owner",
-        "holder",
-        "lost",
-        "holds_clue",
-        "knows",
-        "inferred",
-        "revealed",
-        "belief",
-        "opened",
-        "resolved",
-        "exception",
-        "ability",
-        "decorative_detail",
-    }
     extracted_facts = extracted.get("output", {}).get("facts", [])
     for fact_id, item in zip(candidate_ids, extracted_facts):
         fact = proposals.get(fact_id)
@@ -1327,7 +1310,7 @@ def final_validate(
             incomplete.append("ambiguous_or_unknown_entity")
             continue
         predicate = fact.predicate.strip().casefold()
-        if predicate not in allowed_predicates:
+        if predicate not in FORMAL_PREDICATES:
             incomplete.append("unsupported_formal_predicate")
             continue
         violations, rule_incomplete = evaluate_rules(

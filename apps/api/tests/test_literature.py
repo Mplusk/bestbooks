@@ -1413,6 +1413,22 @@ def test_creative_detail_requires_independent_evidence_and_place(client, monkeyp
             final_validate(db, p["id"], s["id"], s["revision_id"], source, steps)["status"]
             == "PASS"
         )
+        # A meaningful assertion outside the vocabulary is retained but cannot pass
+        # formal validation simply because the model returned valid JSON.
+        unclassified = {**fact, "predicate": "unclassified"}
+        unsupported_steps = [dict(step) for step in steps]
+        unsupported_steps[0] = {
+            **steps[0],
+            "output": {"facts": [unclassified]},
+            "extraction": save_ai_extractions(
+                db, p["id"], s["id"], s["revision_id"], [unclassified]
+            ),
+        }
+        report = final_validate(
+            db, p["id"], s["id"], s["revision_id"], source, unsupported_steps
+        )
+        assert report["status"] == "INCONCLUSIVE"
+        assert "unsupported_formal_predicate" in report["coverage"]["not_run"]
         location.kind = "character"
         db.flush()
         assert (

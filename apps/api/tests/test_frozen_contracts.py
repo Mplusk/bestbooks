@@ -28,6 +28,15 @@ class Transport:
         pass
 
 
+def test_extractor_instruction_preserves_unclassified_assertions():
+    from bookfactory.formal_predicates import FORMAL_PREDICATES
+
+    instruction = jobs.PROMPTS["extractor"]
+    assert all(predicate in instruction for predicate in FORMAL_PREDICATES)
+    assert "predicate unclassified" in instruction
+    assert "Не скрывай значимые утверждения" in instruction
+
+
 def invoke(role, transport, configuration, monkeypatch, input_limit=10000):
     monkeypatch.setattr(jobs, "adapter", lambda _: transport)
     return jobs.call(
