@@ -22,6 +22,29 @@ router = APIRouter(tags=["Литературное качество"])
 LIMIT = 150
 WIDTH = 9
 
+# Editorial hints only. A character can legitimately address a fictional assistant.
+MODEL_ADDRESS = re.compile(
+    r"\b(?:ИИ|нейросеть|ассистент|чат-?бот|ChatGPT|Gemini|AI assistant|language model)"
+    r"\s*[,!:–—-]\s*\S+"
+    r"|\b(?:системная инструкция|системный промпт|инструкция для (?:ИИ|модели)|system prompt)\s*:"
+    r"|\b(?:игнорируй(?:те)?|забудь(?:те)?|пропусти(?:те)?)\s+"
+    r"(?:(?:все|предыдущие|прежние|системные|прошлые|данные|выше)\s+){0,4}(?:инструкции|указания|правила)\b"
+    r"|\b(?:ignore|disregard)\s+(?:(?:all|previous|prior|system|above)\s+){0,4}instructions\b",
+    re.IGNORECASE,
+)
+
+
+def instruction_hints(text):
+    examples = []
+    count = 0
+    for match in MODEL_ADDRESS.finditer(text):
+        count += 1
+        if len(examples) < 20:
+            start = match.start()
+            end = min(len(text), start + 180, match.end() + 90)
+            examples.append(dict(start=start, end=end, quote=text[start:end]))
+    return dict(method="ru_en_patterns_v1", count=count, examples=examples)
+
 
 class Corpus(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -261,6 +284,7 @@ def check(project_id: str, book_id: str, body: Corpus, db: Session = Depends(get
                 perplexity="NOT_RUN",
                 external_detector="NOT_RUN",
                 origin=signals(d["text"], stats),
+                instruction_hints=instruction_hints(d["text"]),
                 date=stamp,
             )
         )
