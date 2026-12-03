@@ -77,6 +77,10 @@ jobs:
           docker compose --env-file .env.ci --profile tools run --rm migrate alembic check
           docker compose --env-file .env.ci up -d --wait api web
           curl --fail --silent --show-error http://127.0.0.1:18837/health/ready
+          curl --fail --silent --show-error --dump-header "$RUNNER_TEMP/home-headers" --output /dev/null http://127.0.0.1:18837/
+          grep -Eiq "^content-security-policy:.*script-src 'self'.*frame-ancestors 'none'" "$RUNNER_TEMP/home-headers"
+          grep -Eiq '^x-content-type-options: nosniff' "$RUNNER_TEMP/home-headers"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18837/api/v1/projects)" = 401
       - name: Upgrade the previously released 0017 schema
         run: |
           set -euo pipefail
