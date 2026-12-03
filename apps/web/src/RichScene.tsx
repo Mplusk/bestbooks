@@ -52,13 +52,11 @@ export const blockIds = Extension.create({
 export function fromText(text: string): JSONContent {
   return {
     type: 'doc',
-    content: text
-      .split('\n')
-      .map((line) => ({
-        type: 'paragraph',
-        attrs: { blockId: crypto.randomUUID() },
-        content: line ? [{ type: 'text', text: line }] : [],
-      })),
+    content: text.split('\n').map((line) => ({
+      type: 'paragraph',
+      attrs: { blockId: crypto.randomUUID() },
+      content: line ? [{ type: 'text', text: line }] : [],
+    })),
   };
 }
 export function plain(doc: JSONContent) {
@@ -81,6 +79,7 @@ export function RichScene({ projectId, initial }: { projectId: string; initial: 
     [document, setDocument] = useState<JSONContent>(first),
     [saved, setSaved] = useState(sig(first)),
     [saving, setSaving] = useState(false),
+    [accepting, setAccepting] = useState(false),
     [error, setError] = useState<unknown>(null),
     [conflict, setConflict] = useState(false),
     [check, setCheck] = useState<Check | null>(null),
@@ -119,7 +118,9 @@ export function RichScene({ projectId, initial }: { projectId: string; initial: 
       blockIds,
     ],
     content: first,
-    editorProps: { attributes: { 'aria-label': 'Текст сцены', class: 'prose-editor' } },
+    editorProps: {
+      attributes: { 'aria-label': 'Текст сцены', class: 'prose-editor' },
+    },
     onUpdate: ({ editor }) => {
       const doc = editor.getJSON();
       current.current = doc;
@@ -142,7 +143,14 @@ export function RichScene({ projectId, initial }: { projectId: string; initial: 
     try {
       const result = await api<Scene>(
         path,
-        json({ text: plain(value), document: value, expected_revision_id: revision.current }, 'PUT'),
+        json(
+          {
+            text: plain(value),
+            document: value,
+            expected_revision_id: revision.current,
+          },
+          'PUT',
+        ),
       );
       revision.current = result.revision_id;
       lastSaved.current = signature;
@@ -283,30 +291,57 @@ export function RichScene({ projectId, initial }: { projectId: string; initial: 
   async function verify() {
     try {
       setCheck(await api<Check>(path + '/checks', json({})));
-      await qc.invalidateQueries({ queryKey: ['reports', projectId, initial.id] });
+      await qc.invalidateQueries({
+        queryKey: ['reports', projectId, initial.id],
+      });
     } catch (e) {
       setError(e);
     }
   }
-  async function accept() {
-    if (!check) return;
+  async function accept(report: Check | null) {
+    if (
+      !report ||
+      report.status !== 'PASS' ||
+      report.revision_id !== revision.current ||
+      dirty ||
+      saving ||
+      accepting ||
+      conflict
+    )
+      return;
+    setAccepting(true);
+    setError(null);
     try {
       const branches = await api<{ is_main: boolean; canon_head_id: string | null }[]>(
         `/projects/${encodeURIComponent(projectId)}/branches`,
       );
       const main = branches.find((b) => b.is_main);
       if (!main) throw new Error('Основная ветка не найдена');
+      if (
+        report.revision_id !== revision.current ||
+        pending.current ||
+        sig(current.current) !== lastSaved.current
+      )
+        throw new Error('Сцена изменилась. Проверьте сохранённую версию.');
       const result = await api<Scene>(
         path + '/accept',
         json({
-          expected_revision_id: revision.current,
-          check_id: check.id,
+          expected_revision_id: report.revision_id,
+          check_id: report.id,
           expected_canon_head_id: main.canon_head_id,
         }),
       );
-      setScene(result);
+      if (revision.current === report.revision_id) {
+        setScene(result);
+        setCheck(null);
+      }
+      void qc.invalidateQueries({
+        queryKey: ['reports', projectId, initial.id],
+      });
     } catch (e) {
       setError(e);
+    } finally {
+      setAccepting(false);
     }
   }
   return (
@@ -458,8 +493,15 @@ export function RichScene({ projectId, initial }: { projectId: string; initial: 
               <p>Замечаний: {check.issues?.length ?? 0}</p>
               <button
                 className="button"
-                onClick={() => void accept()}
-                disabled={dirty || saving || check.status !== 'PASS'}
+                onClick={() => void accept(check)}
+                disabled={
+                  dirty ||
+                  saving ||
+                  accepting ||
+                  conflict ||
+                  check.status !== 'PASS' ||
+                  check.revision_id !== scene.revision_id
+                }
               >
                 Принять сцену
               </button>
@@ -485,7 +527,9 @@ export function RichScene({ projectId, initial }: { projectId: string; initial: 
                   if (!window.confirm('Снять защиту этого фрагмента?')) return;
                   try {
                     await api(path + '/protected/' + encodeURIComponent(item.id), { method: 'DELETE' });
-                    await qc.invalidateQueries({ queryKey: ['protected', initial.id] });
+                    await qc.invalidateQueries({
+                      queryKey: ['protected', initial.id],
+                    });
                   } catch (e) {
                     setError(e);
                   }
@@ -517,7 +561,13 @@ export function RichScene({ projectId, initial }: { projectId: string; initial: 
             ))}
           <SceneScope projectId={projectId} sceneId={initial.id} />
           <StyleMetrics projectId={projectId} sceneId={initial.id} revisionId={scene.revision_id} />
-          <SceneReports projectId={projectId} sceneId={initial.id} revisionId={scene.revision_id} />
+          <SceneReports
+            projectId={projectId}
+            sceneId={initial.id}
+            revisionId={scene.revision_id}
+            disabled={dirty || saving || accepting || conflict}
+            onAccept={scene.accepted_revision_id === scene.revision_id ? undefined : accept}
+          />
           <Link className="plain-link" to={'/runs?project=' + encodeURIComponent(projectId)}>
             Задачи проекта →
           </Link>

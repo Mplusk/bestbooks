@@ -1,6 +1,7 @@
 import { BranchChapter } from './BranchChapter';
 import { ChapterQuality } from './ChapterQuality';
 import { ChapterDashboard } from './ChapterDashboard';
+import { SeriesDrift } from './SeriesDrift';
 import { useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -91,6 +92,7 @@ export function Chapters() {
           {error}
         </p>
       )}
+      {books.data && !books.error && <SeriesDrift key={id} project={id} books={books.data} />}
       {book && chapters.data?.length ? <ChapterDashboard key={book} base={base} book={book}
         chapters={chapters.data} scenes={scenes.error ? [] : scenes.data ?? []}
         refresh={() => Promise.all([scenes.refetch(), chapters.refetch()])}

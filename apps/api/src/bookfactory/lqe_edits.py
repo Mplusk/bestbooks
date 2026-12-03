@@ -76,18 +76,12 @@ def distance(a, b):
 
 
 def lineage(db, run):
-    row = db.get(literature.Revision, run.source["scene_revision_id"])
-    history = {}
-    while True:
-        if not row or row.scene_id != run.scene_id or row.id in history:
-            raise ValueError("Не удалось подтвердить историю сцены")
-        if not row.text.strip() and history:
-            break
-        history[row.id] = row.text
-        if row.source not in {"ai", "reviewed_edit"} or not row.parent_id:
-            break
-        row = db.get(literature.Revision, row.parent_id)
-    return history
+    from .lqe_chapter_limits import chain
+
+    return {
+        row.id: row.text
+        for row in chain(db, run.scene_id, run.source["scene_revision_id"])
+    }
 
 
 def targets(run):
@@ -242,6 +236,13 @@ def stage(db, run, record, issues=None):
                 report["reasons"].append(
                     f"Превышен предел изменений {limit}% ({report[key]:.2f}%). Нужна авторская редактура."
                 )
+        if run.kind == "write":
+            from .lqe_chapter_limits import measure
+
+            budget = measure(db, run, candidate)
+            if budget:
+                report["chapter_limits"] = budget
+                report["reasons"].extend(budget["reasons"])
         if report["reasons"]:
             report["status"] = "REVIEW"
         record["targets"] = [f["message"] for f in issues]

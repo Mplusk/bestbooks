@@ -13,7 +13,13 @@ type Report = {
   id: string;
   revision_id: string;
   status: string;
-  coverage: { reason?: string; completed?: string[]; not_run?: string[] };
+  coverage: {
+    reason?: string;
+    completed?: string[];
+    not_run?: string[];
+    kind?: string;
+    branch_id?: string | null;
+  };
   issues: Issue[];
   created_at: string;
 };
@@ -21,10 +27,14 @@ export function SceneReports({
   projectId,
   sceneId,
   revisionId,
+  onAccept,
+  disabled,
 }: {
   projectId: string;
   sceneId: string;
   revisionId: string;
+  onAccept?: (report: Report) => void;
+  disabled: boolean;
 }) {
   const q = useQuery({
     queryKey: ['reports', projectId, sceneId],
@@ -67,6 +77,19 @@ export function SceneReports({
             ) : (
               <p>Замечаний в этом отчёте нет. Это не означает, что выполнены все проверки.</p>
             )}
+            {onAccept &&
+              r.revision_id === revisionId &&
+              r.status === 'PASS' &&
+              r.coverage?.kind === 'final_validation' &&
+              !r.coverage.branch_id &&
+              !r.coverage.not_run?.length && (
+                <>
+                  <p>Перед принятием сервер сверит версию, канон и контекст проверки.</p>
+                  <button className="button" disabled={disabled} onClick={() => onAccept(r)}>
+                    Принять сцену по этому отчёту
+                  </button>
+                </>
+              )}
           </details>
         ))
       ) : (

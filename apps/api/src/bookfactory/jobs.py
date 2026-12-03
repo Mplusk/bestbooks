@@ -1441,6 +1441,25 @@ def execute(id):
                         r.status, r.error = "paused_review", "Остаются замечания или не достигнуты пороги качества"
                     else:
                         r.status = "succeeded"
+                    if r.status == "succeeded" and r.routing.get("provisional_base"):
+                        # The project lock held by provisional serializes promotion.
+                        # Another scene may have spent the remaining chapter budget
+                        # while independent reviewers were running.
+                        from .lqe_chapter_limits import measure
+
+                        try:
+                            budget = measure(db, r)
+                        except ValueError as exc:
+                            budget = {"reasons": [str(exc)]}
+                        if budget:
+                            # Keep local evidence on the quality step. Qualification
+                            # expects each model step to have an actual provider.
+                            r.steps = [*r.steps[:-1], {**r.steps[-1], "chapter_limits": budget}]
+                            if budget["reasons"]:
+                                r.status, r.error = "paused_review", " ".join(budget["reasons"])
+                                r.lease = 0
+                                log(db, r)
+                                return
                     if r.status in {"succeeded", "paused_review"} and r.kind in {"write", "review"} and not quality.get("blockers"):
                         report = literature.final_validate(
                             db,
