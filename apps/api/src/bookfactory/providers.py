@@ -23,6 +23,7 @@ ROLES = (
     "extractor",
     "continuity_reviewer",
     "style_reviewer",
+    "regression_reviewer",
     "editor",
     "summarizer",
     "series_auditor",
@@ -342,11 +343,11 @@ def get_binding(db, b):
 def require_operation(conn, model, family, role, operation=None):
     desired = operation or (
         "stream"
-        if role in {"writer", "editor"}
+        if role == "writer"
         else "embeddings"
         if role == "embeddings"
         else "structured"
-        if role in {*REVIEWERS, "extractor", "architect"}
+        if role in {*REVIEWERS, "extractor", "architect", "editor", "regression_reviewer"}
         else "text"
     )
     assessment = compatibility(conn.provider, model.methods, model.raw)[category(desired)]
@@ -368,6 +369,8 @@ def readiness(
     rows = []
     for role in ROLES:
         binding = profile["bindings"].get(role)
+        if role == "regression_reviewer" and not binding:
+            binding = profile["bindings"].get("style_reviewer")
         if not binding:
             rows.append({"role": role, "ready": False, "reason": "Модель не назначена"})
             continue
@@ -531,12 +534,12 @@ def validate_roles(db, data):
             seen.add(key)
             if (
                 data.preset in {"openai_gemini", "gemini_openai"}
-                and role in (*REVIEWERS, "writer", "editor")
+                and role in (*REVIEWERS, "writer", "editor", "regression_reviewer")
                 and alt.provider != c.provider
             ):
                 raise HTTPException(422, "Резервный маршрут нарушает независимость проверки")
         if data.preset != "custom" and role != "embeddings":
             pair = data.preset.split("_")
-            expected = pair[-1] if role in (*REVIEWERS, "extractor") else pair[0]
+            expected = pair[-1] if role in (*REVIEWERS, "extractor", "regression_reviewer") else pair[0]
             if c.provider != expected:
                 raise HTTPException(422, "Подключение не соответствует выбранному профилю")

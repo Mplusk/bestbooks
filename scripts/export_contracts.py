@@ -16,6 +16,7 @@ from bookfactory.chapter_audits import ChapterReport
 from bookfactory.db import Base
 from bookfactory.jobs import (
     EDITORIAL_INSTRUCTION,
+    LQE_MODELS,
     PROMPTS,
     ContinuityReport,
     Extraction,
@@ -110,6 +111,7 @@ def main():
         ),
     }
     schemas = {
+        **{cls.__name__: cls for cls in LQE_MODELS.values()},
         "assertions": Extraction,
         "continuity": ContinuityReport,
         "style": Report,

@@ -85,7 +85,18 @@ export type Job = {
   error: string | null;
   next_attempt_at?: string | null;
   preview?: string | null;
-  steps?: { role: string; status: string; output?: string }[];
+  steps?: {
+    role: string;
+    status: string;
+    output?: string | object;
+    candidate?: string;
+    revision_id?: string;
+    provider?: string;
+    model?: string;
+    actual_model?: string;
+    quality?: import('./RegressionReport').Quality;
+    regression?: import('./RegressionReport').Regression;
+  }[];
 };
 let csrf = '';
 export function setCsrf(value: string) {

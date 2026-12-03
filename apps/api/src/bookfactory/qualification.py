@@ -139,7 +139,11 @@ def qualifies_for_automatic_acceptance(db, run, book_id):
             if step.get("status") != "PASS":
                 return False
             continue
-        binding = config["bindings"].get(step["role"])
+        role = step["role"]
+        if role in {"quality", "regression_previous", "regression_original"}:
+            role = ("regression_reviewer" if role != "quality" and
+                    "regression_reviewer" in config["bindings"] else "style_reviewer")
+        binding = config["bindings"].get(role)
         if (
             not binding
             or step.get("status") != "succeeded"

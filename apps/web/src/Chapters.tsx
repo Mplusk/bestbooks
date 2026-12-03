@@ -244,7 +244,7 @@ export function Chapters() {
                 <label>
                   Задача
                   <select value={kind} onChange={(e) => setKind(e.target.value)}>
-                    <option value="write">Написать</option>
+                    <option value="write">Написать или отредактировать</option>
                     <option value="review">Проверить</option>
                   </select>
                 </label>

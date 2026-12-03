@@ -437,6 +437,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/books/{book_id}/lqe/publication": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Publication */
+        get: operations["publication_api_v1_projects__project_id__books__book_id__lqe_publication_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/books/{book_id}/releases": {
         parameters: {
             query?: never;
@@ -2044,6 +2061,34 @@ export interface components {
              */
             chapter_audit_interval: number;
             /**
+             * Lqe Minimum
+             * @default 90
+             */
+            lqe_minimum: number;
+            /**
+             * Lqe Step Percent
+             * @default 15
+             */
+            lqe_step_percent: number;
+            /** Lqe Thresholds */
+            lqe_thresholds?: {
+                [key: string]: number;
+            };
+            /**
+             * Lqe Total Percent
+             * @default 30
+             */
+            lqe_total_percent: number;
+            /**
+             * Lqe Uncertainty
+             * @default 2
+             */
+            lqe_uncertainty: number;
+            /** Lqe Weights */
+            lqe_weights?: {
+                [key: string]: number;
+            };
+            /**
              * Minor Details
              * @default allow_after_review
              * @enum {string}
@@ -2057,7 +2102,7 @@ export interface components {
             mode: "manual" | "assisted" | "autopilot";
             /**
              * Repair Rounds
-             * @default 2
+             * @default 3
              */
             repair_rounds: number;
         };
@@ -2127,6 +2172,24 @@ export interface components {
             quote: string;
             /** Revision Id */
             revision_id: string;
+        };
+        /** Readiness */
+        Readiness: {
+            /** Blockers */
+            blockers: string[];
+            /** Book Audit Id */
+            book_audit_id: string | null;
+            /** Limitations */
+            limitations: string[];
+            /** Scenes */
+            scenes: components["schemas"]["SceneReadiness"][];
+            /** Series Audit Id */
+            series_audit_id: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "READY" | "BLOCKED";
         };
         /** Relation */
         Relation: {
@@ -2246,6 +2309,21 @@ export interface components {
             /** Scene Id */
             scene_id: string;
         };
+        /** SceneReadiness */
+        SceneReadiness: {
+            /** Blockers */
+            blockers?: string[];
+            /** Revision Id */
+            revision_id: string | null;
+            /** Run Id */
+            run_id?: string | null;
+            /** Scene Id */
+            scene_id: string;
+            /** Title */
+            title: string;
+            /** Total */
+            total?: number | null;
+        };
         /** SceneUpdate */
         SceneUpdate: {
             /** Document */
@@ -2303,7 +2381,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "write" | "review" | "plan" | "summarize" | "concept" | "outline";
+            kind: "write" | "review" | "quality" | "plan" | "summarize" | "concept" | "outline";
             /** Project Id */
             project_id: string;
             /** Reuse Extraction Run Id */
@@ -3481,6 +3559,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    publication_api_v1_projects__project_id__books__book_id__lqe_publication_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                book_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Readiness"];
                 };
             };
             /** @description Validation Error */

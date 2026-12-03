@@ -1,0 +1,179 @@
+"""Synthetic persisted reviews only. No external model requests."""
+
+from types import SimpleNamespace
+
+from test_literature import client, make_scene  # noqa: F401
+
+from bookfactory import (
+    book_audits,
+    jobs,
+    literature,
+    lqe_quality,
+    providers,
+    settings,
+)
+from bookfactory import (
+    lqe_publication as gate,
+)
+from bookfactory.branches import BranchHead, CanonCommit, main_branch
+from bookfactory.lqe_metrics import KEYS
+
+
+def setup(client):  # noqa: F811
+    client.app.include_router(gate.router)
+    p, b, s = make_scene(client)
+    return p["id"], b["id"], s, f"/projects/{p['id']}/books/{b['id']}/lqe/publication"
+
+
+def test_unaccepted_and_scope(client):  # noqa: F811
+    p, _, _, path = setup(client)
+    response = client.get(path)
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "BLOCKED" and result["scenes"][0]["blockers"]
+    other = client.post("/api/v1/projects", json={"title": "Другой"}).json()["id"]
+    assert client.get(path.replace(p, other)).status_code == 404
+
+
+def test_current_quality_and_audit_required(client, monkeypatch):  # noqa: F811
+    p, b, s, path = setup(client)
+    sid, rev = s["id"], s["revision_id"]
+    binding = {
+        "connection_id": "test",
+        "model": "model",
+        "family": "responses",
+        "provider": "openai",
+        "credential_generation": 1,
+    }
+    profile = {"bindings": {"series_auditor": binding, "style_reviewer": binding}}
+    monkeypatch.setattr(providers, "effective", lambda *_: profile)
+    monkeypatch.setattr(
+        providers,
+        "get_binding",
+        lambda *_: (
+            SimpleNamespace(id="test", provider="openai", generation=1),
+            SimpleNamespace(model="model"),
+            "responses",
+        ),
+    )
+    with client.factory.begin() as db:
+        branch = main_branch(db, p)
+        db.get(literature.Scene, sid).accepted_revision_id = rev
+        db.get(BranchHead, (branch.id, sid)).accepted_revision_id = rev
+        source = jobs.scene_context(db, p, sid)
+        db.add(
+            literature.Validation(
+                id="validation",
+                project_id=p,
+                scene_id=sid,
+                revision_id=rev,
+                status="PASS",
+                issues=[],
+                coverage={
+                    "kind": "final_validation",
+                    "not_run": [],
+                    "source_manifest_hash": literature.manifest_hash(source),
+                },
+            )
+        )
+        db.flush()
+        db.add(
+            CanonCommit(
+                id="commit",
+                project_id=p,
+                branch_id=branch.id,
+                scene_id=sid,
+                revision_id=rev,
+                validation_id="validation",
+                snapshot={},
+                fact_ids=[],
+            )
+        )
+        branch.canon_head_id = "commit"
+        db.flush()
+        manifest = book_audits.build_book_manifest(db, p, b)
+        digest = literature.manifest_hash(manifest)
+        coverage = {"status": "PASS", "reason": "Проверено"}
+        db.add(
+            book_audits.BookAudit(
+                id="audit",
+                project_id=p,
+                book_id=b,
+                status="PASS",
+                manifest=manifest,
+                manifest_sha256=digest,
+                binding=binding,
+                report={
+                    "manifest_sha256": digest,
+                    "problems": [],
+                    "findings": [],
+                    "chapter_coverage": coverage,
+                    "series_coverage": coverage,
+                },
+            )
+        )
+    assert client.get(path).json()["status"] == "BLOCKED"
+    with client.factory.begin() as db:
+        source = jobs.scene_context(db, p, sid)
+        config = settings.snapshot(db)
+        output = {
+            "coverage": [
+                {
+                    "criterion": k,
+                    "status": "CHECKED",
+                    "quote": source["text"],
+                    "reason": "Проверено",
+                }
+                for k in KEYS
+            ],
+            "findings": [],
+            "spelling": "CLEAR",
+            "punctuation": "CLEAR",
+            "contradictions": "CLEAR",
+        }
+        report = lqe_quality.assess(
+            source["text"], output, config["policies"]["values"]
+        )
+        step = {
+            "role": "quality",
+            "status": "succeeded",
+            "target_revision_id": rev,
+            "source_manifest_hash": literature.manifest_hash(source),
+            "quality": report,
+            "output": output,
+            "provider": "openai",
+            "model": "model",
+        }
+        db.add(
+            jobs.Run(
+                id="run",
+                project_id=p,
+                scene_id=sid,
+                kind="quality",
+                body_hash="test",
+                status="succeeded",
+                source=source,
+                routing={"configuration": config, "bindings": {"quality": binding}},
+                steps=[step],
+            )
+        )
+    response = client.get(path).json()
+    assert response["status"] == "READY", response
+    assert response["book_audit_id"] == response["series_audit_id"] == "audit"
+    with client.factory.begin() as db:
+        audit = db.get(book_audits.BookAudit, "audit")
+        audit.report = {
+            **audit.report,
+            "series_coverage": {"status": "FAIL", "reason": "Конфликт"},
+        }
+    assert client.get(path).json()["status"] == "BLOCKED"
+    with client.factory.begin() as db:
+        audit = db.get(book_audits.BookAudit, "audit")
+        audit.report = {**audit.report, "series_coverage": coverage}
+        run = db.get(jobs.Run, "run")
+        run.steps = [{**step, "source_manifest_hash": "stale"}]
+    assert client.get(path).json()["scenes"][0]["blockers"]
+    with client.factory.begin() as db:
+        db.get(jobs.Run, "run").steps = [step]
+        db.add(settings.ConfigRevision(name="policies", payload={"lqe_minimum": 95}))
+    assert client.get(path).json()["scenes"][0]["blockers"]

@@ -1,0 +1,40 @@
+{
+  "$defs": {
+    "Patch": {
+      "additionalProperties": false,
+      "properties": {
+        "original": {
+          "minLength": 1,
+          "title": "Original",
+          "type": "string"
+        },
+        "replacement": {
+          "title": "Replacement",
+          "type": "string"
+        }
+      },
+      "required": [
+        "original",
+        "replacement"
+      ],
+      "title": "Patch",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "edits": {
+      "items": {
+        "$ref": "#/$defs/Patch"
+      },
+      "maxItems": 50,
+      "title": "Edits",
+      "type": "array"
+    }
+  },
+  "required": [
+    "edits"
+  ],
+  "title": "Edits",
+  "type": "object"
+}

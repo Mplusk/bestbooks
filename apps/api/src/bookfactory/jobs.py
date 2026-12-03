@@ -6,7 +6,7 @@ import math
 import os
 import re
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from threading import Event as ThreadEvent, Thread
 from typing import Literal
@@ -29,7 +29,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import literature, semantic
+from . import literature, semantic, lqe_edits, lqe_regression, lqe_quality
 from .adapters import DeferredRetry, ProviderError, normalize_error
 from .db import Base, SessionLocal, get_db
 from .formal_predicates import FORMAL_PREDICATES
@@ -61,8 +61,12 @@ celery.conf.update(
     broker_connection_retry_on_startup=True,
 )
 
+PAIRS = {"regression_previous", "regression_original"}
+LQE_MODELS = {"editor": lqe_edits.Edits, "quality": lqe_quality.QualityReview,
+              **dict.fromkeys(PAIRS, lqe_regression.PairReview)}
 PIPELINES = {
     "write": ["writer", "extractor", "continuity_reviewer", "style_reviewer"],
+    "quality": ["quality"],
     "review": ["extractor", "continuity_reviewer", "style_reviewer"],
     "plan": ["planner"],
     "summarize": ["summarizer"],
@@ -82,7 +86,9 @@ PROMPTS = {
         "Неизвестные временные связи выноси в открытые вопросы, не угадывай их."
     ),
     "writer": "Напиши русскую художественную сцену в рамках данного плана. Верни только прозу.",
-    "editor": "Исправь только доказанные замечания к исходной прозе. Сохрани защищённые автором фрагменты. Верни полную исправленную сцену.",
+    "editor": lqe_edits.EDIT_PROMPT,
+    "quality": lqe_quality.PROMPT,
+    **dict.fromkeys(sorted(PAIRS), lqe_regression.PAIR_PROMPT),
     "extractor": (
         "Извлеки из исходной прозы атомарные утверждения и точные цитаты. "
         "Различай реплику, убеждение, план и установленное событие. "
@@ -228,7 +234,7 @@ class Event(Base):
 class TaskInput(BaseModel):
     project_id: str
     scene_id: str | None = None
-    kind: Literal["write", "review", "plan", "summarize", "concept", "outline"]
+    kind: Literal["write", "review", "quality", "plan", "summarize", "concept", "outline"]
     instructions: str = Field(default="", max_length=8000)
     branch_id: str | None = None
     routing_override: dict[str, Binding] | None = None
@@ -411,7 +417,12 @@ def start(db, data, key=None, retry_of=None, commit=True):
         assessment = current(db, data.project_id, book_id)
         routing["qualification_hash"] = assessment.get("configuration_hash")
     routing["sequence"] = list(PIPELINES[data.kind])
-    roles = PIPELINES[data.kind]
+    if data.kind == "write":
+        # Existing prose is reviewed first. A generation retry cannot reset the baseline.
+        routing["sequence"] = ([] if source["text"].strip() else ["writer"]) + [*PIPELINES["review"], "quality"]
+    roles = ["style_reviewer"] if data.kind == "quality" else PIPELINES[data.kind]
+    if data.kind == "write" and "regression_reviewer" in routing["bindings"]:
+        roles = [*roles, "regression_reviewer"]
     for role in roles + (
         ["editor"] if data.kind == "write" and "editor" in routing["bindings"] else []
     ):
@@ -435,6 +446,11 @@ def start(db, data, key=None, retry_of=None, commit=True):
                 credential_generation=c.generation,
                 catalog_output_limit=overrides.get("output_limit", m.output_limit),
             )
+    if data.kind in {"write", "quality"}:
+        bindings = routing["bindings"]
+        bindings["quality"] = bindings["style_reviewer"]
+        for name in sorted(PAIRS):
+            bindings[name] = bindings.get("regression_reviewer", bindings["style_reviewer"])
     if routing["preset"] in ("openai_gemini", "gemini_openai") and any(
         role in REVIEWERS for role in roles
     ):
@@ -775,14 +791,16 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
         if role == "extractor"
         else None
     )
+    cls = LQE_MODELS.get(role, cls)
     if source.get("scope") == "series" and role in {"planner", "architect"}:
         from .planning import SeriesOutline
 
         cls = SeriesOutline
     instructions_snapshot = configuration.get("prompts", {})
     sys_prompt = instructions_snapshot.get("base_instruction", EDITORIAL_INSTRUCTION)
-    sys_prompt += instructions_snapshot.get("base_templates", PROMPTS)[role]
-    sys_prompt += "\n" + instructions_snapshot.get("values", {}).get(role, "")
+    sys_prompt += instructions_snapshot.get("base_templates", PROMPTS).get(role, PROMPTS[role])
+    prompt_role = "regression_reviewer" if role in PAIRS else role
+    sys_prompt += "\n" + instructions_snapshot.get("values", {}).get(prompt_role, "")
     model = binding["model"]
     model_source = {k: v for k, v in source.items() if k not in {"extractor_entity_hints", "style_scene_word_count"}}
     payload_data = {
@@ -800,6 +818,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
             ),
         }
     payload = extractor_payload(source, instructions) if role == "extractor" else json.dumps(payload_data, ensure_ascii=False)
+    if role in PAIRS:
+        payload = json.dumps(source, ensure_ascii=False)
     cap = min(binding.get("input_limit") or 16000, limits.get("context_tokens", 64000))
     schema = None
     if cls:
@@ -832,7 +852,7 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
             payload,
             limit,
             schema,
-            stream=role in {"writer", "editor"},
+            stream=role == "writer",
         )
         try:
             output = cls.model_validate_json(result.text).model_dump() if cls else result.text
@@ -899,7 +919,7 @@ class PreviewBuffer:
 
 @celery.task(name="bookfactory.execute", acks_late=True)
 def execute(id):
-    with SessionLocal.begin() as db:
+    with SessionLocal.begin() as db, ExitStack() as scope:
         if db.get_bind().dialect.name == "postgresql":
             db.execute(sql_text("SELECT pg_advisory_xact_lock(681654112)"))
         r = locked(db, id)
@@ -918,6 +938,10 @@ def execute(id):
             r.due = now() + 5
             return
         role = r.routing.get("sequence", PIPELINES[r.kind])[r.stage]
+        if role == "editor" and "regression_previous" not in r.routing["bindings"]:
+            r.status, r.error = "paused_review", "Запустите новую проверку с независимым сравнением"
+            log(db, r)
+            return
         primary = r.routing["bindings"][role]
         prior = [
             s for s in r.steps if s.get("stage_index") == r.stage and s.get("status") == "failed"
@@ -940,16 +964,22 @@ def execute(id):
                 available,
                 family,
                 role,
-                operation="structured" if r.source.get("scope") == "series" else None,
+                operation="structured" if role in LQE_MODELS or r.source.get("scope") == "series" else None,
             )
             branch_id = r.source.get("branch_id")
+            if r.routing.get("provisional_base"):
+                scope.enter_context(lqe_edits.provisional(db, r))
+            pair_source = lqe_edits.comparison_input(db, r, role) if role in PAIRS else None
             current = scene_context(db, r.project_id, r.scene_id, branch_id)
             if current != r.source:
                 r.status, r.error = "paused_stale", "Исходные данные изменились"
                 log(db, r)
                 return
-        except HTTPException:
-            r.status, r.error = "paused_provider", "Источник или модель недоступны"
+        except HTTPException as exc:
+            if exc.detail == "STALE_REVISION":
+                r.status, r.error = "paused_stale", "Исходная ревизия изменилась"
+            else:
+                r.status, r.error = "paused_provider", "Источник или модель недоступны"
             log(db, r)
             return
         r.status, r.fence, r.lease = "running", r.fence + 1, now() + 90
@@ -963,6 +993,7 @@ def execute(id):
                 s["output"]
                 for s in r.steps
                 if s["role"] in (REVIEWERS if role == "editor" else ("extractor",))
+                and s.get("revision_id") == r.source["scene_revision_id"]
                 and s.get("status") in {"succeeded", "reused"}
             ]
             from .permits import permit
@@ -975,11 +1006,14 @@ def execute(id):
             )
             with permit(maximum):
                 preview = PreviewBuffer(id, fence)
+                call_source = pair_source if role in PAIRS else r.source
+                if role == "editor":
+                    previous = lqe_edits.targets(r)
                 record = call(
                     binding,
                     c,
                     role,
-                    r.source,
+                    call_source,
                     r.instructions,
                     previous,
                     {**r.routing.get("configuration", {}), "retry_attempts_used": attempts_used},
@@ -998,7 +1032,7 @@ def execute(id):
             model=binding["model"],
             attempts=getattr(exc, "bookfactory_attempts", []),
         )
-    with SessionLocal.begin() as db:
+    with SessionLocal.begin() as db, ExitStack() as scope:
         r = locked(db, id)
         if r.fence != fence or r.status not in {"running", "pause_requested", "cancel_requested"}:
             return
@@ -1058,10 +1092,42 @@ def execute(id):
         else:
             rev = r.source["scene_revision_id"]
             try:
+                if r.routing.get("provisional_base") or role in PAIRS:
+                    scope.enter_context(lqe_edits.provisional(db, r))
                 with db.begin_nested():
                     if scene_context(db, r.project_id, r.scene_id, branch_id) != r.source:
                         raise HTTPException(409, "STALE_SOURCE")
-                    if role in {"writer", "editor"}:
+                    if role in LQE_MODELS:
+                        if role == "quality":
+                            try:
+                                record["quality"] = lqe_quality.assess(r.source["text"], record["output"], lqe_edits.policy(r))
+                            except ValueError:
+                                r.status, r.error, r.lease = "paused_review", "Литературная проверка неполна или цитаты не подтверждены", 0
+                                log(db, r)
+                                return
+                        else:
+                            report = (lqe_edits.stage(db, r, record) if role == "editor"
+                                      else lqe_edits.compare(db, r, record))
+                            record["regression"] = report
+                            if report["status"] in {"REVIEW", "REJECT"}:
+                                r.steps = [*r.steps[:-1], dict(record)]
+                                r.status, r.error, r.lease = "paused_review", "Правка не применена. " + " ".join(report["reasons"]), 0
+                                log(db, r)
+                                return
+                            if report["status"] == "PASS":
+                                edit = lqe_edits.editor_step(r)
+                                r.routing = {**r.routing, "provisional_base": r.routing.get("provisional_base", rev)}
+                                record["result_revision_id"] = literature.save_ai_draft(
+                                    db, r.project_id, r.scene_id, rev, edit["candidate"], edit["provider"], branch_id)
+                                r.source = scene_context(db, r.project_id, r.scene_id, branch_id)
+                                more = [*PIPELINES["review"], "quality"]
+                            else:
+                                more = ["regression_previous" if role == "editor" else "regression_original"]
+                            r.routing = {**r.routing, "sequence": [*r.routing["sequence"], *more]}
+                        r.steps = [*r.steps[:-1], dict(record)]
+                    elif role == "writer":
+                        if r.source["text"].strip():
+                            raise HTTPException(409, "Existing prose requires review")
                         if any(
                             record["output"].count(span["quote"]) != 1
                             for span in r.source.get("protected", [])
@@ -1132,17 +1198,21 @@ def execute(id):
                     blockers = plan_blocked or any(
                         f["severity"] in {"major", "blocker"} for f in findings
                     )
+                    quality = record.get("quality", {})
+                    blockers = blockers or bool(quality.get("blockers"))
                     editor = r.routing["bindings"].get("editor", {})
                     if unverified:
                         r.status, r.error = "paused_review", "Проверяющий не подтвердил цитату"
                     elif (
                         blockers
                         and r.kind == "write"
+                        and lqe_edits.targets(r)
+                        and not lqe_edits.repeated(r)
                         and sequence.count("editor")
                         < r.routing.get("configuration", {})
                         .get("policies", {})
                         .get("values", {})
-                        .get("repair_rounds", 2)
+                        .get("repair_rounds", 3)
                         and editor.get("provider")
                     ):
                         if r.routing["preset"] in {"openai_gemini", "gemini_openai"} and any(
@@ -1158,17 +1228,14 @@ def execute(id):
                                 "sequence": [
                                     *sequence,
                                     "editor",
-                                    "extractor",
-                                    "continuity_reviewer",
-                                    "style_reviewer",
                                 ],
                             }
                             r.status = "paused_user" if pending == "pause_requested" else "queued"
                     elif blockers:
-                        r.status, r.error = "paused_review", "Остаются существенные замечания"
+                        r.status, r.error = "paused_review", "Остаются замечания или не достигнуты пороги качества"
                     else:
                         r.status = "succeeded"
-                    if r.status in {"succeeded", "paused_review"} and r.kind in {"write", "review"}:
+                    if r.status in {"succeeded", "paused_review"} and r.kind in {"write", "review"} and not quality.get("blockers"):
                         report = literature.final_validate(
                             db,
                             r.project_id,
@@ -1195,7 +1262,7 @@ def execute(id):
                     r.status = "paused_user" if pending == "pause_requested" else "queued"
             except HTTPException:
                 r.status, r.error = "paused_stale", "Ревизия изменилась во время вызова"
-                if role in {"writer", "editor"} and record.get("output"):
+                if role == "writer" and record.get("output"):
                     try:
                         with db.begin_nested():
                             variant = literature.save_alternate(

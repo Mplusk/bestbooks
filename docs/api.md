@@ -39,6 +39,7 @@
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/historical-sources` | Create Source |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/historical-sources/{id}/recognize` | Recognize |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/import` | Import Text |
+| GET | `/api/v1/projects/{project_id}/books/{book_id}/lqe/publication` | Publication |
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/releases` | List Releases |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/releases` | Create Release |
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/releases/{release_id}/export` | Export Release |

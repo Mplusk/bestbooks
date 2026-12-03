@@ -150,7 +150,14 @@ def test_live(mode):
                         )
                         report["models"][-1]["family"] = binding["family"]
                         if role in {"writer", "editor"}:
-                            source["text"] = record["output"]
+                            if role == "writer":
+                                source["text"] = record["output"]
+                            elif record["output"]["edits"]:
+                                from .lqe_edits import Edits, apply
+
+                                issues = [f for review in reviews for f in review["findings"]
+                                          if f["severity"] in {"major", "blocker"}]
+                                source["text"] = apply(source["text"], Edits.model_validate(record["output"]).edits, issues, [])
                             previous, reviews = [], []
                         elif role == "extractor":
                             previous = [record["output"]]

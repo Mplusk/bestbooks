@@ -1,8 +1,9 @@
 import { Qualification } from './Qualification';
+import { QualityFields, qualityValues, type QualityPolicy } from './QualityPolicy';
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, json } from './api';
-type Policy = { mode: string; repair_rounds: number; chapter_audit_interval: number; minor_details: string };
+type Policy = QualityPolicy & { mode: string; repair_rounds: number; chapter_audit_interval: number; minor_details: string };
 type Limits = {
   context_tokens: number;
   max_scenes: number;
@@ -19,6 +20,7 @@ const roles: Record<string, string> = {
   extractor: 'Извлечение фактов',
   continuity_reviewer: 'Проверка канона',
   style_reviewer: 'Проверка стиля',
+  regression_reviewer: 'Независимое сравнение версий',
   editor: 'Редактура',
   summarizer: 'Краткое содержание',
   series_auditor: 'Аудит серии',
@@ -97,6 +99,7 @@ export function EditorialSettings() {
                     repair_rounds: Number(f.get('repair_rounds')),
                     chapter_audit_interval: Number(f.get('chapter_audit_interval')),
                     minor_details: f.get('minor_details'),
+                    ...qualityValues(f),
                   },
                   'policies',
                 );
@@ -142,6 +145,7 @@ export function EditorialSettings() {
                   <option value="allow_after_review">Разрешать после проверки</option>
                 </select>
               </label>
+              <QualityFields values={policies.data.values} />
               <button className="button primary" disabled={busy}>
                 Сохранить политику
               </button>

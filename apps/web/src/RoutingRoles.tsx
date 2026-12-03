@@ -19,6 +19,7 @@ const labels: Record<string, string> = {
   extractor: 'Извлечение фактов',
   continuity_reviewer: 'Проверка канона',
   style_reviewer: 'Проверка стиля',
+  regression_reviewer: 'Сравнение версий (по умолчанию — модель проверки стиля)',
   editor: 'Редактура',
   summarizer: 'Краткое содержание',
   series_auditor: 'Аудит серии',
@@ -160,15 +161,15 @@ function RoleEditor({
     const expected =
       preset === 'custom' || role === 'embeddings'
         ? null
-        : ['extractor', 'continuity_reviewer', 'style_reviewer'].includes(role)
+        : ['extractor', 'continuity_reviewer', 'style_reviewer', 'series_auditor', 'regression_reviewer'].includes(role)
           ? preset.split('_').at(-1)
           : preset.split('_')[0];
     const operation =
       role === 'embeddings'
         ? 'embeddings'
-        : ['writer', 'editor'].includes(role)
+        : role === 'writer'
           ? 'stream'
-          : ['extractor', 'continuity_reviewer', 'style_reviewer', 'series_auditor'].includes(role)
+          : ['editor', 'extractor', 'continuity_reviewer', 'style_reviewer', 'series_auditor', 'regression_reviewer'].includes(role)
             ? 'structured'
             : 'text';
     const family = binding.family || (provider?.provider === 'openai' ? 'responses' : 'interactions');
@@ -259,7 +260,8 @@ function RoleEditor({
       <div className="section-head">
         <div>
           <h2>Назначения ролей</h2>
-          <p>Профиль ограничивает провайдеров; выберите модели вручную. Изменения не запускают генерацию.</p>
+          <p>Профиль ограничивает выбор провайдеров. Сохранение назначений не запускает генерацию.</p>
+          <p>Литературную оценку и сравнение версий выполняет модель проверки стиля. Для независимого сравнения выберите для неё и редактора разные модели.</p>
         </div>
       </div>
       <label>

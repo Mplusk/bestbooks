@@ -1,0 +1,283 @@
+{
+  "$defs": {
+    "Assessment": {
+      "additionalProperties": false,
+      "properties": {
+        "checked": {
+          "items": {
+            "enum": [
+              "narrative",
+              "style",
+              "vocabulary",
+              "dialogue",
+              "emotion",
+              "cliches",
+              "plot",
+              "characters",
+              "originality",
+              "audience"
+            ],
+            "type": "string"
+          },
+          "title": "Checked",
+          "type": "array"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/Defect"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "not_applicable": {
+          "items": {
+            "$ref": "#/$defs/Exclusion"
+          },
+          "title": "Not Applicable",
+          "type": "array"
+        }
+      },
+      "required": [
+        "checked",
+        "findings",
+        "not_applicable"
+      ],
+      "title": "Assessment",
+      "type": "object"
+    },
+    "Comparison": {
+      "additionalProperties": false,
+      "properties": {
+        "dimension": {
+          "enum": [
+            "meaning",
+            "plot_facts",
+            "author_style",
+            "emotion",
+            "characters",
+            "causality",
+            "literary_devices",
+            "spelling",
+            "contradictions",
+            "audience",
+            "author_intent",
+            "significant_losses"
+          ],
+          "title": "Dimension",
+          "type": "string"
+        },
+        "explanation": {
+          "title": "Explanation",
+          "type": "string"
+        },
+        "quote_a": {
+          "title": "Quote A",
+          "type": "string"
+        },
+        "quote_b": {
+          "title": "Quote B",
+          "type": "string"
+        },
+        "stronger": {
+          "enum": [
+            "A",
+            "B",
+            "equal",
+            "uncertain"
+          ],
+          "title": "Stronger",
+          "type": "string"
+        }
+      },
+      "required": [
+        "quote_a",
+        "quote_b",
+        "explanation",
+        "dimension",
+        "stronger"
+      ],
+      "title": "Comparison",
+      "type": "object"
+    },
+    "Defect": {
+      "additionalProperties": false,
+      "properties": {
+        "criterion": {
+          "enum": [
+            "narrative",
+            "style",
+            "vocabulary",
+            "dialogue",
+            "emotion",
+            "cliches",
+            "plot",
+            "characters",
+            "originality",
+            "audience"
+          ],
+          "title": "Criterion",
+          "type": "string"
+        },
+        "explanation": {
+          "title": "Explanation",
+          "type": "string"
+        },
+        "quote": {
+          "title": "Quote",
+          "type": "string"
+        },
+        "recommendation": {
+          "title": "Recommendation",
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "INFO",
+            "LOW",
+            "MEDIUM",
+            "HIGH",
+            "CRITICAL"
+          ],
+          "title": "Severity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "criterion",
+        "severity",
+        "quote",
+        "explanation",
+        "recommendation"
+      ],
+      "title": "Defect",
+      "type": "object"
+    },
+    "Exclusion": {
+      "additionalProperties": false,
+      "properties": {
+        "criterion": {
+          "enum": [
+            "narrative",
+            "style",
+            "vocabulary",
+            "dialogue",
+            "emotion",
+            "cliches",
+            "plot",
+            "characters",
+            "originality",
+            "audience"
+          ],
+          "title": "Criterion",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "criterion",
+        "reason"
+      ],
+      "title": "Exclusion",
+      "type": "object"
+    },
+    "Target": {
+      "additionalProperties": false,
+      "properties": {
+        "A": {
+          "enum": [
+            "present",
+            "absent",
+            "uncertain"
+          ],
+          "title": "A",
+          "type": "string"
+        },
+        "B": {
+          "enum": [
+            "present",
+            "absent",
+            "uncertain"
+          ],
+          "title": "B",
+          "type": "string"
+        },
+        "explanation": {
+          "title": "Explanation",
+          "type": "string"
+        },
+        "index": {
+          "title": "Index",
+          "type": "integer"
+        },
+        "quote_a": {
+          "title": "Quote A",
+          "type": "string"
+        },
+        "quote_b": {
+          "title": "Quote B",
+          "type": "string"
+        }
+      },
+      "required": [
+        "quote_a",
+        "quote_b",
+        "explanation",
+        "index",
+        "A",
+        "B"
+      ],
+      "title": "Target",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "A": {
+      "$ref": "#/$defs/Assessment"
+    },
+    "B": {
+      "$ref": "#/$defs/Assessment"
+    },
+    "dimensions": {
+      "items": {
+        "$ref": "#/$defs/Comparison"
+      },
+      "title": "Dimensions",
+      "type": "array"
+    },
+    "preferred": {
+      "enum": [
+        "A",
+        "B",
+        "tie",
+        "uncertain"
+      ],
+      "title": "Preferred",
+      "type": "string"
+    },
+    "rationale": {
+      "title": "Rationale",
+      "type": "string"
+    },
+    "targets": {
+      "items": {
+        "$ref": "#/$defs/Target"
+      },
+      "title": "Targets",
+      "type": "array"
+    }
+  },
+  "required": [
+    "preferred",
+    "rationale",
+    "dimensions",
+    "targets",
+    "A",
+    "B"
+  ],
+  "title": "PairReview",
+  "type": "object"
+}

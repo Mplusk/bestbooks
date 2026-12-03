@@ -66,6 +66,7 @@ def test_hints_only_reach_extractor_and_are_not_evidence(monkeypatch):
         ):
             self.payload = json.loads(payload)
             outputs = {
+                "editor": '{"edits":[]}',
                 "extractor": '{"facts":[]}',
                 "style_reviewer": '{"findings":[],"summary":"ok"}',
                 "continuity_reviewer": '{"findings":[],"summary":"ok",'

@@ -2,7 +2,8 @@
 
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from . import lqe_metrics
 from sqlalchemy import JSON, String, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 from .db import Base, get_db
@@ -25,7 +26,25 @@ class Strict(BaseModel):
 
 class Policy(Strict):
     mode: Literal["manual", "assisted", "autopilot"] = "assisted"
-    repair_rounds: int = Field(default=2, ge=0, le=5)
+    repair_rounds: int = Field(default=3, ge=0, le=5)
+    lqe_step_percent: int = Field(default=15, ge=0, le=100)
+    lqe_total_percent: int = Field(default=30, ge=0, le=100)
+    lqe_uncertainty: int = Field(default=2, ge=0, le=100)
+    lqe_minimum: int = Field(default=90, ge=0, le=100)
+    lqe_weights: dict[str, int] = Field(
+        default_factory=lambda: dict(lqe_metrics.DEFAULT_WEIGHTS)
+    )
+    lqe_thresholds: dict[str, int] = Field(
+        default_factory=lambda: dict(lqe_metrics.DEFAULT_THRESHOLDS)
+    )
+
+    _weights = field_validator("lqe_weights", mode="before")(
+        lqe_metrics.validate_weights
+    )
+    _thresholds = field_validator("lqe_thresholds", mode="before")(
+        lqe_metrics.validate_thresholds
+    )
+
     chapter_audit_interval: int = Field(default=5, ge=1, le=20)
     minor_details: Literal["propose", "allow_after_review"] = "allow_after_review"
 
@@ -51,7 +70,10 @@ def payload(db, name, defaults):
         .order_by(ConfigRevision.id.desc())
         .limit(1)
     )
-    return {"version": row.id if row else 0, "values": {**defaults, **(row.payload if row else {})}}
+    return {
+        "version": row.id if row else 0,
+        "values": {**defaults, **(row.payload if row else {})},
+    }
 
 
 def save(db, name, data):
@@ -96,6 +118,7 @@ def set_prompt(body: PromptBody, db: Session = Depends(get_db)):
 def snapshot(db):
     from .jobs import (
         EDITORIAL_INSTRUCTION,
+        LQE_MODELS,
         PROMPTS,
         ContinuityReport,
         Extraction,
@@ -116,6 +139,12 @@ def snapshot(db):
         "prompts": frozen_prompts,
         "output_schemas": {
             cls.__name__: strict_schema(cls)
-            for cls in (Extraction, ContinuityReport, Report, SeriesOutline)
+            for cls in (
+                Extraction,
+                ContinuityReport,
+                Report,
+                SeriesOutline,
+                *LQE_MODELS.values(),
+            )
         },
     }

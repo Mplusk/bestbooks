@@ -26,6 +26,7 @@ from . import (
 )
 from .db import engine
 from . import qualification
+from . import lqe_publication
 from . import revalidation, storylines
 from . import history
 from . import historical_books
@@ -49,6 +50,7 @@ for module in (
     capabilities,
     chapter_audits,
     qualification,
+    lqe_publication,
     revalidation,
     storylines,
     history,

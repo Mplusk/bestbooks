@@ -1147,6 +1147,48 @@
             "title": "Chapter Audit Interval",
             "type": "integer"
           },
+          "lqe_minimum": {
+            "default": 90,
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Lqe Minimum",
+            "type": "integer"
+          },
+          "lqe_step_percent": {
+            "default": 15,
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Lqe Step Percent",
+            "type": "integer"
+          },
+          "lqe_thresholds": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Lqe Thresholds",
+            "type": "object"
+          },
+          "lqe_total_percent": {
+            "default": 30,
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Lqe Total Percent",
+            "type": "integer"
+          },
+          "lqe_uncertainty": {
+            "default": 2,
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Lqe Uncertainty",
+            "type": "integer"
+          },
+          "lqe_weights": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Lqe Weights",
+            "type": "object"
+          },
           "minor_details": {
             "default": "allow_after_review",
             "enum": [
@@ -1167,7 +1209,7 @@
             "type": "string"
           },
           "repair_rounds": {
-            "default": 2,
+            "default": 3,
             "maximum": 5.0,
             "minimum": 0.0,
             "title": "Repair Rounds",
@@ -1364,6 +1406,71 @@
           "quote"
         ],
         "title": "Protect",
+        "type": "object"
+      },
+      "Readiness": {
+        "properties": {
+          "blockers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blockers",
+            "type": "array"
+          },
+          "book_audit_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Book Audit Id"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Limitations",
+            "type": "array"
+          },
+          "scenes": {
+            "items": {
+              "$ref": "#/components/schemas/SceneReadiness"
+            },
+            "title": "Scenes",
+            "type": "array"
+          },
+          "series_audit_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Series Audit Id"
+          },
+          "status": {
+            "enum": [
+              "READY",
+              "BLOCKED"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "blockers",
+          "scenes",
+          "limitations",
+          "book_audit_id",
+          "series_audit_id"
+        ],
+        "title": "Readiness",
         "type": "object"
       },
       "Relation": {
@@ -1671,6 +1778,65 @@
         "title": "SceneInput",
         "type": "object"
       },
+      "SceneReadiness": {
+        "properties": {
+          "blockers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blockers",
+            "type": "array"
+          },
+          "revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "scene_id": {
+            "title": "Scene Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
+          }
+        },
+        "required": [
+          "scene_id",
+          "title",
+          "revision_id"
+        ],
+        "title": "SceneReadiness",
+        "type": "object"
+      },
       "SceneUpdate": {
         "properties": {
           "document": {
@@ -1859,6 +2025,7 @@
             "enum": [
               "write",
               "review",
+              "quality",
               "plan",
               "summarize",
               "concept",
@@ -3783,6 +3950,57 @@
         "tags": [
           "literature",
           "transfers"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/books/{book_id}/lqe/publication": {
+      "get": {
+        "operationId": "publication_api_v1_projects__project_id__books__book_id__lqe_publication_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "title": "Book Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Readiness"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Publication",
+        "tags": [
+          "Литературное качество"
         ]
       }
     },

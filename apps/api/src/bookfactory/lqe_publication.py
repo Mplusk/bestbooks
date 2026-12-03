@@ -1,0 +1,274 @@
+"""Read-only readiness on the main branch. Does not grant or create a release.
+
+Recheck scenes after acceptance if the canon or retrieved context changed.
+The book audit also covers earlier releases, so both coverage IDs can coincide.
+No external plagiarism search or legal/editorial approval is inferred.
+"""
+
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from . import book_audits, jobs, literature, lqe_quality, providers, settings
+from .branches import Branch
+from .db import get_db
+
+router = APIRouter(tags=["Литературное качество"])
+
+
+class SceneReadiness(BaseModel):
+    scene_id: str
+    title: str
+    revision_id: str | None
+    run_id: str | None = None
+    total: float | None = None
+    blockers: list[str] = Field(default_factory=list)
+
+
+class Readiness(BaseModel):
+    status: Literal["READY", "BLOCKED"]
+    blockers: list[str]
+    scenes: list[SceneReadiness]
+    limitations: list[str]
+    book_audit_id: str | None
+    series_audit_id: str | None
+
+
+def _route_current(db, frozen, selected):
+    if not selected:
+        return False
+    connection, model, family = providers.get_binding(db, selected)
+    return (
+        frozen.get("connection_id") == connection.id
+        and frozen.get("model") == model.model
+        and frozen.get("provider") == connection.provider
+        and frozen.get("family") == family
+        and frozen.get("credential_generation") == connection.generation
+    )
+
+
+def _quality(db, result, source, config, profile):
+    # Never cherry-pick an older green result over a later failure.
+    runs = db.scalars(
+        select(jobs.Run)
+        .where(
+            jobs.Run.project_id == source["project_id"],
+            jobs.Run.scene_id == result.scene_id,
+            jobs.Run.kind.in_(("write", "quality")),
+            jobs.Run.source["branch_id"].as_string().is_(None),
+        )
+        .order_by(jobs.Run.created_at.desc(), jobs.Run.id.desc())
+        .limit(2)
+    ).all()
+    if not runs:
+        result.blockers.append("Нет литературной проверки сцены")
+        return
+    run = runs[0]
+    if len(runs) == 2 and run.created_at == runs[1].created_at:
+        result.blockers.append(
+            "Нельзя определить последнюю проверку. Запустите её повторно"
+        )
+        return
+    result.run_id = run.id
+    if (
+        run.source != source
+        or run.routing.get("configuration") != config
+        or run.routing.get("version") != profile.get("version")
+        or run.routing.get("preset") != profile.get("preset")
+    ):
+        result.blockers.append(
+            "Изменились текст, контекст или настройки. Повторите литературную проверку"
+        )
+        return
+    if run.status not in ("succeeded", "paused_review"):
+        result.blockers.append("Последняя литературная проверка не завершена")
+        return
+    step = next((s for s in reversed(run.steps) if s.get("role") == "quality"), {})
+    if (
+        step.get("status") != "succeeded"
+        or step.get("target_revision_id") != result.revision_id
+        or step.get("source_manifest_hash") != literature.manifest_hash(source)
+    ):
+        result.blockers.append("Нет результата для текущей версии сцены")
+        return
+    selected = profile["bindings"].get("style_reviewer")
+    route = run.routing["bindings"]["quality"]
+    index = step.get("fallback_index")
+    if index is not None and (type(index) is not int or index < 0):
+        result.blockers.append("Некорректный маршрут проверки")
+        return
+    actual = route if index is None else route["fallbacks"][index]
+    if (
+        not _route_current(db, route, selected)
+        or (
+            index is not None
+            and not _route_current(db, actual, selected["fallbacks"][index])
+        )
+        or step.get("provider") != actual["provider"]
+        or step.get("model") != actual["model"]
+    ):
+        result.blockers.append("Изменилась модель проверки или её подключение")
+        return
+    if source.get("provider") == step.get("provider"):
+        result.blockers.append(
+            "Нельзя подтвердить независимость критика. Повторите проверку у другого провайдера"
+        )
+    report = lqe_quality.assess(
+        source["text"], step["output"], config["policies"]["values"]
+    )
+    if step.get("quality") != report:
+        result.blockers.append("Сохранённые оценки не совпадают с повторным расчётом")
+        return
+    result.total = report["total"]
+    if report["blockers"]:
+        result.blockers.append(
+            "Не пройдены критерии качества (" + ", ".join(report["blockers"]) + ")"
+        )
+    for key, label in [
+        ("spelling", "Орфография"),
+        ("punctuation", "Пунктуация"),
+        ("contradictions", "Сюжетные противоречия"),
+    ]:
+        if step["output"].get(key) != "CLEAR":
+            result.blockers.append(label + " — нет подтверждения отсутствия ошибок")
+    if run.status != "succeeded":
+        result.blockers.append("Последнее задание требует проверки автора")
+
+
+def _audit(db, project_id, book_id, profile, blockers):
+    audit = db.scalar(
+        select(book_audits.BookAudit)
+        .where(
+            book_audits.BookAudit.project_id == project_id,
+            book_audits.BookAudit.book_id == book_id,
+        )
+        .order_by(
+            book_audits.BookAudit.created_at.desc(), book_audits.BookAudit.id.desc()
+        )
+        .limit(1)
+    )
+    if not audit or audit.status != "PASS":
+        blockers.append(
+            "Нужен успешный аудит всей книги и её связи с предыдущими книгами"
+        )
+        return None
+    report = audit.report or {}
+    current = book_audits.build_book_manifest(db, project_id, book_id)
+    if (
+        current != audit.manifest
+        or literature.manifest_hash(current) != audit.manifest_sha256
+        or report.get("manifest_sha256") != audit.manifest_sha256
+    ):
+        blockers.append(
+            "Снимок книги или предыдущие выпуски изменились. Повторите аудит"
+        )
+        return None
+    if (
+        not _route_current(db, audit.binding, profile["bindings"].get("series_auditor"))
+        or audit.binding.get("routing_version") != profile.get("version")
+        or audit.binding.get("preset") != profile.get("preset")
+    ):
+        blockers.append("Изменились настройки аудитора серии")
+        return None
+    if (
+        report.get("problems") != []
+        or any(f["severity"] not in ("minor", "info") for f in report["findings"])
+        or any(
+            report[key]["status"] != "PASS" or not report[key]["reason"].strip()
+            for key in ("chapter_coverage", "series_coverage")
+        )
+    ):
+        blockers.append("Нет полного положительного заключения по главам и серии")
+        return None
+    if any(p.get("historical_source_id") for p in current["previous_releases"]):
+        blockers.append(
+            "Предыдущая книга доступна только как непроверенный исторический источник"
+        )
+        return None
+    if book_audits.manifest_anchors(current):
+        blockers.append("Действующий формат выпуска не поддерживает временные привязки")
+    return audit.id
+
+
+@router.get("/projects/{project_id}/books/{book_id}/lqe/publication")
+def publication(
+    project_id: str, book_id: str, db: Annotated[Session, Depends(get_db)]
+) -> Readiness:
+    project = literature.project(db, project_id, True)
+    literature.book(db, project_id, book_id)
+    profile = providers.effective(db, project_id, book_id)
+    config = settings.snapshot(db)
+    blockers = []
+    scenes = []
+    if project.restored_unverified:
+        blockers.append("Канон восстановленного проекта требует повторной проверки")
+    main = db.scalar(
+        select(Branch).where(Branch.project_id == project_id, Branch.is_main.is_(True))
+    )
+    errors = (
+        HTTPException,
+        ValueError,
+        KeyError,
+        IndexError,
+        TypeError,
+        AttributeError,
+    )
+    for scene in db.scalars(
+        select(literature.Scene)
+        .where(
+            literature.Scene.project_id == project_id,
+            literature.Scene.book_id == book_id,
+        )
+        .order_by(literature.Scene.order, literature.Scene.id)
+    ):
+        result = SceneReadiness(
+            scene_id=scene.id, title=scene.title, revision_id=scene.revision_id
+        )
+        scenes.append(result)
+        if (
+            not scene.accepted_revision_id
+            or scene.revision_id != scene.accepted_revision_id
+        ):
+            result.blockers.append("Текущая версия сцены не принята")
+        elif main:
+            try:
+                _quality(
+                    db,
+                    result,
+                    jobs.scene_context(db, project_id, scene.id),
+                    config,
+                    profile,
+                )
+            except errors:
+                result.blockers.append(
+                    "Не удалось подтвердить настройки или полноту литературной проверки"
+                )
+    if not scenes:
+        blockers.append("В книге нет сцен")
+    if any(s.blockers for s in scenes):
+        blockers.append("Не все сцены приняты и проверены")
+    audit_id = None
+    if not main or not main.canon_head_id:
+        blockers.append("Нет принятого снимка канона основной ветки")
+    else:
+        try:
+            audit_id = _audit(db, project_id, book_id, profile, blockers)
+        except HTTPException as exc:
+            blockers.append(str(exc.detail))
+        except errors:
+            blockers.append("Не удалось подтвердить полноту аудита книги и серии")
+    return Readiness(
+        status="BLOCKED" if blockers else "READY",
+        blockers=blockers,
+        scenes=scenes,
+        book_audit_id=audit_id,
+        series_audit_id=audit_id,
+        limitations=[
+            "Оценка относится к основной ветке. После изменения канона может потребоваться новая проверка сцен.",
+            "Аудит книги охватывает главы и предыдущие выпуски серии. Оценки LQE рассчитаны по сценам.",
+            "Внешний поиск заимствований не проводился. Нужны авторская и правовая проверка. Правила выпуска не изменяются.",
+        ],
+    )

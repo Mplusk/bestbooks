@@ -5,6 +5,7 @@ import { RecentActivity } from './RecentActivity';
 import { RunOverride } from './RunOverride';
 import type { Binding } from './api';
 import { JobPreview } from './JobPreview';
+import { RegressionReport, QualityReport } from './RegressionReport';
 import React, { useRef, useState } from 'react';
 import { Link, NavLink, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -653,6 +654,9 @@ function ScenePage() {
   return <RichScene key={q.data.id} projectId={id} initial={q.data} />;
 }
 const roleLabels: Record<string, string> = {
+  quality: 'Литературная оценка',
+  regression_previous: 'Сравнение с предыдущей версией',
+  regression_original: 'Сравнение с исходной версией',
   architect: 'Архитектор',
   planner: 'Планирование',
   writer: 'Написание',
@@ -1020,12 +1024,26 @@ function RunsPage() {
                   setOverridePending(false);
                 }}
               >
-                <option value="write">Написать</option>
-                <option value="review">Проверить</option>
+                <option value="write">Написать или отредактировать</option>
+                <option value="review">Проверить канон и стиль</option>
+                <option value="quality">Оценить литературное качество без правок</option>
                 <option value="plan">Планировать</option>
                 <option value="summarize">Подвести итог</option>
               </select>
             </label>
+            {kind === 'write' && (
+              <p className="muted">
+                Для пустой сцены будет создан черновик. Если текст уже есть, сначала пройдёт
+                проверка. Редактор предложит правки только по подтверждённым замечаниям.
+                Результаты сравнения появятся в истории запуска.
+              </p>
+            )}
+            {kind === 'quality' && (
+              <p className="muted">
+                Модель оценит текущую сцену по десяти критериям. Текст сохранится без изменений.
+                Баллы, цитаты и рекомендации появятся в истории запуска.
+              </p>
+            )}
             <label>
               Дополнительные указания
               <textarea rows={3} value={instructions} onChange={(e) => setInstructions(e.target.value)} />
@@ -1057,7 +1075,7 @@ function RunsPage() {
                 onClick={() => setSelected(j.id)}
               >
                 <span>
-                  <strong>{j.kind}</strong>
+                  <strong>{j.kind === 'quality' ? 'Литературная оценка' : j.kind}</strong>
                   <small>
                     {j.stage} · {new Date(j.created_at).toLocaleString('ru-RU')}
                   </small>
@@ -1088,8 +1106,21 @@ function RunsPage() {
               {details.data.steps?.map((s, i) => (
                 <div key={i}>
                   <strong>{roleLabels[s.role] || s.role}</strong> · {s.status}
-                  {s.output && (
+                  {s.quality && <QualityReport report={s.quality} job={selected} step={i + 1}
+                    revision={s.revision_id} provider={s.provider} model={s.actual_model || s.model}
+                    created={details.data?.created_at} review={s.output} />}
+                  {s.regression && <RegressionReport report={s.regression} job={selected} step={i + 1} />}
+                  {s.candidate && (
+                    <details><summary>Предложенный текст сцены</summary><pre>{s.candidate}</pre></details>
+                  )}
+                  {s.output && !s.regression && !s.quality && (
                     <pre>{typeof s.output === 'string' ? s.output : JSON.stringify(s.output, null, 2)}</pre>
+                  )}
+                  {s.output && (s.regression || s.quality) && (
+                    <details>
+                      <summary>Результат этапа</summary>
+                      <pre>{typeof s.output === 'string' ? s.output : JSON.stringify(s.output, null, 2)}</pre>
+                    </details>
                   )}
                 </div>
               ))}

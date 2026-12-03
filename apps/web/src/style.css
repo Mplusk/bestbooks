@@ -735,6 +735,23 @@ form > .button {
   padding: 12px;
   margin: 8px 0;
 }
+.quality-report, .quality-policy {
+  margin: 18px 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.quality-policy legend, .quality-report h4 { font-size: 15px; font-weight: 700; }
+.quality-policy label, .quality-policy p { margin: 12px 0; }
+.quality-report { border-left: 3px solid #597466; padding-left: 14px; }
+.quality-report p { white-space: pre-wrap; margin: 8px 0; }
+.quality-report details { padding: 9px 0; border-top: 1px solid #e5e3df; }
+.quality-report summary { cursor: pointer; font-weight: 600; }
+.quality-report .row-actions { margin-top: 10px; }
+.quality-report table, .quality-policy table { width: 100%; font-size: 13px; text-align: left; margin: 12px 0; }
+.quality-report :is(th, td), .quality-policy :is(th, td) { padding: 6px 3px; border-bottom: 1px solid #eee; }
+.quality-policy td { width: 24%; }
+.quality-policy td input { padding: 6px 4px; min-width: 50px; }
+.quality-report tbody th, .quality-policy tbody th { font-weight: 400; }
 .mobile-header,
 .close-menu,
 .mobile-backdrop,

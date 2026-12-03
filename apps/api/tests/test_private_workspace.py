@@ -9,7 +9,7 @@ from sqlalchemy.orm import sessionmaker
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 from bookfactory import auth, db, jobs, providers
-from bookfactory.adapters import Result, GeminiAdapter
+from bookfactory.adapters import GeminiAdapter, Result
 from bookfactory.main import app
 
 
@@ -92,20 +92,44 @@ def test_expiry_and_throttle(site, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "preset,required_repairs",
+    "preset,required_repairs,scenario",
     [
-        ("openai_gemini", 0),
-        ("gemini_openai", 0),
-        ("openai", 0),
-        ("gemini", 0),
-        ("openai_gemini", 1),
-        ("gemini_openai", 3),
+        ("openai_gemini", 0, "normal"),
+        ("gemini_openai", 0, "normal"),
+        ("openai", 0, "normal"),
+        ("gemini", 0, "normal"),
+        ("openai_gemini", 1, "normal"),
+        ("gemini_openai", 2, "normal"),
+        ("gemini_openai", 4, "limit"),
+        ("openai_gemini", 2, "cumulative"),
+        ("openai", 1, "same_model"),
+        ("openai_gemini", 1, "no_edits"),
+        ("openai_gemini", 1, "protected"),
+        ("openai_gemini", 1, "stale"),
     ],
 )
-def test_catalog_routing_and_durable_jobs(site, monkeypatch, preset, required_repairs):
+def test_catalog_routing_and_durable_jobs(
+    site, monkeypatch, preset, required_repairs, scenario
+):
+    from test_lqe_regression import passing_review
+
+    from bookfactory.lqe_metrics import KEYS
+
     client, mailbox, factory = site
     login(client, mailbox)
     continuity_checks = []
+    pairs = []
+    # Synthetic transport. Each local correction changes one word. Use the
+    # immutable first text to detect cumulative loss even after two local wins.
+    originals = ["вчерась", "оттудова", "здеся", "ихний"]
+    replacements = ["вчера", "оттуда", "здесь", "их"]
+    versions = [
+        "В архив легла серебряная нить. Писарь прочёл вслух четыре слова в тетради. "
+        + ", ".join(originals)
+        + "."
+    ]
+    for old, new in zip(originals, replacements, strict=True):
+        versions.append(versions[-1].replace(old, new))
 
     class Transport:
         def __init__(self, p):
@@ -120,13 +144,72 @@ def test_catalog_routing_and_durable_jobs(site, monkeypatch, preset, required_re
         def count_tokens(self, *args):
             return 50
 
-        def generate(self, model, family, instructions, payload, limit, schema=None, stream=False):
+        def generate(
+            self, model, family, instructions, payload, limit, schema=None, stream=False
+        ):
             if not schema:
-                content = "В архив легла серебряная нить."
+                content = versions[0]
             elif "ok" in schema["properties"]:
                 content = json.dumps({"ok": True})
             elif "facts" in schema["properties"]:
                 content = json.dumps({"facts": []})
+            elif "coverage" in schema["properties"]:
+                content = json.dumps(
+                    {
+                        "spelling": "CLEAR",
+                        "punctuation": "CLEAR",
+                        "contradictions": "CLEAR",
+                        "coverage": [
+                            {
+                                "criterion": key,
+                                "status": "CHECKED",
+                                "quote": "серебряная нить",
+                                "reason": "Синтетическая проверка",
+                            }
+                            for key in KEYS
+                        ],
+                        "findings": [],
+                    }
+                )
+            elif "edits" in schema["properties"]:
+                index = len(continuity_checks) - 1
+                edits = [
+                    {"original": originals[index], "replacement": replacements[index]}
+                ]
+                content = json.dumps({"edits": [] if scenario == "no_edits" else edits})
+            elif "preferred" in schema["properties"]:
+                pair = json.loads(payload)
+                assert set(pair) == {"versions", "targets", "context"}
+                index = len(continuity_checks)
+                label = next(
+                    k for k, v in pair["versions"].items() if v == versions[index]
+                )
+                other = "B" if label == "A" else "A"
+                reference = versions.index(pair["versions"][other])
+                pairs.append((reference, index))
+                current = client.get(scene_url).json()
+                assert current["text"] == versions[0]
+                review = passing_review(pair, label)
+                if scenario == "cumulative" and (reference, index) == (0, 2):
+                    style = next(
+                        d
+                        for d in review["dimensions"]
+                        if d["dimension"] == "author_style"
+                    )
+                    style.update(
+                        stronger=other,
+                        explanation="Потеря голоса при последовательной правке.",
+                    )
+                if scenario == "stale":
+                    changed = client.put(
+                        scene_url,
+                        json={
+                            "expected_revision_id": current["revision_id"],
+                            "text": "Авторская версия.",
+                        },
+                    )
+                    assert changed.status_code == 200
+                content = json.dumps(review)
             else:
                 output = {"findings": [], "summary": "Тест транспорта"}
                 if "plan_compliance" in schema["properties"]:
@@ -135,8 +218,8 @@ def test_catalog_routing_and_durable_jobs(site, monkeypatch, preset, required_re
                             {
                                 "severity": "major",
                                 "category": "continuity",
-                                "quote": "серебряная нить",
-                                "message": "Предмет нарушает правило мира.",
+                                "quote": originals[len(continuity_checks)],
+                                "message": f"Исправить слово номер {len(continuity_checks) + 1}.",
                                 "suggestion": "Исправить.",
                             }
                         )
@@ -160,7 +243,8 @@ def test_catalog_routing_and_durable_jobs(site, monkeypatch, preset, required_re
     sides = preset.split("_")
     for kind in sides:
         response = client.post(
-            P + "/providers", json={"provider": kind, "name": kind, "api_key": "synthetic-secret"}
+            P + "/providers",
+            json={"provider": kind, "name": kind, "api_key": "synthetic-secret"},
         )
         assert response.status_code == 201, response.text
         assert "synthetic-secret" not in response.text
@@ -168,7 +252,10 @@ def test_catalog_routing_and_durable_jobs(site, monkeypatch, preset, required_re
         with factory() as dbs:
             assert "synthetic-secret" not in dbs.get(providers.Connection, id).secret
         providers.sync_one(id)
-        assert client.get(P + f"/providers/{id}/models").json()["items"][0]["id"] == "fixture-model"
+        assert (
+            client.get(P + f"/providers/{id}/models").json()["items"][0]["id"]
+            == "fixture-model"
+        )
         for operation in ("stream", "structured"):
             checked = client.post(
                 P + f"/providers/{id}/probe",
@@ -178,7 +265,7 @@ def test_catalog_routing_and_durable_jobs(site, monkeypatch, preset, required_re
     bindings = {
         role: {
             "connection_id": ids[
-                sides[-1] if role in (*providers.REVIEWERS, "extractor") else sides[0]
+                sides[-1] if role in (*providers.REVIEWERS, "extractor", "regression_reviewer") else sides[0]
             ],
             "model": "fixture-model",
         }
@@ -187,12 +274,27 @@ def test_catalog_routing_and_durable_jobs(site, monkeypatch, preset, required_re
     result = client.put(P + "/routing", json={"preset": preset, "bindings": bindings})
     assert result.status_code == 200, result.text
     project = client.post(P + "/projects", json={"title": "Архив"}).json()["id"]
-    book = client.post(P + f"/projects/{project}/books", json={"title": "Книга"}).json()["id"]
+    book = client.post(
+        P + f"/projects/{project}/books", json={"title": "Книга"}
+    ).json()["id"]
     path = P + f"/projects/{project}/books/{book}/scenes"
-    scene = client.post(path, json={"title": "Порог", "text": "Утро."}).json()["id"]
+    initial = versions[0] if scenario == "protected" else ""
+    created = client.post(path, json={"title": "Порог", "text": initial}).json()
+    scene = created["id"]
+    scene_url = P + f"/projects/{project}/scenes/{scene}"
+    if scenario == "protected":
+        assert (
+            client.post(
+                scene_url + "/protected",
+                json={"revision_id": created["revision_id"], "quote": originals[0]},
+            ).status_code
+            == 201
+        )
     path = P + f"/projects/{project}/documents"
     for kind in ("style", "plan"):
-        doc = client.post(path, json={"kind": kind, "title": kind, "content": "Для теста"}).json()
+        doc = client.post(
+            path, json={"kind": kind, "title": kind, "content": "Для теста"}
+        ).json()
         assert client.post(path + "/" + doc["id"] + "/approve").status_code == 200
     assert (
         client.put(
@@ -201,33 +303,62 @@ def test_catalog_routing_and_durable_jobs(site, monkeypatch, preset, required_re
         == 200
     )
     data = {"project_id": project, "scene_id": scene, "kind": "write"}
-    req = lambda data: client.post(P + "/jobs", json=data, headers={"Idempotency-Key": "test-run"})
+    req = lambda data: client.post(
+        P + "/jobs", json=data, headers={"Idempotency-Key": "test-run"}
+    )
     result = req(data)
     assert result.status_code == 202, result.text
     run = result.json()["id"]
     assert req(data).json()["id"] == run
     assert req({**data, "kind": "review"}).status_code == 409
-    for _ in range(14):
+    for _ in range(35):
         jobs.execute.run(run)
+        if client.get(P + "/jobs/" + run).json()["status"] != "queued":
+            break
     result = client.get(P + "/jobs/" + run).json()
-    assert result["status"] == ("paused_review" if required_repairs > 2 else "succeeded"), result
-    expected_rounds = 1 + min(required_repairs, 2)
-    assert [s["provider"] for s in result["steps"] if "provider" in s] == [
-        sides[0],
-        sides[-1],
-        sides[-1],
-        sides[-1],
-    ] * expected_rounds
-    assert [s["role"] for s in result["steps"]].count("editor") == expected_rounds - 1
-    assert (
-        result["steps"][0]["output"]
-        in client.get(P + f"/projects/{project}/scenes/{scene}").json()["text"]
+    expected = {"normal": "succeeded", "stale": "paused_stale"}.get(
+        scenario, "paused_review"
     )
-    assert (result["steps"][-1]["status"] == "PASS") == (required_repairs <= 2)
-    assert len(result["steps"]) == 4 * expected_rounds + 1
-    assert (
-        client.get(P + f"/projects/{project}/scenes/{scene}").json()["accepted_revision_id"] is None
+    assert result["status"] == expected, (
+        result["error"],
+        [s["role"] for s in result["steps"]],
     )
+    steps = result["steps"]
+    roles = [s["role"] for s in steps]
+    assert roles.count("writer") == int(not initial)
+    for step in steps:
+        if "provider" in step:
+            assert (
+                step["provider"]
+                == sides[0 if step["role"] in {"writer", "editor"} else -1]
+            )
+    head = client.get(scene_url).json()
+    assert head["accepted_revision_id"] is None
+    if scenario == "stale":
+        assert head["text"] == "Авторская версия."
+        return
+    if scenario in {"protected", "same_model", "no_edits"}:
+        assert head["text"] == versions[0]
+        assert steps[-1]["regression"]["status"] == "REVIEW"
+        return
+    if scenario == "cumulative":
+        assert pairs == [(0, 1), (1, 2), (0, 2)]
+        assert head["text"] == versions[0]
+        report = steps[-1]["regression"]
+        assert report["status"] == "REJECT"
+        assert [c["verdict"]["status"] for c in report["comparisons"]] == [
+            "PASS",
+            "FAIL",
+        ]
+        return
+    applied = min(required_repairs, 3)
+    assert head["text"] == versions[applied if scenario == "normal" else 0]
+    assert roles.count("editor") == applied
+    assert roles.count("quality") == roles.count("extractor") == applied + 1
+    assert roles.count("regression_previous") == applied
+    assert roles.count("regression_original") == max(0, applied - 1)
+    assert roles[-1] == "final_validate"
+    assert (steps[-1]["status"] == "PASS") == (scenario == "normal")
 
 
 def test_interactions_controlled_continuation():
@@ -396,10 +527,10 @@ def test_routing_inheritance_run_override_and_neighbor_isolation(site):
 
 
 def test_author_rich_document_survives_writer_completion_race(site, monkeypatch):
+
     from bookfactory.branches import BranchHead, main_branch
     from bookfactory.editor import text_doc
     from bookfactory.literature import Revision, Scene, uid
-    from sqlalchemy import select
 
     client, mailbox, factory = site
     login(client, mailbox)
@@ -532,8 +663,8 @@ def test_author_rich_document_survives_writer_completion_race(site, monkeypatch)
 
 def test_long_retry_after_waits_in_queue_without_blocking_other_provider(site, monkeypatch):
     from bookfactory import adapters, dispatcher
-    from bookfactory.literature import uid
     from bookfactory.adapters import Result
+    from bookfactory.literature import uid
 
     client, mailbox, factory = site
     login(client, mailbox)
