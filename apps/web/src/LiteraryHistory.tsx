@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { jobStatus } from './jobStatus';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, json } from './api';
 type Issue = {
@@ -214,7 +215,7 @@ export function LiteraryHistory({ base, project }: { base: string; project: stri
                 <summary>
                   {r.title} · {new Date(r.created_at * 1000).toLocaleString('ru-RU')} ·{' '}
                   {r.comparison ? 'Сравнение' : r.scores.map((s) => s.total).join(' → ') || 'Нет оценки'} ·{' '}
-                  {r.status}
+                  {jobStatus(r.status)}
                 </summary>
                 {r.scores.map((s, i) => (
                   <p key={i}>

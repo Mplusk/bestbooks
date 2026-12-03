@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, json } from './api';
 import { TextSuggestions } from './TextSuggestions';
+import { jobStatus } from './jobStatus';
 
 type Run = { id: string; kind: string; status: string; error?: string };
 export function SeriesPlanning({ projectId }: { projectId: string }) {
@@ -59,7 +60,7 @@ export function SeriesPlanning({ projectId }: { projectId: string }) {
         .slice(0, 4)
         .map((r) => (
           <p key={r.id}>
-            {r.kind === 'concept' ? 'Концепция' : 'План серии'} · {r.status} {r.error}
+            {r.kind === 'concept' ? 'Концепция' : 'План серии'} · {jobStatus(r.status)} {r.error}
           </p>
         ))}
     </section>

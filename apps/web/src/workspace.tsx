@@ -12,6 +12,7 @@ import { RegressionReport, QualityReport } from './RegressionReport';
 import { ExtractionDecisions } from './ExtractionDecisions';
 import { WorldObservations } from './WorldObservations';
 import { TextSuggestions } from './TextSuggestions';
+import { jobStatus } from './jobStatus';
 import React, { useRef, useState } from 'react';
 import { Link, NavLink, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -686,6 +687,12 @@ const roleLabels: Record<string, string> = {
   summarizer: 'Краткое содержание',
   series_auditor: 'Аудит серии',
   embeddings: 'Поиск по смыслу',
+  final_validate: 'Итоговая проверка',
+};
+const jobKindLabels: Record<string, string> = {
+  write: 'Написание или редактура', review: 'Проверка канона и стиля',
+  quality: 'Литературная оценка', compare: 'Сравнение правки', plan: 'Планирование',
+  summarize: 'Краткое содержание', concept: 'Концепция серии', outline: 'План серии',
 };
 export function AISettings() {
   const client = useQueryClient();
@@ -1129,13 +1136,13 @@ function RunsPage() {
                 onClick={() => setSelected(j.id)}
               >
                 <span>
-                  <strong>{j.kind === 'quality' ? 'Литературная оценка' : j.kind === 'compare' ? 'Сравнение правки' : j.kind}</strong>
+                  <strong>{jobKindLabels[j.kind] || j.kind}</strong>
                   {j.scene_title && <small>{j.scene_title}</small>}
                   <small>
-                    {j.stage} · {new Date(j.created_at).toLocaleString('ru-RU')}
+                    {j.stage === 'done' ? 'Завершено' : roleLabels[j.stage] || j.stage} · {new Date(j.created_at).toLocaleString('ru-RU')}
                   </small>
                 </span>
-                <span>{j.status === 'waiting_retry' ? 'Ожидает повторного запроса' : j.status} →</span>
+                <span>{jobStatus(j.status)} →</span>
               </button>
             ))
           ) : (
@@ -1145,8 +1152,11 @@ function RunsPage() {
             <div className="job-detail">
               <h3>Этапы задачи</h3>
               <p>
-                {details.data.status} · {details.data.stage}
+                {jobStatus(details.data.status)} · {details.data.stage === 'done' ? 'Завершено' : roleLabels[details.data.stage] || details.data.stage}
               </p>
+              {details.data.status === 'unknown_remote_outcome' && (
+                <p role="status">Ответ от провайдера не получен. Неизвестно, завершился ли запрос и был ли он тарифицирован.</p>
+              )}
               {details.data.status === 'waiting_retry' && (
                 <p role="status">
                   Следующая попытка:{' '}
@@ -1169,7 +1179,7 @@ function RunsPage() {
                   scene={details.data.scene_id} run={selected}/>}
               {details.data.steps?.map((s, i) => (
                 <div key={i}>
-                  <strong>{roleLabels[s.role] || s.role}</strong> · {s.status}
+                  <strong>{roleLabels[s.role] || s.role}</strong> · {jobStatus(s.status)}
                   {s.reason && <p>{s.reason}</p>}
                   {s.retry_instruction && <p>Назначена одна повторная проверка с уточнением требований к цитатам.</p>}
                   {s.quality && <QualityReport report={s.quality} job={selected} step={i + 1}
