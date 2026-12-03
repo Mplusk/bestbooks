@@ -39,14 +39,24 @@ fi
 postgres_id="$(docker ps --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=postgres --format '{{.ID}}')"
 [[ "$postgres_id" =~ ^[a-f0-9]{12,64}$ ]]
 stage="$(mktemp -d "$backups/.auto.XXXXXXXX")"
+backup_phase() {
+  [[ "${BOOKFACTORY_RELEASE_PROGRESS:-0}" == 1 ]] || return 0
+  touch "$state/phase-$1"
+  chmod 0644 "$state/phase-$1"
+}
 python3 "$(dirname "${BASH_SOURCE[0]}")/backup_snapshot.py" "$postgres_id" "$volume" "$identity" "$stage"
-age -d -i "$identity" "$stage/database.pgdump.age" | docker exec -i "$postgres_id" pg_restore --list >/dev/null
+backup_phase database
+# Listing the TOC can close stdin before age authenticates the final chunks.
+# Read the complete archive without executing SQL or persisting plaintext.
+age -d -i "$identity" "$stage/database.pgdump.age" | docker exec -i "$postgres_id" pg_restore --exit-on-error --file=/dev/null
+backup_phase blobs
 age -d -i "$identity" "$stage/blobs.tar.gz.age" | gzip -t
 (cd "$stage" && sha256sum database.pgdump.age blobs.tar.gz.age manifest.json.age > SHA256SUMS)
 if [[ -L "$root/current" ]]; then basename "$(readlink -f "$root/current")" > "$stage/app-version"; else printf 'unknown\n' > "$stage/app-version"; fi
 destination="$backups/auto-$(date -u +%Y%m%dT%H%M%SZ)-${stage##*.auto.}"
 mv "$stage" "$destination"
 local_status=completed
+backup_phase retention
 if [[ -f "$root/shared/restic.env" ]]; then
   offsite=running
   command -v restic >/dev/null || { echo 'Restic configured but unavailable' >&2; exit 1; }

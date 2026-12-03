@@ -32,7 +32,7 @@ printf 'maintenance\n' > "$state/maintenance"
 chmod 0644 "$state/maintenance"
 phase() {
   local name
-  for name in stop backup migrate start check; do
+  for name in stop backup database blobs retention migrate start check; do
     rm -f "$state/phase-$name"
   done
   touch "$state/phase-$1"
@@ -61,7 +61,7 @@ if [[ ! -s "$identity" ]]; then
   age-keygen -o "$identity" >/dev/null 2>&1
   chmod 0600 "$identity"
 fi
-BOOKFACTORY_LOCK_HELD=1 BOOKFACTORY_ROOT="$deployment_root" bash "$root/scripts/backup.sh"
+BOOKFACTORY_RELEASE_PROGRESS=1 BOOKFACTORY_LOCK_HELD=1 BOOKFACTORY_ROOT="$deployment_root" bash "$root/scripts/backup.sh"
 phase migrate
 "${compose[@]}" --profile tools run --rm --no-deps --entrypoint python migrate /opt/bookfactory/scripts/verify-db-migration.py
 "${compose[@]}" --profile tools run --rm migrate

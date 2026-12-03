@@ -17,7 +17,7 @@
         @phase {
             file {
                 root /state
-                try_files /phase-stop /phase-backup /phase-migrate /phase-start /phase-check
+                try_files /phase-retention /phase-blobs /phase-database /phase-stop /phase-backup /phase-migrate /phase-start /phase-check
             }
         }
         header @phase X-Release-Stage "{file_match.relative}"

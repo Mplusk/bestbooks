@@ -26,7 +26,7 @@ def check(sha):
             print("Waiting for the expected release", flush=True)
         except HTTPError as error:
             stage = error.headers.get("X-Release-Stage")
-            if stage not in {"/phase-" + s for s in ("stop", "backup", "migrate", "start", "check")}:
+            if stage not in {"/phase-" + s for s in ("stop", "backup", "database", "blobs", "retention", "migrate", "start", "check")}:
                 stage = "unknown"
             print("HTTP", error.code, "phase", stage, flush=True)
         except (URLError, OSError, ValueError):

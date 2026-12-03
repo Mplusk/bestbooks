@@ -54,6 +54,14 @@ jobs:
       - name: Run backend tests
         run: |
           docker compose --env-file .env.ci up -d --wait postgres redis
+          docker compose --env-file .env.ci exec -T postgres sh -eu -c '
+            psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "CREATE TABLE backup_stream_fixture AS SELECT md5(i::text) AS value FROM generate_series(1,150000) AS i"
+            pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc -t backup_stream_fixture > /tmp/backup-stream.dump
+            pg_restore --exit-on-error --file=/dev/null < /tmp/backup-stream.dump
+            head -c 1048576 /tmp/backup-stream.dump > /tmp/partial.dump
+            if pg_restore --exit-on-error --file=/dev/null < /tmp/partial.dump; then exit 1; fi
+            psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "DROP TABLE backup_stream_fixture"
+          '
           docker compose --env-file .env.ci --profile tools run --rm migrate
           python3 scripts/provision-db-roles.py --project bestbooks --env-file "$PWD/.env.ci"
           docker compose --env-file .env.ci --profile tools run --rm --no-deps -v "$PWD/scripts/verify-db-migration.py:/tmp/verify.py:ro" --entrypoint python migrate /tmp/verify.py
