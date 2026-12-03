@@ -2,14 +2,18 @@
 
 import copy
 import json
+import pytest
 from contextlib import nullcontext
 from types import SimpleNamespace
 
 from test_assertion_anchors import client, make_assertion  # noqa: F401
 
 
+@pytest.mark.parametrize("movement", [False, True])
 def test_worker_reuses_extraction_checks_new_context_and_hides_future(
-    client, monkeypatch  # noqa: F811
+    client,
+    monkeypatch,
+    movement,  # noqa: F811
 ):
     from sqlalchemy import select
 
@@ -21,6 +25,25 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
     p, s, _ = make_assertion(client)
     project, scene, revision = p["id"], s["id"], s["revision_id"]
     base = f"/api/v1/projects/{project}"
+    positions = (
+        [
+            ("Карандаш лежал на полке.", "полка", "6"),
+            ("Тим убрал карандаш в ящик.", "ящик", "8"),
+        ]
+        if movement
+        else []
+    )
+    if movement:
+        pencil = client.post(
+            base + "/entities", json={"name": "карандаш", "kind": "item"}
+        ).json()
+        text = " ".join(q for q, _, _ in positions) + " " + s["text"]
+        changed = client.put(
+            base + f"/scenes/{scene}",
+            json={"text": text, "expected_revision_id": revision},
+        )
+        assert changed.status_code == 200, changed.text
+        revision = changed.json()["revision_id"]
     second = client.post(
         base + f"/books/{s['book_id']}/scenes",
         json={"title": "Позже", "text": "Потом Тим бережно держал конверт."},
@@ -126,6 +149,19 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
                         }
                     ]
                 }
+                if movement and positions[0][0] in source:
+                    output["facts"].extend(
+                        dict(
+                            subject="карандаш",
+                            predicate="location",
+                            value=value,
+                            quote=q,
+                            modality="narrated_observation",
+                            holder=None,
+                            basis_event_id=None,
+                        )
+                        for q, value, _ in positions
+                    )
             else:
                 output = {"findings": [], "summary": "Тестовый транспорт"}
                 if "plan_compliance" in schema["properties"]:
@@ -156,7 +192,12 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
     with client.factory.begin() as db:
         original = jobs.start(
             db,
-            jobs.TaskInput(project_id=project, scene_id=scene, kind="review"),
+            jobs.TaskInput(
+                project_id=project,
+                scene_id=scene,
+                kind="review",
+                instructions="Сверить хронологию",
+            ),
             key="original",
             commit=False,
         )
@@ -169,48 +210,88 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
         fact_id = original.steps[0]["extraction"]["ids"][0]
         old_source = original.source
 
-    anchor = {
+    from bookfactory import world_observations
+
+    client.app.include_router(world_observations.router, prefix="/api/v1")
+    batch_url = base + f"/scenes/{scene}/reviews/{old_id}/world-observations"
+    review = client.get(batch_url)
+    assert review.status_code == 200, review.text
+    batch = {
         "expected_revision_id": revision,
-        "fact_id": fact_id,
-        "at": 9,
-        "calendar_id": "story",
-        "layer": "reality",
-        "justification": "После передачи",
+        "snapshot": review.json()["snapshot"],
+        "rows": [
+            {
+                "fact_id": fact_id,
+                "entity_id": entity["id"],
+                "mode": "event",
+                "quote": "Потом Тим взял письмо.",
+                "at": "9",
+                "reason": "После передачи",
+            }
+        ],
     }
-    assert (
-        client.put(
-            base + f"/scenes/{scene}/assertion-time-anchor", json=anchor
-        ).status_code
-        == 200
+    if movement:
+        for row, (quote, _, tick) in zip(
+            review.json()["rows"][1:], positions, strict=True
+        ):
+            batch["rows"].append(
+                dict(
+                    fact_id=row["fact_id"],
+                    entity_id=pencil["id"],
+                    mode="event",
+                    quote=quote,
+                    at=tick,
+                    reason="Положение до и после перемещения",
+                )
+            )
+        same = copy.deepcopy(batch)
+        same["rows"][2]["at"] = same["rows"][1]["at"]
+        assert client.post(batch_url, json=same).status_code == 409
+    created = client.post(batch_url, json=batch)
+    assert created.status_code == 201, created.text
+    assert created.json() == dict.fromkeys(
+        ("registered", "events", "anchors"), 1 + len(positions)
+    )
+    assert client.post(batch_url, json=batch).status_code == 409
+    with client.factory() as db:
+        assert db.get(literature.Fact, fact_id).status == "proposal"
+        assert db.get(literature.Scene, scene).accepted_revision_id is None
+    client.app.include_router(jobs.router, prefix="/api/v1")
+    request = dict(
+        project_id=project,
+        scene_id=scene,
+        kind="review",
+        reuse_extraction_run_id=old_id,
+        reuse_expected_revision_id=revision,
     )
     assert (
         client.post(
-            base + "/timeline",
-            json={
-                "entity_id": entity["id"],
-                "predicate": "holder",
-                "value": "Тим",
-                "at": 9,
-                "layer": "reality",
-                "source": "Подтверждено сценой",
-            },
+            "/api/v1/jobs", json={**request, "reuse_expected_revision_id": "stale"}
         ).status_code
-        == 201
+        == 409
+    )
+    assert (
+        client.post(
+            "/api/v1/jobs", json={**request, "instructions": "Другая задача"}
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post("/api/v1/jobs", json={**request, "branch_id": "other"}).status_code
+        == 422
+    )
+    headers = {"Idempotency-Key": "reuse"}
+    queued = client.post("/api/v1/jobs", json=request, headers=headers)
+    assert queued.status_code == 202, queued.text
+    new_id = queued.json()["id"]
+    assert (
+        client.post("/api/v1/jobs", json=request, headers=headers).json()["id"]
+        == new_id
     )
     with client.factory.begin() as db:
         assert jobs.scene_context(db, project, scene) != old_source
-        run = jobs.start(
-            db,
-            jobs.TaskInput(
-                project_id=project,
-                scene_id=scene,
-                kind="review",
-                reuse_extraction_run_id=old_id,
-            ),
-            key="reuse",
-            commit=False,
-        )
-        new_id = run.id
+        run = db.get(jobs.Run, new_id)
+        assert run.instructions == "Сверить хронологию"
         assert run.stage == 1 and run.steps[0]["status"] == "reused"
     roles.clear()
     for _ in range(2):
@@ -222,6 +303,9 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
         check = run.steps[-1]["output"]
         assert check["status"] == "PASS"
         head = main_branch(db, project).canon_head_id
+    reused = client.get(base + f"/scenes/{scene}/reviews/{new_id}/world-observations")
+    assert reused.status_code == 200, reused.text
+    assert reused.json()["rows"][0]["blocked"] == "Время уже зарегистрировано"
     accepted = client.post(
         base + f"/scenes/{scene}/accept",
         json={
@@ -250,7 +334,9 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
         == 200
     )
     with client.factory() as db:
-        assert [x["id"] for x in visible_facts(db, project, second["id"])] == [fact_id]
+        assert {x["id"] for x in visible_facts(db, project, second["id"])} == {
+            x["fact_id"] for x in batch["rows"]
+        }
         assert (
             literature.manifest_hash(jobs.scene_context(db, project, scene))
             != check["coverage"]["source_manifest_hash"]
@@ -322,6 +408,7 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
                 scene_id=scene,
                 kind="review",
                 reuse_extraction_run_id=old_id,
+                reuse_expected_revision_id=revision,
             ),
             key="first-refresh",
             commit=False,
@@ -345,12 +432,10 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
 
     with client.factory.begin() as db:
         plan = outline_context(db, project)
-        assert sorted(x["story_time"]["at"] for x in plan["canon"]) == ["10", "9"]
+        expected = sorted(["10", "9", *(tick for _, _, tick in positions)])
+        assert sorted(x["story_time"]["at"] for x in plan["canon"]) == expected
         manifest = build_book_manifest(db, project, s["book_id"])
-        assert sorted(x["at"] for x in manifest["assertion_time_anchors"]) == [
-            "10",
-            "9",
-        ]
+        assert sorted(x["at"] for x in manifest["assertion_time_anchors"]) == expected
 
         class FixtureAudit:
             def count_tokens(self, *args):
@@ -403,9 +488,11 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
         assert complete_book_audit(db, item.id, 1, report=report)["status"] == "PASS"
         audit_id = item.id
 
-    release = client.post(base + f"/books/{s['book_id']}/releases", json={"audit_id": audit_id})
+    release = client.post(
+        base + f"/books/{s['book_id']}/releases", json={"audit_id": audit_id}
+    )
     assert release.status_code == 201, release.text
-    assert len(release.json()["manifest"]["assertion_time_anchors"]) == 2
+    assert len(release.json()["manifest"]["assertion_time_anchors"]) == len(expected)
 
     # The same revision in an alternative branch cannot borrow main-branch
     # time anchors: its actual worker review must remain INCONCLUSIVE.
@@ -445,13 +532,10 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
 
         restored_id = restored.json()["id"]
         assert db.get(literature.Project, restored_id).restored_unverified
-        assert (
-            len(
-                db.scalars(
-                    select(AssertionTimeAnchor).where(
-                        AssertionTimeAnchor.project_id == restored_id
-                    )
-                ).all()
-            )
-            == 2
-        )
+        assert len(
+            db.scalars(
+                select(AssertionTimeAnchor).where(
+                    AssertionTimeAnchor.project_id == restored_id
+                )
+            ).all()
+        ) == len(expected)

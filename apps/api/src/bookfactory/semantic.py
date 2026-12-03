@@ -218,6 +218,15 @@ def timeline(project_id: str, db: Session = Depends(get_db)):
 
 @router.post("/timeline", status_code=201)
 def add_event(project_id: str, body: WorldBody, db: Session = Depends(get_db)):
+    event = stage_event(project_id, body, db)
+    from .revalidation import enqueue_snapshot_change
+    enqueue_snapshot_change(db, project_id, "event:" + event.id, "world_event")
+    db.commit()
+    return public_clock(record(event))
+
+
+def stage_event(project_id: str, body: WorldBody, db: Session):
+    """Validate and stage an event. The caller schedules revalidation and commits."""
     project(db, project_id, True)
     scoped_entity(db, project_id, body.entity_id)
     if body.holder_id:
@@ -261,10 +270,7 @@ def add_event(project_id: str, body: WorldBody, db: Session = Depends(get_db)):
         )
     event = WorldEvent(id=event_id, project_id=project_id, **values)
     db.add(event)
-    from .revalidation import enqueue_snapshot_change
-    enqueue_snapshot_change(db, project_id, "event:" + event_id, "world_event")
-    db.commit()
-    return public_clock(record(event))
+    return event
 
 
 def project_state(events, at, layer, reading_order, calendar="story"):

@@ -6,8 +6,10 @@ import { RecentActivity } from './RecentActivity';
 import { RunOverride } from './RunOverride';
 import type { Binding } from './api';
 import { JobPreview } from './JobPreview';
+import { RecheckExtraction } from './RecheckExtraction';
 import { RegressionReport, QualityReport } from './RegressionReport';
 import { ExtractionDecisions } from './ExtractionDecisions';
+import { WorldObservations } from './WorldObservations';
 import React, { useRef, useState } from 'react';
 import { Link, NavLink, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -1127,6 +1129,15 @@ function RunsPage() {
               )}
               {details.data.error && <ErrorBox error={details.data.error} />}{' '}
               <JobPreview id={selected} status={details.data.status} preview={details.data.preview} />
+              <RecheckExtraction key={selected} job={details.data} onQueued={id=>{
+                setSelected(id);
+                void client.invalidateQueries({queryKey:['jobs']});
+              }}/>
+              {details.data.kind==='review'&&!details.data.branch_id&&
+                ['paused_review','succeeded'].includes(details.data.status)&&
+                details.data.project_id&&details.data.scene_id&&
+                <WorldObservations key={'observations-'+selected} project={details.data.project_id}
+                  scene={details.data.scene_id} run={selected}/>}
               {details.data.steps?.map((s, i) => (
                 <div key={i}>
                   <strong>{roleLabels[s.role] || s.role}</strong> · {s.status}

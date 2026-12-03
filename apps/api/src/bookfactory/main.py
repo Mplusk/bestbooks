@@ -32,6 +32,7 @@ from . import revalidation, storylines
 from . import history
 from . import historical_books
 from . import assertion_anchors
+from . import world_observations
 from . import extraction_decisions
 from . import lqe_textru
 from . import archived_decisions
@@ -65,6 +66,7 @@ for module in (
     history,
     historical_books,
     assertion_anchors,
+    world_observations,
     extraction_decisions,
 ):
     app.include_router(module.router, prefix="/api/v1", dependencies=[Depends(auth.owner)])

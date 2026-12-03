@@ -252,10 +252,21 @@ def get_decisions(project_id: str, scene_id: str, run_id: str, fact_id: str, db:
         ).order_by(ExtractionDecision.version.desc(), ExtractionDecision.id))
     ]
     from .formal_predicates import FORMAL_PREDICATES
+    from .assertion_anchors import AssertionTimeAnchor, anchor_json
+    from .branches import BranchHead
+    anchor = db.scalar(select(AssertionTimeAnchor).where(
+        AssertionTimeAnchor.project_id == project_id, AssertionTimeAnchor.scene_id == scene_id,
+        AssertionTimeAnchor.revision_id == revision.id, AssertionTimeAnchor.fingerprint == fingerprint,
+    ))
+    accepted = scene(db, project_id, scene_id).accepted_revision_id == revision.id or bool(db.scalar(
+        select(BranchHead.scene_id).where(BranchHead.scene_id == scene_id,
+                                         BranchHead.accepted_revision_id == revision.id).limit(1)
+    ))
     return {"revision_id": revision.id, "original_manifest_hash": source_hash, "original_output_hash": output_hash,
+            "anchor": anchor_json(anchor) if anchor else None, "accepted": accepted,
             "history": history, "predicates": sorted(FORMAL_PREDICATES | {"unclassified"}),
             "evidence_fingerprint": fingerprint, "context_hash": context_hash,
-            "fact": {k: getattr(fact, k) for k in ("id", "subject", "predicate", "value", "quote", "modality", "holder", "basis_event_id")},
+            "fact": _evidence_snapshot(fact) | {"id": fact.id},
             "decisions": [x for x in latest_decisions(db, project_id, scene_id, revision.id, run_id) if x["fact_id"] == fact_id]}
 
 

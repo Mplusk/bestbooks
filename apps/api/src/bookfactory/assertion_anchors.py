@@ -67,6 +67,7 @@ class AnchorInput(BaseModel):
     layer: Literal["reality", "dream", "memory", "plan"]
     justification: str = Field(min_length=1, max_length=8000)
     expected_version: int | None = Field(default=None, ge=1)
+    expected_evidence_fingerprint: str | None = Field(default=None, min_length=64, max_length=64)
 
 
 def assertion_fingerprint(fact: Fact, revision: Revision) -> str:
@@ -158,6 +159,19 @@ def set_anchor(
     body: AnchorInput,
     db: Annotated[Session, Depends(get_db)],
 ):
+    anchor = stage_anchor(project_id, scene_id, body, db)
+    from .revalidation import enqueue_snapshot_change
+
+    enqueue_snapshot_change(
+        db, project_id, f"anchor:{anchor.id}:{anchor.version}", "assertion_anchor"
+    )
+    db.commit()
+    db.refresh(anchor)
+    return anchor_json(anchor)
+
+
+def stage_anchor(project_id: str, scene_id: str, body: AnchorInput, db: Session):
+    """Validate and stage an anchor. The caller schedules revalidation and commits."""
     project(db, project_id, True)
     current = scene(db, project_id, scene_id)
     if current.revision_id != body.expected_revision_id:
@@ -189,6 +203,8 @@ def set_anchor(
     if not body.justification.strip() or not body.calendar_id.strip():
         raise HTTPException(422, "Укажите календарь и авторское основание времени")
     fingerprint = assertion_fingerprint(fact, revision)
+    if body.expected_evidence_fingerprint is not None and body.expected_evidence_fingerprint != fingerprint:
+        raise HTTPException(409, "Утверждение или цитата изменились. Загрузите доказательство заново.")
     anchor = db.scalar(
         select(AssertionTimeAnchor)
         .where(
@@ -217,11 +233,4 @@ def set_anchor(
         db.add(anchor)
     anchor.at, anchor.calendar_id, anchor.layer = body.at, body.calendar_id, body.layer
     anchor.justification = body.justification
-    from .revalidation import enqueue_snapshot_change
-
-    enqueue_snapshot_change(
-        db, project_id, f"anchor:{anchor.id}:{anchor.version}", "assertion_anchor"
-    )
-    db.commit()
-    db.refresh(anchor)
-    return anchor_json(anchor)
+    return anchor

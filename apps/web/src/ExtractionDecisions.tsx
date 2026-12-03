@@ -21,7 +21,9 @@ type Decision = {
   payload: object;
 };
 type Source = {
-  fact: Fact;
+  fact: Fact & { id: string; start_offset: number; end_offset: number; quote_sha256: string };
+  accepted: boolean;
+  anchor: null | { at: string; calendar_id: string; layer: string; justification: string; version: number };
   history: Decision[];
   predicates: string[];
   revision_id: string;
@@ -70,12 +72,12 @@ export function ExtractionDecisions({
           ))}
         </select>
       </label>
-      {id && <Editor key={path} base={base} path={path} />}
+      {id && <Editor key={path} base={base} path={path} scene={scene} />}
     </section>
   );
 }
 
-function Editor({ base, path }: { base: string; path: string }) {
+function Editor({ base, path, scene }: { base: string; path: string; scene: string }) {
   const qc = useQueryClient();
   const source = useQuery({
     queryKey: ['extraction-decision', path],
@@ -98,6 +100,7 @@ function Editor({ base, path }: { base: string; path: string }) {
   });
   const [mode, setMode] = useState<Mode>('subject');
   const [count, setCount] = useState(1);
+  const [anchorMessage, setAnchorMessage] = useState('');
   const [busy, setBusy] = useState(false),
     [message, setMessage] = useState('');
   const src = source.data;
@@ -212,6 +215,121 @@ function Editor({ base, path }: { base: string; path: string }) {
         {fact.subject} · {fact.predicate} · {fact.value} {fact.holder && ' · ' + fact.holder}
       </p>
       <blockquote>{fact.quote}</blockquote>
+      <details>
+        <summary>
+          Время утверждения ·{' '}
+          {src.anchor
+            ? src.anchor.calendar_id + ' · ' + src.anchor.at + ' · ' + src.anchor.layer
+            : 'не задано'}
+        </summary>
+        <p>
+          Проверенная цитата · версия {src.revision_id} · символы [{fact.start_offset}, {fact.end_offset})
+        </p>
+        <details>
+          <summary>Контрольная сумма цитаты</summary>
+          <code>{fact.quote_sha256}</code>
+        </details>
+        {src.anchor && (
+          <p>
+            Версия привязки {src.anchor.version} · {src.anchor.justification}
+          </p>
+        )}
+        {src.accepted ? (
+          <p>Эта версия уже принята. Для изменения времени нужна новая версия сцены.</p>
+        ) : (
+          <form
+            key={src.anchor?.version ?? 0}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const f = new FormData(e.currentTarget);
+              if (!f.has('verified') || busy) return;
+              setBusy(true);
+              setAnchorMessage('');
+              try {
+                const result = await api<{ at: string; version: number }>(
+                  base + '/scenes/' + encodeURIComponent(scene) + '/assertion-time-anchor',
+                  {
+                    method: 'PUT',
+                    body: JSON.stringify({
+                      expected_revision_id: src.revision_id,
+                      fact_id: fact.id,
+                      expected_evidence_fingerprint: src.evidence_fingerprint,
+                      expected_version: src.anchor?.version ?? null,
+                      at: f.get('at'),
+                      calendar_id: f.get('calendar'),
+                      layer: f.get('layer'),
+                      justification: f.get('reason'),
+                    }),
+                  },
+                );
+                setAnchorMessage(
+                  'Записан момент ' +
+                    result.at +
+                    ' (версия привязки ' +
+                    result.version +
+                    '). Повторите проверку канона и стиля. События мира и принятый канон не изменены.',
+                );
+                await qc.invalidateQueries({ queryKey: ['extraction-decision'] });
+              } catch (err) {
+                setAnchorMessage(
+                  (err instanceof Error ? err.message : 'Не удалось сохранить время') +
+                    ' Сверьте данные и при конфликте загрузите их заново.',
+                );
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <p>
+              Укажите время по хронологии книги. При нехватке оснований оставьте привязку незаданной.
+              Сохранение обновит форму разбора и сбросит незаписанные поля.
+            </p>
+            <fieldset disabled={busy}>
+              <label>
+                Момент утверждения (целое число)
+                <input required name="at" pattern="-?[0-9]+" defaultValue={src.anchor?.at ?? ''} />
+              </label>
+              <label>
+                Календарь утверждения
+                <input
+                  required
+                  maxLength={80}
+                  name="calendar"
+                  defaultValue={src.anchor?.calendar_id ?? ''}
+                  placeholder="Например, story"
+                />
+              </label>
+              <label>
+                Слой утверждения
+                <select required name="layer" defaultValue={src.anchor?.layer ?? ''}>
+                  <option value="">Выберите слой</option>
+                  <option value="reality">Действительность</option>
+                  <option value="dream">Сон</option>
+                  <option value="memory">Воспоминание</option>
+                  <option value="plan">План</option>
+                </select>
+              </label>
+              <label>
+                Основание привязки
+                <textarea
+                  required
+                  maxLength={8000}
+                  name="reason"
+                  defaultValue={src.anchor?.justification ?? ''}
+                />
+              </label>
+              <label>
+                <input required name="verified" type="checkbox" />
+                Цитата, версия и время сверены
+              </label>
+              <button type="submit">
+                {src.anchor ? 'Обновить время утверждения' : 'Записать время утверждения'}
+              </button>
+            </fieldset>
+          </form>
+        )}
+      </details>
+      {anchorMessage && <p role="status">{anchorMessage}</p>}
       <p>
         Решение относится только к этой цитате и версии сцены. Для принятия нужны независимая проверка и
         подтверждение событий мира.

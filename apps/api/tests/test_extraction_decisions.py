@@ -16,7 +16,9 @@ from bookfactory.db import get_db
 
 @pytest.fixture
 def fixture(isolated_engine):
+    from bookfactory import assertion_anchors
     app = FastAPI()
+    app.include_router(assertion_anchors.router, prefix="/api/v1")
     app.include_router(literature.router, prefix="/api/v1")
     app.include_router(semantic.router, prefix="/api/v1")
     app.include_router(decisions.router, prefix="/api/v1")
@@ -50,6 +52,29 @@ def fixture(isolated_engine):
             run_id, fact_id = run.id, evidence["ids"][0]
         path = base + f"/scenes/{s['id']}/extractions/{run_id}/{fact_id}/decisions"
         yield client, factory, p, s, actor, run_id, fact_id, path
+
+
+def test_review_exposes_exact_anchor_and_rejects_changed_evidence(fixture):
+    client, factory, p, s, actor, run_id, fact_id, path = fixture
+    source = client.get(path).json()
+    assert source["anchor"] is None and not source["accepted"]
+    assert source["fact"]["start_offset"] == 0
+    assert source["fact"]["end_offset"] == len(s["text"])
+    url = path.split("/extractions/")[0] + "/assertion-time-anchor"
+    body = dict(expected_revision_id=s["revision_id"], fact_id=fact_id, at="9007199254740993",
+                calendar_id="story", layer="reality", justification="По авторской хронологии",
+                expected_evidence_fingerprint=source["evidence_fingerprint"])
+    assert client.put(url,json={**body,"expected_evidence_fingerprint":"0"*64}).status_code == 409
+    created = client.put(url,json=body)
+    assert created.status_code == 200, created.text
+    assert client.put(url,json=body).status_code == 409
+    updated = client.get(path).json()
+    assert updated["anchor"] == created.json()
+    assert updated["anchor"]["at"] == body["at"]
+    assert updated["context_hash"] != source["context_hash"]
+    with factory() as db:
+        assert db.get(literature.Scene,s["id"]).accepted_revision_id is None
+        assert db.get(literature.Fact,fact_id).status == "proposal"
 
 
 def preflight(client, path):

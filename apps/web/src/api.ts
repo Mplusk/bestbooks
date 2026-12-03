@@ -90,6 +90,8 @@ export type Job = {
   next_attempt_at?: string | null;
   preview?: string | null;
   steps?: {
+    origin_run_id?: string;
+    target_revision_id?: string;
     extraction?: { ids?: string[]; rejected?: unknown[] };
     role: string;
     status: string;

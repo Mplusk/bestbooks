@@ -112,6 +112,8 @@
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/protected` | Protect |
 | DELETE | `/api/v1/projects/{project_id}/scenes/{scene_id}/protected/{id}` | Unprotect |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/restore` | Restore Revision |
+| GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/reviews/{run_id}/world-observations` | Preview |
+| POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/reviews/{run_id}/world-observations` | Register |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/revisions` | List Revisions |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/scope` | Scope |
 | PUT | `/api/v1/projects/{project_id}/scenes/{scene_id}/scope` | Set Scope |

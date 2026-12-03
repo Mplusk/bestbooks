@@ -294,6 +294,7 @@ class TaskInput(BaseModel):
     branch_id: str | None = None
     routing_override: dict[str, Binding] | None = None
     reuse_extraction_run_id: str | None = None
+    reuse_expected_revision_id: str | None = Field(default=None, min_length=1, max_length=36)
 
 
 def locked(db, id):
@@ -456,6 +457,13 @@ def start(db, data, key=None, retry_of=None, commit=True):
     if (data.kind == "compare") != (data.comparison is not None):
         raise HTTPException(422, "Для сравнения укажите версию, цитату, замену и цель")
     series_level = data.kind in {"concept", "outline"}
+    if data.reuse_expected_revision_id is not None:
+        if (not data.reuse_extraction_run_id or data.kind != "review" or data.branch_id is not None
+                or not data.scene_id or data.instructions or data.routing_override):
+            raise HTTPException(422, "Для повторной проверки выберите исходное извлечение основной ветки без новых указаний")
+        literature.project(db, data.project_id, True)
+        if literature.scene(db, data.project_id, data.scene_id).revision_id != data.reuse_expected_revision_id:
+            raise HTTPException(409, "Версия сцены изменилась. Запустите полную проверку.")
     if series_level != (data.scene_id is None) or (series_level and data.branch_id):
         raise HTTPException(
             422, "Укажите сцену для сценовой задачи или выберите планирование серии без сцены"
@@ -574,9 +582,16 @@ def start(db, data, key=None, retry_of=None, commit=True):
         if data.kind != "review" or data.branch_id:
             raise HTTPException(422, "Повторное использование доступно только для проверки основной ветки")
         original = db.get(Run, data.reuse_extraction_run_id)
+        if data.reuse_expected_revision_id is not None:
+            if (not original or original.project_id != data.project_id or original.scene_id != data.scene_id
+                    or original.status not in {"paused_review", "succeeded"}
+                    or original.source.get("scene_revision_id") != data.reuse_expected_revision_id
+                    or source.get("scene_revision_id") != data.reuse_expected_revision_id):
+                raise HTTPException(409, "Нет завершённого исходного извлечения для выбранной версии")
+            r.instructions = original.instructions
         step = reusable_extraction(db, original, r)
         if step is None:
-            raise HTTPException(409, "Исходное извлечение или его вход изменились")
+            raise HTTPException(409, "Исходное извлечение или его вход изменились. Запустите полную проверку канона и стиля.")
         r.steps = [dict(step, status="reused", origin_run_id=original.id,
                         reused_for_manifest_hash=literature.manifest_hash(source))]
         r.stage = 1

@@ -1374,6 +1374,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/reviews/{run_id}/world-observations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview */
+        get: operations["preview_api_v1_projects__project_id__scenes__scene_id__reviews__run_id__world_observations_get"];
+        put?: never;
+        /** Register */
+        post: operations["register_api_v1_projects__project_id__scenes__scene_id__reviews__run_id__world_observations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/scenes/{scene_id}/revisions": {
         parameters: {
             query?: never;
@@ -1941,6 +1959,8 @@ export interface components {
             at: string | number;
             /** Calendar Id */
             calendar_id: string;
+            /** Expected Evidence Fingerprint */
+            expected_evidence_fingerprint?: string | null;
             /** Expected Revision Id */
             expected_revision_id: string;
             /** Expected Version */
@@ -1975,6 +1995,15 @@ export interface components {
         AuditInput: {
             /** Branch Id */
             branch_id: string;
+        };
+        /** Batch */
+        Batch: {
+            /** Expected Revision Id */
+            expected_revision_id: string;
+            /** Rows */
+            rows: components["schemas"]["Choice"][];
+            /** Snapshot */
+            snapshot: string;
         };
         /** Binding */
         Binding: {
@@ -2070,6 +2099,25 @@ export interface components {
             /** Scene Ids */
             scene_ids: string[];
         };
+        /** Candidate */
+        Candidate: {
+            /** Blocked */
+            blocked: string | null;
+            /** Entities */
+            entities: components["schemas"]["EntityChoice"][];
+            /** Fact Id */
+            fact_id: string;
+            /** Mode */
+            mode: ("event" | "anchor") | null;
+            /** Predicate */
+            predicate: string;
+            /** Quote */
+            quote: string;
+            /** Subject */
+            subject: string;
+            /** Value */
+            value: string;
+        };
         /** CapabilityInput */
         CapabilityInput: {
             /**
@@ -2156,6 +2204,24 @@ export interface components {
             order: number;
             /** Title */
             title: string;
+        };
+        /** Choice */
+        Choice: {
+            /** At */
+            at: string | number;
+            /** Entity Id */
+            entity_id: string;
+            /** Fact Id */
+            fact_id: string;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "event" | "anchor";
+            /** Quote */
+            quote: string;
+            /** Reason */
+            reason: string;
         };
         /** ComparisonRequest */
         ComparisonRequest: {
@@ -2286,6 +2352,15 @@ export interface components {
              * @enum {string}
              */
             kind: "character" | "place" | "item" | "secret" | "thread" | "rule" | "organization" | "other";
+            /** Name */
+            name: string;
+        };
+        /** EntityChoice */
+        EntityChoice: {
+            /** Id */
+            id: string;
+            /** Kind */
+            kind: string;
             /** Name */
             name: string;
         };
@@ -2500,6 +2575,21 @@ export interface components {
             /** Fingerprint */
             fingerprint: string;
         };
+        /** Preview */
+        Preview: {
+            /** At */
+            at: string | null;
+            /** Calendar Id */
+            calendar_id: string;
+            /** Layer */
+            layer: string;
+            /** Revision Id */
+            revision_id: string;
+            /** Rows */
+            rows: components["schemas"]["Candidate"][];
+            /** Snapshot */
+            snapshot: string;
+        };
         /** Probe */
         Probe: {
             /** Family */
@@ -2613,6 +2703,15 @@ export interface components {
              * @enum {string}
              */
             status: "READY" | "BLOCKED";
+        };
+        /** Registered */
+        Registered: {
+            /** Anchors */
+            anchors: number;
+            /** Events */
+            events: number;
+            /** Registered */
+            registered: number;
         };
         /** Relation */
         Relation: {
@@ -2815,6 +2914,8 @@ export interface components {
             kind: "write" | "review" | "quality" | "compare" | "plan" | "summarize" | "concept" | "outline";
             /** Project Id */
             project_id: string;
+            /** Reuse Expected Revision Id */
+            reuse_expected_revision_id?: string | null;
             /** Reuse Extraction Run Id */
             reuse_extraction_run_id?: string | null;
             /** Routing Override */
@@ -6529,6 +6630,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_api_v1_projects__project_id__scenes__scene_id__reviews__run_id__world_observations_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Preview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    register_api_v1_projects__project_id__scenes__scene_id__reviews__run_id__world_observations_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Batch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Registered"];
                 };
             };
             /** @description Validation Error */

@@ -69,3 +69,50 @@ it('uses the reviewed source and the latest revoked version when assigning a car
   await screen.findByText(/Запустите новую проверку/);
   client.clear();
 });
+it('binds only explicitly confirmed story time to the displayed evidence and anchor version', async () => {
+  const fact = {
+    id: 'f',
+    subject: 'Герой',
+    predicate: 'status',
+    value: 'дома',
+    quote: 'Он дома.',
+    start_offset: 0,
+    end_offset: 8,
+    quote_sha256: 'sha',
+  };
+  const anchor = { at: '1', calendar_id: 'story', layer: 'reality', justification: 'По плану', version: 3 };
+  vi.mocked(api).mockImplementation(async (url, init) => {
+    if (init?.method === 'PUT') return { at: '9007199254740993', version: 4 };
+    return url.endsWith('/decisions')
+      ? { fact, anchor, history: [], predicates: [], revision_id: 'rev', evidence_fingerprint: 'fingerprint' }
+      : [];
+  });
+  const client = new QueryClient();
+  render(
+    <QueryClientProvider client={client}>
+      <ExtractionDecisions project="p" scene="s" run="r" ids={['f']} output={{ facts: [fact] }} />
+    </QueryClientProvider>,
+  );
+  fireEvent.change(screen.getByLabelText(/Выберите утверждение/), { target: { value: 'f' } });
+  fireEvent.click(await screen.findByText(/Время утверждения · story · 1/));
+  fireEvent.change(screen.getByLabelText(/Момент утверждения/), { target: { value: '9007199254740993' } });
+  const submit = screen.getByText('Обновить время утверждения');
+  fireEvent.click(submit);
+  expect(vi.mocked(api).mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
+  fireEvent.click(screen.getByLabelText('Цитата, версия и время сверены'));
+  fireEvent.click(submit);
+  await screen.findByText(/Записан момент 9007199254740993/);
+  const [url, init] = vi.mocked(api).mock.calls.find(([, init]) => init?.method === 'PUT')!;
+  expect(url).toBe('/projects/p/scenes/s/assertion-time-anchor');
+  expect(JSON.parse(String(init?.body))).toEqual({
+    expected_revision_id: 'rev',
+    fact_id: 'f',
+    expected_evidence_fingerprint: 'fingerprint',
+    expected_version: 3,
+    at: '9007199254740993',
+    calendar_id: 'story',
+    layer: 'reality',
+    justification: 'По плану',
+  });
+  client.clear();
+});

@@ -217,6 +217,19 @@
             "title": "Calendar Id",
             "type": "string"
           },
+          "expected_evidence_fingerprint": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Evidence Fingerprint"
+          },
           "expected_revision_id": {
             "title": "Expected Revision Id",
             "type": "string"
@@ -331,6 +344,37 @@
           "branch_id"
         ],
         "title": "AuditInput",
+        "type": "object"
+      },
+      "Batch": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision_id": {
+            "title": "Expected Revision Id",
+            "type": "string"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/Choice"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Rows",
+            "type": "array"
+          },
+          "snapshot": {
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Snapshot",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision_id",
+          "snapshot",
+          "rows"
+        ],
+        "title": "Batch",
         "type": "object"
       },
       "Binding": {
@@ -590,6 +634,75 @@
           "scene_ids"
         ],
         "title": "CampaignInput",
+        "type": "object"
+      },
+      "Candidate": {
+        "properties": {
+          "blocked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked"
+          },
+          "entities": {
+            "items": {
+              "$ref": "#/components/schemas/EntityChoice"
+            },
+            "title": "Entities",
+            "type": "array"
+          },
+          "fact_id": {
+            "title": "Fact Id",
+            "type": "string"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "event",
+                  "anchor"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
+          },
+          "predicate": {
+            "title": "Predicate",
+            "type": "string"
+          },
+          "quote": {
+            "title": "Quote",
+            "type": "string"
+          },
+          "subject": {
+            "title": "Subject",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fact_id",
+          "subject",
+          "predicate",
+          "value",
+          "quote",
+          "mode",
+          "entities",
+          "blocked"
+        ],
+        "title": "Candidate",
         "type": "object"
       },
       "CapabilityInput": {
@@ -862,6 +975,61 @@
           "title"
         ],
         "title": "ChapterInput",
+        "type": "object"
+      },
+      "Choice": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+$",
+                "type": "string"
+              },
+              {
+                "format": "int64",
+                "type": "integer"
+              }
+            ],
+            "title": "At"
+          },
+          "entity_id": {
+            "title": "Entity Id",
+            "type": "string"
+          },
+          "fact_id": {
+            "title": "Fact Id",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "event",
+              "anchor"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "quote": {
+            "minLength": 1,
+            "title": "Quote",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fact_id",
+          "entity_id",
+          "quote",
+          "at",
+          "reason",
+          "mode"
+        ],
+        "title": "Choice",
         "type": "object"
       },
       "ComparisonRequest": {
@@ -1243,6 +1411,29 @@
           "kind"
         ],
         "title": "EntityBody",
+        "type": "object"
+      },
+      "EntityChoice": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind"
+        ],
+        "title": "EntityChoice",
         "type": "object"
       },
       "EventAtom": {
@@ -1678,6 +1869,54 @@
         "title": "Prepare",
         "type": "object"
       },
+      "Preview": {
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "calendar_id": {
+            "title": "Calendar Id",
+            "type": "string"
+          },
+          "layer": {
+            "title": "Layer",
+            "type": "string"
+          },
+          "revision_id": {
+            "title": "Revision Id",
+            "type": "string"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/Candidate"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "snapshot": {
+            "title": "Snapshot",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision_id",
+          "snapshot",
+          "at",
+          "calendar_id",
+          "layer",
+          "rows"
+        ],
+        "title": "Preview",
+        "type": "object"
+      },
       "Probe": {
         "additionalProperties": false,
         "properties": {
@@ -2021,6 +2260,29 @@
           "policy"
         ],
         "title": "Readiness",
+        "type": "object"
+      },
+      "Registered": {
+        "properties": {
+          "anchors": {
+            "title": "Anchors",
+            "type": "integer"
+          },
+          "events": {
+            "title": "Events",
+            "type": "integer"
+          },
+          "registered": {
+            "title": "Registered",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "registered",
+          "events",
+          "anchors"
+        ],
+        "title": "Registered",
         "type": "object"
       },
       "Relation": {
@@ -2614,6 +2876,19 @@
           "project_id": {
             "title": "Project Id",
             "type": "string"
+          },
+          "reuse_expected_revision_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reuse Expected Revision Id"
           },
           "reuse_extraction_run_id": {
             "anyOf": [
@@ -8601,6 +8876,134 @@
         "summary": "Restore Revision",
         "tags": [
           "literature"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/reviews/{run_id}/world-observations": {
+      "get": {
+        "operationId": "preview_api_v1_projects__project_id__scenes__scene_id__reviews__run_id__world_observations_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview",
+        "tags": [
+          "Мир"
+        ]
+      },
+      "post": {
+        "operationId": "register_api_v1_projects__project_id__scenes__scene_id__reviews__run_id__world_observations_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Batch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Registered"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Register",
+        "tags": [
+          "Мир"
         ]
       }
     },

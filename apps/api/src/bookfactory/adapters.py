@@ -220,7 +220,10 @@ class GeminiAdapter:
             vertexai=False,
             http_options=types.HttpOptions(
                 base_url="https://generativelanguage.googleapis.com",
-                timeout=180000,
+                # A full blind comparison includes two assessments and twelve
+                # paired quotations. Allow a slow response before marking its
+                # outcome unknown. Never repeat a possibly billed call here.
+                timeout=300000,
                 client_args={"trust_env": False},
                 retry_options=types.HttpRetryOptions(attempts=1),
             ),
