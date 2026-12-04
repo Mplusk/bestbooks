@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, json } from './api';
+import { AnchorContinuation } from './AnchorContinuation';
+import { AnchorCertificate, type Certificate } from './AnchorCertificate';
 
 type Field = 'subject' | 'value' | 'holder';
 type Anchor = { anchor_id: string; anchor_version: number; fingerprint: string; quote: string;
@@ -14,6 +16,9 @@ type Result = { provider?: string; model?: string; actual_model?: string; transp
 type Task = { id: string; anchor_id: string; revision_id: string; status: string; phase: string;
   operator: 'owner' | 'delegated_codex'; approval: string; error: string | null;
   proof_current?: boolean;
+  continuation_allowed?: boolean;
+  snapshot_hash?: string; source_canon_head_id?: string | null;
+  local_certificate_allowed?: boolean; local_certificate?: Certificate | null;
   anchor_version?: number; fingerprint?: string; fields?: string[]; reason?: string; supporting_quotes?: string[];
   first_result: Result | null; second_result: Result | null };
 type Stored = { key: string; hash: string; taskId?: string };
@@ -42,7 +47,8 @@ export function AnchorDisclosure({ project, scene }: { project: string; scene: s
   const [selectedAnchor, setSelectedAnchor] = useState('');
   const preview = useQuery({ queryKey: ['anchor-disclosure-preview', project, scene], queryFn: () => api<Preview>(path),
     enabled: open, retry: false, refetchOnWindowFocus: false,
-    refetchInterval: q => q.state.data?.tasks?.some(t => ['queued', 'running'].includes(t.status)) ? 5000 : false });
+    refetchInterval: q => q.state.data?.tasks?.some(t => ['queued', 'running'].includes(t.status)) ? 5000
+      : q.state.data?.tasks?.some(t => !!t.local_certificate) ? 15000 : false });
   return <details className="quality-report" onToggle={e => setOpen(e.currentTarget.open)}>
     <summary>Сверить скрытые поля фактов сцены</summary>
     {open && <>
@@ -61,7 +67,7 @@ export function AnchorDisclosure({ project, scene }: { project: string; scene: s
         {!!preview.data.tasks?.length && <section><h4>История сверок этой сцены</h4>
           {preview.data.tasks.map(item => <details key={item.id}><summary>
             {item.revision_id === preview.data!.revision_id ? 'Текущая версия' : 'Прошлая версия'} · {statuses[item.status] || 'Состояние уточняется'}
-          </summary><TaskResult task={item} /></details>)}
+          </summary><TaskResult task={item} project={project} scene={scene} /></details>)}
         </section>}
       </>}
     </>}
@@ -96,8 +102,9 @@ function DisclosureEditor({ project, scene, path, source, anchor }: { project: s
   const activeElsewhere = source.tasks?.some(t => t.anchor_id === anchor.anchor_id &&
     ['queued', 'running', 'unknown_remote_outcome'].includes(t.status));
   const submitted = !!stored?.taskId;
+  const recovering = !!stored?.key && !!stored.hash && stored.hash !== 'unreadable' && !submitted;
   async function submit() {
-    if (submitting.current || busy || submitted || activeElsewhere || !operator || !allSelected || unsupported || !validModels || !reason.trim() || !quotes.trim() || source.model_problem) return;
+    if (submitting.current || busy || submitted || (activeElsewhere && !recovering) || !operator || !allSelected || unsupported || !validModels || !reason.trim() || !quotes.trim() || source.model_problem) return;
     submitting.current = true; setBusy(true); setError('');
     try {
       const body = JSON.stringify({ operator, expected_revision_id: source.revision_id, expected_canon_head_id: source.canon_head_id,
@@ -144,13 +151,13 @@ function DisclosureEditor({ project, scene, path, source, anchor }: { project: s
       {!!firstModel && !!secondModel && firstModel.provider === secondModel.provider && <p role="alert">Для независимой сверки нужны разные провайдеры.</p>}
       <label>Дословные цитаты текущей сцены, по одной в строке<textarea value={quotes} onChange={e => setQuotes(e.target.value)} /></label>
       <label>Основание передачи<textarea value={reason} onChange={e => setReason(e.target.value)} maxLength={2000} /></label>
-      <button type="button" className="button" disabled={busy || !!activeElsewhere || !operator || !allSelected || unsupported || !validModels || !quotes.trim() || !reason.trim() || !!source.model_problem}
-        onClick={() => void submit()}>{busy ? 'Отправляем…' : 'Отправить выбранный факт на сверку'}</button>
+      <button type="button" className="button" disabled={busy || (!!activeElsewhere && !recovering) || !operator || !allSelected || unsupported || !validModels || !quotes.trim() || !reason.trim() || !!source.model_problem}
+        onClick={() => void submit()}>{busy ? 'Отправляем…' : activeElsewhere && recovering ? 'Найти отправленную сверку' : 'Отправить выбранный факт на сверку'}</button>
     </>}
     {error && <p role="alert">{error}</p>}
     {task.error && <p role="alert">Не удалось обновить результат: {task.error.message}</p>}
     {submitted && !task.data && !task.error && <p role="status">Загружаем результат сверки…</p>}
-    {task.data && <TaskResult task={task.data} />}
+    {task.data && <TaskResult task={task.data} project={project} scene={scene} />}
     {task.data && ['succeeded', 'paused_stale', 'paused_review', 'paused_provider'].includes(task.data.status) &&
       <button type="button" className="button" onClick={() => {
         localStorage.removeItem(storage); setStored(null); setOperator(''); setSelected([]); setFirst(''); setSecond('');
@@ -159,7 +166,7 @@ function DisclosureEditor({ project, scene, path, source, anchor }: { project: s
   </section>;
 }
 
-function TaskResult({task}: {task: Task}) {
+function TaskResult({task, project, scene}: {task: Task; project: string; scene: string}) {
   return <>
       <p role="status">{statuses[task.status] || 'Состояние уточняется'}{task.error ? `: ${task.error}` : ''}</p>
       {task.status === 'succeeded' && task.proof_current === true && <p>Подтверждение используется для текущего снимка сцены.</p>}
@@ -179,5 +186,9 @@ function TaskResult({task}: {task: Task}) {
         {result.output?.field_assessments?.map(item => <p key={item.field}>{labels[item.field] || item.field} — {item.status === 'PASS' ? 'подтверждено' : item.status === 'FAIL' ? 'есть возражение' : 'не определено'}: {item.reason} <q>{item.quote}</q></p>)}
       </div>)}
       {task.status === 'unknown_remote_outcome' && <p>Не запускайте эту сверку повторно до выяснения результата обращения.</p>}
+      <AnchorContinuation key={task.id} project={project} scene={scene} sourceId={task.id} allowed={task.continuation_allowed === true} />
+      <AnchorCertificate key={'certificate-' + task.id} project={project} scene={scene} taskId={task.id}
+        allowed={task.local_certificate_allowed === true} snapshotHash={task.snapshot_hash}
+        sourceCanonHead={task.source_canon_head_id} certificate={task.local_certificate} />
     </>;
 }

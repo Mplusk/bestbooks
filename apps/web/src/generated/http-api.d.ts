@@ -1324,6 +1324,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/anchor-disclosures/{task_id}/continue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Continue Second
+         * @description Never retry a first reviewer or an uncertain remote outcome.
+         */
+        post: operations["continue_second_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures__task_id__continue_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/anchor-disclosures/{task_id}/local-certificate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Certificate */
+        get: operations["get_certificate_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures__task_id__local_certificate_get"];
+        put?: never;
+        /** Create */
+        post: operations["create_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures__task_id__local_certificate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/scenes/{scene_id}/assertion-time-anchor": {
         parameters: {
             query?: never;
@@ -2413,6 +2451,16 @@ export interface components {
              */
             provider: "openai" | "gemini" | "gigachat" | "deepseek";
         };
+        /** ContinueRequest */
+        ContinueRequest: {
+            /**
+             * Operator
+             * @enum {string}
+             */
+            operator: "owner" | "delegated_codex";
+            /** Output Limit */
+            output_limit: number;
+        };
         /** Corpus */
         Corpus: {
             /**
@@ -2453,6 +2501,13 @@ export interface components {
             parent_id?: string | null;
             /** Title */
             title: string;
+        };
+        /** CreateCertificate */
+        CreateCertificate: {
+            /** Expected Canon Head Id */
+            expected_canon_head_id: string;
+            /** Expected Snapshot Hash */
+            expected_snapshot_hash: string;
         };
         /** DecisionBody */
         DecisionBody: {
@@ -6814,6 +6869,115 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    continue_second_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures__task_id__continue_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "idempotency-key": string;
+            };
+            path: {
+                project_id: string;
+                scene_id: string;
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContinueRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_certificate_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures__task_id__local_certificate_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures__task_id__local_certificate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCertificate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };

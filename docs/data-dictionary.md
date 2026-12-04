@@ -8,6 +8,8 @@
 
 ```mermaid
 erDiagram
+    anchor_disclosure_continuations
+    anchor_disclosure_local_certificates
     anchor_disclosure_tasks
     archive_history
     archived_decision_canon
@@ -63,6 +65,15 @@ erDiagram
     world_entities
     world_events
     world_scene_scopes
+    anchor_disclosure_tasks ||--o{ anchor_disclosure_continuations : "child_task_id"
+    literature_projects ||--o{ anchor_disclosure_continuations : "project_id"
+    anchor_disclosure_tasks ||--o{ anchor_disclosure_continuations : "source_task_id"
+    world_assertion_time_anchors ||--o{ anchor_disclosure_local_certificates : "anchor_id"
+    literature_projects ||--o{ anchor_disclosure_local_certificates : "project_id"
+    literature_revisions ||--o{ anchor_disclosure_local_certificates : "revision_id"
+    literature_scenes ||--o{ anchor_disclosure_local_certificates : "scene_id"
+    literature_canon_commits ||--o{ anchor_disclosure_local_certificates : "source_canon_head_id"
+    anchor_disclosure_tasks ||--o{ anchor_disclosure_local_certificates : "task_id"
     world_assertion_time_anchors ||--o{ anchor_disclosure_tasks : "anchor_id"
     literature_projects ||--o{ anchor_disclosure_tasks : "project_id"
     literature_revisions ||--o{ anchor_disclosure_tasks : "revision_id"
@@ -199,6 +210,37 @@ erDiagram
 ```
 
 </details>
+
+## anchor_disclosure_continuations
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `source_task_id` | VARCHAR(36) | нет | anchor_disclosure_tasks.id |
+| `child_task_id` | VARCHAR(36) | нет | anchor_disclosure_tasks.id |
+| `request_key` | VARCHAR(128) | нет | — |
+| `output_limit` | INTEGER | нет | — |
+| `operator` | VARCHAR(24) | нет | — |
+| `source_snapshot_hash` | VARCHAR(64) | нет | — |
+| `first_result_hash` | VARCHAR(64) | нет | — |
+| `source_terminal_hash` | VARCHAR(64) | нет | — |
+| `created_at` | INTEGER | нет | — |
+
+## anchor_disclosure_local_certificates
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `task_id` | VARCHAR(36) | нет | anchor_disclosure_tasks.id |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `anchor_id` | VARCHAR(36) | нет | world_assertion_time_anchors.id |
+| `source_canon_head_id` | VARCHAR(36) | нет | literature_canon_commits.id |
+| `payload` | JSON | нет | — |
+| `certificate_sha256` | VARCHAR(64) | нет | — |
+| `created_at` | INTEGER | нет | — |
 
 ## anchor_disclosure_tasks
 

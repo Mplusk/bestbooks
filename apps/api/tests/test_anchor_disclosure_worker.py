@@ -8,8 +8,8 @@ from types import SimpleNamespace
 import pytest
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
-from bookfactory.adapters import ProviderError, Result
-from bookfactory.anchor_disclosure_worker import INSTRUCTION, review_disclosure
+from bookfactory.adapters import DeepSeekAdapter, ProviderError, Result
+from bookfactory.anchor_disclosure_worker import INSTRUCTION, review_disclosure, safe_provider_error
 
 
 class SyntheticAdapter:
@@ -73,3 +73,18 @@ def test_incomplete_or_unattributed_response_is_not_a_valid_report():
     with pytest.raises(ProviderError, match="invalid_structured_output"):
         review_disclosure(api, SimpleNamespace(provider="deepseek"),
                           {"model": "deepseek-flash", "family": "chatCompletions"}, payload, sha)
+
+
+def test_incomplete_diagnostic_keeps_only_bounded_numeric_metadata():
+    api = object.__new__(DeepSeekAdapter)  # No HTTP client or provider call.
+    error = ProviderError("incomplete")
+    error.bookfactory_result = {"provider_finish_reason": "length", "actual_model": "PRIVATE_TEXT",
+                                "response_id": "PRIVATE_ID", "usage": {"prompt_tokens": 12,
+                                "completion_tokens": 3000, "completion_tokens_details": {"reasoning_tokens": 2800},
+                                "unsafe": "PRIVATE_TEXT"}, "raw": "PRIVATE_TEXT"}
+    assert safe_provider_error(error, api) == "incomplete;finish=length;prompt=12;completion=3000;reasoning=2800"
+    error.bookfactory_result = {"provider_finish_reason": "PRIVATE_TEXT", "usage": {"prompt_tokens": True,
+                                "completion_tokens": 2147483648}}
+    assert safe_provider_error(error, api) == "incomplete;finish=unknown"
+    assert safe_provider_error(ProviderError("incomplete"), api) == "incomplete"
+    assert safe_provider_error(ValueError("PRIVATE_TEXT"), api) == "unknown_remote_outcome"

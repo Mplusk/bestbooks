@@ -107,6 +107,9 @@
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/anchor-disclosures` | Preview |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/anchor-disclosures` | Start |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/anchor-disclosures/{task_id}` | Get Task |
+| POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/anchor-disclosures/{task_id}/continue` | Continue Second |
+| GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/anchor-disclosures/{task_id}/local-certificate` | Get Certificate |
+| POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/anchor-disclosures/{task_id}/local-certificate` | Create |
 | PUT | `/api/v1/projects/{project_id}/scenes/{scene_id}/assertion-time-anchor` | Set Anchor |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/assertion-time-anchors` | List Anchors |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/checks` | List Checks |

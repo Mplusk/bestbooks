@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AnchorDisclosure } from './AnchorDisclosure';
 import { api } from './api';
@@ -17,12 +17,17 @@ const task = { id: 'task', anchor_id: 'a', revision_id: 'rev', status: 'succeede
   second_result: {provider: 'deepseek', actual_model: 'ds-actual', output: {status: 'FAIL', reason: 'Недостаточно данных'}} };
 beforeEach(() => {
   localStorage.clear();
-  vi.stubGlobal('crypto', { randomUUID: () => 'fixed-key', subtle: { digest: async () => new Uint8Array([1, 2, 3]).buffer } });
+  vi.stubGlobal('crypto', { randomUUID: () => 'fixed-key', subtle: { digest: async (_algorithm: string, input: BufferSource) => {
+    const bytes = new Uint8Array(input as ArrayBuffer); let value = 0;
+    bytes.forEach(byte => { value = (value * 31 + byte) >>> 0; });
+    return new Uint32Array([value]).buffer;
+  } } });
 });
 afterEach(() => { cleanup(); vi.resetAllMocks(); vi.unstubAllGlobals(); });
 function show() { const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
   render(<QueryClientProvider client={client}><AnchorDisclosure project="p" scene="s" /></QueryClientProvider>);
   fireEvent.click(screen.getByText('Сверить скрытые поля фактов сцены'));
+  return client;
 }
 async function chooseAnchor() {
   const select = await screen.findByLabelText('Выберите факт текущей сцены');
@@ -118,6 +123,31 @@ it('blocks a duplicate even when the active task was started in another browser'
   await chooseAnchor(); ready();
   expect(screen.getByText(/Сверка этого факта уже выполняется/)).toBeTruthy();
   expect((screen.getByRole('button', {name:'Отправить выбранный факт на сверку'}) as HTMLButtonElement).disabled).toBe(true);
+});
+it('recovers a lost POST using only the identical body and key after the server reports an active task', async () => {
+  let arrived = false;
+  vi.mocked(api).mockImplementation(async (path, init) => {
+    if (path.endsWith('/task')) return {...task,status:'unknown_remote_outcome'};
+    if (init?.method === 'POST') {
+      if (!arrived) { arrived = true; throw new Error('Потерян ответ'); }
+      return {...task,status:'unknown_remote_outcome'};
+    }
+    return {...preview, tasks: arrived ? [{...task,status:'running'}] : []};
+  });
+  const client = show(); await chooseAnchor(); ready();
+  fireEvent.click(screen.getByRole('button', {name:'Отправить выбранный факт на сверку'}));
+  await screen.findByText('Потерян ответ');
+  await act(async () => { await client.invalidateQueries({queryKey:['anchor-disclosure-preview','p','s']}); });
+  await screen.findByRole('button', {name:'Найти отправленную сверку'});
+  fireEvent.change(screen.getByLabelText('Основание передачи'), {target:{value:'Другое основание'}});
+  fireEvent.click(screen.getByRole('button', {name:'Найти отправленную сверку'}));
+  await screen.findByText(/Верните прежние данные/);
+  expect(vi.mocked(api).mock.calls.filter(c => c[1]?.method === 'POST')).toHaveLength(1);
+  fireEvent.change(screen.getByLabelText('Основание передачи'), {target:{value:'Сверка'}});
+  fireEvent.click(screen.getByRole('button', {name:'Найти отправленную сверку'}));
+  await screen.findByText(/Не запускайте эту сверку повторно/);
+  const posts = vi.mocked(api).mock.calls.filter(c => c[1]?.method === 'POST');
+  expect(posts).toHaveLength(2); expect(posts[0]).toEqual(posts[1]);
 });
 it('refreshes the scene preview after the new task finishes and keeps its result in history', async () => {
   let finished = false;

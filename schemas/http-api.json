@@ -1189,6 +1189,31 @@
         "title": "Connect",
         "type": "object"
       },
+      "ContinueRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "operator": {
+            "enum": [
+              "owner",
+              "delegated_codex"
+            ],
+            "title": "Operator",
+            "type": "string"
+          },
+          "output_limit": {
+            "maximum": 64000.0,
+            "minimum": 16.0,
+            "title": "Output Limit",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "output_limit",
+          "operator"
+        ],
+        "title": "ContinueRequest",
+        "type": "object"
+      },
       "Corpus": {
         "additionalProperties": false,
         "properties": {
@@ -1308,6 +1333,28 @@
           "title"
         ],
         "title": "CreateBranch",
+        "type": "object"
+      },
+      "CreateCertificate": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_canon_head_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Expected Canon Head Id",
+            "type": "string"
+          },
+          "expected_snapshot_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Expected Snapshot Hash",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_canon_head_id",
+          "expected_snapshot_hash"
+        ],
+        "title": "CreateCertificate",
         "type": "object"
       },
       "DecisionBody": {
@@ -9347,6 +9394,210 @@
         "summary": "Get Task",
         "tags": [
           "Сверка временных привязок"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/anchor-disclosures/{task_id}/continue": {
+      "post": {
+        "description": "Never retry a first reviewer or an uncertain remote outcome.",
+        "operationId": "continue_second_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures__task_id__continue_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "idempotency-key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContinueRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Continue Second",
+        "tags": [
+          "Сверка временных привязок"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/anchor-disclosures/{task_id}/local-certificate": {
+      "get": {
+        "operationId": "get_certificate_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures__task_id__local_certificate_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Certificate",
+        "tags": [
+          "Локальные сертификаты сверки"
+        ]
+      },
+      "post": {
+        "operationId": "create_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures__task_id__local_certificate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCertificate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create",
+        "tags": [
+          "Локальные сертификаты сверки"
         ]
       }
     },

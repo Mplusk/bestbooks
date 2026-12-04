@@ -73,7 +73,7 @@ def digest(payload):
     return hashlib.sha256(encoded(payload).encode()).hexdigest()
 
 
-def public(task, proof_current=None):
+def public(task, proof_current=None, *, db=None):
     result = {"id": task.id, "status": task.status, "phase": task.phase, "error": task.error,
             "project_id": task.project_id, "scene_id": task.scene_id, "revision_id": task.revision_id,
             "anchor_id": task.anchor_id, "operator": task.snapshot["operator"], "approval": "declared_unverified",
@@ -82,6 +82,14 @@ def public(task, proof_current=None):
             "anchor_version": task.snapshot["payload"]["anchor_version"],
             "fingerprint": task.snapshot["payload"]["fingerprint"], "created_at": task.created_at,
             "first_result": task.first_result, "second_result": task.second_result}
+    from .anchor_disclosure_continuation import continuation_allowed
+    result["continuation_allowed"] = bool(db is not None and continuation_allowed(db, task))
+    result["snapshot_hash"] = task.snapshot_hash
+    result["source_canon_head_id"] = task.snapshot.get("canon_head_id")
+    result["local_certificate_allowed"], result["local_certificate"] = False, None
+    if db is not None and task.status == "succeeded":
+        from .anchor_local_certificate import availability
+        result["local_certificate_allowed"], result["local_certificate"] = availability(db, task)
     if proof_current is not None:
         result["proof_current"] = proof_current
     return result
@@ -199,11 +207,11 @@ def get_task(project_id: str, scene_id: str, task_id: str, db: Session = Depends
         try:
             source = scene_context(db, project_id, scene_id)
         except HTTPException:
-            return public(task, False)
+            return public(task, False, db=db)
         proof_ids = {item.get("disclosure_proof", {}).get("task_id")
                      for item in source.get("accepted_scene_anchor_evidence", [])}
-        return public(task, task.id in proof_ids)
-    return public(task)
+        return public(task, task.id in proof_ids, db=db)
+    return public(task, db=db)
 
 
 @router.get("/projects/{project_id}/scenes/{scene_id}/anchor-disclosures")
@@ -252,8 +260,8 @@ def preview(project_id: str, scene_id: str, db: Session = Depends(get_db)):
     ).order_by(DisclosureTask.created_at.desc(), DisclosureTask.id.desc()).limit(20)).all()
     return {"revision_id": scene.revision_id, "canon_head_id": branch.canon_head_id,
             "anchors": anchors, "models": models,
-            "model_problem": problem, "tasks": [public(task, task.id in proof_ids) if task.status == "succeeded"
-                                                  else public(task) for task in tasks]}
+            "model_problem": problem, "tasks": [public(task, task.id in proof_ids, db=db) if task.status == "succeeded"
+                                                  else public(task, db=db) for task in tasks]}
 
 
 def current(db, task, base_source=None):
@@ -267,6 +275,11 @@ def current(db, task, base_source=None):
     if (stored_contract != contract_sha256()
         and not (task.status == "succeeded" and stored_contract == LEGACY_V2_CONTRACT_SHA256)):
         return False
+    if snap.get("continuation"):
+        from .anchor_disclosure_continuation import lineage_valid
+
+        if not lineage_valid(db, task):
+            return False
     try:
         project = db.get(literature.Project, task.project_id)
         scene = literature.scene(db, task.project_id, task.scene_id)
@@ -429,7 +442,7 @@ def complete(db, task_id, fence, result=None, error=None):
             return
         task.status = ("unknown_remote_outcome" if error == "unknown_remote_outcome" else
                        "paused_stale" if error == "route_changed" else "paused_provider")
-        task.error = "Проверка модели не завершена: " + str(error)[:80]
+        task.error = "Проверка модели не завершена: " + str(error)[:400]
         return
     binding = task.snapshot["bindings"][0 if task.phase == "first" else 1]
     rejected = result_rejection(task, result, binding)
@@ -471,14 +484,23 @@ def apply_verified(db, project_id, scene_id, base_source):
     result["accepted_scene_anchor_evidence"] = [dict(item) for item in entries]
     for item in result["accepted_scene_anchor_evidence"]:
         for task in tasks:
-            if task.anchor_id != item["anchor_id"] or not current(db, task, base_source):
+            if task.anchor_id != item["anchor_id"]:
                 continue
             first, second = task.first_result, task.second_result
-            if (not verified_result(task, first, task.snapshot["bindings"][0])
-                or not verified_result(task, second, task.snapshot["bindings"][1])
-                or first["provider"] == second["provider"] or not distinct_scene_reviewers(first, second)
-                or first["output"]["status"] != "PASS" or second["output"]["status"] != "PASS"
-                or set(task.snapshot["fields"]) != set(item["redacted_fields"])):
+            from .anchor_local_certificate import LocalCertificate, valid_certificate
+
+            certificate = db.scalar(select(LocalCertificate).where(LocalCertificate.task_id == task.id))
+            if certificate and not valid_certificate(db, certificate, task):
+                continue
+            if current(db, task, base_source):
+                verified = (verified_result(task, first, task.snapshot["bindings"][0])
+                    and verified_result(task, second, task.snapshot["bindings"][1])
+                    and first["provider"] != second["provider"] and distinct_scene_reviewers(first, second)
+                    and first["output"]["status"] == "PASS" and second["output"]["status"] == "PASS")
+                certificate = None  # Issuance alone must not change the existing full-review snapshot.
+            else:
+                verified = bool(certificate)
+            if not verified or set(task.snapshot["fields"]) != set(item["redacted_fields"]):
                 continue
             for field in task.snapshot["fields"]:
                 item[field] = task.snapshot["payload"]["fields"][field]
@@ -489,5 +511,9 @@ def apply_verified(db, project_id, scene_id, base_source):
                                         "first_result_sha256": digest(first),
                                         "second_provider": second["provider"], "second_model": second["actual_model"],
                                         "second_result_sha256": digest(second)}
+            if certificate:
+                item["disclosure_proof"]["local_certificate"] = {
+                    "id": certificate.id, "sha256": certificate.certificate_sha256,
+                }
             break
     return result

@@ -66,6 +66,29 @@ def contract_sha256():
                                      separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
+def safe_provider_error(exc, api):
+    """Keep only bounded DeepSeek finish/usage metadata, never raw response text."""
+    raw = normalize_error(exc)
+    if raw != "incomplete" or not isinstance(api, DeepSeekAdapter):
+        return raw if raw in _SAFE_ERRORS else "unknown_remote_outcome"
+    original = getattr(exc, "bookfactory_result", None)
+    if not isinstance(original, dict):
+        return "incomplete"
+    safe = DeepSeekAdapter.incomplete_details(
+        original.get("provider_finish_reason"), original.get("actual_model"),
+        original.get("response_id"), original.get("usage"),
+    )
+    values = safe.get("usage", {})
+    details = values.get("completion_tokens_details", {}) if isinstance(values, dict) else {}
+    result = "incomplete;finish=" + safe["provider_finish_reason"]
+    for label, value in (("prompt", values.get("prompt_tokens")),
+                         ("completion", values.get("completion_tokens")),
+                         ("reasoning", details.get("reasoning_tokens"))):
+        if type(value) is int and 0 <= value <= 2147483647:
+            result += f";{label}={value}"
+    return result
+
+
 def review_disclosure(api, connection, binding, payload_text, payload_sha256):
     """One provider delivery against exact frozen bytes; caller records its outcome."""
     if hashlib.sha256(payload_text.encode("utf-8")).hexdigest() != payload_sha256:
@@ -146,8 +169,7 @@ def review_anchor_disclosure(task_id):
                 report = review_disclosure(api, connection, work["binding"],
                                            work["payload_text"], work["payload_sha256"])
     except Exception as exc:
-        raw = normalize_error(exc)
-        error = raw if raw in _SAFE_ERRORS else "unknown_remote_outcome"
+        error = safe_provider_error(exc, api)
     finally:
         if api:
             api.close()
