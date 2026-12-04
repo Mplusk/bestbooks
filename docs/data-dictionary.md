@@ -8,6 +8,7 @@
 
 ```mermaid
 erDiagram
+    anchor_disclosure_tasks
     archive_history
     archived_decision_canon
     archived_decision_events
@@ -62,6 +63,10 @@ erDiagram
     world_entities
     world_events
     world_scene_scopes
+    world_assertion_time_anchors ||--o{ anchor_disclosure_tasks : "anchor_id"
+    literature_projects ||--o{ anchor_disclosure_tasks : "project_id"
+    literature_revisions ||--o{ anchor_disclosure_tasks : "revision_id"
+    literature_scenes ||--o{ anchor_disclosure_tasks : "scene_id"
     literature_projects ||--o{ archive_history : "project_id"
     literature_facts ||--o{ archived_decision_canon : "accepted_fact_id"
     literature_canon_commits ||--o{ archived_decision_canon : "commit_id"
@@ -194,6 +199,29 @@ erDiagram
 ```
 
 </details>
+
+## anchor_disclosure_tasks
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `anchor_id` | VARCHAR(36) | нет | world_assertion_time_anchors.id |
+| `request_key` | VARCHAR(128) | нет | — |
+| `body_hash` | VARCHAR(64) | нет | — |
+| `status` | VARCHAR(32) | нет | — |
+| `phase` | VARCHAR(16) | нет | — |
+| `snapshot` | JSON | нет | — |
+| `snapshot_hash` | VARCHAR(64) | нет | — |
+| `first_result` | JSON | да | — |
+| `second_result` | JSON | да | — |
+| `error` | VARCHAR(500) | да | — |
+| `lease` | INTEGER | нет | — |
+| `fence` | INTEGER | нет | — |
+| `due` | INTEGER | нет | — |
+| `created_at` | INTEGER | нет | — |
 
 ## archive_history
 

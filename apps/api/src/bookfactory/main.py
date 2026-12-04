@@ -40,6 +40,7 @@ from . import archived_decisions
 from . import decision_canon  # Register provenance table for migrations and fresh schemas.
 from . import text_suggestions
 from . import book_progress
+from . import anchor_disclosure
 
 app = FastAPI(title="BookFactory", docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(auth.router, prefix="/api/v1")
@@ -74,6 +75,7 @@ for module in (
     extraction_decisions,
     text_suggestions,
     book_progress,
+    anchor_disclosure,
 ):
     app.include_router(module.router, prefix="/api/v1", dependencies=[Depends(auth.owner)])
 

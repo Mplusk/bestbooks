@@ -2433,7 +2433,7 @@
         "title": "ReleaseRequest",
         "type": "object"
       },
-      "Request": {
+      "Request-Output": {
         "additionalProperties": false,
         "properties": {
           "book_id": {
@@ -3090,6 +3090,57 @@
         "title": "SourceInput",
         "type": "object"
       },
+      "Target": {
+        "additionalProperties": false,
+        "properties": {
+          "connection_id": {
+            "title": "Connection Id",
+            "type": "string"
+          },
+          "family": {
+            "anyOf": [
+              {
+                "enum": [
+                  "responses",
+                  "interactions",
+                  "generateContent",
+                  "chatCompletions"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Family"
+          },
+          "model": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "output_limit": {
+            "anyOf": [
+              {
+                "maximum": 64000.0,
+                "minimum": 16.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Limit"
+          }
+        },
+        "required": [
+          "connection_id",
+          "model"
+        ],
+        "title": "Target",
+        "type": "object"
+      },
       "TaskInput": {
         "properties": {
           "branch_id": {
@@ -3242,7 +3293,7 @@
             "type": "string"
           },
           "input": {
-            "$ref": "#/components/schemas/Request"
+            "$ref": "#/components/schemas/Request-Output"
           },
           "model": {
             "anyOf": [
@@ -3754,6 +3805,99 @@
         "title": "WorldBody",
         "type": "object"
       },
+      "bookfactory__anchor_disclosure__Request": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Anchor Id",
+            "type": "string"
+          },
+          "expected_anchor_version": {
+            "minimum": 1.0,
+            "title": "Expected Anchor Version",
+            "type": "integer"
+          },
+          "expected_canon_head_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Expected Canon Head Id",
+            "type": "string"
+          },
+          "expected_fingerprint": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Expected Fingerprint",
+            "type": "string"
+          },
+          "expected_revision_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Expected Revision Id",
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "enum": [
+                "subject",
+                "value",
+                "holder"
+              ],
+              "type": "string"
+            },
+            "maxItems": 3,
+            "minItems": 1,
+            "title": "Fields",
+            "type": "array"
+          },
+          "operator": {
+            "enum": [
+              "delegated_codex",
+              "owner"
+            ],
+            "title": "Operator",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "reviewers": {
+            "items": {
+              "$ref": "#/components/schemas/Target"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "title": "Reviewers",
+            "type": "array"
+          },
+          "supporting_quotes": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Supporting Quotes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "operator",
+          "expected_revision_id",
+          "expected_canon_head_id",
+          "anchor_id",
+          "expected_anchor_version",
+          "expected_fingerprint",
+          "fields",
+          "reviewers",
+          "supporting_quotes",
+          "reason"
+        ],
+        "title": "Request",
+        "type": "object"
+      },
       "bookfactory__changes__Decision": {
         "properties": {
           "base_hash": {
@@ -3991,6 +4135,71 @@
           "due_book_id"
         ],
         "title": "Input",
+        "type": "object"
+      },
+      "bookfactory__text_suggestions__Request": {
+        "additionalProperties": false,
+        "properties": {
+          "book_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Book Id"
+          },
+          "context": {
+            "default": "",
+            "maxLength": 8000,
+            "title": "Context",
+            "type": "string"
+          },
+          "count": {
+            "default": 3,
+            "maximum": 5.0,
+            "minimum": 1.0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "current": {
+            "default": "",
+            "maxLength": 8000,
+            "title": "Current",
+            "type": "string"
+          },
+          "field": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Field",
+            "type": "string"
+          },
+          "instructions": {
+            "default": "",
+            "maxLength": 4000,
+            "title": "Instructions",
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          }
+        },
+        "required": [
+          "field"
+        ],
+        "title": "Request",
         "type": "object"
       },
       "bookfactory__world_observations__Choice": {
@@ -8965,6 +9174,182 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/anchor-disclosures": {
+      "get": {
+        "description": "Owner-only preview. Reading a value here never sends it to a model.",
+        "operationId": "preview_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview",
+        "tags": [
+          "Сверка временных привязок"
+        ]
+      },
+      "post": {
+        "operationId": "start_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "idempotency-key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/bookfactory__anchor_disclosure__Request"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start",
+        "tags": [
+          "Сверка временных привязок"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/anchor-disclosures/{task_id}": {
+      "get": {
+        "operationId": "get_task_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures__task_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Task",
+        "tags": [
+          "Сверка временных привязок"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/scenes/{scene_id}/assertion-time-anchor": {
       "put": {
         "operationId": "set_anchor_api_v1_projects__project_id__scenes__scene_id__assertion_time_anchor_put",
@@ -11398,7 +11783,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Request"
+                "$ref": "#/components/schemas/bookfactory__text_suggestions__Request"
               }
             }
           },
