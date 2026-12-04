@@ -149,6 +149,8 @@ class Result:
     response_id: str | None
     usage: dict = field(default_factory=dict)
     hops: list = field(default_factory=list)
+    provider_request_id: str | None = None
+    identifier_source: str | None = None
 
 
 def metadata(value):
@@ -225,11 +227,20 @@ class GigaChatAdapter:
         if schema:
             body["response_format"] = {"type": "json_schema", "schema": schema, "strict": True}
         headers = self.headers()
+        provider_request_id = None
+        def response_request_id(response):
+            value = response.headers.get("x-request-id")
+            if isinstance(value, str) and re.fullmatch(
+                r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", value
+            ):
+                return value.lower()
+            return None
         if stream:
             chunks, usage, actual, ident, finish = [], {}, None, None, None
             with self.client.stream("POST", "https://api.giga.chat/v1/chat/completions",
                                     headers=headers, json=body) as response:
                 self.check(response)
+                provider_request_id = response_request_id(response)
                 try:
                     for line in response.iter_lines():
                         if not line.startswith("data:"):
@@ -250,8 +261,10 @@ class GigaChatAdapter:
                     raise ProviderError("unknown_remote_outcome") from exc
             text = "".join(chunks)
         else:
-            result = request_hop(self, lambda: self.check(self.client.post(
-                "https://api.giga.chat/v1/chat/completions", headers=headers, json=body)), "chat_completions").json()
+            response = request_hop(self, lambda: self.check(self.client.post(
+                "https://api.giga.chat/v1/chat/completions", headers=headers, json=body)), "chat_completions")
+            provider_request_id = response_request_id(response)
+            result = response.json()
             choices = result.get("choices") or []
             if len(choices) != 1:
                 raise ProviderError("empty_result")
@@ -261,7 +274,8 @@ class GigaChatAdapter:
             raise ProviderError("incomplete")
         if not isinstance(text, str) or not text.strip():
             raise ProviderError("empty_result")
-        return Result(text, actual, ident, usage)
+        return Result(text, actual, ident, usage, provider_request_id=provider_request_id,
+                      identifier_source="response_header" if provider_request_id else None)
 
 
 class DeepSeekAdapter:

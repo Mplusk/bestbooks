@@ -9,6 +9,7 @@ type Model = { connection_id: string; connection_name: string; provider: string;
 type Preview = { revision_id: string; canon_head_id: string; anchors: Anchor[];
   models: Model[]; model_problem: string | null; tasks: Task[] };
 type Result = { provider?: string; model?: string; actual_model?: string; transport?: string;
+  response_id?: string | null; provider_request_id?: string | null; identifier_source?: string | null;
   output?: { status?: string; reason?: string; field_assessments?: { field: string; status: string; reason: string; quote: string }[] } };
 type Task = { id: string; anchor_id: string; revision_id: string; status: string; phase: string;
   operator: 'owner' | 'delegated_codex'; approval: string; error: string | null;
@@ -171,6 +172,9 @@ function TaskResult({task}: {task: Task}) {
       {task.supporting_quotes?.map(quote => <p key={quote}>Цитата для сверки: <q>{quote}</q></p>)}
       {[task.first_result, task.second_result].map((result, index) => result && <div key={index}>
         <strong>Проверяющий {index + 1}: {result.provider} · {result.actual_model || result.model}</strong>
+        {result.response_id && <p>ID ответа: <code>{result.response_id}</code></p>}
+        {result.provider_request_id && result.identifier_source === 'response_header' &&
+          <p>ID запроса провайдера (заголовок ответа): <code>{result.provider_request_id}</code></p>}
         <p>{result.output?.status === 'PASS' ? 'Подтверждено' : result.output?.status === 'FAIL' ? 'Есть возражение' : 'Нет заключения'}: {result.output?.reason}</p>
         {result.output?.field_assessments?.map(item => <p key={item.field}>{labels[item.field] || item.field} — {item.status === 'PASS' ? 'подтверждено' : item.status === 'FAIL' ? 'есть возражение' : 'не определено'}: {item.reason} <q>{item.quote}</q></p>)}
       </div>)}

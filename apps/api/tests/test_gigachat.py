@@ -52,15 +52,39 @@ def test_oauth_catalog_and_structured_generation():
     a.close()
 
 
+@pytest.mark.parametrize("header, expected", [
+    ("A12B3C45-6789-4ABC-8DEF-0123456789AB", "a12b3c45-6789-4abc-8def-0123456789ab"),
+    ("bad-or-sensitive-value", None),
+    (None, None),
+])
+def test_gigachat_preserves_only_valid_provider_response_header(header, expected):
+    def handle(request):
+        if request.url.path.endswith("/oauth"):
+            return httpx.Response(200, json={"access_token": "temporary", "expires_at": (time.time()+1800)*1000})
+        assert "x-request-id" not in request.headers
+        return httpx.Response(200, headers={"X-Request-ID": header} if header else {}, json={
+            "model": "GigaChat-3-Ultra:version", "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+        })
+    a = adapter(handle)
+    result = a.generate("GigaChat-3-Ultra", "chatCompletions", "system", "prompt", 128)
+    assert result.response_id is None
+    assert result.provider_request_id == expected
+    assert result.identifier_source == ("response_header" if expected else None)
+    a.close()
+
+
 def test_stream_and_incomplete_result():
     def handle(request):
         if request.url.path.endswith("/oauth"):
             return httpx.Response(200, json={"access_token": "t", "expires_at": (time.time()+1800)*1000})
-        return httpx.Response(200, text='data: {"choices":[{"delta":{"content":"Привет"},"finish_reason":null}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}],"model":"GigaChat-3-Ultra"}\n\ndata: [DONE]\n\n')
+        return httpx.Response(200, headers={"X-Request-ID": "a12b3c45-6789-4abc-8def-0123456789ab"}, text='data: {"choices":[{"delta":{"content":"Привет"},"finish_reason":null}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}],"model":"GigaChat-3-Ultra"}\n\ndata: [DONE]\n\n')
     a = adapter(handle)
     parts = []
     a.on_delta = parts.append
-    assert a.generate("m", "chatCompletions", "s", "p", 128, stream=True).text == "Привет"
+    result = a.generate("m", "chatCompletions", "s", "p", 128, stream=True)
+    assert result.text == "Привет"
+    assert result.response_id is None and result.provider_request_id == "a12b3c45-6789-4abc-8def-0123456789ab"
+    assert result.identifier_source == "response_header"
     assert parts == ["Привет"]
     a.close()
 

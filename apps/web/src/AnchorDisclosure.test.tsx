@@ -86,6 +86,18 @@ it('retains the result in scene history after the hidden field is resolved', asy
   expect(screen.getByText('Подтверждение устарело или заменено и сейчас не используется.')).toBeTruthy();
   expect(vi.mocked(api)).toHaveBeenCalledTimes(1);
 });
+it('distinguishes actual response id from a provider response-header request id', async () => {
+  const withIds = {...task,
+    first_result: {...task.first_result, response_id:'response-1', provider_request_id:'header-1', identifier_source:'response_header'},
+    second_result: {...task.second_result, response_id:null, provider_request_id:'not-from-header', identifier_source:'body'}};
+  vi.mocked(api).mockResolvedValue({...preview, anchors: [], tasks: [withIds]}); show();
+  await screen.findByText('Текущая версия · Две проверки завершены');
+  fireEvent.click(screen.getByText('Текущая версия · Две проверки завершены'));
+  expect(screen.getByText('response-1')).toBeTruthy();
+  expect(screen.getByText('header-1')).toBeTruthy();
+  expect(screen.getByText(/ID запроса провайдера \(заголовок ответа\)/)).toBeTruthy();
+  expect(screen.queryByText('not-from-header')).toBeNull();
+});
 it('allows a new explicit decision after a known terminal result, without sending automatically', async () => {
   localStorage.setItem('bookfactory:anchor-disclosure:p:s:a', JSON.stringify({key:'old', hash:'old', taskId:'task'}));
   vi.mocked(api).mockImplementation(async path => path.endsWith('/task') ? task : preview);

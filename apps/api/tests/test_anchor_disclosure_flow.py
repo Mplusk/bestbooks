@@ -153,6 +153,48 @@ def test_missing_provider_response_identity_never_counts(prepared):
         assert task.status == "paused_review" and task.first_result is None
 
 
+def test_gigachat_response_header_is_bounded_and_never_promotes_test_transport(prepared):
+    # Pure synthetic records exercise verifier logic only, without provider calls.
+    _, factory, _, _, bindings = prepared
+    task_id = create(prepared)
+    with factory.begin() as db:
+        work = anchor_disclosure.claim(db, task_id)
+        task = db.get(anchor_disclosure.DisclosureTask, task_id)
+        binding = dict(bindings[0], provider="gigachat")
+        record = synthetic_result(work, binding)
+        record.update(provider="gigachat", response_id=None,
+                      provider_request_id="a12b3c45-6789-4abc-8def-0123456789ab",
+                      identifier_source="response_header")
+        assert anchor_disclosure.result_rejection(task, record, binding) is None
+        for change in (
+            {"provider_request_id": None},
+            {"provider_request_id": "invalid-private-text"},
+            {"identifier_source": "client_generated"},
+        ):
+            assert anchor_disclosure.result_rejection(task, record | change, binding) == "response_id_missing"
+        assert anchor_disclosure.result_rejection(task, record | {"transport": "test"}, binding) == "transport_unverified"
+        other = dict(binding, provider="deepseek")
+        assert anchor_disclosure.result_rejection(task, record | {"provider": "deepseek"}, other) == "response_id_missing"
+        assert anchor_disclosure.result_rejection(task, record | {"actual_model": "unexpected"}, binding) == "actual_model_mismatch"
+        assert anchor_disclosure.result_rejection(task, record | {"source_hash": "other"}, binding) == "source_hash_mismatch"
+
+
+def test_rejection_diagnostic_is_fixed_and_never_contains_raw_model_text(prepared):
+    _, factory, _, _, bindings = prepared
+    task_id = create(prepared)
+    with factory.begin() as db:
+        work = anchor_disclosure.claim(db, task_id)
+    record = synthetic_result(work, bindings[0])
+    record["output"]["supporting_quotes"] = ["PRIVATE_MODEL_CONTENT"]
+    with factory.begin() as db:
+        anchor_disclosure.complete(db, task_id, work["fence"], record)
+    with factory() as db:
+        task = db.get(anchor_disclosure.DisclosureTask, task_id)
+        assert task.status == "paused_review" and task.first_result is None
+        assert "supporting_quotes_invalid" in task.error
+        assert "PRIVATE_MODEL_CONTENT" not in task.error
+
+
 def test_two_synthetic_records_remain_bound_to_one_frozen_snapshot(prepared, monkeypatch):
     client, factory, path, body, bindings = prepared
     task_id = create(prepared)

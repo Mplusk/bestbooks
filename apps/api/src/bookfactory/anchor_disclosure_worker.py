@@ -57,10 +57,11 @@ _SAFE_ERRORS = {
 }
 _MODEL = re.compile(r"[A-Za-z0-9._:/-]{1,256}\Z")
 _RESPONSE_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}\Z")
+_PROVIDER_REQUEST_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 
 
 def contract_sha256():
-    contract = {"instruction": INSTRUCTION, "schema": strict_schema(DisclosureReview)}
+    contract = {"instruction": INSTRUCTION, "schema": strict_schema(DisclosureReview), "response_evidence_version": 2}
     return hashlib.sha256(json.dumps(contract, ensure_ascii=False, sort_keys=True,
                                      separators=(",", ":")).encode("utf-8")).hexdigest()
 
@@ -97,9 +98,15 @@ def review_disclosure(api, connection, binding, payload_text, payload_sha256):
     response_id = result.response_id
     if not isinstance(response_id, str) or not _RESPONSE_ID.fullmatch(response_id):
         response_id = None
+    provider_request_id = getattr(result, "provider_request_id", None)
+    identifier_source = getattr(result, "identifier_source", None)
+    if (connection.provider != "gigachat" or identifier_source != "response_header"
+        or not isinstance(provider_request_id, str) or not _PROVIDER_REQUEST_ID.fullmatch(provider_request_id)):
+        provider_request_id, identifier_source = None, None
     transport = "provider" if type(api) in {OpenAIAdapter, GigaChatAdapter, DeepSeekAdapter} else "test"
     return {"provider": connection.provider, "model": binding["model"], "actual_model": actual,
             "transport": transport, "response_id": response_id, "output": parsed,
+            "provider_request_id": provider_request_id, "identifier_source": identifier_source,
             "source_hash": payload_sha256}
 
 
