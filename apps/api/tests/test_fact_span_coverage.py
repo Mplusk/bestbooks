@@ -58,6 +58,23 @@ def test_invalid_context_cannot_hide_a_valid_reported_omission():
     assert any(i["reviewer_role"] == "style_reviewer" and i["quote"] == "Лиса спрятала ключ." for i in issues)
 
 
+@pytest.mark.parametrize("change", ["partial", "duplicate", "contradictory", "missing_reason"])
+def test_partial_or_malformed_review_keeps_valid_omission_and_fails_closed(change):
+    selected = reviewed()
+    assessments = selected["style_reviewer"]["output"]["extraction_span_assessments"]
+    if change == "partial":
+        assessments[:] = assessments[2:]
+    elif change == "duplicate":
+        assessments.insert(2, copy.deepcopy(assessments[2]))
+    elif change == "contradictory":
+        assessments[2]["status"] = "NO_SIGNIFICANT_FACTS"
+    else:
+        assessments[2]["reason"] = ""
+    incomplete, issues, _ = coverage.assess(TEXT, FACTS, selected, coverage.manifest(TEXT))
+    assert "style_reviewer_extraction_span_coverage" in incomplete
+    assert any(i["reviewer_role"] == "style_reviewer" and i["quote"] == "Лиса спрятала ключ." for i in issues)
+
+
 @pytest.mark.parametrize("mutation", ["missing", "duplicate", "invented", "wrong_manifest", "uncertain", "wrong_category"])
 def test_incomplete_or_false_evidence_does_not_pass(mutation):
     selected = reviewed()

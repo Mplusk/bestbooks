@@ -131,9 +131,11 @@ def assess(text, extracted_facts, selected, expected_manifest):
         key = role + "_extraction_span_coverage"
         if (step.get("extraction_span_method") != METHOD
             or step.get("extraction_span_manifest") != actual_manifest
-            or not isinstance(rows, list) or len(rows) != len(chunks)):
+            or not isinstance(rows, list)):
             incomplete.append(key)
             continue
+        if len(rows) != len(chunks):
+            incomplete.append(key)
         seen, statuses = set(), {}
         for row in rows:
             if not isinstance(row, dict):
@@ -143,13 +145,37 @@ def assess(text, extracted_facts, selected, expected_manifest):
             chunk = by_id.get(sid) if isinstance(sid, str) else None
             status, reason = row.get("status"), row.get("reason")
             links, omissions = row.get("extracted_quotes"), row.get("omissions")
-            if (not chunk or sid in seen or status not in {"COVERED", "NO_SIGNIFICANT_FACTS", "MISSING", "INCONCLUSIVE"}
+            if not chunk:
+                incomplete.append(key)
+                continue
+            if sid in seen:
+                incomplete.append(key)
+            seen.add(sid)
+            # Preserve independently verifiable omissions even if the rest of
+            # this row or the review is incomplete or internally inconsistent.
+            if isinstance(omissions, list) and len(omissions) <= 100:
+                for item in omissions:
+                    if not isinstance(item, dict):
+                        incomplete.append(key)
+                        continue
+                    quote, description, suggestion = (item.get(k) for k in ("quote", "description", "suggestion"))
+                    if (not all(isinstance(v, str) and v.strip() and len(v) <= 4000
+                                for v in (quote, description, suggestion))
+                        or chunk["text"].count(quote) != 1):
+                        incomplete.append(key)
+                        continue
+                    offset = chunk["start"] + chunk["text"].index(quote)
+                    issues.append({"category": "EXTRACTION_OMISSION", "severity": "major",
+                                   "description": description, "suggestion": suggestion,
+                                   "quote": quote, "start_offset": offset, "end_offset": offset + len(quote),
+                                   "quote_sha256": _digest(quote), "reviewer_role": role, "span_id": sid,
+                                   "evidence_status": "verified_quote"})
+            if (status not in {"COVERED", "NO_SIGNIFICANT_FACTS", "MISSING", "INCONCLUSIVE"}
                 or not isinstance(reason, str) or not reason.strip() or len(reason) > 4000
                 or not isinstance(links, list) or not isinstance(omissions, list)
                 or len(links) > 100 or len(omissions) > 100):
                 incomplete.append(key)
                 continue
-            seen.add(sid)
             statuses[sid] = status
             permitted = formal_quotes if status == "COVERED" else extracted_quotes
             if (any(not linked_to_chunk(q, chunk, permitted) for q in links)
@@ -159,28 +185,8 @@ def assess(text, extracted_facts, selected, expected_manifest):
                 or (status == "MISSING" and not omissions)
                 or (status == "INCONCLUSIVE" and omissions)):
                 incomplete.append(key)
-                # Even a malformed MISSING row can contain a valid, important
-                # quotation. Preserve the omission while still failing closed.
-                if status != "MISSING":
-                    continue
             if status == "INCONCLUSIVE":
                 incomplete.append(key)
-            for item in omissions:
-                if not isinstance(item, dict):
-                    incomplete.append(key)
-                    continue
-                quote, description, suggestion = (item.get(k) for k in ("quote", "description", "suggestion"))
-                if (not all(isinstance(v, str) and v.strip() and len(v) <= 4000
-                            for v in (quote, description, suggestion))
-                    or chunk["text"].count(quote) != 1):
-                    incomplete.append(key)
-                    continue
-                offset = chunk["start"] + chunk["text"].index(quote)
-                issues.append({"category": "EXTRACTION_OMISSION", "severity": "major",
-                               "description": description, "suggestion": suggestion,
-                               "quote": quote, "start_offset": offset, "end_offset": offset + len(quote),
-                               "quote_sha256": _digest(quote), "reviewer_role": role, "span_id": sid,
-                               "evidence_status": "verified_quote"})
         if seen != set(by_id):
             incomplete.append(key)
         summary[role] = statuses
