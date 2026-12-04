@@ -55,6 +55,12 @@ class SyntheticAdapter:
             contents = {"findings": [], "summary": "Стиль проверен."}
         else:
             contents = "Сцена: наблюдатель открывает пустой конверт."
+        if schema and "extraction_span_assessments" in schema["properties"]:
+            contents["extraction_span_assessments"] = [
+                {"span_id": part["id"], "status": "NO_SIGNIFICANT_FACTS",
+                 "reason": "Синтетическая проверка", "extracted_quotes": [], "omissions": []}
+                for part in json.loads(prompt)["проверяемые_фрагменты"]
+            ]
         return Result(
             json.dumps(contents, ensure_ascii=False) if isinstance(contents, dict) else contents,
             model + "-fixture-version",

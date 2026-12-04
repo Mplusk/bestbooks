@@ -315,6 +315,12 @@ try {
     expect(result.steps.filter(step => ['extractor', 'continuity_reviewer', 'style_reviewer'].includes(step.role))
       .every(step => step.transport === 'test')).toBe(true);
     expect(result.steps.at(-1), JSON.stringify(result.steps)).toMatchObject({ role: 'final_validate', status: expectedStatus });
+    const coverage = result.steps.at(-1).output.coverage.extraction_span_coverage;
+    expect(coverage.method).toBe('independent-scene-spans-v1');
+    expect(coverage.span_count).toBeGreaterThan(0);
+    for (const role of ['continuity_reviewer', 'style_reviewer']) {
+      expect(Object.keys(coverage.reviewers[role])).toHaveLength(coverage.span_count);
+    }
     return result;
   }
   // Synthetic calls cannot prove production independence, even when both model
