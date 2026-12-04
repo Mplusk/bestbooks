@@ -513,6 +513,9 @@ def test_validation_uses_author_time_for_the_specific_assertion(client, monkeypa
         )
         assert again["status"] == "INCONCLUSIVE"
         assert "fact_time_anchor_missing" in again["coverage"]["not_run"]
+        assert any(d["fact_id"] in extracted["ids"] and d["quote"] == extra["quote"]
+                   and d["reason"] == "fact_time_anchor_missing"
+                   for d in again["coverage"]["blocked_facts"])
 
 
 def test_change_request_cannot_promote_anchored_proposal(client):

@@ -2,7 +2,8 @@ import { Link } from 'react-router-dom';
 import type { Job } from './api';
 
 type Issue = { severity?: string; description?: string; message?: string; quote?: string; suggestion?: string };
-type Report = { status?: string; issues?: Issue[]; coverage?: { not_run?: string[] } };
+type BlockedFact = { fact_id?: string; subject?: string; predicate?: string; quote?: string; reason?: string };
+type Report = { status?: string; issues?: Issue[]; coverage?: { not_run?: string[]; blocked_facts?: BlockedFact[] } };
 
 const missing: Record<string, string> = {
   approved_plan_and_style: 'Нужны утверждённые план и стиль сцены.',
@@ -25,6 +26,14 @@ const missing: Record<string, string> = {
   author_decision_on_new_detail: 'Новая деталь требует решения автора.',
   creative_detail_review: 'Нужно подтвердить роль художественной детали.',
   scene_contract: 'Не завершена проверка действий сцены.',
+  occurrence_review_failed: 'Проверяющий не согласился с классификацией действия; изучите его замечание.',
+  occurrence_scope: 'Нужно уточнить участника и границы действия в сцене.',
+  occurrence_rule_scope: 'Не удалось проверить действие относительно правил мира.',
+  occurrence_actor_status: 'Не удалось проверить состояние участника в момент действия.',
+  continuity_reviewer_occurrence_evidence: 'Проверяющий канон не подтвердил действие по этой цитате.',
+  style_reviewer_occurrence_evidence: 'Проверяющий стиль не подтвердил действие по этой цитате.',
+  continuity_reviewer_occurrence_scope: 'Проверяющий канон не подтвердил границы и последствия действия.',
+  style_reviewer_occurrence_scope: 'Проверяющий стиль не подтвердил границы и последствия действия.',
   scene_time_scope: 'Нужно уточнить время действия сцены.',
   decision_scope_unresolved: 'Нужно уточнить область действия авторского решения.',
   decision_canon_not_supported: 'Авторское решение ещё не подтверждено проверкой канона.',
@@ -45,6 +54,7 @@ export function TaskGuidance({ job }: { job: Job }) {
   const report = finalReport(job);
   const issues = Array.isArray(report?.issues) ? report.issues : [];
   const notRun = Array.isArray(report?.coverage?.not_run) ? report.coverage.not_run : [];
+  const blockedFacts = Array.isArray(report?.coverage?.blocked_facts) ? report.coverage.blocked_facts : [];
   const important = issues.filter((i) => i && (i.severity === 'major' || i.severity === 'blocker'));
   const sceneLink = job.project_id && job.scene_id
     ? `/projects/${encodeURIComponent(job.project_id)}/scenes/${encodeURIComponent(job.scene_id)}` : null;
@@ -73,6 +83,15 @@ export function TaskGuidance({ job }: { job: Job }) {
         {report && <p>Результат относится к версии текста и контексту на момент проверки.</p>}
         {!report && <p>Итоговый этап отсутствует. Изучите этапы ниже и запустите новую проверку после устранения причины остановки.</p>}
         {!!notRun.length && <><p>Осталось проверить</p><ul>{[...new Set(notRun.map((code) => missing[code] || 'Нужна дополнительная проверка в отчёте.'))].map((s) => <li key={s}>{s}</li>)}</ul></>}
+        {!!blockedFacts.length && <details><summary>Утверждения, которым нужен разбор ({blockedFacts.length})</summary>
+          <p>Показаны цитаты, для которых проверка выявила перечисленные ниже причины. Другие причины могут быть указаны в отчёте.</p>
+          <ul>{blockedFacts.map((fact, i) => <li key={(fact.fact_id || 'fact') + ':' + fact.reason + ':' + i}>
+            <strong>{fact.subject || 'Утверждение'}{fact.predicate ? ' · ' + fact.predicate : ''}</strong>
+            <p>{missing[fact.reason || ''] || 'Нужна дополнительная проверка в отчёте.'}</p>
+            {fact.quote && <blockquote>{fact.quote}</blockquote>}
+          </li>)}</ul>
+          <p>Подробнее изучите утверждения в разделе «Авторский разбор извлечения» и причины в отчёте. Для некоторых причин может потребоваться дополнительная проверка.</p>
+        </details>}
         {!!important.length && <><p>Существенные замечания</p><ul>{important.slice(0, 5).map((issue, i) => <li key={i}>
           {issue.description || issue.message || 'Откройте отчёт для подробностей.'}
           {issue.quote && <blockquote>{issue.quote}</blockquote>}

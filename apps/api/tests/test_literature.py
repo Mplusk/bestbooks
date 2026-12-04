@@ -1456,6 +1456,9 @@ def test_creative_detail_requires_independent_evidence_and_place(client, monkeyp
         )
         assert report["status"] == "INCONCLUSIVE"
         assert "unsupported_formal_predicate" in report["coverage"]["not_run"]
+        assert any(d["predicate"] == "unclassified" and d["quote"] == unclassified["quote"]
+                   and d["reason"] == "unsupported_formal_predicate"
+                   for d in report["coverage"]["blocked_facts"])
         # A reviewer may not fabricate an abbreviated citation using ellipsis.
         invalid_quote_steps = [dict(step) for step in steps]
         invalid_quote_steps[2] = {

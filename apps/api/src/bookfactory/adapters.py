@@ -21,6 +21,16 @@ class ProviderError(Exception):
     """Sanitized failure code suitable for persistence and UI."""
 
 
+def google_api_blocked():
+    # Missing or unknown values fail closed. Only an explicit false enables it.
+    return os.getenv("BOOKFACTORY_BLOCK_GOOGLE_API", "true").strip().lower() != "false"
+
+
+def require_google_api():
+    if google_api_blocked():
+        raise ProviderError("Google API отключён настройкой сервера")
+
+
 class DeferredRetry(ProviderError):
     """A 429 arrived before any generation output; delivery may be deferred."""
 
@@ -32,6 +42,8 @@ class DeferredRetry(ProviderError):
 def normalize_error(exc):
     if isinstance(exc, ProviderError):
         return str(exc)
+    if getattr(exc, "status_code", None) == 409 and getattr(exc, "detail", None) == "Google API отключён настройкой сервера":
+        return "Google API отключён настройкой сервера"
     status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
     if status == 429:
         if (
@@ -438,6 +450,7 @@ def interaction_incomplete(reason, limit, usage):
 
 class GeminiAdapter:
     def __init__(self, key):
+        require_google_api()
         self.client = genai.Client(
             api_key=key,
             vertexai=False,
@@ -456,6 +469,7 @@ class GeminiAdapter:
         self.client.close()
 
     def list_models(self):
+        require_google_api()
         pager = self.client.models.list(config={"page_size": 100})
         seen = set()
         while True:
@@ -477,15 +491,18 @@ class GeminiAdapter:
             pager.next_page()
 
     def count_tokens(self, model, text):
+        require_google_api()
         return self.client.models.count_tokens(model=model, contents=text).total_tokens
 
     def embed(self, model, text):
+        require_google_api()
         response = self.client.models.embed_content(model=model, contents=text)
         if len(response.embeddings or []) != 1 or not response.embeddings[0].values:
             raise ProviderError("embedding_cardinality")
         return response.embeddings[0].values
 
     def generate(self, model, family, instruction, payload, limit, schema=None, stream=False):
+        require_google_api()
         if family == "interactions":
             return self.interact(
                 model.removeprefix("models/"), instruction, payload, limit, schema, stream
@@ -536,6 +553,7 @@ class GeminiAdapter:
         )
 
     def interact(self, model, instruction, payload, limit, schema, stream):
+        require_google_api()
         args = dict(
             model=model,
             input=payload,

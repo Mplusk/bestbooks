@@ -185,3 +185,6 @@ def test_hint_does_not_resolve_ambiguous_identity(isolated_engine, monkeypatch):
         )
         assert report["status"] == "INCONCLUSIVE"
         assert "ambiguous_or_unknown_entity" in report["coverage"]["not_run"]
+        detail = report["coverage"]["blocked_facts"]
+        assert any(d["fact_id"] in extracted["ids"] and d["quote"] == fact["quote"]
+                   and d["reason"] == "ambiguous_or_unknown_entity" for d in detail)

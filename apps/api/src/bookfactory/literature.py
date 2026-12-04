@@ -1370,6 +1370,13 @@ def final_validate(
     incomplete.extend(rule_incomplete)
     entity_names = entity_index(entities)
     accepted_candidates = []
+    blocked_facts = []
+    def blocked(fact, reason):
+        # Diagnostics refer only to the immutable extracted evidence; they do
+        # not change the proposal, review outcome, or canon.
+        blocked_facts.append({"fact_id": fact.id, "subject": fact.subject,
+                              "predicate": fact.predicate, "quote": fact.quote,
+                              "reason": reason})
     candidate_ids = evidence.get("ids", []) if extracted else []
     proposals = {
         f.id: f
@@ -1453,23 +1460,30 @@ def final_validate(
         subjects = list(entity_names.get(entity_name_key(fact.subject), {}).values())
         if len(subjects) != 1:
             incomplete.append("ambiguous_or_unknown_entity")
+            blocked(fact, "ambiguous_or_unknown_entity")
             continue
         predicate = fact.predicate.strip().casefold()
         if predicate == occurrence:
             if has_scene_anchors and anchor is None:
                 incomplete.append("fact_time_anchor_missing")
+                blocked(fact, "fact_time_anchor_missing")
                 continue
             missing, problems, observation = assess_occurrence(
                 fact, subjects[0], fact_scope, entities, events, source, selected
             )
             incomplete.extend(missing)
             issues.extend(problems)
+            for reason in missing:
+                blocked(fact, reason)
+            if problems:
+                blocked(fact, "occurrence_review_failed")
             if observation:
                 observations.append(observation)
                 accepted_candidates.append(fact.id)
             continue
         if predicate not in FORMAL_PREDICATES:
             incomplete.append("unsupported_formal_predicate")
+            blocked(fact, "unsupported_formal_predicate")
             continue
         if anchor and any(e.kind == "rule" for e in entities) and (
             anchor.calendar_id != "story" or any(getattr(e, "timing", None) for e in events)
@@ -1480,6 +1494,7 @@ def final_validate(
             continue
         if has_scene_anchors and predicate != "decorative_detail" and anchor is None:
             incomplete.append("fact_time_anchor_missing")
+            blocked(fact, "fact_time_anchor_missing")
             continue
         violations, rule_incomplete = evaluate_rules(
             entities,
@@ -1669,6 +1684,7 @@ def final_validate(
                 continue
             # Open-world default: an unclassified fact is a proposal, not automatically true.
             incomplete.append("new_fact_requires_review")
+            blocked(fact, "new_fact_requires_review")
             continue
         known_values = {normalized(e["value"]).casefold().strip() for e in matching}
         if len(known_values) > 1:
@@ -1761,6 +1777,7 @@ def final_validate(
         "revision_id": revision_id,
         "completed": covered,
         "not_run": sorted(set(incomplete)),
+        "blocked_facts": blocked_facts,
         "checked_characters": len(rev.text),
         "canon_fact_ids": accepted_candidates,
         "source_manifest": source,

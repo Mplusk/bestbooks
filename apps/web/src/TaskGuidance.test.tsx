@@ -22,6 +22,18 @@ it('explains incomplete coverage with concrete next actions without claiming suc
   expect(screen.queryByText('Итоговая проверка пройдена')).toBeNull();
 });
 
+it('shows which quoted facts require attention while keeping the result incomplete', () => {
+  show({ ...base, steps: [{ role: 'final_validate', status: 'INCONCLUSIVE', output: {
+    status: 'INCONCLUSIVE', coverage: { not_run: ['ambiguous_or_unknown_entity'], blocked_facts: [
+      { fact_id: 'f', subject: 'Тим', predicate: 'location', quote: 'Тим вошёл.', reason: 'ambiguous_or_unknown_entity' },
+    ] },
+  } }] });
+  expect(screen.getByText('Утверждения, которым нужен разбор (1)')).toBeTruthy();
+  expect(screen.getByText('Тим вошёл.')).toBeTruthy();
+  expect(screen.getByText(/Для некоторых причин может потребоваться дополнительная проверка/)).toBeTruthy();
+  expect(screen.queryByText('Итоговая проверка пройдена')).toBeNull();
+});
+
 it('does not imply a missing report passed or expose a retry that is not available', () => {
   show(base);
   expect(screen.getByText(/Итоговый этап отсутствует/)).toBeTruthy();

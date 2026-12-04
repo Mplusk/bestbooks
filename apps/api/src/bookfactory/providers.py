@@ -143,6 +143,9 @@ def server_key(provider):
 def adapter(c):
     if not c.enabled:
         raise HTTPException(409, "Подключение отключено")
+    from .adapters import google_api_blocked
+    if c.provider == "gemini" and google_api_blocked():
+        raise HTTPException(409, "Google API отключён настройкой сервера")
     if c.managed:
         key = server_key(c.provider)
     else:

@@ -128,6 +128,22 @@ def test_occurrence_requires_both_reviews_and_never_grants_state(
         ]
         result = literature.final_validate(db, p, sid, rev, source, steps)
         assert result["status"] == expected, result
+        if case in {"missing", "conflict"}:
+            reason = (
+                "style_reviewer_occurrence_evidence"
+                if case == "missing"
+                else "occurrence_review_failed"
+            )
+            assert {
+                "fact_id": evidence["ids"][0],
+                "subject": "Лев",
+                "predicate": "scene_occurrence",
+                "quote": quote,
+                "reason": reason,
+            } in result["coverage"]["blocked_facts"]
+            if case == "conflict":
+                assert any(issue.get("category") == "OCCURRENCE_SCOPE"
+                           for issue in result["issues"])
         head = main_branch(db, p).canon_head_id
     response = client.post(
         base + f"/scenes/{sid}/accept",

@@ -7,6 +7,14 @@ import sqlalchemy as sa
 from sqlalchemy import event
 
 
+@pytest.fixture(autouse=True)
+def permit_google_for_legacy_synthetic_transport_tests(request, monkeypatch):
+    # These suites exercise fake Gemini transports, not the live provider.
+    # The dedicated policy tests leave the variable absent or set it explicitly.
+    if request.node.path.name in {"test_transports.py", "test_hop_retries.py", "test_native_schemas.py", "test_private_workspace.py"}:
+        monkeypatch.setenv("BOOKFACTORY_BLOCK_GOOGLE_API", "false")
+
+
 @pytest.fixture
 def isolated_engine(tmp_path):
     from bookfactory import main  # noqa: F401 - register application models
