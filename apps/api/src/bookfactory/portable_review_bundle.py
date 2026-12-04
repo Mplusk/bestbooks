@@ -271,6 +271,7 @@ def verify_canonical(original, revision_text):
         quote = atom.get("quote")
         if (not isinstance(intent, dict) or not isinstance(quote, str) or not quote or revision_text.count(quote) != 1
             or manifest_hash(evidence) != link.get("evidence_hash")
+            or any(link.get(key) != bundle["record"].get(key) for key in ("project_id", "scene_id", "revision_id"))
             or link.get("proof_id") != bundle.get("proof_id") or link.get("fact_id") != fact.get("id")
             or link.get("commit_id") != commit.get("id") or link.get("scene_id") != fact.get("source_scene_id")
             or any(link.get(k) != fact.get(k) for k in ("project_id",))
@@ -292,14 +293,24 @@ def verify_canonical(original, revision_text):
             or manifest_hash({k: v for k, v in coverage.items() if k != "evidence_hash"}) != coverage.get("evidence_hash")
             or proof.get("base_canon_head_id") != commit.get("parent_id")
             or proof.get("source_manifest_hash") != coverage.get("source_manifest_hash")
+            or commit.get("project_id") != link.get("project_id")
             or commit.get("scene_id") != link.get("scene_id") or commit.get("revision_id") != link.get("revision_id")
             or commit.get("validation_id") != report.get("id") or fact.get("id") not in commit.get("fact_ids", [])
             or commit.get("snapshot", {}).get(link.get("scene_id"), {}).get("accepted_revision_id") != link.get("revision_id")
-            or any(report.get(k) != link.get(k) for k in ("project_id", "scene_id", "revision_id"))):
+            or any(report.get(k) != link.get(k) for k in ("project_id", "scene_id", "revision_id"))
+            or not isinstance(report.get("issues"), list)
+            or any(not isinstance(issue, dict) or issue.get("severity") in {"major", "blocker"} for issue in report["issues"])):
             raise ValueError("invalid canonical intent")
         approvals = coverage.get("approved_omissions")
         if (not isinstance(approvals, list) or not isinstance(coverage.get("approved_omission_proof_ids"), list)
             or not isinstance(coverage.get("canon_fact_ids"), list)
+            or any(not isinstance(item, dict) for item in approvals)
+            or any(not isinstance(item.get("proof_id"), str) or not item["proof_id"]
+                   or not isinstance(item.get("fact_id"), str) or not item["fact_id"] for item in approvals)
+            or len({item["proof_id"] for item in approvals}) != len(approvals)
+            or len({item["fact_id"] for item in approvals}) != len(approvals)
+            or coverage["approved_omission_proof_ids"] != [item["proof_id"] for item in approvals]
+            or coverage["canon_fact_ids"] != [item["fact_id"] for item in approvals]
             or link["proof_id"] not in coverage["approved_omission_proof_ids"]
             or fact["id"] not in coverage["canon_fact_ids"]):
             raise ValueError("invalid approvals")

@@ -284,8 +284,7 @@ def test_reviewed_omission_archive_roundtrip_rechecks_original_answers(isolated_
         from bookfactory import intention_source
         monkeypatch.setattr(intention_source, "build", lambda *a: (intention_run["source"],
             (SimpleNamespace(id="r", scene_id="s", text=text), intention_run["source"]["intention_fact"])))
-    # The public export guard remains on until canonical provenance also has
-    # a verified round-trip. Exercise the implementation behind that guard.
+    # Test the unfinished format in isolation; production export remains guarded.
     from sqlalchemy import false, literal
     real_select = archive_full.select
     def select_without_review_guard(*items):
@@ -354,6 +353,31 @@ def test_reviewed_omission_archive_roundtrip_rechecks_original_answers(isolated_
             assert rejected.status_code == 422, rejected.text
 
 
+def test_reviewed_intention_public_export_remains_guarded(isolated_engine):
+    """Synthetic provider-shaped answers do not bypass the public guard."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy.orm import sessionmaker
+    from bookfactory import archive_full
+    from bookfactory.db import get_db
+    from test_omission_canon_e2e import _prepare
+
+    factory = sessionmaker(isolated_engine, expire_on_commit=False)
+    with factory.begin() as db:
+        _prepare(db, source_type="author_declaration")
+    app = FastAPI()
+    app.include_router(archive_full.router, prefix="/api/v1")
+
+    def database():
+        with factory() as db:
+            yield db
+
+    app.dependency_overrides[get_db] = database
+    with TestClient(app) as client:
+        exported = client.get("/api/v1/projects/p/archive-export")
+        assert exported.status_code == 409, exported.text
+
+
 def test_canonical_intention_portable_evidence_rechecks_full_chain(isolated_engine):
     from sqlalchemy.orm import sessionmaker
     from bookfactory import literature, omission_canon
@@ -376,11 +400,35 @@ def test_canonical_intention_portable_evidence_rechecks_full_chain(isolated_engi
             "acceptance_report": values(report, ("id", "project_id", "scene_id", "revision_id", "status", "coverage", "issues"))}
         text = db.get(literature.Revision, "r").text
     assert verify_canonical(json.loads(json.dumps(original, ensure_ascii=False)), text)
-    for damage in ("model", "holder", "commit", "intent"):
+    for damage in ("model", "holder", "commit", "intent", "commit_project", "blocking_issue", "duplicate_approval", "wrong_mapping", "outer_project", "outer_scene", "outer_revision"):
         bad = copy.deepcopy(original)
         if damage == "model": bad["link"]["evidence"]["intention_review_run"]["steps"][0]["transport"] = "test"
         if damage == "holder": bad["fact"]["holder"] = "Соня"
         if damage == "commit": bad["commit"]["fact_ids"] = []
         if damage == "intent": bad["link"]["evidence"]["intention_review_run"]["source"]["intention_entities"]["recipient"]["name"] = "Другая"
+        if damage == "commit_project": bad["commit"]["project_id"] = "another-project"
+        if damage == "blocking_issue": bad["acceptance_report"]["issues"] = [{"severity": "blocker"}]
+        if damage == "outer_project":
+            for part in ("link", "fact", "commit", "acceptance_report"):
+                bad[part]["project_id"] = "another-project"
+        if damage == "outer_scene":
+            for part in ("link", "commit", "acceptance_report"):
+                bad[part]["scene_id"] = "another-scene"
+            bad["fact"]["source_scene_id"] = "another-scene"
+            bad["commit"]["snapshot"]["another-scene"] = bad["commit"]["snapshot"].pop("s")
+        if damage == "outer_revision":
+            for part in ("link", "commit", "acceptance_report"):
+                bad[part]["revision_id"] = "another-revision"
+            bad["fact"]["source_revision_id"] = "another-revision"
+            bad["commit"]["snapshot"]["s"]["accepted_revision_id"] = "another-revision"
+        if damage in {"duplicate_approval", "wrong_mapping"}:
+            coverage = bad["acceptance_report"]["coverage"]
+            if damage == "duplicate_approval":
+                coverage["approved_omissions"].append(copy.deepcopy(coverage["approved_omissions"][0]))
+                coverage["approved_omission_proof_ids"].append(coverage["approved_omission_proof_ids"][0])
+                coverage["canon_fact_ids"].append(coverage["canon_fact_ids"][0])
+            else:
+                coverage["approved_omission_proof_ids"] = ["wrong-proof"]
+            coverage["evidence_hash"] = manifest_hash({k: v for k, v in coverage.items() if k != "evidence_hash"})
         if damage in {"model", "intent"}: bad["link"]["evidence_hash"] = manifest_hash(bad["link"]["evidence"])
         with pytest.raises(ValueError): verify_canonical(bad, text)

@@ -107,6 +107,50 @@
       ],
       "title": "Coverage",
       "type": "object"
+    },
+    "IntentionCoverage": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence_hash": {
+          "title": "Evidence Hash",
+          "type": "string"
+        },
+        "fact_id": {
+          "title": "Fact Id",
+          "type": "string"
+        },
+        "quote": {
+          "title": "Quote",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "revision_id": {
+          "title": "Revision Id",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "PASS",
+            "FAIL",
+            "INCONCLUSIVE"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "fact_id",
+        "revision_id",
+        "evidence_hash",
+        "quote",
+        "status",
+        "reason"
+      ],
+      "title": "IntentionCoverage",
+      "type": "object"
     }
   },
   "additionalProperties": false,
@@ -128,6 +172,13 @@
       "title": "Findings",
       "type": "array"
     },
+    "intention_coverage": {
+      "items": {
+        "$ref": "#/$defs/IntentionCoverage"
+      },
+      "title": "Intention Coverage",
+      "type": "array"
+    },
     "series_coverage": {
       "$ref": "#/$defs/Coverage"
     },
@@ -141,7 +192,8 @@
     "findings",
     "chapter_coverage",
     "series_coverage",
-    "anchor_coverage"
+    "anchor_coverage",
+    "intention_coverage"
   ],
   "title": "AuditReport",
   "type": "object"

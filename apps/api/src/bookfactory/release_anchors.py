@@ -7,6 +7,14 @@ def require_coverage(manifest, report):
     from .book_audits import manifest_anchors, validate_anchor_coverage
 
     try:
+        # A marker merely records provenance. Until independent audit reports
+        # explicitly cover each intention, it must never authorise release,
+        # including when it appears in an earlier release of the series.
+        sources = [manifest, *(x["manifest"] for x in manifest.get("previous_releases", []))]
+        for source in sources:
+            intentions = source.get("accepted_intentions", [])
+            if not isinstance(intentions, list) or intentions:
+                raise ValueError("Intention coverage is not yet supported")
         anchors = manifest_anchors(manifest)
         issues, failed = validate_anchor_coverage(
             anchors, report.get("anchor_coverage", [])

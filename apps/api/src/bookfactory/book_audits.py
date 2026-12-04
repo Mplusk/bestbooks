@@ -187,6 +187,7 @@ def verified_book_audit(db, item):
     from .independent_audits import verified
     from .release_anchors import require_coverage
     from .audit_worker import AuditReport
+    from .intention_audit_evidence import manifest_intentions, validate_intention_coverage
     if not item or not verified(db, item, item.book_id):
         return False
     try:
@@ -221,6 +222,9 @@ def verified_book_audit(db, item):
                 if not isinstance(coverage, dict) or coverage.get("status") != "PASS" or not isinstance(coverage.get("reason"), str) or not coverage["reason"].strip():
                     return False
             problems, failed = validate_anchor_coverage(manifest_anchors(item.manifest), report.get("anchor_coverage", []))
+            if problems or failed:
+                return False
+            problems, failed = validate_intention_coverage(manifest_intentions(item.manifest), report.get("intention_coverage", []))
             if problems or failed:
                 return False
             require_coverage(item.manifest, report)
@@ -433,6 +437,11 @@ def build_book_manifest(
     events = db.scalars(
         select(WorldEvent).where(WorldEvent.project_id == project_id).order_by(WorldEvent.id)
     ).all()
+    # Freeze this independently verified marker before the existing audit
+    # guard. While complete coverage is unsupported the guard still rejects
+    # any accepted correction, so no incomplete manifest is published.
+    from .intention_audit_evidence import accepted_intention_manifest
+    intentions = accepted_intention_manifest(db, project_id, scenes)
     anchors = accepted_anchor_manifest(db, project_id, scenes)
 
     def values(obj, fields):
@@ -451,6 +460,7 @@ def build_book_manifest(
             "storyline_checks": storyline_checks,
             "entities": [values(x, ("id", "name", "kind", "description", "aliases")) for x in entities],
             **({"assertion_time_anchors": anchors} if anchors else {}),
+            **({"accepted_intentions": intentions} if intentions else {}),
             "world_events": [
                 values(
                     x,
@@ -617,6 +627,14 @@ def complete_book_audit(
             {x["revision_id"]: x["text"] for x in previous["manifest"].get("scenes", [])}
         )
     problems = []
+    intention_failed = False
+    try:
+        from .intention_audit_evidence import manifest_intentions, validate_intention_coverage
+        intention_problems, intention_failed = validate_intention_coverage(
+            manifest_intentions(item.manifest), report.get("intention_coverage", []))
+        problems.extend(intention_problems)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        problems.append("INTENTION_MANIFEST_INVALID")
     try:
         anchors = manifest_anchors(item.manifest)
         anchor_problems, anchor_failed = validate_anchor_coverage(
@@ -670,6 +688,7 @@ def complete_book_audit(
         "chapter_coverage": report.get("chapter_coverage"),
         "series_coverage": report.get("series_coverage"),
         "anchor_coverage": report.get("anchor_coverage", []),
+        "intention_coverage": report.get("intention_coverage", []),
         "problems": problems,
         "manifest_sha256": item.manifest_sha256,
         "method": report.get("method"),
@@ -689,7 +708,7 @@ def complete_book_audit(
         "INCONCLUSIVE"
         if problems
         else "FAIL"
-        if coverage_failed or anchor_failed
+        if coverage_failed or anchor_failed or intention_failed
         or any(
             f.get("severity") in ("major", "blocker")
             for f in report["findings"]

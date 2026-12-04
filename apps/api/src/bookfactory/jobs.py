@@ -8,6 +8,7 @@ import re
 import time
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from threading import Event as ThreadEvent, Thread
 from typing import Literal
 
@@ -504,11 +505,30 @@ def snapshot_problem_keys(snapshot):
 
 
 def require_snapshot_attempt_budget(snapshot, prior):
-    """Count per problem, retaining identical quotes across scene revisions.
+    """Count problems across snapshot changes and close revision edits.
 
-    Rephrased quotes still need an explicit issue lineage: text similarity is
-    not reliable evidence that two distinct findings are the same problem.
+    Close text matching is conservative: it can stop unrelated similar quotes
+    and cannot identify all paraphrases. It is never used to accept a fact.
     """
+    def potentially_same(first, second):
+        # Compare only findings of the same kind (and decision kind/slot).
+        # Normalisation is solely for a conservative retry stop, never canon.
+        if first[:-1] != second[:-1]:
+            return False
+        old, new = first[-1], second[-1]
+        if old == new:
+            return True
+        old = " ".join(re.findall(r"\w+", old.casefold(), flags=re.UNICODE))
+        new = " ".join(re.findall(r"\w+", new.casefold(), flags=re.UNICODE))
+        if old == new and old:
+            return True
+        # Bound CPU and avoid treating very short, common fragments as identity.
+        if not (12 <= len(old) <= 512 and 12 <= len(new) <= 512):
+            return False
+        if min(len(old), len(new)) / max(len(old), len(new)) < 0.8:
+            return False
+        return SequenceMatcher(None, old, new, autojunk=False).ratio() >= 0.85
+
     def cross_revision_keys(candidate):
         result = {}
         for issue in candidate.get("omissions", []):
@@ -544,7 +564,7 @@ def require_snapshot_attempt_budget(snapshot, prior):
             else:
                 old_quotes = set(cross_revision_keys(previous).values())
                 overlap = {key for key, quote_key in cross_revision_keys(snapshot).items()
-                           if key in current and quote_key in old_quotes}
+                           if key in current and any(potentially_same(quote_key, old) for old in old_quotes)}
         except ValueError as exc:
             raise HTTPException(409, "Не подтверждена история попыток для сцены") from exc
         if not overlap:

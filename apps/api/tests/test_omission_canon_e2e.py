@@ -51,7 +51,7 @@ def _review_run(id, source, snapshot, revision, derivative=False):
         source=source, routing={"bindings": bindings}, steps=steps, instructions="", stage=0, body_hash="synthetic")
 
 
-def _prepare(db):
+def _prepare(db, source_type="author"):
     text = "Тим решил показать письмо Соне."
     digest = hashlib.sha256(text.encode()).hexdigest()
     db.add(literature.Project(id="p", title="Синтетический мир", wizard_config={}))
@@ -65,7 +65,7 @@ def _prepare(db):
     db.add(literature.Validation(id="seed-validation", project_id="p", scene_id="s", revision_id="r", status="PASS", coverage={}, issues=[]))
     for i in range(7):
         db.add(literature.Fact(id=f"old-{i}", project_id="p", subject="Тим", predicate=f"seed{i}", value=f"старое {i}",
-            source_type="author", source_revision_id="r", status="accepted"))
+            source_type=source_type, source_revision_id="r", status="accepted"))
     db.flush()
     branch = main_branch(db, "p")
     head = db.get(BranchHead, (branch.id, "s")); head.draft_revision_id = head.accepted_revision_id = "r"

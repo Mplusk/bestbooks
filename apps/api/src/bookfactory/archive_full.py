@@ -676,8 +676,8 @@ def export_archive(
     if db.scalar(select(OmissionCanonProvenance.id).where(OmissionCanonProvenance.project_id == project_id).limit(1)):
         raise HTTPException(409, "Экспорт происхождения канонических пропусков пока не поддерживается")
     from .omission_provenance import OmissionProvenance
-    # Canonical and reviewed proof archives remain gated until both complete
-    # round-trips (including intention responses) are verified together.
+    # Keep the guard until complete reviewed and canonical evidence round-trips
+    # are supported together; an archive must not silently lose provenance.
     if db.scalar(select(OmissionProvenance.id).where(OmissionProvenance.project_id == project_id).limit(1)):
         raise HTTPException(409, "Экспорт проверенных доказательств пропусков пока не поддерживается")
     from .omission_proposals import OmissionProposal

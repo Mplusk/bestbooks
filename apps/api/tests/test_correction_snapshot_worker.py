@@ -55,6 +55,41 @@ def test_budget_retains_identical_omission_across_revisions_without_blocking_oth
         jobs.require_snapshot_attempt_budget(snap("new-revision", 30, "Тим нашёл письмо"), prior[:1])
 
 
+def test_budget_conservatively_blocks_close_edits_across_revisions():
+    import pytest
+    from fastapi import HTTPException
+
+    def snap(revision, quote):
+        return {"revision_id": revision, "omissions": [{"start_offset": 0,
+                "end_offset": len(quote), "quote": quote}], "decisions": []}
+
+    earlier = snap("r1", "Тим нашёл письмо за горшком.")
+    prior = [SimpleNamespace(status="paused_review", source={"correction_snapshot": earlier}) for _ in range(3)]
+    with pytest.raises(HTTPException) as error:
+        jobs.require_snapshot_attempt_budget(snap("r2", "Тим нашел письмо за горшком!"), prior)
+    assert error.value.status_code == 409
+    jobs.require_snapshot_attempt_budget(snap("r2", "Соня открыла окно на почте."), prior)
+    prior[0].status = "unknown_remote_outcome"
+    with pytest.raises(HTTPException):
+        jobs.require_snapshot_attempt_budget(snap("r2", "Тим нашел письмо за горшком!"), prior[:1])
+
+
+def test_budget_does_not_conflate_different_decision_slots():
+    import pytest
+    from fastapi import HTTPException
+
+    def snap(revision, fact_id, slot):
+        return {"revision_id": revision, "omissions": [], "decisions": [{"fact_id": fact_id,
+                "kind": "correct_assertion", "slot": slot,
+                "evidence_snapshot": {"quote": "Тим нашёл конверт."}}]}
+
+    prior = [SimpleNamespace(status="paused_review", source={"correction_snapshot": snap("r1", "f1", "value")})
+             for _ in range(3)]
+    with pytest.raises(HTTPException):
+        jobs.require_snapshot_attempt_budget(snap("r2", "f2", "value"), prior)
+    jobs.require_snapshot_attempt_budget(snap("r2", "f2", "subject"), prior)
+
+
 def test_snapshot_queue_freezes_source_and_blocks_google(fixture, monkeypatch):
     from bookfactory import capabilities, providers, settings
 
