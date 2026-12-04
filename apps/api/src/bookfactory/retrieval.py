@@ -10,6 +10,7 @@ from sqlalchemy import (
     String,
     Text,
     DDL,
+    bindparam,
     event,
     func,
     literal_column,
@@ -146,6 +147,15 @@ def uncovered_anchor_revisions(db, project_id):
         )),
     )).all()
     for fact in facts:
+        if fact.source_type == "author_correction":
+            # Corrections have their own anchored, independently verified
+            # provenance. Their visibility is enforced separately by
+            # correction_hidden_revisions; do not require a second, unrelated
+            # extraction anchor that can never identify this corrected atom.
+            from .temporal_facts import correction_marker
+
+            correction_marker(db, project_id, fact)
+            continue
         revision = db.get(Revision, fact.source_revision_id)
         try:
             fingerprint = assertion_fingerprint(fact, revision) if revision else None
@@ -154,6 +164,43 @@ def uncovered_anchor_revisions(db, project_id):
         if not fingerprint or fingerprint not in grouped.get(fact.source_revision_id, set()):
             unsafe.add(fact.source_revision_id)
     return unsafe
+
+def correction_hidden_revisions(db, project_id, branch_id, clock=None, reader=None,
+                                calendar="story", layer="reality"):
+    """Hide non-visible corrections; a broken proof stops context generation.
+
+    Unscoped owner search may read proven corrections regardless of story time.
+    Alternative branches do not inherit main-only correction proof.
+    """
+    from .literature import Fact
+    from .temporal_facts import correction_marker
+    from .omission_canon import require_historical_support
+
+    verified_omissions = require_historical_support(db, project_id)
+
+    facts = list(db.scalars(select(Fact).where(
+        Fact.project_id == project_id, Fact.status == "accepted",
+        Fact.source_type == "author_correction",
+    ).limit(501)))
+    scoped = clock is not None or reader is not None
+    if len(facts) > 500 or any(not f.source_revision_id for f in facts):
+        raise HTTPException(409, "Не подтверждена полнота исправленных фактов для поиска")
+    branch = get_branch(db, project_id, branch_id)
+    hidden = set()
+    if verified_omissions:
+        # A raw excerpt can disclose an actor-only intention, while retrieval
+        # has no point-of-view argument. Exclude its whole revision.
+        hidden.update(db.scalars(select(Fact.source_revision_id).where(
+            Fact.project_id == project_id, Fact.id.in_(verified_omissions))))
+    for fact in facts:
+        try:
+            fact_calendar, fact_layer, fact_tick, _ = correction_marker(db, project_id, fact)
+        except (HTTPException, ValueError, TypeError, KeyError, AttributeError):
+            raise HTTPException(409, "Не подтверждено происхождение исправленного факта для поиска")
+        if (not branch.is_main or (scoped and (clock is None or reader is None
+            or fact_tick > clock or fact_calendar != calendar or fact_layer != layer))):
+            hidden.add(fact.source_revision_id)
+    return hidden
 
 
 def matched(
@@ -177,6 +224,13 @@ def matched(
             Revision.scene_id == Scene.id,
         )
     )
+    if (clock is None) != (reader is None):
+        return []
+    hidden_corrections = correction_hidden_revisions(
+        db, project_id, branch_id, clock, reader, calendar, layer
+    )
+    if hidden_corrections:
+        query = query.where(~Revision.id.in_(hidden_corrections))
     if clock is not None or reader is not None:
         if clock is None or reader is None:
             return []
@@ -388,6 +442,10 @@ def retrieve(
         return {"items": lexical, "mode": "full_text"}
     bind = effective(db, project_id)["bindings"].get("embeddings")
     active = snapshot(db, branch)
+    hidden_corrections = correction_hidden_revisions(db, project_id, branch.id)
+    allowed_revisions = sorted(set(active.values()) - hidden_corrections)
+    if not allowed_revisions:
+        return {"items": lexical, "mode": "full_text"}
     builds = db.scalars(
         select(IndexBuild)
         .where(IndexBuild.branch_id == branch.id, IndexBuild.status == "ready")
@@ -416,10 +474,11 @@ def retrieve(
     hits = db.execute(
         text("""WITH scoped AS MATERIALIZED (
         SELECT c.*,v.embedding FROM retrieval_chunks c JOIN retrieval_vectors v ON v.chunk_id=c.id
-        WHERE c.build_id=:build)
+        WHERE c.build_id=:build AND c.revision_id IN :allowed)
         SELECT scene_id,revision_id,start_offset,content FROM scoped
-        ORDER BY embedding <=> CAST(:vector AS vector) LIMIT 12"""),
-        {"build": b.id, "vector": vector},
+        ORDER BY embedding <=> CAST(:vector AS vector) LIMIT 12""").bindparams(
+            bindparam("allowed", expanding=True)),
+        {"build": b.id, "vector": vector, "allowed": allowed_revisions},
     ).mappings()
     semantic = [
         {

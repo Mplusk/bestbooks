@@ -713,6 +713,12 @@ const roleLabels: Record<string, string> = {
   extractor: 'Извлечение фактов',
   continuity_reviewer: 'Проверка канона',
   style_reviewer: 'Проверка стиля',
+  snapshot_reviewer_a: 'Первая проверка исправлений',
+  snapshot_reviewer_b: 'Вторая проверка исправлений',
+  effect_reviewer_a: 'Первая проверка последствий',
+  effect_reviewer_b: 'Вторая проверка последствий',
+  intention_reviewer_a: 'Первая проверка намерения',
+  intention_reviewer_b: 'Вторая проверка намерения',
   proposal_reviewer: 'Независимая проверка предложения',
   quality_verifier: 'Независимая литературная проверка',
   editor: 'Редактура',
@@ -722,6 +728,9 @@ const roleLabels: Record<string, string> = {
   final_validate: 'Итоговая проверка',
 };
 const jobKindLabels: Record<string, string> = {
+  correction_review: 'Проверка снимка исправлений',
+  effect_review: 'Проверка последствий действия',
+  intention_review: 'Проверка намерения',
   write: 'Написание или редактура', review: 'Проверка канона и стиля',
   quality: 'Литературная оценка', compare: 'Сравнение правки', plan: 'Планирование',
   summarize: 'Краткое содержание', concept: 'Концепция серии', outline: 'План серии',

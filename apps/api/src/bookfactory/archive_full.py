@@ -329,6 +329,17 @@ class ArchivedCandidateResolutionRecord(BaseModel):
     original: dict
 
 
+class ArchivedOmissionProposalRecord(BaseModel):
+    id: str
+    scene_id: str
+    revision_id: str
+    validation_id: str
+    entity_id: str
+    object_entity_id: str | None = None
+    recipient_entity_id: str | None = None
+    original: dict
+
+
 class ArchivedDecisionCanonRecord(BaseModel):
     id: str
     scene_id: str
@@ -398,6 +409,7 @@ class Archive(BaseModel):
     history: list[HistoryRecord] = Field(default_factory=list, max_length=100000)
     archived_decisions: list[ArchivedDecisionRecord] = Field(default_factory=list, max_length=100000)
     archived_candidate_resolutions: list[ArchivedCandidateResolutionRecord] = Field(default_factory=list, max_length=100000)
+    archived_omission_proposals: list[ArchivedOmissionProposalRecord] = Field(default_factory=list, max_length=100000)
     archived_decision_canon: list[ArchivedDecisionCanonRecord] = Field(default_factory=list, max_length=100000)
     archived_decision_events: list[ArchivedDecisionEventRecord] = Field(default_factory=list, max_length=100000)
     historical_books: list[HistoricalBookRecord] = Field(default_factory=list, max_length=50000)
@@ -580,9 +592,12 @@ def content_hash(data: Archive) -> str:
     if data.archived_candidate_resolutions:
         label(data.archived_candidate_resolutions, "candidate-history:", lambda x: x.original)
         fields["archived_candidate_resolutions"] = data.archived_candidate_resolutions
-    if data.archived_decision_canon or data.archived_decision_events:
+    if data.archived_decision_canon or data.archived_decision_events or data.archived_omission_proposals:
         label(data.validations, "validation:", lambda x: (
             ref(x.scene_id), ref(x.revision_id), x.status, x.created_at.isoformat()))
+    if data.archived_omission_proposals:
+        label(data.archived_omission_proposals, "omission-history:", lambda x: x.original)
+        fields["archived_omission_proposals"] = data.archived_omission_proposals
     if data.archived_decision_canon:
         label(data.archived_decision_canon, "decision-canon:", lambda x: (
             ref(x.commit_id), ref(x.decision_id), ref(x.accepted_fact_id)))
@@ -599,10 +614,14 @@ def content_hash(data: Archive) -> str:
         rows = []
         for item in records:
             row = item.model_dump(mode="json")
-            if name in {"archived_decisions", "archived_decision_events", "archived_candidate_resolutions"}:
+            if name in {"archived_decisions", "archived_decision_events", "archived_candidate_resolutions", "archived_omission_proposals"}:
                 # Original IDs are evidence, not references in the new project.
                 original_field = "provenance" if name == "archived_decisions" else "original"
                 provenance = row.pop(original_field)
+                if name == "archived_omission_proposals":
+                    for optional in ("object_entity_id", "recipient_entity_id"):
+                        if row.get(optional) is None:
+                            row.pop(optional, None)
                 actor_snapshot = row.pop("actor_snapshot") if name == "archived_decision_events" else None
                 row = remap_refs(row, labels)
                 row[original_field] = remap_decision_history(provenance, labels) if name == "archived_decisions" else provenance
@@ -653,10 +672,88 @@ def export_archive(
 ):
     # Serialize the complete snapshot with project-scoped author writes.
     p = project(db, project_id, lock=True)
+    from .omission_canon import OmissionCanonProvenance
+    if db.scalar(select(OmissionCanonProvenance.id).where(OmissionCanonProvenance.project_id == project_id).limit(1)):
+        raise HTTPException(409, "Экспорт происхождения канонических пропусков пока не поддерживается")
+    from .omission_provenance import OmissionProvenance
+    # Canonical and reviewed proof archives remain gated until both complete
+    # round-trips (including intention responses) are verified together.
+    if db.scalar(select(OmissionProvenance.id).where(OmissionProvenance.project_id == project_id).limit(1)):
+        raise HTTPException(409, "Экспорт проверенных доказательств пропусков пока не поддерживается")
+    from .omission_proposals import OmissionProposal
+    from .archived_omission_proposals import ArchivedOmissionProposal
+    archived_omission_proposals = [values(x, ("id", "scene_id", "revision_id", "validation_id", "entity_id", "object_entity_id", "recipient_entity_id", "original"))
+        for x in db.scalars(select(ArchivedOmissionProposal).where(
+            ArchivedOmissionProposal.project_id == project_id)).all()]
     from .extraction_decisions import ExtractionDecision
     from .archived_decisions import ArchivedDecision, ArchivedDecisionCanon, ArchivedDecisionEvent
     from .decision_canon import DecisionCanonProvenance, DecisionCanonEvent
     from .semantic import Entity, WorldEvent
+    omission_rows = db.scalars(select(OmissionProposal).where(OmissionProposal.project_id == project_id)).all()
+    proof_rows = db.scalars(select(OmissionProvenance).where(OmissionProvenance.project_id == project_id)).all()
+    from .jobs import Run
+    intent_runs = db.scalars(select(Run).where(Run.project_id == project_id, Run.kind == "intention_review")).all()
+    if any(not isinstance(run.source, dict) or not isinstance(run.source.get("intention_review_context"), dict)
+           or run.source["intention_review_context"].get("proposal_id") not in {row.id for row in omission_rows}
+           or run.status != "succeeded" for run in intent_runs):
+        raise HTTPException(409, "Нельзя перенести неполную историю проверок намерения")
+    if any(proof.proposal_id not in {row.id for row in omission_rows} for proof in proof_rows):
+        raise HTTPException(409, "Не найдено исходное предложение для доказательства")
+    for row in omission_rows:
+        report = db.get(Validation, row.validation_id)
+        revision = db.get(Revision, row.revision_id)
+        entity = db.get(Entity, row.payload.get("subject_entity_id")) if isinstance(row.payload, dict) else None
+        snapshot = report.coverage.get("extraction_snapshot_v1") if report and isinstance(report.coverage, dict) else None
+        if not revision or not report or not entity or entity.project_id != project_id:
+            raise HTTPException(409, "Нельзя сохранить неполную историю пропусков")
+        record = values(row, ("id", "project_id", "scene_id", "revision_id", "validation_id", "snapshot_hash",
+                              "omission_hash", "version", "payload", "evidence", "evidence_hash"))
+        from .omission_proposals import validate_portable_evidence
+        try:
+            validate_portable_evidence(record, snapshot, revision.text)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise HTTPException(409, "Нельзя сохранить повреждённую историю пропусков") from exc
+        source_report = values(report, ("id", "project_id", "scene_id", "revision_id", "status", "coverage", "issues"))
+        original = {"record": record, "snapshot": snapshot, "validation": source_report,
+                    "entity": {"id": entity.id, "name": entity.name, "kind": entity.kind}}
+        object_id = recipient_id = None
+        if row.payload.get("predicate") == "intention":
+            intent = row.payload.get("intention")
+            if not isinstance(intent, dict):
+                raise HTTPException(409, "Не подтверждены ссылки намерения")
+            from .intentions import validate_entities
+            validate_entities(db, project_id, entity.id, intent, row.payload.get("quote"), revision.text)
+            obj, recipient = db.get(Entity, intent["object_entity_id"]), db.get(Entity, intent["recipient_entity_id"])
+            object_id, recipient_id = obj.id, recipient.id
+            original["intention_entities"] = {"object": {"id": obj.id, "name": obj.name, "kind": obj.kind, "aliases": obj.aliases or []},
+                                              "recipient": {"id": recipient.id, "name": recipient.name, "kind": recipient.kind, "aliases": recipient.aliases or []}}
+        linked_proofs = [proof for proof in proof_rows if proof.proposal_id == row.id]
+        if linked_proofs:
+            from .portable_review_bundle import capture
+            try:
+                original["review_bundles"] = [capture(db, proof, record, snapshot, source_report, revision)
+                                               for proof in linked_proofs]
+            except (HTTPException, ValueError, KeyError, TypeError, AttributeError) as exc:
+                raise HTTPException(409, "Нельзя перенести исходные ответы моделей и доказательства") from exc
+        matching_runs = [run for run in intent_runs if run.source["intention_review_context"]["proposal_id"] == row.id]
+        if matching_runs:
+            from .portable_review_bundle import capture_intention
+            captured = []
+            try:
+                for run in matching_runs:
+                    matches = [bundle for bundle in original.get("review_bundles", [])
+                               if run.source["intention_review_context"].get("derivative_run_id") == bundle["derivative_run"]["id"]
+                               and run.source["intention_review_context"].get("parent_review_run_id") == bundle["parent_run"]["id"]]
+                    if len(matches) != 1:
+                        raise ValueError("Не подтверждён исходный набор ответов")
+                    captured.append({"proof_id": matches[0]["proof_id"],
+                                     "run": capture_intention(db, run.id, matches[0], revision.text)})
+            except (HTTPException, ValueError, KeyError, TypeError, AttributeError) as exc:
+                raise HTTPException(409, "Нельзя перенести ответы проверки намерения") from exc
+            original["intention_runs"] = captured
+        archived_omission_proposals.append({"id": row.id, "scene_id": row.scene_id, "revision_id": row.revision_id,
+            "validation_id": row.validation_id, "entity_id": entity.id, "object_entity_id": object_id,
+            "recipient_entity_id": recipient_id, "original": original})
     from .archived_decision_evidence import validate_decision_provenance
     from .extraction_decisions import encode_decision
     from .archived_candidate_resolutions import ArchivedCandidateResolution, export_original
@@ -724,6 +821,12 @@ def export_archive(
     archived_decision_events = [values(x, (*event_refs, "original", "actor_snapshot")) for x in db.scalars(
         select(ArchivedDecisionEvent).where(ArchivedDecisionEvent.project_id == project_id)).all()]
     for event in db.scalars(select(DecisionCanonEvent).where(DecisionCanonEvent.project_id == project_id)).all():
+        # A known-effect review requires its original model responses and
+        # complete world-state evidence. The current portable format stores
+        # only an event/report summary; exporting it would lose provenance.
+        if (isinstance(event.evidence, dict) and isinstance(event.evidence.get("atom"), dict)
+            and event.evidence["atom"].get("consequences") == "known"):
+            raise HTTPException(409, "Экспорт доказательств последствий события пока не поддерживается")
         actor, validation = db.get(Entity, event.actor_entity_id), db.get(Validation, event.validation_id)
         if not actor or actor.project_id != project_id or not validation or validation.project_id != project_id:
             raise HTTPException(409, "Отсутствует источник архивируемого события")
@@ -1066,6 +1169,7 @@ def export_archive(
         history=history,
         archived_decisions=archived_decisions,
         archived_candidate_resolutions=archived_candidate_resolutions,
+        archived_omission_proposals=archived_omission_proposals,
         archived_decision_canon=archived_decision_canon,
         archived_decision_events=archived_decision_events,
         historical_books=[
@@ -1084,7 +1188,7 @@ def export_archive(
             for x in historical_books
         ],
     )
-    if data.archived_decisions or data.archived_candidate_resolutions or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("approved_decision_ids") for r in data.validations):
+    if data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("approved_decision_ids") for r in data.validations):
         try:
             validate_archive(data)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -1102,6 +1206,7 @@ def export_archive(
             "После импорта история помечена как непроверенная.",
             "Задачи раскрытия полей, доказательства их сверки и локальные сертификаты не переносятся; исторические ссылки остаются непроверенными, после импорта требуется новая сверка.",
             "Декларации разбора кандидатов переносятся только как непроверенная история и не участвуют в проверке.",
+            "Предложения пропущенных фактов восстанавливаются только как непроверенная история и не участвуют в проверке.",
         ],
     }
     sizes = {f.sha256: f.size for f in files}
@@ -1157,6 +1262,7 @@ def validate_archive(data: Archive):
         data.history,
         data.archived_decisions,
         data.archived_candidate_resolutions,
+        data.archived_omission_proposals,
         data.archived_decision_canon,
         data.archived_decision_events,
         data.historical_books,
@@ -1181,6 +1287,84 @@ def validate_archive(data: Archive):
     styles = {x.id: x for x in data.style_cards}
     fact_ids = {x.id for x in data.facts}
     facts_by_id = {x.id: x for x in data.facts}
+    from .omission_proposals import validate_portable_evidence
+    omission_groups = {}
+    for archived in data.archived_omission_proposals:
+        revision, report, entity = revs.get(archived.revision_id), reports.get(archived.validation_id), entities.get(archived.entity_id)
+        original = archived.original
+        if (not revision or revision.scene_id != archived.scene_id or not report
+            or report.scene_id != archived.scene_id or report.revision_id != archived.revision_id
+            or not entity or not isinstance(original, dict)
+            or not {"record", "snapshot", "entity", "validation"} <= set(original)
+            or set(original) - {"record", "snapshot", "entity", "validation", "review_bundles", "intention_entities", "intention_runs"}):
+            raise ValueError("История пропуска относится к другой сцене")
+        record, snapshot, identity = original["record"], original["snapshot"], original["entity"]
+        validate_portable_evidence(record, snapshot, revision.text)
+        source_report = original["validation"]
+        if (not isinstance(source_report, dict) or source_report.get("id") != record["validation_id"]
+            or any(source_report.get(k) != record[k] for k in ("project_id", "scene_id", "revision_id"))
+            or source_report.get("status") != report.status
+            or not isinstance(source_report.get("coverage"), dict)
+            or source_report["coverage"].get("extraction_snapshot_v1") != snapshot):
+            raise ValueError("Не подтверждён исходный отчёт о пропуске")
+        if (not isinstance(identity, dict) or set(identity) != {"id", "name", "kind"}
+            or identity["id"] != record["payload"]["subject_entity_id"]
+            or identity["name"] != entity.name or identity["kind"] != entity.kind):
+            raise ValueError("Сущность истории пропуска не совпадает")
+        if record["payload"].get("predicate") == "intention":
+            links = original.get("intention_entities")
+            intent = record["payload"].get("intention")
+            if not isinstance(links, dict) or set(links) != {"object", "recipient"} or not isinstance(intent, dict):
+                raise ValueError("Не подтверждены ссылки намерения")
+            for role, local_id, original_id, kind in (
+                ("object", archived.object_entity_id, intent.get("object_entity_id"), "item"),
+                ("recipient", archived.recipient_entity_id, intent.get("recipient_entity_id"), "character"),
+            ):
+                local, saved = entities.get(local_id), links.get(role)
+                if (not local or not isinstance(saved, dict) or set(saved) != {"id", "name", "kind", "aliases"}
+                    or saved["id"] != original_id or saved["name"] != local.name or saved["kind"] != kind
+                    or local.kind != kind or saved["aliases"] != (local.aliases or [])):
+                    raise ValueError("Сущность намерения не совпадает")
+        elif archived.object_entity_id is not None or archived.recipient_entity_id is not None or original.get("intention_entities"):
+            raise ValueError("Лишние ссылки намерения")
+        bundles = original.get("review_bundles", [])
+        if not isinstance(bundles, list):
+            raise ValueError("Повреждены переносимые ответы моделей")
+        if bundles:
+            from .portable_review_bundle import verify as verify_bundle
+            ids = set()
+            for bundle in bundles:
+                if (not isinstance(bundle, dict) or bundle.get("record") != record
+                    or bundle.get("snapshot") != snapshot or bundle.get("original_report") != source_report
+                    or bundle.get("proof_id") in ids):
+                    raise ValueError("Повреждены связи ответов моделей")
+                verify_bundle(bundle, revision.text)
+                ids.add(bundle["proof_id"])
+        intent_runs = original.get("intention_runs", [])
+        if not isinstance(intent_runs, list) or (intent_runs and record["payload"].get("predicate") != "intention"):
+            raise ValueError("Повреждены ответы проверки намерения")
+        if intent_runs:
+            from .portable_review_bundle import verify_intention
+            seen_run_ids = set()
+            for item in intent_runs:
+                if not isinstance(item, dict) or set(item) != {"proof_id", "run"} or not isinstance(item["run"], dict):
+                    raise ValueError("Повреждены ответы проверки намерения")
+                matching = [bundle for bundle in bundles if bundle["proof_id"] == item["proof_id"]]
+                if len(matching) != 1 or item["run"].get("id") in seen_run_ids:
+                    raise ValueError("Повреждена связь проверки намерения")
+                verify_intention(matching[0], item["run"], revision.text)
+                source_entities = item["run"]["source"]["intention_entities"]
+                if (source_entities["object"] != original["intention_entities"]["object"]
+                    or source_entities["recipient"] != original["intention_entities"]["recipient"]
+                    or source_entities["actor"]["id"] != record["payload"]["subject_entity_id"]
+                    or source_entities["actor"]["name"] != identity["name"]
+                    or source_entities["actor"]["kind"] != identity["kind"]):
+                    raise ValueError("Сущности проверки намерения не совпадают")
+                seen_run_ids.add(item["run"]["id"])
+        omission_groups.setdefault((record["project_id"], record["validation_id"], record["omission_hash"]), []).append(record)
+    for group in omission_groups.values():
+        if sorted(item["version"] for item in group) != list(range(1, len(group) + 1)):
+            raise ValueError("История версий пропуска неполна")
     from .archived_candidate_resolutions import validate_original
     candidate_groups = {}
     for archived in data.archived_candidate_resolutions:
@@ -1385,6 +1569,8 @@ def validate_archive(data: Archive):
         atom = evidence.get("atom")
         proposal = evidence.get("verified_proposal")
         payload = decision_original.get("payload")
+        if isinstance(atom, dict) and atom.get("consequences") == "known":
+            raise ValueError("Импорт доказательств последствий события пока не поддерживается")
         if (not isinstance(atom, dict) or not isinstance(proposal, dict) or not isinstance(payload, dict)
             or not isinstance(payload.get("atoms"), list)
             or decision_original.get("kind") != "classify_event" or not decision_original.get("active")
@@ -1995,6 +2181,7 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
                 data.history,
                 data.archived_decisions,
                 data.archived_candidate_resolutions,
+                data.archived_omission_proposals,
                 data.archived_decision_canon,
                 data.archived_decision_events,
                 data.historical_books,
@@ -2485,6 +2672,13 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
             )
         from .archived_decisions import ArchivedDecision, ArchivedDecisionCanon, ArchivedDecisionEvent
         from .archived_candidate_resolutions import ArchivedCandidateResolution
+        from .archived_omission_proposals import ArchivedOmissionProposal
+        for x in data.archived_omission_proposals:
+            db.add(ArchivedOmissionProposal(id=ids[x.id], project_id=p.id,
+                scene_id=ids[x.scene_id], revision_id=ids[x.revision_id], validation_id=ids[x.validation_id],
+                entity_id=ids[x.entity_id], object_entity_id=ids[x.object_entity_id] if x.object_entity_id else None,
+                recipient_entity_id=ids[x.recipient_entity_id] if x.recipient_entity_id else None,
+                original=x.original))
         for x in data.archived_candidate_resolutions:
             db.add(ArchivedCandidateResolution(id=ids[x.id], project_id=p.id,
                 scene_id=ids[x.scene_id], revision_id=ids[x.revision_id], fact_id=ids[x.fact_id],

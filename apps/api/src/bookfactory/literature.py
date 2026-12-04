@@ -1184,7 +1184,7 @@ def save_ai_extractions(
     }
 
 
-def require_current_scene_review_method(db, project_id, scene_id, report):
+def require_current_scene_review_method(db, project_id, scene_id, report, *, require_span=False):
     """A marker alone or an archive without original calls is not provenance."""
     from .jobs import Run, valid_reused_extraction
     from .lqe_independent import model_name
@@ -1224,7 +1224,7 @@ def require_current_scene_review_method(db, project_id, scene_id, report):
     from .fact_span_coverage import METHOD, assess, manifest
     method = run.routing.get("extraction_span_method")
     span_summary = report.coverage.get("extraction_span_coverage")
-    if method or span_summary:
+    if require_span or method or span_summary:
         if method != METHOD or not isinstance(span_summary, dict):
             raise HTTPException(409, "Не подтверждена проверка полноты извлечения")
         try:
@@ -1236,6 +1236,11 @@ def require_current_scene_review_method(db, project_id, scene_id, report):
             raise HTTPException(409, "Не подтверждена проверка полноты извлечения")
         if incomplete or omissions or span_summary != current_summary:
             raise HTTPException(409, "Не подтверждена проверка полноты извлечения")
+    if require_span:
+        from .decision_review import decision_review_provenance
+
+        if not decision_review_provenance(run.source, run.steps, selected, run.id, report.coverage):
+            raise HTTPException(409, "Не подтверждена независимая проверка исправленных фактов")
 
 
 def independent_scene_review(db, run, revision, selected, steps):
@@ -1395,7 +1400,7 @@ def final_validate(
     extracted = selected.get("extractor", {})
     evidence = extracted.get("extraction", {})
     all_decisions = source.get("extraction_decisions", [])
-    approved_decision_ids, decision_proposals = [], []
+    approved_decision_ids, decision_proposals, applicable = [], [], []
     if all_decisions:
         from .decision_review import effective_proposals
 
@@ -1466,7 +1471,7 @@ def final_validate(
         incomplete.extend(formal_incomplete)
         issues.extend(formal_issues)
         verified_decision_events, event_incomplete = formal_event_checks(
-            decision_proposals, scoped, entities, events
+            decision_proposals, scoped, entities, events, project_id=project_id, revision=rev
         )
         incomplete.extend(event_incomplete)
     # Uncompiled rules are never silently treated as satisfied, including empty scenes.
@@ -1872,6 +1877,20 @@ def final_validate(
         issues.append(
             {"category": "MISSING_COVERAGE", "severity": "blocker", "description": "Пустая сцена"}
         )
+    # Freeze proposed corrections and separately reported omissions as
+    # evidence, never as accepted facts. A later workflow must independently
+    # review this exact hash before using it for canon.
+    candidate_snapshot = None
+    has_candidates = any(d.get("kind") in {"correct_assertion", "classify_event"}
+                         for d in applicable) or any(
+        i.get("category") == "EXTRACTION_OMISSION" for i in issues)
+    if run is not None and extracted and has_candidates:
+        from .correction_snapshot import build
+
+        try:
+            candidate_snapshot = build(project_id, scene_id, run.id, rev, wanted_hash, extracted, applicable, issues)
+        except (ValueError, TypeError, KeyError):
+            incomplete.append("candidate_snapshot_invalid")
     status = (
         "STALE"
         if stale
@@ -1914,6 +1933,8 @@ def final_validate(
         coverage["scene_review_method"] = "two-actual-reviewers-v1"
     if span_summary is not None:
         coverage["extraction_span_coverage"] = span_summary
+    if candidate_snapshot is not None:
+        coverage["extraction_snapshot_v1"] = candidate_snapshot
     if all_decisions:
         coverage["decision_reviews"] = {
             role: (selected.get(role, {}).get("output") or {}).get("decision_assessments", [])

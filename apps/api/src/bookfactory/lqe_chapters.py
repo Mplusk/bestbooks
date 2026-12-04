@@ -65,6 +65,9 @@ def snapshot(db, p, c):
     ch, rows = members(db, p, c)
     if not rows or any(not rev.text.strip() for _, rev in rows):
         raise HTTPException(409, "Добавьте текст во все сцены главы")
+    from .decision_canon import require_correction_audit_support
+    # Chapter context also includes earlier canon, not just its own scenes.
+    require_correction_audit_support(db, p)
     profile = providers.effective(db, p, ch.book_id)
     from .lqe_specialists import terminal
 

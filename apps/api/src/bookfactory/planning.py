@@ -10,6 +10,8 @@ from .literature import Book, Fact, PlanningDocument, digest, document_json, pro
 
 def planning_facts(db, project_id, facts):
     """Distinguish point-in-time observations from enduring declarations."""
+    from .omission_canon import require_historical_support
+    require_historical_support(db, project_id)
     from fastapi import HTTPException
     from .assertion_anchors import AssertionTimeAnchor, assertion_fingerprint
     from .literature import Revision
@@ -23,7 +25,20 @@ def planning_facts(db, project_id, facts):
     for fact in facts:
         if fact.project_id != project_id:
             raise HTTPException(409, "Факт относится к другому проекту")
+        if fact.source_type == "omission_correction":
+            # Planning is global and has no POV, so it cannot receive a
+            # private narrated intention even when its proof is valid.
+            continue
         row = {"subject": fact.subject, "predicate": fact.predicate, "value": fact.value}
+        if fact.source_type == "author_correction":
+            from .temporal_facts import correction_marker
+
+            calendar, layer, tick, fingerprint = correction_marker(db, project_id, fact)
+            row.update({"source_revision_id": fact.source_revision_id, "quote": fact.quote,
+                        "fingerprint": fingerprint, "story_time": {
+                            "at": str(tick), "calendar_id": calendar, "layer": layer,
+                            "justification": "Подтверждённое время исправления",
+                        }})
         if fact.source_revision_id in anchored_revisions and fact.source_type == "model_extraction":
             revision = db.get(Revision, fact.source_revision_id)
             if not revision:

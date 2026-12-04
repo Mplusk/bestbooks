@@ -115,11 +115,16 @@
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/candidate-resolution-history` | Imported History |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/checks` | List Checks |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/checks` | Check Scene |
+| POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/correction-snapshot-reviews` | Queue Snapshot Review |
+| POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/correction-validation-reports` | Create Report |
+| POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/event-effect-reviews` | Queue Effect Review |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/extractions/{run_id}/{fact_id}/candidate-resolutions` | Preview |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/extractions/{run_id}/{fact_id}/candidate-resolutions` | Create |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/extractions/{run_id}/{fact_id}/decisions` | Get Decisions |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/extractions/{run_id}/{fact_id}/decisions` | Add Decision |
+| POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/intention-reviews` | Queue Intention Review |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/lqe/{run_id}/decisions` | Decide |
+| GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/omission-proposal-history` | Imported History |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/protected` | List Spans |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/protected` | Protect |
 | DELETE | `/api/v1/projects/{project_id}/scenes/{scene_id}/protected/{id}` | Unprotect |
@@ -129,6 +134,8 @@
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/revisions` | List Revisions |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/scope` | Scope |
 | PUT | `/api/v1/projects/{project_id}/scenes/{scene_id}/scope` | Set Scope |
+| GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/validations/{validation_id}/omission-proposals` | List Proposals |
+| POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/validations/{validation_id}/omission-proposals` | Add Proposal |
 | GET | `/api/v1/projects/{project_id}/search` | Search |
 | GET | `/api/v1/projects/{project_id}/storyline-deadlines` | List Deadlines |
 | POST | `/api/v1/projects/{project_id}/storyline-deadlines` | Add Deadline |

@@ -61,6 +61,8 @@ def fixture_data():
 
 def invoke(db, context):
     with patch("bookfactory.extraction_decisions._checked_decision"), \
+         patch("bookfactory.literature.require_current_scene_review_method"), \
+         patch("bookfactory.correction_snapshot_review.require"), \
          patch("bookfactory.extraction_decisions.latest_decisions", return_value=[{"id": "d"}]), \
          patch("bookfactory.branches.main_branch", return_value=SimpleNamespace(id="b", canon_head_id="head")), \
          patch("bookfactory.jobs.scene_context", return_value=context):
@@ -72,6 +74,43 @@ def test_scoped_correction_stages_without_committing():
     result = invoke(db, context)
     assert db.added == [result]
     assert result.evidence_hash == manifest_hash(result.evidence)
+
+
+def test_staging_rejects_pass_without_independent_provider_evidence():
+    db, rows, context = fixture_data()
+    # This fixture has no provider calls; its fabricated PASS must not suffice.
+    with patch("bookfactory.literature.require_current_scene_review_method",
+               side_effect=HTTPException(409, "Нет независимой проверки")) as guard:
+        with pytest.raises(HTTPException) as error:
+            stage_correction_provenance(db, "p", "c", "f1", "d", "v", "f2")
+    assert error.value.status_code == 409
+    guard.assert_called_once_with(db, "p", "s", rows[Validation], require_span=True)
+    assert not db.added
+
+
+def test_event_staging_also_requires_independent_coverage():
+    from bookfactory.decision_canon import stage_event_provenance
+
+    db, rows, _ = fixture_data()
+    rows[ExtractionDecision].kind = "classify_event"
+    with patch("bookfactory.literature.require_current_scene_review_method",
+               side_effect=HTTPException(409, "Нет независимой проверки")) as guard:
+        with pytest.raises(HTTPException) as error:
+            stage_event_provenance(db, "p", "c", "f1", "d", "v", "atom")
+    assert error.value.status_code == 409
+    guard.assert_called_once_with(db, "p", "s", rows[Validation], require_span=True)
+    assert not db.added
+
+
+def test_staging_rejects_missing_snapshot_review_without_writing():
+    db, rows, _ = fixture_data()
+    with patch("bookfactory.literature.require_current_scene_review_method"), \
+         patch("bookfactory.correction_snapshot_review.require",
+               side_effect=HTTPException(409, "Нет проверки снимка")) as guard:
+        with pytest.raises(HTTPException):
+            stage_correction_provenance(db, "p", "c", "f1", "d", "v", "f2")
+    guard.assert_called_once()
+    assert not db.added
 
 
 @pytest.mark.parametrize("change", ["project", "review", "revision", "quote", "stale", "atom", "time", "formal", "holder", "basis"])
@@ -113,6 +152,8 @@ def test_event_provenance_needs_verified_atom_and_known_consequences():
     coverage["verified_decision_events"] = [{"proposal_hash": manifest_hash(proposal), "status": "PASS"}]
     def run():
         with patch("bookfactory.extraction_decisions._checked_decision"), \
+             patch("bookfactory.literature.require_current_scene_review_method"), \
+             patch("bookfactory.correction_snapshot_review.require"), \
              patch("bookfactory.extraction_decisions.latest_decisions", return_value=[{"id": "d"}]), \
              patch("bookfactory.branches.main_branch", return_value=SimpleNamespace(id="b", canon_head_id="head")), \
              patch("bookfactory.jobs.scene_context", return_value=context):
@@ -130,3 +171,76 @@ def test_event_provenance_needs_verified_atom_and_known_consequences():
     atom["consequences"] = "unknown"
     with pytest.raises(HTTPException): run()
     assert not db.added
+
+
+def test_known_event_cannot_stage_without_effect_review():
+    """A fabricated PASS is never enough; no providers are contacted."""
+    from bookfactory.decision_canon import stage_event_provenance
+    db, rows, context = fixture_data()
+    rows[Entity].kind = "character"
+    quote = "Тим взял письмо."
+    rows[Fact]["f1"].quote = quote
+    decision = rows[ExtractionDecision]
+    timing = {"at": "101", "calendar_id": "story", "layer": "reality",
+              "justification": "После находки", "quote": quote, "start_offset": 0,
+              "end_offset": len(quote), "quote_sha256": hashlib.sha256(quote.encode()).hexdigest()}
+    atom = {"actor_entity_id": "e", "action": "взял", "quote": quote, "consequences": "known",
+            "consequences_reason": "Перемещение", "timing": timing,
+            "contract": {"kind": "holder_transition", "target_entity_id": "item", "after": "Тим"}}
+    decision.kind, decision.payload = "classify_event", {"atoms": [atom]}
+    proposal = {"decision_id": "d", "original_fact_id": "f1", "kind": "classify_event",
+        "atom_hash": manifest_hash(atom), "entity_id": "e", "quote": quote, "action": "взял",
+        "consequences": "known", "consequences_reason": atom["consequences_reason"],
+        "time_status": "author_declared", "timing": timing, "contract": atom["contract"]}
+    coverage = rows[Validation].coverage
+    coverage["decision_proposals"] = [proposal]
+    coverage["verified_decision_events"] = [{"proposal_hash": manifest_hash(proposal), "status": "PASS"}]
+    with patch("bookfactory.extraction_decisions._checked_decision"), \
+         patch("bookfactory.literature.require_current_scene_review_method"), \
+         patch("bookfactory.correction_snapshot_review.require"), \
+         patch("bookfactory.extraction_decisions.latest_decisions", return_value=[{"id": "d"}]), \
+         patch("bookfactory.branches.main_branch", return_value=SimpleNamespace(id="b", canon_head_id="head")), \
+         patch("bookfactory.jobs.scene_context", return_value=context):
+        with pytest.raises(HTTPException) as error:
+            stage_event_provenance(db, "p", "c", "f1", "d", "v", manifest_hash(atom))
+    assert error.value.status_code == 409 and not db.added
+    # Even provided run IDs cannot bypass an inconclusive effect review.
+    from bookfactory.jobs import Run
+    original_get = db.get
+    derivative = SimpleNamespace(source={"correction_snapshot": {"synthetic": True},
+                                         "omission_proposal_versions": []})
+    effect_run = SimpleNamespace(id="effect")
+    db.get = lambda cls, key: ({"derivative": derivative, "effect": effect_run}.get(key)
+                               if cls is Run else original_get(cls, key))
+    db.scalars = lambda *_: SimpleNamespace(all=lambda: [])
+    coverage["extraction_snapshot_v1"] = {"synthetic": True}
+    context["world"] = {"frame": {}}
+    coverage["source_manifest_hash"] = manifest_hash(context)
+    with patch("bookfactory.extraction_decisions._checked_decision"), \
+         patch("bookfactory.literature.require_current_scene_review_method"), \
+         patch("bookfactory.correction_snapshot_review.require"), \
+         patch("bookfactory.extraction_decisions.latest_decisions", return_value=[{"id": "d"}]), \
+         patch("bookfactory.branches.main_branch", return_value=SimpleNamespace(id="b", canon_head_id="head")), \
+         patch("bookfactory.jobs.scene_context", return_value=context), \
+         patch("bookfactory.omission_proposals.latest_for_snapshot", return_value=([], [])), \
+         patch("bookfactory.corrected_span_coverage.build_effective_snapshot", return_value={"synthetic": True}), \
+         patch("bookfactory.event_effect_review.verify", side_effect=HTTPException(409, "Не подтверждено")) as verify:
+        with pytest.raises(HTTPException):
+            stage_event_provenance(db, "p", "c", "f1", "d", "v", manifest_hash(atom),
+                                   derivative_review_run_id="derivative", effect_review_run_id="effect")
+    assert verify.call_count == 1 and not db.added
+    # Even simulated success stays blocked until portable evidence can retain
+    # and revalidate the two original provider responses.
+    with patch("bookfactory.extraction_decisions._checked_decision"), \
+         patch("bookfactory.literature.require_current_scene_review_method"), \
+         patch("bookfactory.correction_snapshot_review.require"), \
+         patch("bookfactory.extraction_decisions.latest_decisions", return_value=[{"id": "d"}]), \
+         patch("bookfactory.branches.main_branch", return_value=SimpleNamespace(id="b", canon_head_id="head")), \
+         patch("bookfactory.jobs.scene_context", return_value=context), \
+         patch("bookfactory.omission_proposals.latest_for_snapshot", return_value=([], [])), \
+         patch("bookfactory.corrected_span_coverage.build_effective_snapshot", return_value={"synthetic": True}), \
+         patch("bookfactory.event_effect_review.verify", return_value={"status": "reviewed_complete"}):
+        with pytest.raises(HTTPException) as error:
+            stage_event_provenance(db, "p", "c", "f1", "d", "v", manifest_hash(atom),
+                                   derivative_review_run_id="derivative", effect_review_run_id="effect")
+    assert "Сохранение доказательств" in error.value.detail and not db.added

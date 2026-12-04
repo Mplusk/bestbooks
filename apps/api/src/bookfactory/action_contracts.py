@@ -42,6 +42,13 @@ def check_action_contract(project_id, proposal, revision, scoped, entities, even
         or timing.get("layer") != scoped.get("layer", "reality")
         or any(getattr(e, "timing", None) for e in events)):
         return None, "action_contract_scope"
+    # A unique substring is not enough to identify the target: without this,
+    # an unrelated noun in the quotation could be tied to any registered item.
+    target_names = [target.name, *(getattr(target, "aliases", None) or [])]
+    if normalized(target_quote).casefold().strip() not in {
+        normalized(name).casefold().strip() for name in target_names if isinstance(name, str) and name.strip()
+    }:
+        return None, "action_contract_target_identity"
     before, after = contract.get("before"), contract.get("after")
     if (not isinstance(before, str) or not before.strip() or not isinstance(after, str) or not after.strip()
         or normalized(before).casefold().strip() == normalized(after).casefold().strip()):

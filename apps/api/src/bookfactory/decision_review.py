@@ -103,6 +103,42 @@ def decision_coverage(decisions, reviewer_steps):
     return sorted(set(incomplete)), issues
 
 
+def decision_review_provenance(source, steps, selected, run_id, coverage):
+    """Recompute the evidence in a saved report from the actual review steps.
+
+    A copied PASS or a list of approved IDs is not evidence that each reviewer
+    assessed each exact decision and atom. This check creates no canonical data.
+    """
+    from .jobs import relevant_extraction_decisions
+
+    decisions = source.get("extraction_decisions") if isinstance(source, dict) else None
+    if (not isinstance(decisions, list) or not decisions
+        or any(not isinstance(item, dict) for item in decisions)
+        or not isinstance(steps, list) or any(not isinstance(item, dict) for item in steps)
+        or not isinstance(selected, dict) or not isinstance(coverage, dict)):
+        return False
+    applicable = relevant_extraction_decisions(source, steps, run_id)
+    if len(applicable) != len(decisions):
+        return False
+    incomplete, issues = decision_coverage(applicable, selected)
+    if incomplete or issues:
+        return False
+    ids = [row.get("id") for row in applicable]
+    approved = coverage.get("approved_decision_ids")
+    recorded = coverage.get("decision_reviews")
+    if (not all(isinstance(value, str) and value for value in ids)
+        or len(set(ids)) != len(ids) or not isinstance(approved, list)
+        or not all(isinstance(value, str) for value in approved)
+        or len(approved) != len(ids) or set(approved) != set(ids)
+        or not isinstance(recorded, dict)):
+        return False
+    for role in ("continuity_reviewer", "style_reviewer"):
+        output = selected.get(role, {}).get("output", {})
+        if not isinstance(output, dict) or recorded.get(role) != output.get("decision_assessments"):
+            return False
+    return True
+
+
 def effective_proposals(db, project_id, revision, decisions, reviewer_steps):
     """Describe reviewed corrections without asserting that they are canon.
 
@@ -261,12 +297,26 @@ def formal_proposal_checks(db, project_id, proposals, scoped, entities, events):
     return checks, sorted(set(incomplete)), issues
 
 
-def formal_event_checks(proposals, scoped, entities, events):
-    """Fail closed: model/author assertions do not prove absence of effects.
+def formal_event_checks(proposals, scoped, entities, events, *, project_id=None, revision=None):
+    """Check explicit transitions, while retaining the separate effects gate.
 
-    Event semantics and its affected entities need a separately verifiable
-    formal representation before any action can receive a formal PASS.
+    State agreement proves only this named transition, not that an action in
+    prose has no additional effects. Partial proof never authorizes canon.
     """
-    if any(p.get("kind") == "classify_event" for p in proposals):
-        return [], ["decision_event_formal_scope_unresolved"]
-    return [], []
+    from .action_contracts import check_action_contract
+    from .literature import manifest_hash
+
+    checks, incomplete = [], []
+    for proposal in proposals:
+        if proposal.get("kind") != "classify_event":
+            continue
+        if not project_id or revision is None:
+            incomplete.append("decision_event_formal_scope_unresolved")
+            continue
+        proof, reason = check_action_contract(project_id, proposal, revision, scoped, entities, events)
+        if reason:
+            incomplete.append(reason)
+            continue
+        checks.append({"proposal_hash": manifest_hash(proposal), "status": "PARTIAL", **proof})
+        incomplete.append("decision_event_effect_completeness_unverified")
+    return checks, sorted(set(incomplete))

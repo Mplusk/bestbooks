@@ -37,6 +37,12 @@ it('offers acceptance only for a current passing final report', async () => {
   expect(accept).toHaveBeenCalledOnce();
   expect(accept.mock.calls[0][0].id).toBe('current');
 });
+it('labels a scoped intention pass without presenting scene acceptance', async () => {
+  show([{ ...report, status: 'PASS', coverage: { kind: 'omission_acceptance_v1', not_run: [] }, issues: [] }]);
+  fireEvent.click(await screen.findByText(/Проверены отдельные намерения · Текущая версия/));
+  expect(screen.getByText(/Этот отчёт не подтверждает готовность сцены или книги/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Принять сцену/ })).toBeNull();
+});
 it('explains a source-backed omission and blocks scene acceptance', async () => {
   show([{ ...report, status: 'FAIL', coverage: { kind: 'final_validation', not_run: ['style_reviewer_extraction_span_coverage'] },
     issues: [{ severity: 'major', category: 'EXTRACTION_OMISSION', description: 'Потеряно перемещение ключа.',

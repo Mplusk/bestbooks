@@ -291,6 +291,19 @@ def test_live_event_roundtrip(fixture):
             atom_hash=manifest_hash(atom), evidence=evidence, evidence_hash=manifest_hash(evidence)))
     exported = client.get(f"/api/v1/projects/{project}/archive-export")
     assert exported.status_code == 200, exported.text
+    # Known-effect events cannot yet be exported without losing the two raw
+    # provider responses; reject even if the stored JSON was otherwise valid.
+    with factory.begin() as db:
+        stored = db.scalar(select(DecisionCanonEvent).where(DecisionCanonEvent.project_id == project))
+        original_evidence = copy.deepcopy(stored.evidence)
+        changed = copy.deepcopy(stored.evidence)
+        changed["atom"]["consequences"] = "known"
+        stored.evidence, stored.evidence_hash = changed, manifest_hash(changed)
+    blocked = client.get(f"/api/v1/projects/{project}/archive-export")
+    assert blocked.status_code == 409, blocked.text
+    with factory.begin() as db:
+        stored = db.scalar(select(DecisionCanonEvent).where(DecisionCanonEvent.project_id == project))
+        stored.evidence, stored.evidence_hash = original_evidence, manifest_hash(original_evidence)
     original_zip = zipfile.ZipFile(io.BytesIO(exported.content))
     contents = {name: original_zip.read(name) for name in original_zip.namelist()}
     manifest, project_data = json.loads(contents["manifest.json"]), json.loads(contents["project.json"])

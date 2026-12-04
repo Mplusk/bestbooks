@@ -17,6 +17,7 @@ erDiagram
     archived_decision_canon
     archived_decision_events
     archived_extraction_decisions
+    archived_omission_proposals
     canon_change_requests
     canon_revalidations
     capability_revisions
@@ -50,6 +51,9 @@ erDiagram
     login_credentials
     login_limits
     model_catalog
+    omission_canon_provenance
+    omission_proposals
+    omission_review_provenance
     protected_passages
     provider_connections
     publication_evidence
@@ -111,6 +115,13 @@ erDiagram
     literature_projects ||--o{ archived_extraction_decisions : "project_id"
     literature_revisions ||--o{ archived_extraction_decisions : "revision_id"
     literature_scenes ||--o{ archived_extraction_decisions : "scene_id"
+    world_entities ||--o{ archived_omission_proposals : "entity_id"
+    world_entities |o--o{ archived_omission_proposals : "object_entity_id"
+    literature_projects ||--o{ archived_omission_proposals : "project_id"
+    world_entities |o--o{ archived_omission_proposals : "recipient_entity_id"
+    literature_revisions ||--o{ archived_omission_proposals : "revision_id"
+    literature_scenes ||--o{ archived_omission_proposals : "scene_id"
+    literature_validations ||--o{ archived_omission_proposals : "validation_id"
     literature_facts |o--o{ canon_change_requests : "old_id"
     literature_projects ||--o{ canon_change_requests : "project_id"
     literature_facts |o--o{ canon_change_requests : "proposed_id"
@@ -190,6 +201,21 @@ erDiagram
     literature_revisions ||--o{ literature_validations : "revision_id"
     literature_scenes ||--o{ literature_validations : "scene_id"
     provider_connections ||--o{ model_catalog : "connection_id"
+    literature_canon_commits ||--o{ omission_canon_provenance : "commit_id"
+    literature_facts ||--o{ omission_canon_provenance : "fact_id"
+    literature_projects ||--o{ omission_canon_provenance : "project_id"
+    omission_review_provenance ||--o{ omission_canon_provenance : "proof_id"
+    literature_revisions ||--o{ omission_canon_provenance : "revision_id"
+    literature_scenes ||--o{ omission_canon_provenance : "scene_id"
+    literature_projects ||--o{ omission_proposals : "project_id"
+    literature_revisions ||--o{ omission_proposals : "revision_id"
+    literature_scenes ||--o{ omission_proposals : "scene_id"
+    literature_validations ||--o{ omission_proposals : "validation_id"
+    literature_projects ||--o{ omission_review_provenance : "project_id"
+    omission_proposals ||--o{ omission_review_provenance : "proposal_id"
+    literature_validations ||--o{ omission_review_provenance : "review_report_id"
+    literature_revisions ||--o{ omission_review_provenance : "revision_id"
+    literature_scenes ||--o{ omission_review_provenance : "scene_id"
     literature_projects ||--o{ protected_passages : "project_id"
     literature_revisions ||--o{ protected_passages : "revision_id"
     literature_scenes ||--o{ protected_passages : "scene_id"
@@ -360,6 +386,20 @@ erDiagram
 | `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
 | `fact_id` | VARCHAR(36) | нет | literature_facts.id |
 | `provenance` | JSON | нет | — |
+
+## archived_omission_proposals
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `validation_id` | VARCHAR(36) | нет | literature_validations.id |
+| `entity_id` | VARCHAR(36) | нет | world_entities.id |
+| `object_entity_id` | VARCHAR(36) | да | world_entities.id |
+| `recipient_entity_id` | VARCHAR(36) | да | world_entities.id |
+| `original` | JSON | нет | — |
 
 ## canon_change_requests
 
@@ -845,6 +885,49 @@ erDiagram
 | `missing_since` | INTEGER | нет | — |
 | `state` | VARCHAR(32) | нет | — |
 | `probes` | JSON | нет | — |
+
+## omission_canon_provenance
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `commit_id` | VARCHAR(36) | нет | literature_canon_commits.id |
+| `proof_id` | VARCHAR(36) | нет | omission_review_provenance.id |
+| `fact_id` | VARCHAR(36) | нет | literature_facts.id |
+| `evidence` | JSON | нет | — |
+| `evidence_hash` | VARCHAR(64) | нет | — |
+
+## omission_proposals
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `validation_id` | VARCHAR(36) | нет | literature_validations.id |
+| `snapshot_hash` | VARCHAR(64) | нет | — |
+| `omission_hash` | VARCHAR(64) | нет | — |
+| `version` | INTEGER | нет | — |
+| `payload` | JSON | нет | — |
+| `evidence` | JSON | нет | — |
+| `evidence_hash` | VARCHAR(64) | нет | — |
+
+## omission_review_provenance
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `proposal_id` | VARCHAR(36) | нет | omission_proposals.id |
+| `review_report_id` | VARCHAR(36) | нет | literature_validations.id |
+| `evidence` | JSON | нет | — |
+| `evidence_hash` | VARCHAR(64) | нет | — |
 
 ## protected_passages
 

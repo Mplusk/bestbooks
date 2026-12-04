@@ -1471,6 +1471,41 @@
         "title": "DecisionBody",
         "type": "object"
       },
+      "EffectReviewInput": {
+        "additionalProperties": false,
+        "properties": {
+          "atom_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Atom Hash",
+            "type": "string"
+          },
+          "decision_id": {
+            "title": "Decision Id",
+            "type": "string"
+          },
+          "derivative_run_id": {
+            "title": "Derivative Run Id",
+            "type": "string"
+          },
+          "parent_review_run_id": {
+            "title": "Parent Review Run Id",
+            "type": "string"
+          },
+          "validation_id": {
+            "title": "Validation Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "validation_id",
+          "derivative_run_id",
+          "parent_review_run_id",
+          "decision_id",
+          "atom_hash"
+        ],
+        "title": "EffectReviewInput",
+        "type": "object"
+      },
       "EmailInput": {
         "properties": {
           "email": {
@@ -1738,6 +1773,105 @@
           "text"
         ],
         "title": "ImportedText",
+        "type": "object"
+      },
+      "IntentionInput": {
+        "additionalProperties": false,
+        "properties": {
+          "action_quote": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Action Quote",
+            "type": "string"
+          },
+          "actor_entity_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Actor Entity Id",
+            "type": "string"
+          },
+          "actor_quote": {
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Actor Quote",
+            "type": "string"
+          },
+          "modality": {
+            "const": "narrated_intention",
+            "title": "Modality",
+            "type": "string"
+          },
+          "object_entity_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Object Entity Id",
+            "type": "string"
+          },
+          "object_quote": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Object Quote",
+            "type": "string"
+          },
+          "recipient_entity_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Recipient Entity Id",
+            "type": "string"
+          },
+          "recipient_quote": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Recipient Quote",
+            "type": "string"
+          },
+          "visibility": {
+            "const": "actor_only",
+            "title": "Visibility",
+            "type": "string"
+          }
+        },
+        "required": [
+          "actor_entity_id",
+          "actor_quote",
+          "action_quote",
+          "object_entity_id",
+          "object_quote",
+          "recipient_entity_id",
+          "recipient_quote",
+          "modality",
+          "visibility"
+        ],
+        "title": "IntentionInput",
+        "type": "object"
+      },
+      "IntentionReviewInput": {
+        "additionalProperties": false,
+        "properties": {
+          "derivative_run_id": {
+            "title": "Derivative Run Id",
+            "type": "string"
+          },
+          "parent_review_run_id": {
+            "title": "Parent Review Run Id",
+            "type": "string"
+          },
+          "proposal_id": {
+            "title": "Proposal Id",
+            "type": "string"
+          },
+          "validation_id": {
+            "title": "Validation Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "validation_id",
+          "derivative_run_id",
+          "parent_review_run_id",
+          "proposal_id"
+        ],
+        "title": "IntentionReviewInput",
         "type": "object"
       },
       "Limits": {
@@ -2239,6 +2373,71 @@
         "title": "PromptBody",
         "type": "object"
       },
+      "ProposalInput": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision_id": {
+            "title": "Expected Revision Id",
+            "type": "string"
+          },
+          "expected_snapshot_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Expected Snapshot Hash",
+            "type": "string"
+          },
+          "expected_version": {
+            "minimum": 0.0,
+            "title": "Expected Version",
+            "type": "integer"
+          },
+          "intention": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IntentionInput"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "omission_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Omission Hash",
+            "type": "string"
+          },
+          "predicate": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Predicate",
+            "type": "string"
+          },
+          "subject_entity_id": {
+            "title": "Subject Entity Id",
+            "type": "string"
+          },
+          "timing": {
+            "$ref": "#/components/schemas/AtomTime"
+          },
+          "value": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision_id",
+          "expected_snapshot_hash",
+          "omission_hash",
+          "expected_version",
+          "subject_entity_id",
+          "predicate",
+          "value",
+          "timing"
+        ],
+        "title": "ProposalInput",
+        "type": "object"
+      },
       "Protect": {
         "properties": {
           "quote": {
@@ -2478,6 +2677,63 @@
           "audit_id"
         ],
         "title": "ReleaseRequest",
+        "type": "object"
+      },
+      "ReportInput": {
+        "additionalProperties": false,
+        "properties": {
+          "derivative_review_run_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Derivative Review Run Id",
+            "type": "string"
+          },
+          "expected_canon_head_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Canon Head Id"
+          },
+          "expected_revision_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Expected Revision Id",
+            "type": "string"
+          },
+          "intention_review_run_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Intention Review Run Ids",
+            "type": "array"
+          },
+          "original_validation_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Original Validation Id",
+            "type": "string"
+          },
+          "snapshot_review_run_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Snapshot Review Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision_id",
+          "original_validation_id",
+          "snapshot_review_run_id",
+          "derivative_review_run_id"
+        ],
+        "title": "ReportInput",
         "type": "object"
       },
       "Request-Output": {
@@ -3176,6 +3432,51 @@
           }
         },
         "title": "ScopeBody",
+        "type": "object"
+      },
+      "SnapshotReviewInput": {
+        "properties": {
+          "expected_snapshot_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Expected Snapshot Hash",
+            "type": "string"
+          },
+          "omission_proposals": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Omission Proposals"
+          },
+          "parent_review_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Review Run Id"
+          },
+          "validation_id": {
+            "title": "Validation Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "validation_id",
+          "expected_snapshot_hash"
+        ],
+        "title": "SnapshotReviewInput",
         "type": "object"
       },
       "SourceInput": {
@@ -9932,6 +10233,183 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/correction-snapshot-reviews": {
+      "post": {
+        "operationId": "queue_snapshot_review_api_v1_projects__project_id__scenes__scene_id__correction_snapshot_reviews_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SnapshotReviewInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Queue Snapshot Review",
+        "tags": [
+          "Редакционные задания"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/correction-validation-reports": {
+      "post": {
+        "operationId": "create_report_api_v1_projects__project_id__scenes__scene_id__correction_validation_reports_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Report",
+        "tags": [
+          "Итоговая проверка исправлений"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/event-effect-reviews": {
+      "post": {
+        "operationId": "queue_effect_review_api_v1_projects__project_id__scenes__scene_id__event_effect_reviews_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EffectReviewInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Queue Effect Review",
+        "tags": [
+          "Редакционные задания"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/scenes/{scene_id}/extractions/{run_id}/{fact_id}/candidate-resolutions": {
       "get": {
         "operationId": "preview_api_v1_projects__project_id__scenes__scene_id__extractions__run_id___fact_id__candidate_resolutions_get",
@@ -10216,6 +10694,65 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/intention-reviews": {
+      "post": {
+        "operationId": "queue_intention_review_api_v1_projects__project_id__scenes__scene_id__intention_reviews_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntentionReviewInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Queue Intention Review",
+        "tags": [
+          "Редакционные задания"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/scenes/{scene_id}/lqe/{run_id}/decisions": {
       "post": {
         "operationId": "decide_api_v1_projects__project_id__scenes__scene_id__lqe__run_id__decisions_post",
@@ -10281,6 +10818,56 @@
         "summary": "Decide",
         "tags": [
           "Редакторские решения"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/omission-proposal-history": {
+      "get": {
+        "description": "Return restored original evidence, never as an active decision.",
+        "operationId": "imported_history_api_v1_projects__project_id__scenes__scene_id__omission_proposal_history_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Imported History",
+        "tags": [
+          "Предложения пропущенных фактов"
         ]
       }
     },
@@ -10793,6 +11380,130 @@
         "summary": "Set Scope",
         "tags": [
           "Мир"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/validations/{validation_id}/omission-proposals": {
+      "get": {
+        "operationId": "list_proposals_api_v1_projects__project_id__scenes__scene_id__validations__validation_id__omission_proposals_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "validation_id",
+            "required": true,
+            "schema": {
+              "title": "Validation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Proposals",
+        "tags": [
+          "Предложения пропущенных фактов"
+        ]
+      },
+      "post": {
+        "operationId": "add_proposal_api_v1_projects__project_id__scenes__scene_id__validations__validation_id__omission_proposals_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "validation_id",
+            "required": true,
+            "schema": {
+              "title": "Validation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProposalInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add Proposal",
+        "tags": [
+          "Предложения пропущенных фактов"
         ]
       }
     },

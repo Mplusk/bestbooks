@@ -1434,6 +1434,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/correction-snapshot-reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Queue Snapshot Review */
+        post: operations["queue_snapshot_review_api_v1_projects__project_id__scenes__scene_id__correction_snapshot_reviews_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/correction-validation-reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Report */
+        post: operations["create_report_api_v1_projects__project_id__scenes__scene_id__correction_validation_reports_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/event-effect-reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Queue Effect Review */
+        post: operations["queue_effect_review_api_v1_projects__project_id__scenes__scene_id__event_effect_reviews_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/scenes/{scene_id}/extractions/{run_id}/{fact_id}/candidate-resolutions": {
         parameters: {
             query?: never;
@@ -1470,6 +1521,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/intention-reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Queue Intention Review */
+        post: operations["queue_intention_review_api_v1_projects__project_id__scenes__scene_id__intention_reviews_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/scenes/{scene_id}/lqe/{run_id}/decisions": {
         parameters: {
             query?: never;
@@ -1481,6 +1549,26 @@ export interface paths {
         put?: never;
         /** Decide */
         post: operations["decide_api_v1_projects__project_id__scenes__scene_id__lqe__run_id__decisions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/omission-proposal-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Imported History
+         * @description Return restored original evidence, never as an active decision.
+         */
+        get: operations["imported_history_api_v1_projects__project_id__scenes__scene_id__omission_proposal_history_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1586,6 +1674,24 @@ export interface paths {
         /** Set Scope */
         put: operations["set_scope_api_v1_projects__project_id__scenes__scene_id__scope_put"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/validations/{validation_id}/omission-proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Proposals */
+        get: operations["list_proposals_api_v1_projects__project_id__scenes__scene_id__validations__validation_id__omission_proposals_get"];
+        put?: never;
+        /** Add Proposal */
+        post: operations["add_proposal_api_v1_projects__project_id__scenes__scene_id__validations__validation_id__omission_proposals_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2582,6 +2688,19 @@ export interface components {
             /** Target */
             target?: ("subject" | "holder") | null;
         };
+        /** EffectReviewInput */
+        EffectReviewInput: {
+            /** Atom Hash */
+            atom_hash: string;
+            /** Decision Id */
+            decision_id: string;
+            /** Derivative Run Id */
+            derivative_run_id: string;
+            /** Parent Review Run Id */
+            parent_review_run_id: string;
+            /** Validation Id */
+            validation_id: string;
+        };
         /** EmailInput */
         EmailInput: {
             /** Email */
@@ -2673,6 +2792,44 @@ export interface components {
             text: string;
             /** Title */
             title: string;
+        };
+        /** IntentionInput */
+        IntentionInput: {
+            /** Action Quote */
+            action_quote: string;
+            /** Actor Entity Id */
+            actor_entity_id: string;
+            /** Actor Quote */
+            actor_quote: string;
+            /**
+             * Modality
+             * @constant
+             */
+            modality: "narrated_intention";
+            /** Object Entity Id */
+            object_entity_id: string;
+            /** Object Quote */
+            object_quote: string;
+            /** Recipient Entity Id */
+            recipient_entity_id: string;
+            /** Recipient Quote */
+            recipient_quote: string;
+            /**
+             * Visibility
+             * @constant
+             */
+            visibility: "actor_only";
+        };
+        /** IntentionReviewInput */
+        IntentionReviewInput: {
+            /** Derivative Run Id */
+            derivative_run_id: string;
+            /** Parent Review Run Id */
+            parent_review_run_id: string;
+            /** Proposal Id */
+            proposal_id: string;
+            /** Validation Id */
+            validation_id: string;
         };
         /** Limits */
         Limits: {
@@ -2913,6 +3070,25 @@ export interface components {
             /** Role */
             role: string;
         };
+        /** ProposalInput */
+        ProposalInput: {
+            /** Expected Revision Id */
+            expected_revision_id: string;
+            /** Expected Snapshot Hash */
+            expected_snapshot_hash: string;
+            /** Expected Version */
+            expected_version: number;
+            intention?: components["schemas"]["IntentionInput"] | null;
+            /** Omission Hash */
+            omission_hash: string;
+            /** Predicate */
+            predicate: string;
+            /** Subject Entity Id */
+            subject_entity_id: string;
+            timing: components["schemas"]["AtomTime"];
+            /** Value */
+            value: string;
+        };
         /** Protect */
         Protect: {
             /** Quote */
@@ -2990,6 +3166,21 @@ export interface components {
         ReleaseRequest: {
             /** Audit Id */
             audit_id: string;
+        };
+        /** ReportInput */
+        ReportInput: {
+            /** Derivative Review Run Id */
+            derivative_review_run_id: string;
+            /** Expected Canon Head Id */
+            expected_canon_head_id?: string | null;
+            /** Expected Revision Id */
+            expected_revision_id: string;
+            /** Intention Review Run Ids */
+            intention_review_run_ids?: string[];
+            /** Original Validation Id */
+            original_validation_id: string;
+            /** Snapshot Review Run Id */
+            snapshot_review_run_id: string;
         };
         /** Request */
         "Request-Output": {
@@ -3225,6 +3416,19 @@ export interface components {
             pov_id?: string | null;
             /** Reading Order */
             reading_order?: number | null;
+        };
+        /** SnapshotReviewInput */
+        SnapshotReviewInput: {
+            /** Expected Snapshot Hash */
+            expected_snapshot_hash: string;
+            /** Omission Proposals */
+            omission_proposals?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** Parent Review Run Id */
+            parent_review_run_id?: string | null;
+            /** Validation Id */
+            validation_id: string;
         };
         /** SourceInput */
         SourceInput: {
@@ -7222,6 +7426,114 @@ export interface operations {
             };
         };
     };
+    queue_snapshot_review_api_v1_projects__project_id__scenes__scene_id__correction_snapshot_reviews_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SnapshotReviewInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_report_api_v1_projects__project_id__scenes__scene_id__correction_validation_reports_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    queue_effect_review_api_v1_projects__project_id__scenes__scene_id__event_effect_reviews_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EffectReviewInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     preview_api_v1_projects__project_id__scenes__scene_id__extractions__run_id___fact_id__candidate_resolutions_get: {
         parameters: {
             query?: never;
@@ -7366,6 +7678,42 @@ export interface operations {
             };
         };
     };
+    queue_intention_review_api_v1_projects__project_id__scenes__scene_id__intention_reviews_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IntentionReviewInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     decide_api_v1_projects__project_id__scenes__scene_id__lqe__run_id__decisions_post: {
         parameters: {
             query?: never;
@@ -7382,6 +7730,38 @@ export interface operations {
                 "application/json": components["schemas"]["bookfactory__lqe_history__Input"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    imported_history_api_v1_projects__project_id__scenes__scene_id__omission_proposal_history_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -7692,6 +8072,76 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_proposals_api_v1_projects__project_id__scenes__scene_id__validations__validation_id__omission_proposals_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+                validation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_proposal_api_v1_projects__project_id__scenes__scene_id__validations__validation_id__omission_proposals_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+                validation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProposalInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };

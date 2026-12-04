@@ -52,7 +52,9 @@ def encode(row):
 def identity(db, project_id):
     from .semantic import Entity
     from .assertion_anchors import AssertionTimeAnchor, anchor_json
+    from .decision_canon import require_correction_audit_support
 
+    require_correction_audit_support(db, project_id)
     branch = main_branch(db, project_id)
     rows = db.execute(
         select(Fact.id, Fact.subject, Fact.predicate, Fact.value)

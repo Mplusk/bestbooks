@@ -34,6 +34,30 @@ def test_known_typed_transition_uses_both_recorded_states():
     assert proof["limitations"]
 
 
+def test_unrelated_quote_cannot_identify_target():
+    case = setup_case()
+    proposal, _, _, entities, _ = case
+    entities[1].name = "Ключ"
+    assert check(case) == (None, "action_contract_target_identity")
+    entities[1].aliases = ["письмо"]
+    assert check(case)[0] is not None
+
+
+def test_formal_event_result_is_explicitly_partial_and_cannot_clear_gate():
+    from bookfactory.decision_review import formal_event_checks
+    proposal, revision, scoped, entities, events = setup_case()
+    checks, incomplete = formal_event_checks([proposal], scoped, entities, events,
+                                              project_id="p", revision=revision)
+    assert checks[0]["status"] == "PARTIAL"
+    assert checks[0]["before_event_id"] == "before"
+    assert checks[0]["after_event_id"] == "after"
+    assert incomplete == ["decision_event_effect_completeness_unverified"]
+    proposal["consequences"] = "unknown"
+    checks, incomplete = formal_event_checks([proposal], scoped, entities, events,
+                                              project_id="p", revision=revision)
+    assert not checks and incomplete == ["action_contract_incomplete"]
+
+
 @pytest.mark.parametrize("change", ["unknown_effects", "bad_target", "wrong_prior", "bad_clock", "no_source", "not_actor", "incomplete", "bad_time_evidence", "transition_before_action", "wrong_holder"])
 def test_unsupported_or_unproven_transition_stays_inconclusive(change):
     case = setup_case()

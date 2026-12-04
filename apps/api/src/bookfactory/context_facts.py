@@ -8,6 +8,8 @@ from .semantic import Entity, SceneScope, entity_index, entity_name_key
 
 
 def visible_facts(db, project_id, scene_id, branch_id=None):
+    from .omission_canon import require_historical_support
+    verified_omissions = require_historical_support(db, project_id)
     branch = get_branch(db, project_id, branch_id) if branch_id else main_branch(db, project_id)
     frame = db.get(SceneScope, scene_id)
     # Subject names are only a display convention. Never resolve an ambiguous
@@ -20,7 +22,9 @@ def visible_facts(db, project_id, scene_id, branch_id=None):
         for name in [entity.name, *(entity.aliases or [])]
     }
     pov = db.get(Entity, frame.pov_id) if frame and frame.pov_id else None
-    knowable = {"knows", "belief", "inferred", "holds_clue"}
+    # A decision is private to the deciding character until a separately
+    # evidenced disclosure exists. Never treat its proposal as common knowledge.
+    knowable = {"knows", "belief", "inferred", "holds_clue", "intention"}
     candidates = list(
         db.scalars(
             select(Fact).where(
@@ -104,6 +108,21 @@ def visible_facts(db, project_id, scene_id, branch_id=None):
     anchor_map = {(a.revision_id, a.fingerprint): a for a in anchors}
     anchored_revisions = {a.revision_id for a in anchors}
     for fact in sorted(candidates, key=lambda f: f.id):
+        if fact.source_type == "omission_correction":
+            calendar, layer, tick, _, actor_id = verified_omissions[fact.id]
+            if (not branch.is_main or not frame or frame.at is None or tick > frame.at
+                or layer != frame.layer or calendar != (frame.calendar_id or "story")
+                or not pov or pov.id != actor_id):
+                continue
+        if fact.source_type == "author_correction":
+            from .temporal_facts import correction_marker
+
+            # A missing or damaged proof must stop validation rather than
+            # silently remove canon and risk an incorrect passing report.
+            calendar, layer, tick, _ = correction_marker(db, project_id, fact)
+            if (not branch.is_main or not frame or frame.at is None or tick > frame.at
+                or layer != frame.layer or calendar != (frame.calendar_id or "story")):
+                continue
         if fact.source_revision_id in anchored_revisions and fact.source_type == "model_extraction":
             revision = db.get(Revision, fact.source_revision_id)
             try:

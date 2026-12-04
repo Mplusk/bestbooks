@@ -154,6 +154,9 @@ def build_manifest(db, project_id, chapter_id, branch_id):
     ids = chapter_json(db, ch)["scene_ids"]
     if not ids:
         raise HTTPException(409, "В главе нет сцен")
+    from .decision_canon import require_correction_audit_support
+    # Earlier scenes may contribute canon to this chapter's context.
+    require_correction_audit_support(db, project_id)
     result = []
     for sid in ids:
         head = db.get(BranchHead, (b.id, sid))

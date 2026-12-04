@@ -23,6 +23,10 @@ def accepted_anchor_manifest(db, project_id, scenes):
     from .assertion_anchors import AssertionTimeAnchor, assertion_fingerprint
 
     revision_scenes = {s.accepted_revision_id: s.id for s in scenes if s.accepted_revision_id}
+    # Until audit manifests carry independently verifiable correction
+    # provenance and temporal scope, do not claim a complete book audit.
+    from .decision_canon import require_correction_audit_support
+    require_correction_audit_support(db, project_id, list(revision_scenes))
     anchors = db.scalars(select(AssertionTimeAnchor).where(
         AssertionTimeAnchor.project_id == project_id,
         AssertionTimeAnchor.revision_id.in_(revision_scenes),

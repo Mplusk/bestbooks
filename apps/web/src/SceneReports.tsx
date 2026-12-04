@@ -1,5 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
 import { api } from './api';
+import { SnapshotReview } from './SnapshotReview';
 const statuses: Record<string, string> = {
   PASS: 'Проверка пройдена', FAIL: 'Есть существенные замечания',
   INCONCLUSIVE: 'Проверка не завершена', STALE: 'Результат устарел',
@@ -69,6 +71,8 @@ type Report = {
     not_run?: string[];
     kind?: string;
     branch_id?: string | null;
+    base_canon_head_id?: string | null;
+    extraction_snapshot_v1?: { snapshot_hash?: string; status?: string; omissions?: Record<string, unknown>[] };
   };
   issues: Issue[];
   created_at: string;
@@ -86,6 +90,7 @@ export function SceneReports({
   onAccept?: (report: Report) => void;
   disabled: boolean;
 }) {
+  const [opened, setOpened] = useState<Set<string>>(() => new Set());
   const q = useQuery({
     queryKey: ['reports', projectId, sceneId],
     queryFn: () =>
@@ -103,12 +108,20 @@ export function SceneReports({
         <p className="error">Не удалось загрузить отчёты.</p>
       ) : q.data?.length ? (
         q.data.map((r) => (
-          <details key={r.id}>
+          <details key={r.id} onToggle={(event) => {
+            const isOpen = event.currentTarget.open;
+            setOpened(old => { const next = new Set(old); if (isOpen) next.add(r.id); else next.delete(r.id); return next; });
+          }}>
             <summary>
-              {statuses[r.status] || `Результат: ${r.status}`} · {r.revision_id === revisionId ? 'Текущая версия' : 'Другая версия'} ·{' '}
+              {r.coverage?.kind === 'omission_acceptance_v1' ? 'Проверены отдельные намерения' : statuses[r.status] || `Результат: ${r.status}`} · {r.revision_id === revisionId ? 'Текущая версия' : 'Другая версия'} ·{' '}
               {new Date(r.created_at).toLocaleString('ru-RU')}
             </summary>
             {r.coverage?.reason && <p>{r.coverage.reason}</p>}
+            {r.coverage?.kind === 'omission_acceptance_v1' && <p>Проверены только перечисленные намерения. Этот отчёт не подтверждает готовность сцены или книги и не изменяет канон.</p>}
+            {opened.has(r.id) && r.coverage?.extraction_snapshot_v1?.status === 'pending_review' && r.coverage.extraction_snapshot_v1.snapshot_hash &&
+              <SnapshotReview projectId={projectId} sceneId={sceneId} validationId={r.id}
+                revisionId={r.revision_id} omissions={r.coverage.extraction_snapshot_v1.omissions ?? []}
+                snapshotHash={r.coverage.extraction_snapshot_v1.snapshot_hash} canonHeadId={r.coverage.base_canon_head_id ?? null} current={r.revision_id === revisionId} disabled={disabled} />}
             {Boolean(r.coverage?.not_run?.length) && <>
               <p>Осталось проверить:</p>
               <ul>{(r.coverage?.not_run ?? []).map((code, i) => <li key={i}>{missing[code] || `Требуется дополнительная проверка: ${code}`}</li>)}</ul>

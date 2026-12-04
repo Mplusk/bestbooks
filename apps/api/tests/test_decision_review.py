@@ -46,6 +46,35 @@ def test_both_reviewers_must_cover_all_decisions_exactly():
     assert "style_reviewer_decision_coverage" in incomplete and not issues
 
 
+def test_saved_decision_review_must_match_exact_actual_atoms_and_both_responses():
+    import copy
+    from bookfactory.decision_review import decision_review_provenance
+
+    atom = {"quote": "Точная цитата.", "subject_entity_id": "entity",
+            "predicate": "location", "value": "полка"}
+    decision = {"id": "decision-1", "run_id": "run", "fact_id": "fact",
+                "kind": "correct_assertion", "evidence_snapshot": {"quote": atom["quote"]},
+                "payload": {"corrections": [atom]}}
+    source = {"extraction_decisions": [decision]}
+    selected = reviewers([assessment_with_atom(atom)], [assessment_with_atom(atom)])
+    extracted = {"role": "extractor", "status": "succeeded", "extraction": {"ids": ["fact"]}}
+    steps = [extracted]
+    coverage = {"approved_decision_ids": ["decision-1"], "decision_reviews": {
+        role: copy.deepcopy(selected[role]["output"]["decision_assessments"])
+        for role in ("continuity_reviewer", "style_reviewer")}}
+    assert decision_review_provenance(source, steps, selected, "run", coverage)
+    tampered = copy.deepcopy(selected)
+    tampered["style_reviewer"]["output"]["decision_assessments"][0]["atom_assessments"][0]["quote"] = "Подмена"
+    assert not decision_review_provenance(source, steps, tampered, "run", coverage)
+    tampered = copy.deepcopy(selected)
+    tampered["style_reviewer"]["actual_model"] = "first"
+    assert not decision_review_provenance(source, steps, tampered, "run", coverage)
+    wrong_coverage = copy.deepcopy(coverage)
+    wrong_coverage["decision_reviews"]["continuity_reviewer"][0]["reason"] = "Другая причина"
+    assert not decision_review_provenance(source, steps, selected, "run", wrong_coverage)
+    assert not decision_review_provenance(source, steps, selected, "different-run", coverage)
+
+
 @pytest.mark.parametrize("bad", [
     [assessment(quote="Неточная цитата.")], [assessment(reason="")],
     [assessment(decision_id="other")], [assessment(), assessment()],
