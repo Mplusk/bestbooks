@@ -16,6 +16,10 @@ from bookfactory.branches import main_branch
 
 @pytest.fixture
 def prepared(site, monkeypatch):
+    # These historical flow tests exercise the frozen v3 wire contract. New
+    # v4 tests restore the current contract explicitly before creating tasks.
+    from bookfactory import anchor_disclosure_worker as worker
+    monkeypatch.setattr(worker, "contract_sha256", lambda: worker.V3_CONTRACT_SHA256)
     client, mailbox, factory = site
     login(client, mailbox)
     bindings = [
@@ -99,12 +103,16 @@ def test_actual_worker_marks_synthetic_transport_and_never_uses_google(prepared,
 
     _, factory, _, _, _ = prepared
     task_id = create(prepared)
+    # Model an already queued v3 task after the default is upgraded to v4.
+    monkeypatch.setattr(worker, "contract_sha256", lambda: worker.V4_CONTRACT_SHA256)
     calls = []
     class Synthetic:
         def count_tokens(self, *_): return 10
         def close(self): pass
         def generate(self, model, family, instruction, payload, output, schema, stream=False):
             data = json.loads(payload)
+            assert instruction == worker.INSTRUCTION
+            assert schema == worker.strict_schema(worker.DisclosureReview)
             calls.append(data)
             quote = data["supporting_quotes"][0]
             result = {"anchor_id": data["anchor_id"], "anchor_version": data["anchor_version"],
@@ -181,10 +189,11 @@ def test_v3_reports_exact_safe_field_rejection(prepared, change, code):
 
 def test_v3_rejects_nonunique_input_quote_even_if_approved():
     from types import SimpleNamespace
+    from bookfactory.anchor_disclosure_worker import V3_CONTRACT_SHA256
     payload = {"scene_text": "Тим пришёл. Тим ушёл.", "anchor_id": "a", "anchor_version": 1,
                "fingerprint": "f", "anchor_quote": "Тим пришёл.", "fields": {"subject": "Тим"},
                "supporting_quotes": ["Тим пришёл.", "Тим"]}
-    task = SimpleNamespace(snapshot={"payload": payload}, status="running")
+    task = SimpleNamespace(snapshot={"payload": payload, "worker_contract_sha256": V3_CONTRACT_SHA256}, status="running")
     work = {"payload": payload, "payload_sha256": hashlib.sha256(anchor_disclosure.encoded(payload).encode()).hexdigest()}
     binding = {"provider": "openai", "model": "offline", "resolved_model": "offline"}
     record = synthetic_result(work, binding)

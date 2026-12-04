@@ -12,7 +12,7 @@ type Preview = { revision_id: string; canon_head_id: string; anchors: Anchor[];
   models: Model[]; model_problem: string | null; tasks: Task[] };
 type Result = { provider?: string; model?: string; actual_model?: string; transport?: string;
   response_id?: string | null; provider_request_id?: string | null; identifier_source?: string | null;
-  output?: { status?: string; reason?: string; field_assessments?: { field: string; status: string; reason: string; quote: string }[] } };
+  output?: { status?: string; reason?: string; field_assessments?: { field: string; status: string; reason: string; quote?: string; citation_ids?: string[] }[] } };
 type Task = { id: string; anchor_id: string; revision_id: string; status: string; phase: string;
   operator: 'owner' | 'delegated_codex'; approval: string; error: string | null;
   proof_current?: boolean;
@@ -183,7 +183,15 @@ function TaskResult({task, project, scene}: {task: Task; project: string; scene:
         {result.provider_request_id && result.identifier_source === 'response_header' &&
           <p>ID запроса провайдера (заголовок ответа): <code>{result.provider_request_id}</code></p>}
         <p>{result.output?.status === 'PASS' ? 'Подтверждено' : result.output?.status === 'FAIL' ? 'Есть возражение' : 'Нет заключения'}: {result.output?.reason}</p>
-        {result.output?.field_assessments?.map(item => <p key={item.field}>{labels[item.field] || item.field} — {item.status === 'PASS' ? 'подтверждено' : item.status === 'FAIL' ? 'есть возражение' : 'не определено'}: {item.reason} <q>{item.quote}</q></p>)}
+        {result.output?.field_assessments?.map(item => <p key={item.field}>{labels[item.field] || item.field} — {item.status === 'PASS' ? 'подтверждено' : item.status === 'FAIL' ? 'есть возражение' : 'не определено'}: {item.reason}
+          {item.quote && <> <q>{item.quote}</q></>}
+          {item.citation_ids?.map((id, index) => {
+            if (!/^Q[1-9][0-9]*$/.test(id)) return null;
+            const number = Number(id.slice(1));
+            const quote = Number.isSafeInteger(number) ? task.supporting_quotes?.[number - 1] : undefined;
+            return quote ? <span key={index}> <q>{quote}</q></span> : null;
+          })}
+        </p>)}
       </div>)}
       {task.status === 'unknown_remote_outcome' && <p>Не запускайте эту сверку повторно до выяснения результата обращения.</p>}
       <AnchorContinuation key={task.id} project={project} scene={scene} sourceId={task.id} allowed={task.continuation_allowed === true} />

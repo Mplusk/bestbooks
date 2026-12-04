@@ -84,7 +84,8 @@ def test_worker_propagates_header_but_synthetic_transport_cannot_validate_proof(
         assert report["transport"] == "test"
         assert report["provider_request_id"] == NORMALIZED
         assert report["identifier_source"] == "response_header" and report["response_id"] is None
-        task = SimpleNamespace(snapshot={"payload": json.loads(payload)})
+        from bookfactory.anchor_disclosure_worker import V3_CONTRACT_SHA256
+        task = SimpleNamespace(snapshot={"payload": json.loads(payload), "worker_contract_sha256": V3_CONTRACT_SHA256})
         assert not verified_result(task, report, binding)
         # Isolate the provenance boundary: with only the marker changed in
         # this in-memory fixture, all remaining response evidence is complete.

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AnchorDisclosure } from './AnchorDisclosure';
 import { api } from './api';
@@ -102,6 +102,23 @@ it('distinguishes actual response id from a provider response-header request id'
   expect(screen.getByText('header-1')).toBeTruthy();
   expect(screen.getByText(/ID запроса провайдера \(заголовок ответа\)/)).toBeTruthy();
   expect(screen.queryByText('not-from-header')).toBeNull();
+});
+it('resolves only valid scene-local citation identifiers and retains legacy literal quotations', async () => {
+  const withEvidence = {...task, supporting_quotes:['Первая цитата.', 'Вторая цитата.'],
+    first_result: {...task.first_result, output:{...task.first_result.output, field_assessments:[
+      {field:'value', status:'PASS', reason:'Сверено по цитатам', citation_ids:['Q2','Q1','Q0','Q3','X1','Q99999999999999999999']}
+    ]}},
+    second_result: {...task.second_result, output:{...task.second_result.output, field_assessments:[
+      {field:'subject', status:'PASS', reason:'Старое доказательство', quote:'Историческая цитата.'}
+    ]}}};
+  vi.mocked(api).mockResolvedValue({...preview, anchors: [], tasks: [withEvidence]}); show();
+  await screen.findByText('Текущая версия · Две проверки завершены');
+  fireEvent.click(screen.getByText('Текущая версия · Две проверки завершены'));
+  const row = screen.getByText(/Сверено по цитатам/).closest('p')!;
+  expect(within(row).getByText('Вторая цитата.')).toBeTruthy();
+  expect(within(row).getByText('Первая цитата.')).toBeTruthy();
+  expect(row.querySelectorAll('q')).toHaveLength(2);
+  expect(screen.getByText('Историческая цитата.')).toBeTruthy();
 });
 it('allows a new explicit decision after a known terminal result, without sending automatically', async () => {
   localStorage.setItem('bookfactory:anchor-disclosure:p:s:a', JSON.stringify({key:'old', hash:'old', taskId:'task'}));

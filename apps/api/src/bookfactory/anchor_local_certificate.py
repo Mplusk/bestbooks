@@ -49,12 +49,14 @@ def proof_valid(task, *, db=None, historical=False):
     from .anchor_disclosure import LEGACY_V2_CONTRACT_SHA256, digest
     from .anchor_disclosure_v2 import result_rejection_v2
     from .anchor_disclosure_v3 import result_rejection_v3
+    from .anchor_disclosure_v4 import result_rejection_v4, V4_CONTRACT_SHA256
 
     if task.status != "succeeded" or not isinstance(task.snapshot, dict) or digest(task.snapshot) != task.snapshot_hash:
         return False
     version = task.snapshot.get("worker_contract_sha256")
     validator = (result_rejection_v2 if version == LEGACY_V2_CONTRACT_SHA256 else
-                 result_rejection_v3 if version == V3_CONTRACT_SHA256 else None)
+                 result_rejection_v3 if version == V3_CONTRACT_SHA256 else
+                 result_rejection_v4 if version == V4_CONTRACT_SHA256 else None)
     if not validator:
         return False
     if task.snapshot.get("continuation"):

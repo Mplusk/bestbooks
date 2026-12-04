@@ -12,6 +12,9 @@ from .adapters import DeepSeekAdapter, GigaChatAdapter, OpenAIAdapter, ProviderE
 from .db import SessionLocal
 from .jobs import celery, heartbeat, strict_schema
 from .providers import adapter, get_binding
+from .anchor_disclosure_v4 import DisclosureReviewV4, INSTRUCTION_V4, V4_CONTRACT_SHA256
+
+V3_CONTRACT_SHA256 = "f49241a43992f5c8759ad9c60575ed132c3546c22e3824e5e1abb7ac2f8c1c59"
 
 
 class FieldAssessment(BaseModel):
@@ -60,8 +63,14 @@ _RESPONSE_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}\Z")
 _PROVIDER_REQUEST_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 
 
-def contract_sha256():
+def contract_sha256_v3():
     contract = {"instruction": INSTRUCTION, "schema": strict_schema(DisclosureReview), "response_evidence_version": 3}
+    return hashlib.sha256(json.dumps(contract, ensure_ascii=False, sort_keys=True,
+                                     separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def contract_sha256():
+    contract = {"instruction": INSTRUCTION_V4, "schema": strict_schema(DisclosureReviewV4), "response_evidence_version": 4}
     return hashlib.sha256(json.dumps(contract, ensure_ascii=False, sort_keys=True,
                                      separators=(",", ":")).encode("utf-8")).hexdigest()
 
@@ -89,7 +98,7 @@ def safe_provider_error(exc, api):
     return result
 
 
-def review_disclosure(api, connection, binding, payload_text, payload_sha256):
+def review_disclosure(api, connection, binding, payload_text, payload_sha256, *, contract_hash=None):
     """One provider delivery against exact frozen bytes; caller records its outcome."""
     if hashlib.sha256(payload_text.encode("utf-8")).hexdigest() != payload_sha256:
         raise ProviderError("invalid_structured_output")
@@ -98,21 +107,29 @@ def review_disclosure(api, connection, binding, payload_text, payload_sha256):
     # Never silently retry a potentially chargeable generation.
     api.network_attempts = 1
     api.attempt_log = []
-    schema = strict_schema(DisclosureReview)
+    if contract_hash is None or contract_hash == V3_CONTRACT_SHA256:
+        if contract_sha256_v3() != V3_CONTRACT_SHA256:
+            raise ProviderError("route_changed")
+        review_model, instruction = DisclosureReview, INSTRUCTION
+    elif contract_hash == V4_CONTRACT_SHA256 and contract_sha256() == V4_CONTRACT_SHA256:
+        review_model, instruction = DisclosureReviewV4, INSTRUCTION_V4
+    else:
+        raise ProviderError("route_changed")
+    schema = strict_schema(review_model)
     from .capabilities import generation_limits
 
     cap, output = generation_limits(binding, 64000, 3000)
-    material = INSTRUCTION + payload_text + json.dumps(schema, ensure_ascii=False)
+    material = instruction + payload_text + json.dumps(schema, ensure_ascii=False)
     try:
         count = api.count_tokens(binding["model"], material)
     except Exception:
         count = len(material.encode("utf-8"))
     if count > cap * 0.9:
         raise ProviderError("context_overflow_required")
-    result = api.generate(binding["model"], binding["family"], INSTRUCTION,
+    result = api.generate(binding["model"], binding["family"], instruction,
                           payload_text, output, schema, stream=False)
     try:
-        parsed = DisclosureReview.model_validate_json(result.text).model_dump()
+        parsed = review_model.model_validate_json(result.text).model_dump()
     except ValidationError as exc:
         raise ProviderError("invalid_structured_output") from exc
     actual = result.model
@@ -145,7 +162,7 @@ def review_anchor_disclosure(task_id):
     error = None
     try:
         with heartbeat(task_id, work["fence"], DisclosureTask):
-            if work.get("worker_contract_sha256") != contract_sha256():
+            if work.get("worker_contract_sha256") not in {V4_CONTRACT_SHA256, V3_CONTRACT_SHA256}:
                 raise ProviderError("route_changed")
             with SessionLocal() as db:
                 try:
@@ -167,7 +184,8 @@ def review_anchor_disclosure(task_id):
             with permit():
                 api = adapter(connection)
                 report = review_disclosure(api, connection, work["binding"],
-                                           work["payload_text"], work["payload_sha256"])
+                                           work["payload_text"], work["payload_sha256"],
+                                           contract_hash=work["worker_contract_sha256"])
     except Exception as exc:
         error = safe_provider_error(exc, api)
     finally:

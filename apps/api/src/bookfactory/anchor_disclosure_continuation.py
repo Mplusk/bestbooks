@@ -139,8 +139,10 @@ def _lineage_valid(db: Session, child: DisclosureTask, *, historical: bool) -> b
         # A certificate must not silently adopt a later validator contract.
         from .anchor_disclosure_v3 import result_rejection_v3
         from .anchor_local_certificate import V3_CONTRACT_SHA256
-        first_valid = (source.snapshot.get("worker_contract_sha256") == V3_CONTRACT_SHA256
-                       and result_rejection_v3(source, source.first_result, source.snapshot["bindings"][0]) is None)
+        from .anchor_disclosure_v4 import V4_CONTRACT_SHA256, result_rejection_v4
+        version = source.snapshot.get("worker_contract_sha256")
+        validator = result_rejection_v3 if version == V3_CONTRACT_SHA256 else result_rejection_v4 if version == V4_CONTRACT_SHA256 else None
+        first_valid = bool(validator and validator(source, source.first_result, source.snapshot["bindings"][0]) is None)
     else:
         first_valid = verified_result(source, source.first_result, source.snapshot["bindings"][0])
     return bool(first_valid and source.first_result["output"].get("status") == "PASS")

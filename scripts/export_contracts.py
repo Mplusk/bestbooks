@@ -27,6 +27,7 @@ from bookfactory.jobs import (
 )
 from bookfactory.main import app
 from bookfactory.planning import SeriesOutline
+from bookfactory.anchor_disclosure_v4 import DisclosureReviewV4
 
 
 def as_json(value):
@@ -125,6 +126,7 @@ def main():
         "chapter_quality": ChapterQuality,
         "specialist": lqe_specialists.FocusReview,
         "series_outline": SeriesOutline,
+        "anchor_disclosure_v4": DisclosureReviewV4,
     }
     for name, model in schemas.items():
         outputs[f"schemas/{name}.schema.json"] = as_json(strict_schema(model))

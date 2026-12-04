@@ -137,7 +137,39 @@ try {
   await page.getByRole('button', { name: /Первая книга/ }).waitFor();
   await tabTo(page.getByPlaceholder('Название сцены'));
   await page.keyboard.insertText('Начало');
-  await activate(page.getByRole('button', { name: 'Добавить сцену' }));
+  let scenePostStatus = 'ответ не получен';
+  try {
+    const [response] = await Promise.all([
+      page.waitForResponse((r) => r.request().method() === 'POST' &&
+        /\/books\/[^/]+\/scenes\/?$/.test(new URL(r.url()).pathname), { timeout: 30000 }),
+      activate(page.getByRole('button', { name: 'Добавить сцену' })),
+    ]);
+    scenePostStatus = String(response.status());
+    if (response.status() !== 201) throw new Error('Создание сцены вернуло неожиданный статус');
+    await page.getByRole('link', { name: /Начало/ }).waitFor({ state: 'visible', timeout: 30000 });
+  } catch (error) {
+    // Whitelist structural facts only: never print page text, input values,
+    // tokens, response bodies, cookies, or provider credentials to CI logs.
+    const structure = await page.evaluate(() => {
+      const panel = [...document.querySelectorAll('section.panel')].find((item) =>
+        [...item.querySelectorAll('h2')].some((heading) => heading.textContent?.trim() === 'Сцены'));
+      const input = panel?.querySelector('input[placeholder="Название сцены"]');
+      const submit = panel?.querySelector('button[type="submit"]');
+      return {
+        scenePanelPresent: Boolean(panel),
+        sceneRows: panel?.querySelectorAll('a.scene-row').length ?? 0,
+        inputPresent: Boolean(input),
+        inputValid: input instanceof HTMLInputElement ? input.validity.valid : null,
+        inputHasValue: input instanceof HTMLInputElement ? Boolean(input.value) : null,
+        submitPresent: Boolean(submit),
+        submitDisabled: submit instanceof HTMLButtonElement ? submit.disabled : null,
+        alerts: panel?.querySelectorAll('[role="alert"]').length ?? 0,
+        activeTag: document.activeElement?.tagName ?? null,
+      };
+    }).catch(() => ({ unavailable: true }));
+    const kind = error instanceof Error ? error.name : 'UnknownError';
+    throw new Error(`Создание сцены не завершилось: POST ${scenePostStatus}; DOM ${JSON.stringify(structure)}; ${kind}`);
+  }
   await activate(page.getByRole('link', { name: /Начало/ }));
   await tabTo(page.getByLabel('Текст сцены'));
   const keyboardSave = page.waitForResponse(
