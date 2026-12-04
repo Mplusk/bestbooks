@@ -45,6 +45,6 @@ it('explains a source-backed omission and blocks scene acceptance', async () => 
   expect(screen.getByText(/Пропущенное событие/)).toBeTruthy();
   expect(screen.getByText('«Лиса спрятала ключ.»')).toBeTruthy();
   expect(screen.getByText('Проверка цитаты: Цитата подтверждена в тексте')).toBeTruthy();
-  expect(screen.getByText('Проверяющий стиль не завершил проверку всех фрагментов сцены.')).toBeTruthy();
+  expect(screen.getByText('Проверяющий стиль не подтвердил полноту каждого фрагмента подходящими фактами и цитатами.')).toBeTruthy();
   expect(screen.queryByRole('button', { name: /Принять сцену/ })).toBeNull();
 });

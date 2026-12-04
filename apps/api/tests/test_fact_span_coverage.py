@@ -26,7 +26,7 @@ def rows():
         {"span_id": "S2", "status": "NO_SIGNIFICANT_FACTS", "reason": "Деталь фона",
          "extracted_quotes": [], "omissions": []},
         {"span_id": "S3", "status": "MISSING", "reason": "Важный предмет изменил положение",
-         "extracted_quotes": [], "omissions": [{"quote": "Лиса спрятала ключ.",
+         "extracted_quotes": ["Лиса спрятала ключ."], "omissions": [{"quote": "Лиса спрятала ключ.",
          "description": "Место ключа ошибочно записано как бытовое действие",
          "suggestion": "Отдельно сохранить изменение положения ключа"}]},
     ]
@@ -48,6 +48,14 @@ def test_missing_significant_event_is_quoted_and_not_automatically_saved():
     assert all(TEXT[i["start_offset"]:i["end_offset"]] == "Лиса спрятала ключ." for i in issues)
     assert {i["reviewer_role"] for i in issues} == set(selected)
     assert FACTS == before and summary["span_count"] == 3
+
+
+def test_invalid_context_cannot_hide_a_valid_reported_omission():
+    selected = reviewed()
+    selected["style_reviewer"]["output"]["extraction_span_assessments"][2]["extracted_quotes"] = ["Поддельная цитата"]
+    incomplete, issues, _ = coverage.assess(TEXT, FACTS, selected, coverage.manifest(TEXT))
+    assert "style_reviewer_extraction_span_coverage" in incomplete
+    assert any(i["reviewer_role"] == "style_reviewer" and i["quote"] == "Лиса спрятала ключ." for i in issues)
 
 
 @pytest.mark.parametrize("mutation", ["missing", "duplicate", "invented", "wrong_manifest", "uncertain", "wrong_category"])

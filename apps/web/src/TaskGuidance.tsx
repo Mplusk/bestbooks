@@ -8,8 +8,8 @@ type Report = { status?: string; issues?: Issue[]; coverage?: { not_run?: string
 const missing: Record<string, string> = {
   approved_plan_and_style: 'Нужны утверждённые план и стиль сцены.',
   independent_extraction_coverage: 'Проверяющий не подтвердил полноту извлечения фактов.',
-  continuity_reviewer_extraction_span_coverage: 'Проверяющий канон не завершил проверку всех фрагментов сцены.',
-  style_reviewer_extraction_span_coverage: 'Проверяющий стиль не завершил проверку всех фрагментов сцены.',
+  continuity_reviewer_extraction_span_coverage: 'Проверяющий канон не подтвердил полноту каждого фрагмента подходящими фактами и цитатами.',
+  style_reviewer_extraction_span_coverage: 'Проверяющий стиль не подтвердил полноту каждого фрагмента подходящими фактами и цитатами.',
   extraction_span_manifest_invalid: 'Не удалось подтвердить, что проверена текущая версия текста.',
   independent_review: 'Не подтверждено, что две разные модели независимо проверили сцену и отличаются от автора.',
   decision_reviewers_not_independent: 'Не подтверждено, что авторское решение проверили две разные модели.',

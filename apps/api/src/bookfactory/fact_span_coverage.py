@@ -110,11 +110,14 @@ def assess(text, extracted_facts, selected, expected_manifest):
     by_id = {chunk["id"]: chunk for chunk in chunks}
     extracted_quotes = {item.get("quote") for item in extracted_facts
                         if isinstance(item, dict) and isinstance(item.get("quote"), str)
-                        and item.get("quote") and isinstance(item.get("predicate"), str)
-                        and item["predicate"].strip().casefold() not in {"scene_occurrence", "unclassified"}}
+                        and item.get("quote")}
+    formal_quotes = {item["quote"] for item in extracted_facts
+                     if isinstance(item, dict) and isinstance(item.get("quote"), str)
+                     and item.get("quote") and isinstance(item.get("predicate"), str)
+                     and item["predicate"].strip().casefold() not in {"scene_occurrence", "unclassified"}}
 
-    def linked_to_chunk(quote, chunk):
-        if not isinstance(quote, str) or not quote or quote not in extracted_quotes:
+    def linked_to_chunk(quote, chunk, permitted):
+        if not isinstance(quote, str) or not quote or quote not in permitted:
             return False
         start = text.find(quote)
         if start < 0 or text.find(quote, start + 1) >= 0:
@@ -148,14 +151,18 @@ def assess(text, extracted_facts, selected, expected_manifest):
                 continue
             seen.add(sid)
             statuses[sid] = status
-            if (any(not linked_to_chunk(q, chunk) for q in links)
+            permitted = formal_quotes if status == "COVERED" else extracted_quotes
+            if (any(not linked_to_chunk(q, chunk, permitted) for q in links)
                 or len(set(links)) != len(links)
                 or (status == "COVERED" and (not links or omissions))
                 or (status == "NO_SIGNIFICANT_FACTS" and (links or omissions))
                 or (status == "MISSING" and not omissions)
                 or (status == "INCONCLUSIVE" and omissions)):
                 incomplete.append(key)
-                continue
+                # Even a malformed MISSING row can contain a valid, important
+                # quotation. Preserve the omission while still failing closed.
+                if status != "MISSING":
+                    continue
             if status == "INCONCLUSIVE":
                 incomplete.append(key)
             for item in omissions:
