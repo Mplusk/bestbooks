@@ -343,7 +343,6 @@ def test_anchored_revalidation_never_silently_starts_new_extraction(isolated_eng
 
 
 def test_anchored_revalidation_skips_incompatible_extraction_before_compatible(isolated_engine, monkeypatch):
-    from datetime import datetime, timezone
     from bookfactory import assertion_anchors, jobs
 
     with client_for(isolated_engine) as c:
@@ -365,11 +364,11 @@ def test_anchored_revalidation_skips_incompatible_extraction_before_compatible(i
                 fingerprint=assertion_anchors.assertion_fingerprint(fact, revision),
                 at=10, calendar_id='story', layer='reality', justification='Текст', version=1))
             ids = [literature.uid(), literature.uid()]
-            for run_id, year in zip(ids, [2025, 2026]):
+            for run_id, created_at in zip(ids, [1_735_689_600, 1_767_225_600]):
                 db.add(jobs.Run(id=run_id, project_id=p, scene_id=scene['id'], kind='review',
                     body_hash='test', status='paused_review', stage=1,
                     source={'scene_revision_id': revision.id}, routing={}, instructions='', steps=[],
-                    created_at=datetime(year, 1, 1, tzinfo=timezone.utc)))
+                    created_at=created_at))
             db.get(literature.Scene, scene['id']).accepted_revision_id = revision.id
             revalidation.enqueue_snapshot_change(db, p, 'event:test', 'world_event')
 
