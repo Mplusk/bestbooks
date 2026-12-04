@@ -76,6 +76,40 @@ def test_concurrent_edits_have_one_winner(postgres):
         assert len(literature.list_revisions(project, scene["id"], db)) == 2
 
 
+def test_reuse_never_waits_for_or_accepts_locked_source(postgres):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    with postgres() as db:
+        project = literature.create_project(literature.ProjectCreate(title="Reuse lock"), db)["id"]
+        with db.begin():
+            db.add(jobs.Run(id="old", project_id=project, kind="review", body_hash="original",
+                            status="paused_review", source={}, routing={}, steps=[]))
+    locked, release = Event(), Event()
+
+    def hold_source():
+        with postgres.begin() as db:
+            assert jobs.locked(db, "old") is not None
+            locked.set()
+            assert release.wait(10)
+
+    def try_reuse():
+        assert locked.wait(10)
+        with postgres() as db:
+            data = jobs.TaskInput(project_id=project, scene_id="s", kind="review", reuse_extraction_run_id="old")
+            with pytest.raises(jobs.IncompatibleExtraction):
+                jobs.start(db, data)
+
+    with ThreadPoolExecutor(2) as pool:
+        holder = pool.submit(hold_source)
+        contender = pool.submit(try_reuse)
+        try:
+            contender.result(timeout=5)
+        finally:
+            release.set()
+        holder.result(timeout=10)
+
+
 def test_actual_redis_worker_and_watchdog(postgres, monkeypatch):
     from celery.contrib.testing.worker import start_worker
 

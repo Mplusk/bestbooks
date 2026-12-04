@@ -312,6 +312,11 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
         reuse_extraction_run_id=old_id,
         reuse_expected_revision_id=revision,
     )
+    # Real gate rejects the fixture's test transport before queuing any review.
+    monkeypatch.setattr(literature, "scene_step_identity", real_identity)
+    assert client.post("/api/v1/jobs", json=request).status_code == 409
+    monkeypatch.setattr(literature, "scene_step_identity", lambda run, role, step:
+                        real_identity(run, role, {**step, "transport": "provider"}))
     assert (
         client.post(
             "/api/v1/jobs", json={**request, "reuse_expected_revision_id": "stale"}

@@ -13,6 +13,41 @@ os.environ.setdefault("DATABASE_URL", "sqlite://")
 from bookfactory import jobs, literature
 
 
+@pytest.mark.parametrize("status", ["queued", "running", "paused_provider", "paused_user", "unknown_remote_outcome", "cancelled"])
+@pytest.mark.parametrize("pinned", [True, False])
+def test_reuse_rejects_resumable_or_uncertain_source_before_routing(status, pinned):
+    source = SimpleNamespace(status=status, steps=[])
+    class SourceOnlyDB:
+        def scalar(self, query):
+            return source
+    data = jobs.TaskInput(project_id="p", scene_id="s", kind="review", reuse_extraction_run_id="old",
+                          reuse_expected_revision_id="r" if pinned else None)
+    with pytest.raises(jobs.IncompatibleExtraction):
+        jobs.start(SourceOnlyDB(), data)
+
+
+def test_reuse_source_with_prior_unknown_outcome_is_rejected():
+    for status in ("succeeded", "paused_review"):
+        assert not jobs.reusable_source_status(SimpleNamespace(
+            status=status, steps=[{"error": "unknown_remote_outcome"}]))
+        assert jobs.reusable_source_status(SimpleNamespace(status=status, steps=[{"status": "succeeded"}]))
+
+
+def test_reuse_extractor_needs_confirmed_provider_and_frozen_identity():
+    binding = {"provider": "gigachat", "model": "GigaChat-3-Ultra"}
+    source = SimpleNamespace(routing={"bindings": {"extractor": binding}})
+    step = {"role": "extractor", "status": "succeeded", "provider": "gigachat",
+            "model": "GigaChat-3-Ultra", "actual_model": "GigaChat-3-Ultra:32.9.16.9",
+            "transport": "provider"}
+    assert not jobs.reusable_extractor_identity(source, step)
+    binding["resolved_model"] = "GigaChat-3-Ultra:32.9.16.9"
+    assert jobs.reusable_extractor_identity(source, step)
+    for changed in ({"transport": "test"}, {"transport": None}, {"actual_model": "unrelated"}):
+        assert not jobs.reusable_extractor_identity(source, step | changed)
+    binding.pop("resolved_model")
+    assert jobs.reusable_extractor_identity(source, step | {"actual_model": "GigaChat-3-Ultra"})
+
+
 @pytest.mark.parametrize(
     "tamper",
     [

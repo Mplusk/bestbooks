@@ -491,6 +491,19 @@ def start(db, data, key=None, retry_of=None, commit=True):
 
     if key and (old := existing()):
         return old
+    # Lock every source, including API callers without a revision precondition.
+    # Revalidation may already hold the project lock, whereas retry holds the
+    # run first; skip a busy row instead of creating a project/run deadlock.
+    reuse_source = None
+    if data.reuse_extraction_run_id:
+        reuse_source = db.scalar(
+            select(Run).where(Run.id == data.reuse_extraction_run_id)
+            .with_for_update(skip_locked=True).execution_options(populate_existing=True)
+        )
+        if key and (old := existing()):
+            return old
+        if not reusable_source_status(reuse_source):
+            raise IncompatibleExtraction()
     if (data.kind == "compare") != (data.comparison is not None):
         raise HTTPException(422, "Для сравнения укажите версию, цитату, замену и цель")
     series_level = data.kind in {"concept", "outline"}
@@ -750,7 +763,7 @@ def start(db, data, key=None, retry_of=None, commit=True):
     if data.reuse_extraction_run_id:
         if data.kind != "review" or data.branch_id:
             raise HTTPException(422, "Повторное использование доступно только для проверки основной ветки")
-        original = db.get(Run, data.reuse_extraction_run_id)
+        original = reuse_source
         if data.reuse_expected_revision_id is not None:
             if (not original or original.project_id != data.project_id or original.scene_id != data.scene_id
                     or original.status not in {"paused_review", "succeeded"}
@@ -759,7 +772,7 @@ def start(db, data, key=None, retry_of=None, commit=True):
                 raise HTTPException(409, "Нет завершённого исходного извлечения для выбранной версии")
             r.instructions = original.instructions
         step = reusable_extraction(db, original, r)
-        if step is None:
+        if step is None or not reusable_extractor_identity(original, step):
             raise IncompatibleExtraction()
         r.steps = [dict(step, status="reused", origin_run_id=original.id,
                         reused_for_manifest_hash=literature.manifest_hash(source))]
@@ -999,6 +1012,28 @@ def extractor_configuration(configuration):
         "extractor_instruction": prompts.get("values", {}).get("extractor", ""),
         "extraction_schema": configuration.get("output_schemas", {}).get("Extraction") or strict_schema(Extraction),
     }
+
+
+def reusable_source_status(original):
+    """Only a non-resumable, definite source may seed a paid recheck."""
+    if not original or original.status not in {"paused_review", "succeeded"}:
+        return False
+    steps = original.steps
+    return isinstance(steps, list) and all(
+        isinstance(step, dict) and step.get("error") != "unknown_remote_outcome"
+        and step.get("status") != "unknown_remote_outcome" for step in steps
+    )
+
+
+def reusable_extractor_identity(original, step):
+    """Require confirmed provider identity before starting reviewer calls."""
+    identity = literature.scene_step_identity(original, "extractor", step)
+    if not identity:
+        return False
+    # A probe may pin a provider version distinct from its requested alias.
+    # Without a resolved version, only an exact normalized actual ID proves it.
+    expected = identity.get("resolved_model") or identity.get("model")
+    return quality_identity_overlap({"model": expected}, {"model": identity.get("actual_model")})
 
 
 def reusable_extraction(db, original, current):
