@@ -149,6 +149,7 @@ def test_expiry_and_throttle(site, monkeypatch):
         ("openai_gemini", 1, "protected"),
         ("openai_gemini", 1, "stale"),
         ("openai_gemini", 0, "legacy_quality"),
+        ("openai_gemini", 0, "legacy_unblind"),
         ("openai_gemini", 0, "independent_blocker"),
     ],
 )
@@ -214,7 +215,13 @@ def test_catalog_routing_and_durable_jobs(
                         "dialogue_expert","literary_critic"
                     ]
                 findings = list(review_findings)
-                if scenario == "independent_blocker" and "проверь приложенное первое заключение" in instructions.lower():
+                is_verifier = "повторно и независимо оцени исходную сцену" in instructions.lower()
+                if is_verifier:
+                    source = json.loads(payload)["источники"]
+                    assert "initial_quality_review" not in source
+                    assert "specialist_reviews" not in source
+                    assert "specialist_reports" not in source
+                if scenario == "independent_blocker" and is_verifier:
                     findings.append(dict(criterion="style", severity="HIGH", quote=originals[0],
                                          explanation="Тестовое существенное замечание", recommendation="Проверить"))
                 content = json.dumps(
@@ -384,6 +391,10 @@ def test_catalog_routing_and_durable_jobs(
         with factory.begin() as db:
             obj = db.get(jobs.Run, run)
             obj.routing = {**obj.routing, "sequence": [role for role in obj.routing["sequence"] if role != "quality_verifier"]}
+    if scenario == "legacy_unblind":
+        with factory.begin() as db:
+            obj = db.get(jobs.Run, run)
+            obj.routing = {k: v for k, v in obj.routing.items() if k != "quality_verifier_method"}
     assert req(data).json()["id"] == run
     assert req({**data, "kind": "review"}).status_code == 409
     for _ in range(35):
@@ -391,7 +402,7 @@ def test_catalog_routing_and_durable_jobs(
         if client.get(P + "/jobs/" + run).json()["status"] != "queued":
             break
     result = client.get(P + "/jobs/" + run).json()
-    expected = {"normal": "succeeded", "stale": "paused_stale"}.get(
+    expected = {"normal": "succeeded", "stale": "paused_stale", "legacy_unblind": "paused_provider"}.get(
         scenario, "paused_review"
     )
     assert result["status"] == expected, (
@@ -400,6 +411,10 @@ def test_catalog_routing_and_durable_jobs(
     )
     steps = result["steps"]
     roles = [s["role"] for s in steps]
+    if scenario == "legacy_unblind":
+        assert result["error"] == "obsolete_literary_review_method"
+        assert "final_validate" not in roles
+        return
     if scenario in {"legacy_quality", "independent_blocker"}:
         assert "final_validate" not in roles
         assert result["status"] == "paused_review"

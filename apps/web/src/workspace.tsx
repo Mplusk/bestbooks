@@ -1138,7 +1138,9 @@ function RunsPage() {
                     created={details.data?.created_at} review={s.output} />}
                   {s.verification_quality && <QualityReport report={s.verification_quality} job={selected} step={i + 1}
                     revision={s.revision_id} provider={s.provider} model={s.actual_model || s.model}
-                    created={details.data?.created_at} review={s.output} />}
+                    created={details.data?.created_at} review={s.output}
+                    independentMethod={{routing: details.data.routing_snapshot?.quality_verifier_method,
+                      step: s.independent_review_method}} />}
                   {s.regression && <RegressionReport report={s.regression} job={selected} step={i + 1} />}
                   {details.data?.kind === 'review' && !details.data.branch_id &&
                     ['paused_review','succeeded'].includes(details.data.status) &&

@@ -93,6 +93,7 @@ export type Job = {
   preview?: string | null;
   routing_snapshot?: {
     sequence?: string[];
+    quality_verifier_method?: string;
     bindings?: Record<string, { model: string; provider?: string; resolved_model?: string | null;
       fallbacks?: { model: string; provider?: string; resolved_model?: string | null }[] }>;
   };
@@ -116,6 +117,7 @@ export type Job = {
     actual_model?: string | null;
     quality?: import('./RegressionReport').Quality;
     verification_quality?: import('./RegressionReport').Quality;
+    independent_review_method?: string;
     regression?: import('./RegressionReport').Regression;
   }[];
 };

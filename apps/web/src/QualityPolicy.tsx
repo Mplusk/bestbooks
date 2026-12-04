@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { scoreExplanation } from './scoreExplanation';
 
 export const criteria = [
   ['narrative', 'Естественность повествования', 12, 85],
@@ -130,7 +131,7 @@ export function QualityFields({ values }: { values: QualityPolicy }) {
         </label>
       ))}
       <p className="muted">
-        Вес определяет вклад в общую оценку. Для неприменимых критериев вес перераспределяется.
+        {scoreExplanation} Вес определяет вклад в общую оценку. Для неприменимых критериев вес перераспределяется.
         Минимум задаёт порог по каждому критерию.
       </p>
       <table>

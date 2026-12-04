@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, json } from './api';
 import { criteria } from './QualityPolicy';
+import { scoreExplanation } from './scoreExplanation';
 
 type Scene = { scene_id:string; title:string; revision_id:string; locked:boolean };
 type Transition = { left_quote:string; right_quote:string; reason:string; status:string };
@@ -26,7 +27,7 @@ const labels:Record<string,string> = {
 function download(title:string, row:Audit, markdown:boolean) {
   const data=JSON.stringify({title,...row},null,2);
   const safe=(s:string)=>s.replace(/[<>&\\`*_{}[\]()#+.!|~-]/g,'\\$&');
-  const body=markdown ? ['# '+safe(title),safe(labels[row.status]??row.status),
+  const body=markdown ? ['# '+safe(title),safe(labels[row.status]??row.status), scoreExplanation,
     ...row.revisions.map(s=>safe(s.title)+' · '+s.revision_id),
     ...criteria.map(([k,n])=>n+' · '+(row.report?.quality?.scores[k]??'—')),
     ...(row.report?.quality?.evidence??[]).map(f=>safe([f.quote,f.explanation,f.recommendation].join(' — '))),
@@ -51,6 +52,7 @@ export function ChapterResult({title,row}:{title:string;row:Audit}) {
       {' '}{row.report.synthesis ? 'Итоговая оценка учитывает отчёты всех сцен и отрывки на стыках.' : 'Итоговая оценка пока не подтверждена.'}</p>}
     {q && <>
       <h4>Оценка главы · {q.total} из 100</h4>
+      <p>{scoreExplanation}</p>
       <table><thead><tr><th>Критерий</th><th>Баллы</th><th>Порог</th></tr></thead>
         <tbody>{criteria.map(([k,n])=><tr key={k}><th scope="row">{n}</th>
           <td>{q.scores[k]??q.not_applicable[k]??'—'}</td><td>{q.scores[k]==null?'—':q.thresholds[k]}</td></tr>)}</tbody>
@@ -67,7 +69,7 @@ export function ChapterResult({title,row}:{title:string;row:Audit}) {
       <pre>{JSON.stringify(row.report,null,2)}</pre></details>
     {row.verification_report != null && <details><summary>Результат второй модели</summary>
       <p>Заключение относится к тому же снимку главы.</p>
-      {second?.quality && <><p>Оценка главы: {second.quality.total} из 100.</p>
+      {second?.quality && <>{!q && <p>{scoreExplanation}</p>}<p>Оценка главы: {second.quality.total} из 100.</p>
         {second.quality.blockers?.map((b, i) => <p key={i}>{b}</p>)}
         {second.quality.evidence?.map((f, i) => <div key={i}><blockquote>{f.quote}</blockquote><p>{f.explanation}</p><p>{f.recommendation}</p></div>)}
       </>}

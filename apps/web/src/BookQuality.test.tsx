@@ -27,6 +27,7 @@ describe('book quality snapshot', () => {
   it('shows limitations and removes an earlier result when refresh fails', async () => {
     const fetcher = show(ready);
     expect(await screen.findByText('Литературные критерии выполнены')).toBeTruthy();
+    expect(screen.getByText(/100 означает, что вычетов нет/)).toBeTruthy();
     expect(screen.getByText('Нужна авторская вычитка')).toBeTruthy();
     expect(fetcher.mock.calls[0][0]).toBe('/api/v1' + base + '/lqe/publication');
     fetcher.mockRejectedValueOnce(new Error('offline'));

@@ -3,6 +3,8 @@ from . import literature, lqe_quality
 from . import lqe_specialists as specialists
 from .planning import different_models
 
+BLIND_REVIEW_METHOD = "blind-source-only-v1"
+
 
 def model_name(value):
     return value.strip().casefold().removeprefix("models/") if isinstance(value, str) else ""
@@ -36,6 +38,9 @@ def earlier(run):
 
 
 def assess(run, checker):
+    if (run.routing.get("quality_verifier_method") != BLIND_REVIEW_METHOD
+            or checker.get("independent_review_method") != BLIND_REVIEW_METHOD):
+        raise ValueError("Литературная проверка проведена по устаревшей методике")
     primary, rows = earlier(run)
     creators = [s for s in run.steps if s.get("role") in {"writer", "editor"} and s.get("status") == "succeeded"]
     if creators:

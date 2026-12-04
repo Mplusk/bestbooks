@@ -56,6 +56,7 @@ it('keeps missing scores explicit and offers the exact fragment for comparison',
   );
   fireEvent.click(screen.getByText('История оценок и решения автора'));
   expect(await screen.findByText(/После · нет оценки/)).toBeTruthy();
+  expect(screen.getByText(/100 означает, что вычетов нет/)).toBeTruthy();
   expect(screen.getByText(/уверенность не указана/)).toBeTruthy();
   expect(screen.getByText('Слова героя').tagName).toBe('MARK');
   expect(screen.getByText('JSON').getAttribute('href')).toBe('/api/v1' + base + '/lqe/report?format=json');

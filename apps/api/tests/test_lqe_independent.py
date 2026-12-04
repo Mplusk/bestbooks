@@ -14,11 +14,16 @@ def test_independent_literary_evidence_is_current_and_separate():
     first = {"role": "quality", "status": "succeeded", "target_revision_id": "revision",
              "source_manifest_hash": literature.manifest_hash(source), "output": review,
              "provider": "openai", "model": "one", "actual_model": "one", "quality": quality}
-    second = {"role": "quality_verifier", "status": "succeeded", "provider": "gemini", "model": "two", "actual_model": "two", "output": review}
-    routing = {"bindings": {"quality": {"provider": "openai", "model": "one"}, "quality_verifier": {"provider": "gemini", "model": "two"}}}
+    second = {"role": "quality_verifier", "status": "succeeded", "provider": "gemini", "model": "two", "actual_model": "two", "output": review,
+              "independent_review_method": lqe_independent.BLIND_REVIEW_METHOD}
+    routing = {"quality_verifier_method": lqe_independent.BLIND_REVIEW_METHOD, "bindings": {"quality": {"provider": "openai", "model": "one"}, "quality_verifier": {"provider": "gemini", "model": "two"}}}
     run = SimpleNamespace(steps=[first, second], source=source, routing=routing)
     primary, score, independent = lqe_independent.assess(run, second)
     assert primary == first and score == independent == quality
+    with pytest.raises(ValueError, match="устаревшей методике"):
+        lqe_independent.assess(SimpleNamespace(steps=[first, second], source=source, routing={"bindings": routing["bindings"]}), second)
+    with pytest.raises(ValueError, match="устаревшей методике"):
+        lqe_independent.assess(run, {k: v for k, v in second.items() if k != "independent_review_method"})
     with pytest.raises(ValueError):
         lqe_independent.assess(run, {**second, "provider": "openai", "actual_model": "one"})
     with pytest.raises(ValueError):

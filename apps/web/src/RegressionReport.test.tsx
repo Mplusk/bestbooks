@@ -42,11 +42,34 @@ describe('literary review', () => {
     expect(screen.getByText('Целостность сюжета · Существенное')).toBeTruthy();
     expect(screen.getByText('Уточнить время')).toBeTruthy();
   });
+  it('explains that a perfect score reflects missing deductions, not a model verdict', () => {
+    render(<QualityReport job="test" step={1} provider="OpenAI" model="example" report={{
+      total:100, level:'Отличное качество', blockers:[], scores:{style:100}, evidence:[],
+    }} />);
+    expect(screen.getByText('Баллы по замечаниям · 100 из 100')).toBeTruthy();
+    expect(screen.getByText(/100 означает, что вычетов нет/)).toBeTruthy();
+    expect(screen.queryByText(/Отличное качество/, {selector:'p'})).toBeNull();
+  });
+  it('distinguishes historical second reviews from verified blind reviews', () => {
+    const report = {total:100, blockers:[], scores:{style:100}, evidence:[]};
+    const {rerender} = render(<QualityReport job="old" step={1} report={report} independentMethod={{}} />);
+    expect(screen.getByText(/слепая проверка не подтверждена/)).toBeTruthy();
+    rerender(<QualityReport job="new" step={1} report={report} independentMethod={{
+      routing:'blind-source-only-v1', step:'blind-source-only-v1',
+    }} />);
+    expect(screen.getByText(/Слепая проверка: второй модели не передавались/)).toBeTruthy();
+    expect(screen.queryByText(/слепая проверка не подтверждена/)).toBeNull();
+    rerender(<QualityReport job="incomplete" step={1} report={report} independentMethod={{
+      routing:'blind-source-only-v1',
+    }} />);
+    expect(screen.getByText(/слепая проверка не подтверждена/)).toBeTruthy();
+  });
   it('shows the rejected edit despite a higher overall score and explains the loss', () => {
     render(<RegressionReport {...props} />);
     expect(screen.getByText('Правка отклонена').tagName).toBe('H4');
     expect(screen.getByText(/Сравнение с исходной версией · Правка отклонена/, {selector:'summary'})).toBeTruthy();
     expect(screen.getByText('89,28')).toBeTruthy();
+    expect(screen.getByText(/100 означает, что вычетов нет/)).toBeTruthy();
     expect(screen.getByText('Неприменимо · Нет реплик')).toBeTruthy();
     expect(screen.getByText(/Пропал ритм/, {selector:'p'}).textContent).toContain('Тише, тише!');
   });
@@ -62,6 +85,7 @@ describe('literary review', () => {
     expect(md).toContain('\n    ![image]');
     expect(md).toContain('Пропал ритм');
     expect(md).toContain('second');
+    expect(md).toContain('100 означает, что вычетов нет');
   });
   it('round trips ten criteria, zero weights and custom limits', () => {
     const {container} = render(<form><QualityFields values={{

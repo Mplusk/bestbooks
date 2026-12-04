@@ -12,6 +12,7 @@ it('keeps an old score historical and shows both transition quotes', () => {
       output:{transitions:[{left_quote:'Он остался.',right_quote:'Он ушёл.',reason:'Пропущено решение',status:'FAIL'}]}}
   }}/>);
   expect(screen.getByText(/Историческая оценка/)).toBeTruthy();
+  expect(screen.getByText(/100 означает, что вычетов нет/)).toBeTruthy();
   expect(screen.getByText(/Утро → Вечер/)).toBeTruthy();
   expect(screen.getByText('Пропущено решение')).toBeTruthy();
   expect(screen.getByText('Он остался.')).toBeTruthy();

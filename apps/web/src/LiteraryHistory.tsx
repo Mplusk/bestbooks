@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { jobStatus } from './jobStatus';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, json } from './api';
+import { scoreExplanation } from './scoreExplanation';
 type Issue = {
   id: string;
   criterion: string;
@@ -217,6 +218,7 @@ export function LiteraryHistory({ base, project }: { base: string; project: stri
                   {r.comparison ? 'Сравнение' : r.scores.map((s) => s.total).join(' → ') || 'Нет оценки'} ·{' '}
                   {jobStatus(r.status)}
                 </summary>
+                {(r.scores.length > 0 || r.changes.some(c => c.before_score || c.after_score)) && <p>{scoreExplanation}</p>}
                 {r.scores.map((s, i) => (
                   <p key={i}>
                     {s.model} · {s.total} из 100 · {s.revision_id === r.current ? 'текущая' : 'предыдущая'}{' '}

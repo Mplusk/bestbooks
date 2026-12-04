@@ -3,6 +3,7 @@ import { useQueries } from '@tanstack/react-query';
 import { api, type Scene } from './api';
 import { criteria } from './QualityPolicy';
 import { BookQuality } from './BookQuality';
+import { scoreExplanation } from './scoreExplanation';
 
 type Chapter = { id: string; title: string; scene_ids: string[] };
 type Source = Pick<Scene, 'id' | 'revision_id' | 'text'>;
@@ -190,6 +191,7 @@ function Overview({ base, book, chapters, scenes, refresh, select }: Props) {
       {avg && (
         <p>Среднее по главам с равным весом · {avg} из 100. Условия выпуска проверяются отдельно.</p>
       )}
+      {scored.length > 0 && <p>{scoreExplanation}</p>}
       <button
         className="button"
         onClick={() => {

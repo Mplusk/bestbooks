@@ -1,4 +1,5 @@
 import { criteria } from './QualityPolicy';
+import { scoreExplanation } from './scoreExplanation';
 
 type Evidence = {
   dimension?: string;
@@ -104,6 +105,7 @@ export function exportReport(props: Props, format: 'md' | 'json') {
   return [
     '# Контроль качества правки',
     literal([label(report.status), changes(report), ...(report.reasons ?? [])].join('\n')),
+    ...((report.comparisons ?? []).some(pair => pair.verdict?.reference_score || pair.verdict?.candidate_score) ? [scoreExplanation] : []),
     ...(report.comparisons ?? []).flatMap(pair => [
       '## Независимое сравнение',
       literal([version(pair.reference_revision_id, report), label(pair.verdict?.status), summary(pair)].join('\n')),
@@ -133,7 +135,7 @@ function Scores({ pair }: { pair: Pair }) {
   const a = pair.verdict?.reference_score, b = pair.verdict?.candidate_score;
   if (!a && !b) return null;
   return (
-    <table>
+    <><p>{scoreExplanation}</p><table>
       <thead><tr><th>Критерий</th><th>База</th><th>Правка</th></tr></thead>
       <tbody>
         {criteria.map(([key, name]) => (
@@ -142,7 +144,7 @@ function Scores({ pair }: { pair: Pair }) {
         ))}
       </tbody>
       <tfoot><tr><th>Итог</th><td>{points(a)}</td><td>{points(b)}</td></tr></tfoot>
-    </table>
+    </table></>
   );
 }
 export function RegressionReport(props: Props) {
@@ -192,19 +194,27 @@ type QualityProps = Pick<Props, 'job' | 'step'> & {
   model?: string;
   created?: string;
   review?: string | object;
+  independentMethod?: { routing?: string; step?: string };
 };
+function methodDescription(method: QualityProps['independentMethod']) {
+  if (!method) return null;
+  if (method.routing === 'blind-source-only-v1' && method.step === 'blind-source-only-v1')
+    return 'Слепая проверка: второй модели не передавались первое заключение и отчёты специалистов.';
+  return 'Прежняя методика: второй проверяющий мог видеть первое заключение; слепая проверка не подтверждена. Для допуска к выпуску нужна новая проверка.';
+}
 function findingTitle(key: string, severity: string) {
   return (criteria.find(([k]) => k === key)?.[1] ?? key) + ' · ' + label(severity);
 }
 export function QualityReport(props: QualityProps) {
   const {report, revision, provider, model} = props;
-  const title = 'Оценка сцены · ' + points(report) + ' из 100';
+  const title = 'Баллы по замечаниям · ' + points(report) + ' из 100';
   const scope = 'Готовность книги к публикации и внешние заимствования здесь не проверяются.';
   const decision = report.blockers?.length ? 'Есть препятствия по литературным критериям.' :
     report.blockers ? 'Пороги оценки сцены достигнуты.' : 'Нет сведений о выполнении критериев.';
   const json = JSON.stringify(props, null, 2);
+  const method = methodDescription(props.independentMethod);
   function markdown() {
-    return ['# ' + title, decision, scope,
+    return ['# ' + title, scoreExplanation, ...(method ? [method] : []), decision, scope,
       ...criteria.map(([key, name]) => literal(name + ' · ' + points(report, key))),
       ...(report.evidence ?? []).map(f => literal([
         findingTitle(f.criterion, f.severity), f.quote, f.explanation, f.recommendation,
@@ -214,8 +224,10 @@ export function QualityReport(props: QualityProps) {
   return (
     <section className="quality-report" aria-label="Литературная оценка сцены">
       <h4>{title}</h4>
-      <p>{[report.level, provider, model].filter(Boolean).join(' · ')}</p>
+      <p>{[provider, model].filter(Boolean).join(' · ')}</p>
       {revision && <p>Версия · {revision}</p>}
+      {method && <p>{method}</p>}
+      <p>{scoreExplanation}</p>
       <p>{decision} {scope}</p>
       <table>
         <thead><tr><th>Критерий</th><th>Баллы</th><th>Минимум</th></tr></thead>

@@ -167,9 +167,24 @@ def test_current_quality_and_audit_required(client, monkeypatch):  # noqa: F811
                 steps=[step, checker],
             )
         )
+    # Historical reviewers saw the first report; they must not unlock publication.
+    assert client.get(path).json()["status"] == "BLOCKED"
+    from bookfactory.lqe_independent import BLIND_REVIEW_METHOD
+    checker = {**checker, "independent_review_method": BLIND_REVIEW_METHOD}
+    with client.factory.begin() as db:
+        run = db.get(jobs.Run, "run")
+        run.routing = {**run.routing, "quality_verifier_method": BLIND_REVIEW_METHOD}
+        run.steps = [run.steps[0], checker]
     response = client.get(path).json()
     assert response["status"] == "READY", response
     assert response["book_audit_id"] == response["series_audit_id"] == "audit"
+    with client.factory.begin() as db:
+        run = db.get(jobs.Run, "run")
+        saved_routing = run.routing
+        run.routing = {k: v for k, v in run.routing.items() if k != "quality_verifier_method"}
+    assert client.post(path + "/prepare", json={"fingerprint": response["fingerprint"]}).status_code == 409
+    with client.factory.begin() as db:
+        db.get(jobs.Run, "run").routing = saved_routing
     resolved["critic"] = "different-version"
     assert client.get(path).json()["status"] == "BLOCKED"
     resolved["critic"] = "critic"

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, json } from './api';
+import { scoreExplanation } from './scoreExplanation';
 
 type Scene = {
   scene_id: string;
@@ -36,6 +37,7 @@ function save(report: Report, bookId: string, checked: number, format: 'md' | 'j
   const text = format === 'json' ? json : [
     '# Литературная готовность книги', conclusion(report),
     'Сводка основной ветки. Окончательное решение о публикации принимает автор.',
+    scoreExplanation,
     ...report.blockers.map(literal), ...report.scenes.map(scene =>
       literal([scene.title, scene.total ?? 'Нет оценки', ...scene.blockers].join('\n'))),
     ...report.limitations.map(literal), '## Полные данные', literal(json),
@@ -95,6 +97,7 @@ export function BookQuality({ base, bookId }: { base: string; bookId: string }) 
           <small>Получено {new Date(query.dataUpdatedAt).toLocaleString('ru-RU')}</small>
           {report.blockers.map((reason, i) => <p key={i}>{reason}</p>)}
           {!report.scenes.length && <p>Нет сцен для оценки.</p>}
+          {report.scenes.some(scene => scene.total != null) && <p>{scoreExplanation}</p>}
           {report.scenes.map(scene => (
             <details key={scene.scene_id} open={scene.blockers.length > 0}>
               <summary>
