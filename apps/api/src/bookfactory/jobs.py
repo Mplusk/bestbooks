@@ -1290,6 +1290,10 @@ def execute(id):
             r.due = now() + 5
             return
         role = r.routing.get("sequence", PIPELINES[r.kind])[r.stage]
+        if role == "editor" and (reason := lqe_edits.repair_limit_reason(r)):
+            r.status, r.error, r.lease = "paused_review", reason, 0
+            log(db, r)
+            return
         if role == "editor" and "regression_previous" not in r.routing["bindings"]:
             r.status, r.error = "paused_review", "Запустите новую проверку с независимым сравнением"
             log(db, r)
@@ -1692,11 +1696,8 @@ def execute(id):
                         and r.kind == "write"
                         and lqe_edits.targets(r)
                         and not lqe_edits.repeated(r)
-                        and sequence.count("editor")
-                        < r.routing.get("configuration", {})
-                        .get("policies", {})
-                        .get("values", {})
-                        .get("repair_rounds", 3)
+                        and not lqe_edits.repair_limit_reason(r)
+                        and sequence.count("editor") < lqe_edits.repair_limit(r)
                         and editor.get("provider")
                     ):
                         if r.routing["preset"] in {"openai_gemini", "gemini_openai"} and any(
@@ -1717,6 +1718,7 @@ def execute(id):
                             r.status = "paused_user" if pending == "pause_requested" else "queued"
                     elif blockers:
                         r.status, r.error = "paused_review", (lqe_edits.repeated_reason(r)
+                            or (lqe_edits.repair_limit_reason(r) if r.kind == "write" else None)
                             or "Остаются замечания или не достигнуты пороги качества")
                     else:
                         r.status = "succeeded"

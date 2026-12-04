@@ -63,6 +63,23 @@ def adapter(monkeypatch, responses):
     return calls
 
 
+def test_editor_is_stopped_before_a_fourth_provider_call(trace_job, monkeypatch):
+    client, factory, _, _, run_id, _ = trace_job
+    with factory.begin() as db:
+        run = db.get(jobs.Run, run_id)
+        run.kind = "write"
+        run.routing = {**run.routing, "sequence": ["editor"], "configuration": {
+            "policies": {"values": {"repair_rounds": 5}}}}
+        run.steps = [{"role": "editor", "status": status} for status in ("succeeded", "failed", "succeeded")]
+        run.stage = 0
+    calls = adapter(monkeypatch, [])
+    jobs.execute.run(run_id)
+    detail = client.get(P + "/jobs/" + run_id).json()
+    assert calls == []
+    assert detail["status"] == "paused_review"
+    assert "этапов редактора" in detail["error"] and "3" in detail["error"]
+
+
 def test_frozen_model_is_sent_and_actual_model_is_recorded(trace_job, monkeypatch):
     client, factory, project, connection_id, run_id, bindings = trace_job
     calls = adapter(monkeypatch, ["version-selected"])

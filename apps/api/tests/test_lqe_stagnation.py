@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 
-from bookfactory.lqe_edits import repeated, repeated_reason, targets
+from bookfactory.lqe_edits import repeated, repeated_reason, targets, repair_limit_reason
 from bookfactory.lqe_metrics import KEYS
 from bookfactory.lqe_quality import IncompleteFinding, assess
 import pytest
@@ -70,6 +70,16 @@ def test_short_and_legacy_entries_only_use_exact_match():
     assert not repeated(run_with("Тим взял конверт", "style", "Тим поднял конверт", "style"))
     assert not repeated(run_with("Тим бережно положил письмо в сумку поверх остальных писем", "style", "Тим осторожно положил письмо в сумку поверх остальных писем", ""))
     assert repeated(run_with("Тим взял письмо", "style", "Тим взял письмо", ""))
+
+
+@pytest.mark.parametrize("configured,attempts,blocked", [(5, 2, False), (5, 3, True), (1, 1, True), (0, 0, True)])
+def test_automatic_scene_limit_counts_failed_attempts_and_clamps_policy(configured, attempts, blocked):
+    run = SimpleNamespace(routing={"configuration": {"policies": {"values": {"repair_rounds": configured}}}},
+                          steps=[{"role": "editor", "status": "failed"} for _ in range(attempts)])
+    reason = repair_limit_reason(run)
+    assert bool(reason) is blocked
+    if reason:
+        assert str(min(configured, 3)) in reason and "этапов редактора" in reason
 
 
 def test_finding_requires_an_explanation_and_next_step_or_missing_information():

@@ -444,6 +444,29 @@ def provisional(db, run):
             point(base)
 
 
+MAX_AUTOMATIC_EDIT_ATTEMPTS = 3
+
+
+def editor_attempts(run):
+    # One persisted editor record is one completed or failed editor stage.
+    # Network retries within the adapter are not separate editorial stages.
+    # Count failed stages too, including a resumed or fallback editor stage.
+    return sum(1 for step in run.steps if step.get("role") == "editor")
+
+
+def repair_limit(run):
+    configured = (run.routing.get("configuration", {}).get("policies", {})
+                  .get("values", {}).get("repair_rounds", MAX_AUTOMATIC_EDIT_ATTEMPTS))
+    return min(MAX_AUTOMATIC_EDIT_ATTEMPTS, max(0, configured))
+
+
+def repair_limit_reason(run):
+    limit = repair_limit(run)
+    if editor_attempts(run) >= limit:
+        return f"Достигнут предел автоматических этапов редактора для сцены: {limit}. Разберите оставшиеся замечания."
+    return None
+
+
 def repeated_reason(run):
     """Stop another repair when an earlier target appears effectively unchanged.
 
