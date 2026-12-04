@@ -188,6 +188,7 @@ def test_catalog_routing_and_durable_jobs(
 
         def list_models(self):
             yield "fixture-model-" + self.provider, "Test", {}, [], 16000, 1000
+            yield "fixture-critic-" + self.provider, "Test critic", {}, [], 16000, 1000
 
         def count_tokens(self, *args):
             return 50
@@ -304,7 +305,7 @@ def test_catalog_routing_and_durable_jobs(
                         "quote": "серебряная нить",
                     }
                 content = json.dumps(output)
-            return Result(content, "version-" + self.provider, "response", {"fixture": True})
+            return Result(content, "version-" + model, "response", {"fixture": True})
 
     factory_adapter = lambda c: Transport(c.provider)
     monkeypatch.setattr(providers, "adapter", factory_adapter)
@@ -322,22 +323,22 @@ def test_catalog_routing_and_durable_jobs(
         with factory() as dbs:
             assert "synthetic-secret" not in dbs.get(providers.Connection, id).secret
         providers.sync_one(id)
-        assert (
-            client.get(P + f"/providers/{id}/models").json()["items"][0]["id"]
-            == "fixture-model-" + kind
-        )
+        assert {item["id"] for item in client.get(P + f"/providers/{id}/models").json()["items"]} == {
+            "fixture-model-" + kind, "fixture-critic-" + kind}
         for operation in ("stream", "structured"):
             checked = client.post(
                 P + f"/providers/{id}/probe",
                 json={"model": "fixture-model-" + kind, "operation": operation},
             )
             assert checked.json()["result"] == "supported"
+        checked = client.post(P + f"/providers/{id}/probe", json={"model": "fixture-critic-" + kind, "operation": "structured"})
+        assert checked.json()["result"] == "supported"
     bindings = {
         role: {
             "connection_id": ids[
                 sides[-1] if role in (*providers.REVIEWERS, "extractor", "regression_reviewer") else sides[0]
             ],
-            "model": "fixture-model-" + (sides[-1] if role in (*providers.REVIEWERS, "extractor", "regression_reviewer") else sides[0]),
+            "model": ("fixture-critic-" if role == "continuity_reviewer" else "fixture-model-") + (sides[-1] if role in (*providers.REVIEWERS, "extractor", "regression_reviewer") else sides[0]),
         }
         for role in providers.ROLES if role not in providers.SPECIALISTS
     }
@@ -434,7 +435,7 @@ def test_catalog_routing_and_durable_jobs(
         if "provider" in step:
             assert (
                 step["provider"]
-                == sides[0 if step["role"] in {"writer", "editor", "quality_verifier"} else -1]
+                == sides[0 if step["role"] in {"writer", "editor"} else -1]
             )
     head = client.get(scene_url).json()
     assert head["accepted_revision_id"] is None

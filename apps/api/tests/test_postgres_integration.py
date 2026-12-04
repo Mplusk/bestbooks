@@ -82,9 +82,9 @@ def test_reuse_never_waits_for_or_accepts_locked_source(postgres):
 
     with postgres() as db:
         project = literature.create_project(literature.ProjectCreate(title="Reuse lock"), db)["id"]
-        with db.begin():
-            db.add(jobs.Run(id="old", project_id=project, kind="review", body_hash="original",
-                            status="paused_review", source={}, routing={}, steps=[]))
+        db.add(jobs.Run(id="old", project_id=project, kind="review", body_hash="original",
+                        status="paused_review", source={}, routing={}, steps=[]))
+        db.commit()
     locked, release = Event(), Event()
 
     def hold_source():
