@@ -174,7 +174,7 @@ def list_tasks(project_id: str, db: Session = Depends(get_db)):
 
 @router.post("/projects/{project_id}/revalidations/{id}/run")
 def run_task(project_id: str, id: str, db: Session = Depends(get_db)):
-    from .jobs import Run, TaskInput, start
+    from .jobs import IncompatibleExtraction, Run, TaskInput, start
     from .assertion_anchors import AssertionTimeAnchor
 
     project(db, project_id, True)
@@ -226,9 +226,8 @@ def run_task(project_id: str, id: str, db: Session = Depends(get_db)):
                     key=f"revalidation:{row.id}:{row.attempts}", commit=False,
                 )
                 break
-            except HTTPException as exc:
-                if exc.status_code != 409 or exc.detail != "Исходное извлечение или его вход изменились":
-                    raise
+            except IncompatibleExtraction:
+                continue
         if anchored and job is None:
             row.status = "paused_review"
             row.reason = "Нет совместимого проверенного извлечения для временных привязок; требуется новое рассмотрение"

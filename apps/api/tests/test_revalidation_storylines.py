@@ -291,7 +291,6 @@ def test_stale_run_and_unverified_pass_do_not_mark_task_succeeded(isolated_engin
 
 
 def test_anchored_revalidation_never_silently_starts_new_extraction(isolated_engine, monkeypatch):
-    from fastapi import HTTPException
     from bookfactory import assertion_anchors, jobs
 
     with client_for(isolated_engine) as c:
@@ -322,7 +321,7 @@ def test_anchored_revalidation_never_silently_starts_new_extraction(isolated_eng
         attempts = []
         def incompatible(db, data, key=None, commit=False):
             attempts.append(data.reuse_extraction_run_id)
-            raise HTTPException(409, 'Исходное извлечение или его вход изменились')
+            raise jobs.IncompatibleExtraction()
         monkeypatch.setattr(jobs, 'start', incompatible)
         task = c.get(base + '/revalidations').json()[0]
         result = c.post(base + '/revalidations/' + task['id'] + '/run').json()
@@ -341,6 +340,57 @@ def test_anchored_revalidation_never_silently_starts_new_extraction(isolated_eng
         result = c.post(base + '/revalidations/' + task['id'] + '/run').json()
         assert result['status'] == 'queued' and result['run_id']
         assert attempts == [original_id, original_id]
+
+
+def test_anchored_revalidation_skips_incompatible_extraction_before_compatible(isolated_engine, monkeypatch):
+    from datetime import datetime, timezone
+    from bookfactory import assertion_anchors, jobs
+
+    with client_for(isolated_engine) as c:
+        p = c.post('/api/v1/projects', json={'title': 'Мир'}).json()['id']
+        base = '/api/v1/projects/' + p
+        b = c.post(base + '/books', json={'title': 'Книга'}).json()['id']
+        scene = c.post(base + f'/books/{b}/scenes', json={
+            'title': 'Сцена', 'text': 'Письмо лежало на столе.'}).json()
+        with c.factory.begin() as db:
+            fact_id = literature.save_ai_extractions(db, p, scene['id'], scene['revision_id'], [{
+                'subject': 'письмо', 'predicate': 'location', 'value': 'стол',
+                'quote': 'Письмо лежало на столе.', 'modality': 'narrated_observation',
+                'holder': None, 'basis_event_id': None,
+            }])['ids'][0]
+            fact = db.get(literature.Fact, fact_id)
+            revision = db.get(literature.Revision, scene['revision_id'])
+            db.add(assertion_anchors.AssertionTimeAnchor(
+                project_id=p, scene_id=scene['id'], revision_id=revision.id, fact_id=fact.id,
+                fingerprint=assertion_anchors.assertion_fingerprint(fact, revision),
+                at=10, calendar_id='story', layer='reality', justification='Текст', version=1))
+            ids = [literature.uid(), literature.uid()]
+            for run_id, year in zip(ids, [2025, 2026]):
+                db.add(jobs.Run(id=run_id, project_id=p, scene_id=scene['id'], kind='review',
+                    body_hash='test', status='paused_review', stage=1,
+                    source={'scene_revision_id': revision.id}, routing={}, instructions='', steps=[],
+                    created_at=datetime(year, 1, 1, tzinfo=timezone.utc)))
+            db.get(literature.Scene, scene['id']).accepted_revision_id = revision.id
+            revalidation.enqueue_snapshot_change(db, p, 'event:test', 'world_event')
+
+        attempts = []
+        def start_with_candidate(db, data, key=None, commit=False):
+            attempts.append(data.reuse_extraction_run_id)
+            if data.reuse_extraction_run_id == ids[1]:
+                raise jobs.IncompatibleExtraction()
+            assert data.reuse_extraction_run_id == ids[0]
+            job = jobs.Run(id=literature.uid(), project_id=p, scene_id=scene['id'], kind='review',
+                body_hash='test', status='queued', stage=1, source={'scene_revision_id': scene['revision_id']},
+                routing={}, instructions='', steps=[])
+            db.add(job)
+            db.flush()
+            return job
+        monkeypatch.setattr(jobs, 'start', start_with_candidate)
+        task = c.get(base + '/revalidations').json()[0]
+        response = c.post(base + '/revalidations/' + task['id'] + '/run')
+        assert response.status_code == 200
+        assert response.json()['status'] == 'queued' and response.json()['run_id']
+        assert attempts == [ids[1], ids[0]]
 
 
 def test_parallel_revalidation_for_same_scene_is_blocked(isolated_engine, monkeypatch):

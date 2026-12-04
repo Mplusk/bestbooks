@@ -56,6 +56,15 @@ from .providers import (
 from .planning import ProposalReview, PROPOSAL_REVIEW_PROMPT, proposal_review_passes, different_models, literature_hash
 
 router = APIRouter(tags=["Редакционные задания"])
+
+
+class IncompatibleExtraction(HTTPException):
+    """The saved extraction cannot safely be reused for this input."""
+
+    def __init__(self):
+        super().__init__(409, "Исходное извлечение или его вход изменились. Запустите полную проверку канона и стиля.")
+
+
 celery = Celery(
     "bookfactory",
     include=["bookfactory.main", "bookfactory.audit_worker", "bookfactory.chapter_audits"],
@@ -742,7 +751,7 @@ def start(db, data, key=None, retry_of=None, commit=True):
             r.instructions = original.instructions
         step = reusable_extraction(db, original, r)
         if step is None:
-            raise HTTPException(409, "Исходное извлечение или его вход изменились. Запустите полную проверку канона и стиля.")
+            raise IncompatibleExtraction()
         r.steps = [dict(step, status="reused", origin_run_id=original.id,
                         reused_for_manifest_hash=literature.manifest_hash(source))]
         r.stage = 1
