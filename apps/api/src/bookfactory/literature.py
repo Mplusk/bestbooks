@@ -743,6 +743,11 @@ def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Dep
         or report.revision_id != obj.revision_id
     ):
         raise HTTPException(409, "STALE_VALIDATION")
+    # Reacceptance of the same revision currently builds a canon commit from
+    # new proposals only, which can silently omit already accepted facts.
+    # A fresh review is allowed; applying it requires a distinct safe workflow.
+    if obj.accepted_revision_id == obj.revision_id:
+        raise HTTPException(409, "Эта версия сцены уже принята. Повторное принятие пока недоступно; новая проверка не изменяет канон")
     if (
         report.status != "PASS"
         or report.coverage.get("branch_id")

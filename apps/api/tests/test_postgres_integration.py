@@ -76,6 +76,73 @@ def test_concurrent_edits_have_one_winner(postgres):
         assert len(literature.list_revisions(project, scene["id"], db)) == 2
 
 
+def test_concurrent_accepts_preserve_canon_and_serialize_on_project(postgres, monkeypatch):
+    """Two independent transactions must not reaccept one accepted revision."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from fastapi import HTTPException
+    from bookfactory import lqe_independent
+    from bookfactory.branches import CanonCommit, main_branch
+
+    context = {"text": "Утро."}
+    entered, release, contender_started = Event(), Event(), Event()
+
+    def hold_first_review(*_):
+        entered.set()
+        assert release.wait(10)
+
+    # Isolate transactional acceptance from independently tested model evidence.
+    # No external transport or model is called by this test.
+    monkeypatch.setattr(literature, "require_current_scene_review_method", hold_first_review)
+    monkeypatch.setattr(lqe_independent, "require_latest_for_acceptance", lambda *_: None)
+    monkeypatch.setattr(jobs, "scene_context", lambda *_: context)
+    with postgres() as db:
+        project = literature.create_project(literature.ProjectCreate(title="Canon lock"), db)["id"]
+        book = literature.create_book(project, literature.BookCreate(title="Book"), db)["id"]
+        scene = literature.create_scene(project, book, literature.SceneCreate(title="Scene", text="Утро."), db)
+        fact = literature.Fact(id=literature.uid(), project_id=project, subject="Утро",
+            predicate="decorative_detail", value="Утро.", source_type="model_extraction",
+            status="proposal", source_revision_id=scene["revision_id"], modality="narrated_observation")
+        report = literature.Validation(id=literature.uid(), project_id=project, scene_id=scene["id"],
+            revision_id=scene["revision_id"], status="PASS", issues=[], coverage={
+                "kind": "final_validation", "branch_id": None, "not_run": [],
+                "base_canon_head_id": None, "source_manifest_hash": literature.manifest_hash(context),
+                "canon_fact_ids": [fact.id]})
+        fact_id, report_id = fact.id, report.id
+        db.add_all([fact, report])
+        db.commit()
+
+    def accept(second=False):
+        if second:
+            assert entered.wait(10)
+            contender_started.set()
+        with postgres() as db:
+            try:
+                literature.accept_scene(project, scene["id"], literature.Accept(
+                    check_id=report_id, expected_revision_id=scene["revision_id"],
+                    expected_canon_head_id=None), db)
+                return 200
+            except HTTPException as error:
+                return error.status_code
+
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(accept)
+        second = pool.submit(accept, True)
+        try:
+            assert entered.wait(10) and contender_started.wait(10)
+            assert not second.done(), "Second acceptance bypassed the project transaction lock"
+        finally:
+            release.set()
+        assert first.result(timeout=10) == 200
+        assert second.result(timeout=10) == 409
+
+    with postgres() as db:
+        commits = db.scalars(sa.select(CanonCommit).where(CanonCommit.project_id == project)).all()
+        assert len(commits) == 1 and commits[0].fact_ids == [fact_id]
+        assert main_branch(db, project).canon_head_id == commits[0].id
+        assert db.get(literature.Fact, fact_id).status == "accepted"
+
+
 def test_reuse_never_waits_for_or_accepts_locked_source(postgres):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event

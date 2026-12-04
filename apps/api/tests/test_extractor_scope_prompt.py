@@ -35,6 +35,11 @@ def test_extractor_receives_scope_instruction_but_no_canon(monkeypatch):
     assert "не превращай метафору в событие" in transport.instruction
     assert "не угадывая участника или смысл" in transport.instruction
     assert "Сюжетно, причинно или хронологически значимое действие" in transport.instruction
+    assert "value должна посимвольно" in transport.instruction
+    assert "Лиса нашла пропавший ключ" in transport.instruction
+    assert "Лиса положила найденный ключ в карман" in transport.instruction
+    assert "Лиса решила показать ключ кроту" in transport.instruction
+    assert "Под столом нашёлся ключ" in transport.instruction
     assert "PRIVATE_OTHER_SCENE" not in json.dumps(transport.payload)
     assert "PRIVATE_ANCHOR" not in json.dumps(transport.payload)
     assert record["prompt_sha256"] == hashlib.sha256(transport.instruction.encode()).hexdigest()
@@ -46,6 +51,10 @@ def test_extractor_receives_scope_instruction_but_no_canon(monkeypatch):
     ("Окно смотрело в сад.", "item", "PASS", "blocked"),
     ("Тим передал письмо Соне.", "character", "FAIL", "issue"),
     ("Он передал письмо.", "character", "INCONCLUSIVE", "blocked"),
+    ("Лиса нашла пропавший ключ.", "character", "FAIL", "issue"),
+    ("Лиса положила найденный ключ в карман.", "character", "FAIL", "issue"),
+    ("Лиса решила показать ключ кроту.", "character", "FAIL", "issue"),
+    ("Под столом нашёлся ключ.", "character", "FAIL", "issue"),
 ])
 def test_occurrence_requires_independent_scope_assessment(quote, actor_kind, second_status, expected):
     # Reviewer outcomes are fabricated labels, not proof of real model quality.
