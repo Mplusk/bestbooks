@@ -144,9 +144,12 @@ def snapshot(db):
         ContinuityReport,
         Extraction,
         Report,
+        SpanContinuityReport,
+        SpanStyleReport,
         strict_schema,
     )
     from .planning import SeriesOutline
+    from .fact_span_coverage import INSTRUCTION, MAX_SPANS, MAX_SPAN_CHARS, METHOD, TARGET_SPAN_CHARS
 
     frozen_prompts = {
         **prompts(db),
@@ -166,12 +169,17 @@ def snapshot(db):
         "policies": saved,
         "limits": limits(db),
         "prompts": frozen_prompts,
+        "fact_span_contract": {"method": METHOD, "instruction": INSTRUCTION,
+                               "max_spans": MAX_SPANS, "max_span_chars": MAX_SPAN_CHARS,
+                               "target_span_chars": TARGET_SPAN_CHARS},
         "output_schemas": {
             cls.__name__: strict_schema(cls)
             for cls in (
                 Extraction,
                 ContinuityReport,
                 Report,
+                SpanContinuityReport,
+                SpanStyleReport,
                 SeriesOutline,
                 *LQE_MODELS.values(),
             )

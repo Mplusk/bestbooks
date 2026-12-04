@@ -294,6 +294,28 @@ class ContinuityReport(Report):
     creative_details: list[CreativeDetail] = Field(default_factory=list)
 
 
+class ExtractionSpanOmission(BaseModel):
+    quote: str
+    description: str
+    suggestion: str
+
+
+class ExtractionSpanAssessment(BaseModel):
+    span_id: str
+    status: Literal["COVERED", "NO_SIGNIFICANT_FACTS", "MISSING", "INCONCLUSIVE"]
+    reason: str
+    extracted_quotes: list[str]
+    omissions: list[ExtractionSpanOmission]
+
+
+class SpanContinuityReport(ContinuityReport):
+    extraction_span_assessments: list[ExtractionSpanAssessment]
+
+
+class SpanStyleReport(Report):
+    extraction_span_assessments: list[ExtractionSpanAssessment]
+
+
 class Assertion(BaseModel):
     subject: str
     predicate: str
@@ -734,6 +756,14 @@ def start(db, data, key=None, retry_of=None, commit=True):
     from .settings import snapshot as settings_snapshot
 
     routing["configuration"] = settings_snapshot(db)
+    if data.kind in {"review", "write"}:
+        from .fact_span_coverage import METHOD, spans
+
+        try:
+            spans(source["text"])
+        except ValueError as exc:
+            raise HTTPException(409, "Сцену нужно разделить на более короткие фрагменты; модель не вызвана") from exc
+        routing["extraction_span_method"] = METHOD
     routing["software_version"] = os.environ.get("APP_VERSION", "development")
     if (
         routing["configuration"]["policies"]["values"]["mode"] == "autopilot"
@@ -1247,6 +1277,23 @@ def valid_reused_extraction(db, current, step):
 def call(binding, c, role, source, instructions, previous, configuration=None, on_delta=None):
     configuration = configuration or {}
     limits = configuration.get("limits", {}).get("values", {})
+    span_review = role in {"continuity_reviewer", "style_reviewer"} and bool(
+        configuration.get("extraction_span_method")
+    )
+    if span_review:
+        from .fact_span_coverage import METHOD, manifest, spans
+
+        contract = configuration.get("fact_span_contract") or {}
+        if (configuration["extraction_span_method"] != METHOD or contract.get("method") != METHOD
+            or not contract.get("instruction")):
+            raise ProviderError("extraction_span_contract_invalid")
+        try:
+            scene_spans = spans(source["text"])
+            scene_manifest = manifest(source["text"])
+        except (KeyError, ValueError) as exc:
+            raise ProviderError("extraction_span_manifest_invalid") from exc
+        if not scene_spans:
+            raise ProviderError("extraction_span_manifest_invalid")
     api = adapter(c)
     api.on_delta = on_delta
     configured_attempts = min(3, max(1, limits.get("network_attempts", 3)))
@@ -1266,6 +1313,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
         if role == "extractor"
         else None
     )
+    if span_review:
+        cls = SpanContinuityReport if role == "continuity_reviewer" else SpanStyleReport
     cls = LQE_MODELS.get(role, cls)
     if role == "proposal_reviewer":
         cls = ProposalReview
@@ -1286,6 +1335,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     sys_prompt += "\n" + instructions_snapshot.get("values", {}).get(prompt_role, "")
     from .lqe_profiles import policy_instructions
     sys_prompt += policy_instructions("quality" if role in specialists.ROLES else role, configuration)
+    if span_review:
+        sys_prompt += "\n" + contract["instruction"]
     model = binding["model"]
     excluded = {"extractor_entity_hints", "style_scene_word_count"}
     if role not in {"continuity_reviewer", "style_reviewer"}:
@@ -1296,6 +1347,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
         "указания_автора": instructions,
         "извлечения": previous if role in REVIEWERS or role == "editor" else None,
     }
+    if span_review:
+        payload_data["проверяемые_фрагменты"] = scene_spans
     if role == "style_reviewer" and "style_scene_word_count" in source:
         payload_data["объём_сцены"] = {
             "количество": source["style_scene_word_count"],
@@ -1373,6 +1426,7 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
             else None,
             source_hash=hashlib.sha256(payload.encode()).hexdigest(),
             **({"extractor_input_version": 1} if role == "extractor" else {}),
+            **({"extraction_span_method": METHOD, "extraction_span_manifest": scene_manifest} if span_review else {}),
         )
     except Exception as exc:
         # A failed or deferred delivery still consumed actual network attempts.
@@ -1572,7 +1626,8 @@ def execute(id):
                     instructions,
                     previous,
                     {**r.routing.get("configuration", {}), "retry_attempts_used": attempts_used,
-                     "specialists": r.routing.get("specialists")},
+                     "specialists": r.routing.get("specialists"),
+                     "extraction_span_method": r.routing.get("extraction_span_method")},
                     preview.add,
                 )
                 preview.flush()

@@ -17,7 +17,7 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
 ):
     from sqlalchemy import select
 
-    from bookfactory import capabilities, jobs, literature, permits, providers, settings
+    from bookfactory import capabilities, fact_span_coverage, jobs, literature, permits, providers, settings
     from bookfactory.branches import main_branch
     from bookfactory.context_facts import visible_facts
     from bookfactory.revalidation import Revalidation
@@ -126,7 +126,10 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
     )
     monkeypatch.setattr(providers, "require_operation", lambda *args, **kwargs: None)
     monkeypatch.setattr(
-        settings, "snapshot", lambda *args: {"policies": {"values": {"mode": "manual"}}}
+        settings, "snapshot", lambda *args: {
+            "policies": {"values": {"mode": "manual"}},
+            "fact_span_contract": {"method": fact_span_coverage.METHOD, "instruction": fact_span_coverage.INSTRUCTION},
+        }
     )
     monkeypatch.setattr(capabilities, "manual", lambda *args: None)
     monkeypatch.setattr(capabilities, "observe", lambda *args: None)
@@ -186,6 +189,15 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
                     )
             else:
                 output = {"findings": [], "summary": "Тестовый транспорт"}
+                if "extraction_span_assessments" in schema["properties"]:
+                    output["extraction_span_assessments"] = []
+                    for part in payload["проверяемые_фрагменты"]:
+                        quotes = [f["quote"] for previous in payload["извлечения"]
+                                  for f in previous.get("facts", []) if f["quote"] in part["text"]]
+                        output["extraction_span_assessments"].append({
+                            "span_id": part["id"], "status": "COVERED" if quotes else "NO_SIGNIFICANT_FACTS",
+                            "reason": "Проверка синтетической фикстуры", "extracted_quotes": quotes, "omissions": [],
+                        })
                 output["anchor_assessments"] = [
                     {key: anchor[key] for key in ("anchor_id", "anchor_version", "fingerprint", "quote")}
                     | {"status": "PASS", "reason": "Факт и время подтверждены в фикстуре"}

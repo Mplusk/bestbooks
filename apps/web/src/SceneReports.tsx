@@ -7,6 +7,7 @@ const statuses: Record<string, string> = {
 const severities: Record<string, string> = { blocker: 'Блокирует принятие', major: 'Существенное замечание', minor: 'Небольшое замечание', info: 'Информация' };
 const categories: Record<string, string> = {
   MISSING_COVERAGE: 'Неполная проверка', PROTECTED_SPAN: 'Защищённый фрагмент', FORMAL_RULE: 'Правило мира',
+  EXTRACTION_OMISSION: 'Пропущенное событие',
   FORMAL_CANON: 'Канон', FUTURE_IMPACT: 'Влияние на последующие события',
   DECISION_ATOM_REVIEW: 'Проверка части решения', DECISION_REVIEW: 'Проверка решения автора',
 };
@@ -14,6 +15,9 @@ const evidence: Record<string, string> = { verified_quote: 'Цитата под�
 const missing: Record<string, string> = {
   approved_plan_and_style: 'Нужны утверждённые план и стиль сцены.',
   independent_extraction_coverage: 'Проверяющий не подтвердил полноту извлечения фактов.',
+  continuity_reviewer_extraction_span_coverage: 'Проверяющий канон не завершил проверку всех фрагментов сцены.',
+  style_reviewer_extraction_span_coverage: 'Проверяющий стиль не завершил проверку всех фрагментов сцены.',
+  extraction_span_manifest_invalid: 'Не удалось подтвердить, что проверена текущая версия текста.',
   independent_review: 'Нужна проверка результата другой фактической моделью; текущую модель или источник определить не удалось.',
   extraction_evidence: 'Нужно проверить цитаты и происхождение извлечённых фактов.',
   ambiguous_or_unknown_entity: 'Нужно уточнить, к каким карточкам мира относятся упоминания.',

@@ -23,6 +23,8 @@ from bookfactory.jobs import (
     ContinuityReport,
     Extraction,
     Report,
+    SpanContinuityReport,
+    SpanStyleReport,
     strict_schema,
 )
 from bookfactory.main import app
@@ -121,6 +123,8 @@ def main():
         "assertions": Extraction,
         "continuity": ContinuityReport,
         "style": Report,
+        "span_continuity": SpanContinuityReport,
+        "span_style": SpanStyleReport,
         "book_audit": AuditReport,
         "chapter_audit": ChapterReport,
         "chapter_quality": ChapterQuality,

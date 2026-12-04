@@ -1221,6 +1221,21 @@ def require_current_scene_review_method(db, project_id, scene_id, report):
     if (not rev or rev.scene_id != scene_id or not independent_scene_review(db, run, rev, selected, run.steps)
         or not all(model_name(selected[r].get("actual_model")) for r in selected)):
         raise HTTPException(409, "Не подтверждена независимость фактических моделей")
+    from .fact_span_coverage import METHOD, assess, manifest
+    method = run.routing.get("extraction_span_method")
+    span_summary = report.coverage.get("extraction_span_coverage")
+    if method or span_summary:
+        if method != METHOD or not isinstance(span_summary, dict):
+            raise HTTPException(409, "Не подтверждена проверка полноты извлечения")
+        try:
+            incomplete, omissions, current_summary = assess(
+                rev.text, selected["extractor"].get("output", {}).get("facts", []),
+                selected, manifest(rev.text),
+            )
+        except (TypeError, ValueError):
+            raise HTTPException(409, "Не подтверждена проверка полноты извлечения")
+        if incomplete or omissions or span_summary != current_summary:
+            raise HTTPException(409, "Не подтверждена проверка полноты извлечения")
 
 
 def independent_scene_review(db, run, revision, selected, steps):
@@ -1484,6 +1499,18 @@ def final_validate(
     if len(set(candidate_ids)) != len(candidate_ids) or len(proposals) != len(candidate_ids):
         incomplete.append("extraction_evidence")
     extracted_facts = extracted.get("output", {}).get("facts", [])
+    span_summary = None
+    if run is not None and run.routing.get("extraction_span_method"):
+        from .fact_span_coverage import METHOD, assess, manifest
+
+        try:
+            if run.routing["extraction_span_method"] != METHOD or source.get("text") != rev.text:
+                raise ValueError("unsupported coverage method or revision")
+            missing, omissions, span_summary = assess(rev.text, extracted_facts, selected, manifest(rev.text))
+            incomplete.extend(missing)
+            issues.extend(omissions)
+        except (TypeError, ValueError):
+            incomplete.append("extraction_span_manifest_invalid")
     from .scene_occurrences import PREDICATE as occurrence, assess_occurrence
 
     observations = []
@@ -1885,6 +1912,8 @@ def final_validate(
     if independent_review is not None:
         coverage["independent_review"] = independent_review
         coverage["scene_review_method"] = "two-actual-reviewers-v1"
+    if span_summary is not None:
+        coverage["extraction_span_coverage"] = span_summary
     if all_decisions:
         coverage["decision_reviews"] = {
             role: (selected.get(role, {}).get("output") or {}).get("decision_assessments", [])

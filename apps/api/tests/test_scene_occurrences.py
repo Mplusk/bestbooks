@@ -19,6 +19,9 @@ from bookfactory.branches import main_branch
         ("state", "INCONCLUSIVE"),
         ("wrong_actor", "INCONCLUSIVE"),
         ("dead", "INCONCLUSIVE"),
+        ("span_missing", "FAIL"),
+        ("span_incomplete", "INCONCLUSIVE"),
+        ("span_pass", "PASS"),
     ],
 )
 def test_occurrence_requires_both_reviews_and_never_grants_state(
@@ -133,11 +136,40 @@ def test_occurrence_requires_both_reviews_and_never_grants_state(
         run = jobs.Run(id=literature.uid(), project_id=p, scene_id=sid, kind="review", body_hash="synthetic",
                        status="succeeded", source=source, instructions="", steps=[], routing={"bindings": {
                            item["role"]: {"provider": item["provider"], "model": item["model"]} for item in steps}})
+        if case in {"span_missing", "span_incomplete", "span_pass"}:
+            from bookfactory import fact_span_coverage
+            run.routing["extraction_span_method"] = fact_span_coverage.METHOD
+            for step in steps[1:]:
+                step["extraction_span_method"] = fact_span_coverage.METHOD
+                step["extraction_span_manifest"] = fact_span_coverage.manifest(quote)
+                row = {"span_id": "S1", "status": "NO_SIGNIFICANT_FACTS", "reason": "Фикстура",
+                       "extracted_quotes": [], "omissions": []}
+                if case == "span_missing" and step["role"] == "continuity_reviewer":
+                    row.update(status="MISSING", omissions=[{"quote": quote,
+                        "description": "Пропущено значимое событие", "suggestion": "Сохранить событие"}])
+                step["output"]["extraction_span_assessments"] = [] if (
+                    case == "span_incomplete" and step["role"] == "style_reviewer") else [row]
         db.add(run)
         result = literature.final_validate(db, p, sid, rev, source, steps, run)
         from fastapi.encoders import jsonable_encoder
         run.steps = steps + [{"role": "final_validate", "status": result["status"], "output": jsonable_encoder(result)}]
         assert result["status"] == expected, result
+        if case == "span_missing":
+            assert any(issue.get("category") == "EXTRACTION_OMISSION" and issue.get("quote") == quote
+                       for issue in result["issues"])
+        if case == "span_incomplete":
+            assert "style_reviewer_extraction_span_coverage" in result["coverage"]["not_run"]
+        if case == "span_pass":
+            import copy
+            from fastapi import HTTPException
+            report = db.get(literature.Validation, result["id"])
+            clean_steps = copy.deepcopy(run.steps)
+            damaged_steps = copy.deepcopy(clean_steps)
+            damaged_steps[1]["extraction_span_manifest"] = "0" * 64
+            run.steps = damaged_steps
+            with pytest.raises(HTTPException):
+                literature.require_current_scene_review_method(db, p, sid, report)
+            run.steps = clean_steps
         if case in {"missing", "conflict"}:
             reason = (
                 "style_reviewer_occurrence_evidence"

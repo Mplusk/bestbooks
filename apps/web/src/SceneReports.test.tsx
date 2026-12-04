@@ -37,3 +37,14 @@ it('offers acceptance only for a current passing final report', async () => {
   expect(accept).toHaveBeenCalledOnce();
   expect(accept.mock.calls[0][0].id).toBe('current');
 });
+it('explains a source-backed omission and blocks scene acceptance', async () => {
+  show([{ ...report, status: 'FAIL', coverage: { kind: 'final_validation', not_run: ['style_reviewer_extraction_span_coverage'] },
+    issues: [{ severity: 'major', category: 'EXTRACTION_OMISSION', description: 'Потеряно перемещение ключа.',
+      quote: 'Лиса спрятала ключ.', evidence_status: 'verified_quote', suggestion: 'Зафиксировать новое место ключа.' }] }]);
+  fireEvent.click(await screen.findByText(/Есть существенные замечания · Текущая версия/));
+  expect(screen.getByText(/Пропущенное событие/)).toBeTruthy();
+  expect(screen.getByText('«Лиса спрятала ключ.»')).toBeTruthy();
+  expect(screen.getByText('Проверка цитаты: Цитата подтверждена в тексте')).toBeTruthy();
+  expect(screen.getByText('Проверяющий стиль не завершил проверку всех фрагментов сцены.')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Принять сцену/ })).toBeNull();
+});

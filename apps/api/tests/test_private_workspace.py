@@ -283,6 +283,12 @@ def test_catalog_routing_and_durable_jobs(
                 content = json.dumps(review)
             else:
                 output = {"findings": [], "summary": "Тест транспорта"}
+                if "extraction_span_assessments" in schema["properties"]:
+                    output["extraction_span_assessments"] = [
+                        {"span_id": part["id"], "status": "NO_SIGNIFICANT_FACTS",
+                         "reason": "Синтетическая фикстура", "extracted_quotes": [], "omissions": []}
+                        for part in json.loads(payload)["проверяемые_фрагменты"]
+                    ]
                 if "plan_compliance" in schema["properties"]:
                     if len(continuity_checks) < required_repairs:
                         output["findings"].append(

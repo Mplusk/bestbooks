@@ -1,0 +1,115 @@
+"""Synthetic prose and mock transports; these are not model-quality evaluations."""
+
+import copy
+import json
+import os
+from types import SimpleNamespace
+
+import pytest
+
+os.environ.setdefault("DATABASE_URL", "sqlite://")
+from bookfactory import fact_span_coverage as coverage, jobs
+from bookfactory.adapters import ProviderError, Result
+
+
+TEXT = "Лиса нашла ключ.\n\nСолнце согрело стол.\n\nЛиса спрятала ключ."
+FACTS = [
+    {"predicate": "holder", "quote": "Лиса нашла ключ."},
+    {"predicate": "scene_occurrence", "quote": "Лиса спрятала ключ."},
+]
+
+
+def rows():
+    return [
+        {"span_id": "S1", "status": "COVERED", "reason": "Находка учтена",
+         "extracted_quotes": ["Лиса нашла ключ."], "omissions": []},
+        {"span_id": "S2", "status": "NO_SIGNIFICANT_FACTS", "reason": "Деталь фона",
+         "extracted_quotes": [], "omissions": []},
+        {"span_id": "S3", "status": "MISSING", "reason": "Важный предмет изменил положение",
+         "extracted_quotes": [], "omissions": [{"quote": "Лиса спрятала ключ.",
+         "description": "Место ключа ошибочно записано как бытовое действие",
+         "suggestion": "Отдельно сохранить изменение положения ключа"}]},
+    ]
+
+
+def reviewed(assessments=None):
+    return {role: {"extraction_span_method": coverage.METHOD,
+                   "extraction_span_manifest": coverage.manifest(TEXT),
+                   "output": {"extraction_span_assessments": copy.deepcopy(assessments or rows())}}
+            for role in ("continuity_reviewer", "style_reviewer")}
+
+
+def test_missing_significant_event_is_quoted_and_not_automatically_saved():
+    selected = reviewed()
+    before = copy.deepcopy(FACTS)
+    incomplete, issues, summary = coverage.assess(TEXT, FACTS, selected, coverage.manifest(TEXT))
+    assert not incomplete
+    assert len(issues) == 2 and all(i["severity"] == "major" for i in issues)
+    assert all(TEXT[i["start_offset"]:i["end_offset"]] == "Лиса спрятала ключ." for i in issues)
+    assert {i["reviewer_role"] for i in issues} == set(selected)
+    assert FACTS == before and summary["span_count"] == 3
+
+
+@pytest.mark.parametrize("mutation", ["missing", "duplicate", "invented", "wrong_manifest", "uncertain", "wrong_category"])
+def test_incomplete_or_false_evidence_does_not_pass(mutation):
+    selected = reviewed()
+    step = selected["style_reviewer"]
+    assessments = step["output"]["extraction_span_assessments"]
+    if mutation == "missing":
+        assessments.pop()
+    elif mutation == "duplicate":
+        assessments[2]["span_id"] = "S1"
+    elif mutation == "invented":
+        assessments[2]["omissions"][0]["quote"] = "Несуществующая цитата"
+    elif mutation == "wrong_manifest":
+        step["extraction_span_manifest"] = "0" * 64
+    elif mutation == "uncertain":
+        assessments[2].update(status="INCONCLUSIVE", omissions=[])
+    else:
+        assessments[2].update(status="COVERED", extracted_quotes=["Лиса спрятала ключ."], omissions=[])
+    incomplete, _, _ = coverage.assess(TEXT, FACTS, selected, coverage.manifest(TEXT))
+    assert "style_reviewer_extraction_span_coverage" in incomplete
+
+
+def test_complete_evidence_requires_a_formal_fact_in_each_relevant_span():
+    facts = FACTS + [{"predicate": "holder", "quote": "Лиса спрятала ключ."}]
+    assessments = rows()
+    assessments[2].update(status="COVERED", extracted_quotes=["Лиса спрятала ключ."], omissions=[])
+    missing, issues, result = coverage.assess(TEXT, facts, reviewed(assessments), coverage.manifest(TEXT))
+    assert not missing and not issues and result["span_count"] == 3
+    assert coverage.assess(TEXT + " Изменено.", facts, reviewed(assessments), coverage.manifest(TEXT))[0]
+
+
+def test_spans_cover_unicode_newlines_and_long_words_and_are_bounded():
+    text = "Первое!\r\n" + "Ж" * 810 + "  Конец?"
+    chunks = coverage.spans(text)
+    assert all(text[c["start"]:c["end"]] == c["text"] and len(c["text"]) <= 800 for c in chunks)
+    covered = {i for c in chunks for i in range(c["start"], c["end"])}
+    assert all(i in covered for i, char in enumerate(text) if not char.isspace())
+    with pytest.raises(ValueError):
+        coverage.spans("Да.\n\n" * (coverage.MAX_SPANS + 1))
+
+
+def test_reviewer_receives_frozen_contract_and_exact_spans_using_test_transport(monkeypatch):
+    class Transport:
+        def count_tokens(self, *_): return 10
+        def close(self): pass
+        def generate(self, model, family, instruction, payload, limit, schema, stream=False):
+            self.received = (instruction, json.loads(payload), schema)
+            output = {"findings": [], "summary": "Тест", "extraction_span_assessments": rows()}
+            return Result(json.dumps(output, ensure_ascii=False), model, "fixture")
+
+    transport = Transport()
+    monkeypatch.setattr(jobs, "adapter", lambda _: transport)
+    cfg = {"extraction_span_method": coverage.METHOD,
+           "fact_span_contract": {"method": coverage.METHOD, "instruction": coverage.INSTRUCTION}}
+    step = jobs.call({"family": "responses", "model": "model", "input_limit": 10000},
+                     SimpleNamespace(provider="openai"), "style_reviewer", {"text": TEXT}, "", [], cfg)
+    instruction, payload, schema = transport.received
+    assert coverage.INSTRUCTION in instruction and payload["проверяемые_фрагменты"] == coverage.spans(TEXT)
+    assert "extraction_span_assessments" in schema["required"]
+    assert step["transport"] == "test" and step["extraction_span_manifest"] == coverage.manifest(TEXT)
+    cfg["fact_span_contract"]["method"] = "wrong"
+    with pytest.raises(ProviderError):
+        jobs.call({"family": "responses", "model": "model"}, SimpleNamespace(provider="openai"),
+                  "style_reviewer", {"text": TEXT}, "", [], cfg)
