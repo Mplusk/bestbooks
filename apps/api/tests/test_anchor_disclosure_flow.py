@@ -139,6 +139,111 @@ def test_incomplete_or_duplicate_field_results_never_count(prepared):
         assert db.get(anchor_disclosure.DisclosureTask, task_id).status == "paused_review"
 
 
+def test_v3_allows_field_quote_from_input_even_when_not_repeated_in_summary(prepared):
+    # Synthetic evidence only: two unique operator-approved citations in one scene.
+    _, factory, _, body, bindings = prepared
+    body["supporting_quotes"] = ["Тим открыл окно.", "Тим"]
+    task_id = create(prepared)
+    with factory.begin() as db:
+        work = anchor_disclosure.claim(db, task_id)
+        task = db.get(anchor_disclosure.DisclosureTask, task_id)
+        record = synthetic_result(work, bindings[0])
+        record["output"]["field_assessments"][0]["quote"] = "Тим"
+        assert record["output"]["supporting_quotes"] == ["Тим открыл окно."]
+        assert anchor_disclosure.result_rejection(task, record, bindings[0]) is None
+        anchor_disclosure.complete(db, task_id, work["fence"], record)
+    with factory() as db:
+        task = db.get(anchor_disclosure.DisclosureTask, task_id)
+        assert task.status == "queued" and task.phase == "second"
+
+
+@pytest.mark.parametrize("change, code", [
+    ({"status": "UNKNOWN"}, "field_status_invalid"),
+    ({"reason": "  "}, "field_reason_missing"),
+    ({"quote": "неразрешённая цитата"}, "field_quote_not_input"),
+    ({"status": "FAIL"}, "field_verdict_conflict"),
+])
+def test_v3_reports_exact_safe_field_rejection(prepared, change, code):
+    _, factory, _, _, bindings = prepared
+    task_id = create(prepared)
+    with factory.begin() as db:
+        work = anchor_disclosure.claim(db, task_id)
+        task = db.get(anchor_disclosure.DisclosureTask, task_id)
+        record = synthetic_result(work, bindings[0])
+        record["output"]["field_assessments"][0].update(change)
+        assert anchor_disclosure.result_rejection(task, record, bindings[0]) == code
+        anchor_disclosure.complete(db, task_id, work["fence"], record)
+    with factory() as db:
+        task = db.get(anchor_disclosure.DisclosureTask, task_id)
+        assert task.status == "paused_review" and code in task.error
+        assert "неразрешённая цитата" not in task.error
+
+
+def test_v3_rejects_nonunique_input_quote_even_if_approved():
+    from types import SimpleNamespace
+    payload = {"scene_text": "Тим пришёл. Тим ушёл.", "anchor_id": "a", "anchor_version": 1,
+               "fingerprint": "f", "anchor_quote": "Тим пришёл.", "fields": {"subject": "Тим"},
+               "supporting_quotes": ["Тим пришёл.", "Тим"]}
+    task = SimpleNamespace(snapshot={"payload": payload}, status="running")
+    work = {"payload": payload, "payload_sha256": hashlib.sha256(anchor_disclosure.encoded(payload).encode()).hexdigest()}
+    binding = {"provider": "openai", "model": "offline", "resolved_model": "offline"}
+    record = synthetic_result(work, binding)
+    record["output"]["field_assessments"][0]["quote"] = "Тим"
+    assert anchor_disclosure.result_rejection(task, record, binding) == "field_quote_ambiguous"
+
+
+def test_legacy_v2_succeeded_proof_keeps_strict_validation_but_cannot_resume(prepared, monkeypatch):
+    from bookfactory import anchor_disclosure_worker as worker
+    from bookfactory.jobs import scene_context
+
+    client, factory, path, body, bindings = prepared
+    body["supporting_quotes"] = ["Тим открыл окно.", "Тим"]
+    task_id = create(prepared)
+    for index in (0, 1):
+        with factory.begin() as db:
+            work = anchor_disclosure.claim(db, task_id)
+        with factory.begin() as db:
+            anchor_disclosure.complete(db, task_id, work["fence"], synthetic_result(work, bindings[index]))
+    with factory.begin() as db:
+        task = db.get(anchor_disclosure.DisclosureTask, task_id)
+        assert task.status == "succeeded"
+        snapshot = copy.deepcopy(task.snapshot)
+        snapshot["worker_contract_sha256"] = anchor_disclosure.LEGACY_V2_CONTRACT_SHA256
+        task.snapshot, task.snapshot_hash = snapshot, anchor_disclosure.digest(snapshot)
+        db.flush()
+        assert anchor_disclosure.current(db, task)
+        assert scene_context(db, task.project_id, task.scene_id)["accepted_scene_anchor_evidence"][0]["disclosure_proof"]["task_id"] == task_id
+        # A future prompt/schema change does not erase the proven old contract.
+        with monkeypatch.context() as future:
+            future.setattr(worker, "INSTRUCTION", "Новый контракт будущей версии")
+            future.setattr(worker, "strict_schema", lambda _: {"future_schema": True})
+            assert anchor_disclosure.current(db, task)
+            assert scene_context(db, task.project_id, task.scene_id)["accepted_scene_anchor_evidence"][0]["disclosure_proof"]["task_id"] == task_id
+        unrelated = copy.deepcopy(snapshot)
+        unrelated["worker_contract_sha256"] = "0" * 64
+        task.snapshot, task.snapshot_hash = unrelated, anchor_disclosure.digest(unrelated)
+        db.flush()
+        assert not anchor_disclosure.current(db, task)
+        task.snapshot, task.snapshot_hash = snapshot, anchor_disclosure.digest(snapshot)
+        db.flush()
+        original = copy.deepcopy(task.first_result)
+        tampered = copy.deepcopy(original)
+        tampered["output"]["field_assessments"][0]["quote"] = "Тим"
+        task.first_result = tampered
+        db.flush()
+        assert not anchor_disclosure.verified_result(task, tampered, task.snapshot["bindings"][0])
+        assert "disclosure_proof" not in scene_context(db, task.project_id, task.scene_id)["accepted_scene_anchor_evidence"][0]
+        task.first_result = original
+        task.status = "queued"
+        db.flush()
+        assert anchor_disclosure.claim(db, task_id) is None
+        assert task.status == "paused_stale"
+        task.status, task.fence = "running", 99
+        db.flush()
+        anchor_disclosure.complete(db, task_id, 99, original)
+        assert task.status == "paused_stale"
+
+
 def test_missing_provider_response_identity_never_counts(prepared):
     _, factory, _, _, bindings = prepared
     task_id = create(prepared)

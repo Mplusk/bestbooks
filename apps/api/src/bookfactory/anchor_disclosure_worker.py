@@ -61,7 +61,7 @@ _PROVIDER_REQUEST_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 
 
 def contract_sha256():
-    contract = {"instruction": INSTRUCTION, "schema": strict_schema(DisclosureReview), "response_evidence_version": 2}
+    contract = {"instruction": INSTRUCTION, "schema": strict_schema(DisclosureReview), "response_evidence_version": 3}
     return hashlib.sha256(json.dumps(contract, ensure_ascii=False, sort_keys=True,
                                      separators=(",", ":")).encode("utf-8")).hexdigest()
 

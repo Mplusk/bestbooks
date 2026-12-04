@@ -22,6 +22,11 @@ from .db import Base, get_db
 
 router = APIRouter(tags=["Сверка временных привязок"])
 
+# Produced by executing contract_sha256() from git revision 9d8b48b.  Keep the
+# v2 validator below unchanged: this identifies the old instruction and schema,
+# independent of later edits to the live worker's prompt or output schema.
+LEGACY_V2_CONTRACT_SHA256 = "be43a52ea5508a03ff5073a00385c8af6f48269c7e65fb1f17b2cd3e7ead6cb3"
+
 
 class DisclosureTask(Base):
     __tablename__ = "anchor_disclosure_tasks"
@@ -256,8 +261,11 @@ def current(db, task, base_source=None):
     from .jobs import scene_context
     from .anchor_disclosure_worker import contract_sha256
     snap = task.snapshot
-    if (not isinstance(snap, dict) or digest(snap) != task.snapshot_hash
-        or snap.get("worker_contract_sha256") != contract_sha256()):
+    if not isinstance(snap, dict) or digest(snap) != task.snapshot_hash:
+        return False
+    stored_contract = snap.get("worker_contract_sha256")
+    if (stored_contract != contract_sha256()
+        and not (task.status == "succeeded" and stored_contract == LEGACY_V2_CONTRACT_SHA256)):
         return False
     try:
         project = db.get(literature.Project, task.project_id)
@@ -324,11 +332,23 @@ RESULT_REJECTIONS = {
     "supporting_quotes_invalid": "Не подтверждены цитаты из сцены",
     "field_coverage_invalid": "Проверены не все поля или есть повторения",
     "field_evidence_invalid": "Не подтверждены выводы или цитаты отдельных полей",
+    "field_status_invalid": "Для поля указан некорректный статус проверки",
+    "field_reason_missing": "Для поля не указано объяснение проверки",
+    "field_quote_not_input": "Цитата поля отсутствует среди исходных разрешённых цитат",
+    "field_quote_ambiguous": "Цитата поля неоднозначна в тексте сцены",
+    "field_verdict_conflict": "Общий положительный вывод противоречит оценке поля",
+    "contract_obsolete": "Версия незавершённой проверки устарела",
 }
 
 
 def result_rejection(task, result, binding):
     """Return a fixed diagnostic code, never provider text or manuscript data."""
+    legacy = task.snapshot.get("worker_contract_sha256") == LEGACY_V2_CONTRACT_SHA256
+    if legacy:
+        if task.status != "succeeded":
+            return "contract_obsolete"
+        from .anchor_disclosure_v2 import result_rejection_v2
+        return result_rejection_v2(task, result, binding)
     if not isinstance(result, dict) or not isinstance(result.get("output"), dict):
         return "result_missing"
     payload, output = task.snapshot["payload"], result["output"]
@@ -371,12 +391,16 @@ def result_rejection(task, result, binding):
         return "field_coverage_invalid"
     for item in assessments:
         quote, reason = item.get("quote"), item.get("reason")
-        if (not isinstance(item.get("status"), str) or item["status"] not in {"PASS", "FAIL", "INCONCLUSIVE"}
-            or not isinstance(reason, str) or not reason.strip()
-            or not isinstance(quote, str) or not quote or quote not in quotes
-            or payload["scene_text"].count(quote) != 1
-            or (output["status"] == "PASS" and item["status"] != "PASS")):
-            return "field_evidence_invalid"
+        if not isinstance(item.get("status"), str) or item["status"] not in {"PASS", "FAIL", "INCONCLUSIVE"}:
+            return "field_status_invalid"
+        if not isinstance(reason, str) or not reason.strip():
+            return "field_reason_missing"
+        if not isinstance(quote, str) or not quote or quote not in payload["supporting_quotes"]:
+            return "field_quote_not_input"
+        if payload["scene_text"].count(quote) != 1:
+            return "field_quote_ambiguous"
+        if output["status"] == "PASS" and item["status"] != "PASS":
+            return "field_verdict_conflict"
     return None
 
 
