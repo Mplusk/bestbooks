@@ -247,7 +247,7 @@ def test_anchored_review_then_revalidate_is_auditable(client, monkeypatch):  # n
                 status="running",
                 fence=1,
                 binding={"provider": "fixture", "model": "offline"},
-                verification_binding={"provider": "fixture", "model": "second"},
+                verification_binding={"independent_review_method": "blind-source-only-v1", "provider": "fixture", "model": "second"},
                 manifest=manifest,
                 manifest_sha256=literature.manifest_hash(manifest),
             )

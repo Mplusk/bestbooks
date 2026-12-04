@@ -156,12 +156,21 @@ def test_whole_chapter_and_freshness(client, monkeypatch):  # noqa: F811
     audits.audit_chapter.run(id)
     row = latest()
     assert row["status"] == "PASS", row
+    assert row["current"] and row["admission_confirmed"]
     assert row["report"]["quality"]["scope"] == "chapter"
     assert row["report"]["coverage"][0]["revision_id"] == first["revision_id"]
     assert not blocked()
     with client.factory.begin() as db:
         audit = db.get(audits.ChapterAudit, id)
         verification = audit.verification_report
+        audit.verification_report = {k: v for k, v in verification.items() if k != "independent_review_method"}
+    old = latest()
+    assert old["current"] and not old["admission_confirmed"]
+    with client.factory.begin() as db:
+        audit = db.get(audits.ChapterAudit, id)
+        audit.verification_report = verification
+    with client.factory.begin() as db:
+        audit = db.get(audits.ChapterAudit, id)
         audit.verification_report = {**verification, "output": {**verification["output"], "coverage": []}}
         db.flush()
         assert chapters.publication_blockers(db, p, b)
@@ -232,7 +241,7 @@ def test_second_stage_unknown_preserves_primary_without_retry(client, monkeypatc
     class Transport:
         def count_tokens(self, *_): return 100
         def generate(self, model, family, system, payload, limit, schema):
-            seen.append((model, json.loads(payload)))
+            seen.append((model, json.loads(payload), system))
             if model == 'v':
                 raise ProviderError('unknown_remote_outcome')
             return SimpleNamespace(text=json.dumps(raw), model='first', response_id='first-response')
@@ -248,7 +257,9 @@ def test_second_stage_unknown_preserves_primary_without_retry(client, monkeypatc
     assert stopped['status'] == 'unknown_remote_outcome'
     assert stopped['verification_status'] == 'unknown_remote_outcome'
     assert stopped['report'] == waiting['report']
-    assert seen[-1][1]['previous_audit'] == waiting['report']
+    assert 'previous_audit' not in seen[-1][1]
+    assert json.dumps(waiting['report']) not in json.dumps(seen[-1][1])
+    assert 'предыдущий отчёт' not in seen[-1][2]
     audits.audit_chapter.run(rid)
     assert len(seen) == 2
     with client.factory.begin() as db:

@@ -523,7 +523,7 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
             status="running",
             fence=1,
             binding={"provider": "fixture", "model": "offline", "routing_version": 1, "preset": "custom"},
-            verification_binding={"provider": "fixture", "model": "second"},
+            verification_binding={"independent_review_method": "blind-source-only-v1", "provider": "fixture", "model": "second"},
             manifest=manifest,
             manifest_sha256=literature.manifest_hash(manifest),
         )

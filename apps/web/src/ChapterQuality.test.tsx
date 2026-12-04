@@ -4,6 +4,11 @@ import {cleanup, fireEvent, render, screen} from '@testing-library/react';
 import {ChapterResult} from './ChapterQuality';
 
 afterEach(cleanup);
+it('does not present an old pass as a confirmed blind review of the chapter', () => {
+  render(<ChapterResult title="Дорога" row={{id:'old', current:true, status:'PASS', created_at:'2026-12-03', provider:'fixture', model:'test', revisions:[]}}/>);
+  expect(screen.getByText('Проверка не подтверждена для допуска')).toBeTruthy();
+  expect(screen.getByText(/Совпадение текста не подтверждает независимую слепую проверку/)).toBeTruthy();
+});
 it('keeps an old score historical and shows both transition quotes', () => {
   render(<ChapterResult title="Дорога" row={{
     id:'audit',current:false,status:'FAIL',created_at:'2026-12-03',provider:'fixture',model:'test',

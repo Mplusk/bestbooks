@@ -21,6 +21,27 @@ def test_actual_models_must_match_known_resolved_versions():
     assert independent.matches_pinned(first, second, {"primary_resolved_model": "a", "resolved_model": "b"})
     assert not independent.matches_pinned(first, second, {"primary_resolved_model": "a", "resolved_model": "different"})
 
+
+def test_segmented_verifier_only_sees_its_own_segment_results():
+    from bookfactory import lqe_segments
+    manifest = {"chapter_title": "Глава", "system": "Проверь",
+                "scenes": [{"revision_id": "r", "title": "Сцена", "source": {"text": "Рукопись"}}]}
+    first = {"sentinel": "FIRST_REPORT_SECRET"}
+    system, part = lqe_segments.request(manifest, [], first)
+    assert "FIRST_REPORT_SECRET" not in str((system, part))
+    second_parts = [{"output": {"summary": "SECOND_REVIEW"}}]
+    system, synthesis = lqe_segments.request(manifest, second_parts, first)
+    assert "FIRST_REPORT_SECRET" not in str((system, synthesis))
+    assert synthesis["scenes"][0]["review"]["summary"] == "SECOND_REVIEW"
+
+
+def test_obsolete_inflight_binding_rejected_before_provider_lookup(monkeypatch):
+    def forbidden(*_):
+        raise AssertionError("old audit must not contact provider")
+    monkeypatch.setattr(independent.providers, "effective", forbidden)
+    assert not independent.current(None, "project", "book", {})
+    assert not independent.current(None, "project", "book", {"independent_review_method": "old"})
+
 @pytest.mark.parametrize('which', ['primary', 'verifier'])
 def test_preflight_rejects_cross_alias_even_if_one_resolved_version_is_unknown(monkeypatch, which):
     primary = {'model': 'primary', 'connection_id': 'a'}
@@ -53,7 +74,7 @@ def test_primary_failure_cannot_be_promoted_by_second_pass(monkeypatch):
         item.status, item.report = "PASS", second
         independent.finish_phase(None, item, "b")
         assert item.audit_phase == "complete" and item.status == status
-        assert item.report == first and item.verification_report == second
+        assert item.report == first and item.verification_report == {**second, "independent_review_method": independent.BLIND_AUDIT_METHOD}
 
 def test_release_revalidates_both_full_reports_and_every_call(monkeypatch):
     from bookfactory.book_audits import verified_book_audit
@@ -65,11 +86,18 @@ def test_release_revalidates_both_full_reports_and_every_call(monkeypatch):
     report = {'summary': 'Готово', 'findings': [], 'chapter_coverage': coverage,
               'series_coverage': coverage, 'anchor_coverage': [], 'problems': [],
               'method': 'complete_text', 'manifest_sha256': digest, 'calls': [{'model': 'first'}]}
-    second = {**report, 'calls': [{'model': 'second'}]}
+    second = {**report, 'calls': [{'model': 'second'}], 'independent_review_method': independent.BLIND_AUDIT_METHOD}
     item = SimpleNamespace(audit_phase='complete', status='PASS', primary_status='PASS',
         verification_status='PASS', report=report, primary_report=report, verification_report=second,
-        verification_binding={}, binding={}, project_id='p', book_id='b', manifest=manifest, manifest_sha256=digest)
+        verification_binding={'independent_review_method': independent.BLIND_AUDIT_METHOD}, binding={}, project_id='p', book_id='b', manifest=manifest, manifest_sha256=digest)
     assert verified_book_audit(None, item)
+    # Old reports and half-upgraded records cannot establish a blind review.
+    item.verification_binding = {}
+    assert not verified_book_audit(None, item)
+    item.verification_binding = {'independent_review_method': independent.BLIND_AUDIT_METHOD}
+    item.verification_report = {k: v for k, v in second.items() if k != 'independent_review_method'}
+    assert not verified_book_audit(None, item)
+    item.verification_report = second
     for changed in ({**second, 'summary': ''}, {**second, 'chapter_coverage': None},
                     {**second, 'calls': [{'model': 'second'}, None]},
                     {**second, 'findings': [{'revision_id': 'r', 'severity': 'minor', 'quote': 'нет',
@@ -85,10 +113,10 @@ def test_atomic_chapter_acceptance_requires_both_complete_reports(monkeypatch):
     digest = manifest_hash(manifest)
     report = {'summary': 'Подтверждено', 'findings': [], 'problems': [], 'manifest_sha256': digest,
               'actual_model': 'first', **{x: {'status': 'PASS', 'reason': 'Проверено'} for x in DIMENSIONS}}
-    second = {**report, 'actual_model': 'second'}
+    second = {**report, 'actual_model': 'second', 'independent_review_method': independent.BLIND_AUDIT_METHOD}
     item = SimpleNamespace(audit_phase='complete', status='PASS', primary_status='PASS',
         verification_status='PASS', report=report, primary_report=report, verification_report=second,
-        verification_binding={}, binding={}, project_id='p', manifest=manifest, manifest_sha256=digest)
+        verification_binding={'independent_review_method': independent.BLIND_AUDIT_METHOD}, binding={}, project_id='p', manifest=manifest, manifest_sha256=digest)
     assert verified_branch_audit(None, item, 'b')
     item.verification_report = {**second, 'continuity': {'status': 'PASS', 'reason': ''}}
     assert not verified_branch_audit(None, item, 'b')

@@ -278,6 +278,7 @@ def ensure_current(db, row):
     ):
         return False
     def valid(report, primary=None):
+        report = {k: v for k, v in report.items() if k != "independent_review_method"}
         if "segments" in report:
             from .lqe_segments import combine
             result = combine(row.manifest, report["segments"], report["synthesis"], primary)
@@ -420,6 +421,13 @@ def results(project_id: str, chapter_id: str, db: Database):
         )
     except HTTPException:
         digest = None
+    def admission_confirmed(a):
+        if not audits or a.id != audits[0].id or a.status != "PASS" or a.manifest_sha256 != digest:
+            return False
+        try:
+            return bool(ensure_current(db, a))
+        except (HTTPException, ValueError, TypeError, KeyError, AttributeError):
+            return False
     return {
         "title": title.title,
         "scenes": [
@@ -443,6 +451,7 @@ def results(project_id: str, chapter_id: str, db: Database):
                 "provider": a.binding["provider"],
                 "manifest_sha256": a.manifest_sha256,
                 "current": a.manifest_sha256 == digest,
+                "admission_confirmed": admission_confirmed(a),
                 "report": a.report or a.primary_report,
                 "audit_phase": a.audit_phase,
                 "primary_status": a.primary_status,

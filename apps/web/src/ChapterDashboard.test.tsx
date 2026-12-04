@@ -14,6 +14,7 @@ const data = {
   reports: [
     {
       current: true,
+      admission_confirmed: true,
       status: 'PASS',
       model: 'fixture',
       report: {
@@ -49,6 +50,10 @@ it('counts actual Russian prose, short samples, and a moving vocabulary window',
 });
 it('withholds old scores and never counts missing or mismatched transitions as passed', () => {
   expect(chapterRow(c, source, data).passed).toBe(true);
+  const legacy = structuredClone(data);
+  legacy.reports[0].admission_confirmed = false;
+  expect(chapterRow(c, source, legacy).passed).toBe(false);
+  expect(chapterRow(c, source, legacy).status).toBe('Проверка не подтверждена');
   expect(chapterRow(c, source, data, true).quality).toBeUndefined();
   expect(chapterRow({ ...c, scene_ids: ['b', 'a'] }, source, data).quality).toBeUndefined();
   const old = structuredClone(data);

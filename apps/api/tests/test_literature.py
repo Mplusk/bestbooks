@@ -676,11 +676,11 @@ def test_complete_scoped_validation_accepts_atomically_and_rejects_reuse(client,
             status="PASS",
             binding={"routing_version": 1, "preset": "custom"},
             audit_phase="complete", primary_status="PASS", verification_status="PASS",
-            verification_binding={"model": "second", "provider": "fixture"},
+            verification_binding={"independent_review_method": "blind-source-only-v1", "model": "second", "provider": "fixture"},
             manifest=manifest,
             manifest_sha256=manifest_hash(manifest),
             report=report_data, primary_report=report_data,
-            verification_report={**report_data, "calls": [{"model": "second"}]},
+            verification_report={"independent_review_method": "blind-source-only-v1", **report_data, "calls": [{"model": "second"}]},
         )
         db.add(audit)
     released = client.post(release_path, json={"audit_id": "test-audit"})
@@ -888,7 +888,7 @@ def test_multiscene_book_audit_and_release_are_bound_to_frozen_inputs(client, mo
                     manifest=manifest,
                     manifest_sha256=manifest_hash(manifest),
                     binding=binding,
-                    verification_binding={"provider": "fixture", "model": "second"},
+                    verification_binding={"independent_review_method": "blind-source-only-v1", "provider": "fixture", "model": "second"},
                 )
             )
     with client.factory.begin() as db:

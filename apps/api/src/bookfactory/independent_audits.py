@@ -3,6 +3,7 @@ from fastapi import HTTPException
 from . import providers
 
 ROLES = ("continuity_reviewer", "style_reviewer", "series_auditor", "regression_reviewer")
+BLIND_AUDIT_METHOD = "blind-source-only-v1"
 
 def canonical(model):
     if not isinstance(model, str):
@@ -30,11 +31,12 @@ def choose(db, project_id, book_id, primary):
         return {**selected, "role": role, "provider": conn.provider, "family": family,
                 "credential_generation": conn.generation, "input_limit": model.input_limit,
                 "catalog_output_limit": model.output_limit, "routing_version": profile["version"],
-                "resolved_model": resolved or None, "primary_resolved_model": first_resolved or None}
+                "resolved_model": resolved or None, "primary_resolved_model": first_resolved or None,
+                "independent_review_method": BLIND_AUDIT_METHOD}
     raise HTTPException(409, "Для независимой проверки назначьте и проверьте вторую модель в настройках ИИ")
 
 def current(db, project_id, book_id, binding, primary=None):
-    if not isinstance(binding, dict):
+    if not isinstance(binding, dict) or binding.get("independent_review_method") != BLIND_AUDIT_METHOD:
         return False
     try:
         profile = providers.effective(db, project_id, book_id)
@@ -112,7 +114,7 @@ def finish_phase(db, item, book_id):
         second_status = item.status
         item.verification_status = second_status
         if second_status in ("PASS", "FAIL", "INCONCLUSIVE") and current(db, item.project_id, book_id, item.verification_binding, item.binding) and different(item.primary_report, second) and matches_pinned(item.primary_report, second, item.verification_binding):
-            item.verification_report = second
+            item.verification_report = {**second, "independent_review_method": BLIND_AUDIT_METHOD}
             item.audit_phase = "complete"
             item.status = ("FAIL" if "FAIL" in (item.primary_status, second_status) else
                            "PASS" if item.primary_status == second_status == "PASS" else "INCONCLUSIVE")
@@ -128,7 +130,11 @@ def verified(db, item, book_id):
     def clean(report):
         return (isinstance(report, dict) and report.get("manifest_sha256") == item.manifest_sha256 and
                 not report.get("problems") and not report.get("quality", {}).get("blockers"))
-    return bool(item.audit_phase == "complete" and item.status == "PASS" and
+    return bool(isinstance(item.verification_binding, dict)
+                and item.verification_binding.get("independent_review_method") == BLIND_AUDIT_METHOD
+                and isinstance(item.verification_report, dict)
+                and item.verification_report.get("independent_review_method") == BLIND_AUDIT_METHOD
+                and item.audit_phase == "complete" and item.status == "PASS" and
                 item.primary_status == "PASS" and item.verification_status == "PASS" and
                 item.report and item.primary_report == item.report and item.verification_report and
                 clean(item.primary_report) and clean(item.verification_report) and

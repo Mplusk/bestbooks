@@ -93,7 +93,7 @@ def test_complete_audit_requires_current_evidence_for_every_anchor(isolated_engi
             run = book_audits.BookAudit(id=literature.uid(), project_id=project, book_id=book,
                 status='running', fence=1, manifest=current_manifest,
                 manifest_sha256=literature.manifest_hash(current_manifest), binding={},
-                verification_binding={'provider':'test', 'model':'second'})
+                verification_binding={"independent_review_method": "blind-source-only-v1", 'provider':'test', 'model':'second'})
             db.add(run)
             db.flush()
             report = {'summary': 'ok', 'findings': [], 'anchor_coverage': covers,
@@ -126,6 +126,7 @@ def test_multiple_passes_must_cover_anchor_in_scene_and_synthesis():
             self.scene_anchor = scene_anchor
             self.scene_reason = scene_reason
             self.payloads = []
+            self.instructions = []
 
         def count_tokens(self, model, material):
             return 5000 if '"книги"' in material else 10
@@ -133,6 +134,7 @@ def test_multiple_passes_must_cover_anchor_in_scene_and_synthesis():
         def generate(self, model, family, instruction, payload, limit, schema):
             data = json.loads(payload)
             self.payloads.append(data)
+            self.instructions.append(instruction)
             scene_pass = 'сцена' in data
             out = {'summary': 'ok', 'findings': [],
                    'chapter_coverage': {'status': 'PASS', 'reason': 'ok'},
@@ -143,11 +145,19 @@ def test_multiple_passes_must_cover_anchor_in_scene_and_synthesis():
 
     binding = {'model': 'fixture', 'family': 'test'}
     api = Transport(omit_scene=True)
-    report = audit_worker.review_book(api, binding, manifest, 1000, 1000)
+    report = audit_worker.review_book(api, binding, manifest, 1000, 1000, primary_report={'sentinel': 'FIRST_REPORT_SECRET'})
     assert report['method'] == 'scene_reviews_and_series_synthesis'
+    assert 'FIRST_REPORT_SECRET' not in json.dumps(api.payloads)
+    assert all('предыдущий отчёт' not in instruction for instruction in api.instructions)
     assert report['chapter_coverage']['status'] == 'INCONCLUSIVE'
     assert api.payloads[-1]['привязки'] == [a]
     assert api.payloads[-1]['сводки'][0]['anchor_coverage'] == []
+    assert api.payloads[-1]['сводки'][0]['summary'] == 'ok'
+    api = Transport(omit_scene=False)
+    api.count_tokens = lambda *_: 10
+    report = audit_worker.review_book(api, binding, manifest, 1000, 1000, primary_report={'sentinel': 'FIRST_REPORT_SECRET'})
+    assert report['method'] == 'complete_text'
+    assert 'FIRST_REPORT_SECRET' not in json.dumps(api.payloads)
     api = Transport(omit_scene=False)
     report = audit_worker.review_book(api, binding, manifest, 1000, 1000)
     assert report['chapter_coverage']['status'] == 'PASS'

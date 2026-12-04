@@ -308,7 +308,7 @@ def test_chapter_acceptance_promotes_all_only_after_audits(client, monkeypatch):
         },
     )
     monkeypatch.setattr(chapter_audits, "adapter", lambda *_: FakeAdapter())
-    monkeypatch.setattr(independent_audits, "choose", lambda *_: {"connection_id": "critic", "model": "critic", "provider": "gemini", "family": "responses", "role": "style_reviewer"})
+    monkeypatch.setattr(independent_audits, "choose", lambda *_: {"independent_review_method": "blind-source-only-v1", "connection_id": "critic", "model": "critic", "provider": "gemini", "family": "responses", "role": "style_reviewer"})
     monkeypatch.setattr(independent_audits, "current", lambda *_: True)
     monkeypatch.setattr(chapter_audits, "heartbeat", lambda *_: nullcontext())
     monkeypatch.setattr(permits, "permit", lambda: nullcontext())
@@ -637,7 +637,7 @@ def test_branch_campaign_advances_only_after_branch_final_validation(client, mon
 
     monkeypatch.setattr(chapter_audits, "adapter", lambda *_: FakeAdapter())
     from bookfactory import independent_audits
-    monkeypatch.setattr(independent_audits, "choose", lambda *_: {"connection_id": "critic", "model": "critic", "provider": "gemini", "family": "responses", "role": "style_reviewer"})
+    monkeypatch.setattr(independent_audits, "choose", lambda *_: {"independent_review_method": "blind-source-only-v1", "connection_id": "critic", "model": "critic", "provider": "gemini", "family": "responses", "role": "style_reviewer"})
     monkeypatch.setattr(independent_audits, "current", lambda *_: True)
     with client.factory.begin() as db:
         campaigns.begin_branch_audit(db, db.get(campaigns.Campaign, cid))

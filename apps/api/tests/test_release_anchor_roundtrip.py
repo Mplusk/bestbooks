@@ -86,11 +86,11 @@ def stage(db, p, b, s, anchored):
         status="PASS",
         binding={"routing_version": 1, "preset": "custom"},
         audit_phase="complete", primary_status="PASS", verification_status="PASS",
-        verification_binding={"model": "second", "provider": "fixture"},
+        verification_binding={"independent_review_method": "blind-source-only-v1", "model": "second", "provider": "fixture"},
         manifest=manifest,
         manifest_sha256=digest,
         report=report, primary_report=report,
-        verification_report={**report, "calls": [{"model": "second"}]},
+        verification_report={"independent_review_method": "blind-source-only-v1", **report, "calls": [{"model": "second"}]},
     )
     db.add(audit)
     db.flush()
@@ -160,7 +160,7 @@ def test_release_inherits_and_restores_checked_chronology(client, monkeypatch):
                 ],
             }
             audit.primary_report = audit.report
-            audit.verification_report = {**audit.report, 'calls': [{'model': 'second'}]}
+            audit.verification_report = {'independent_review_method': 'blind-source-only-v1', **audit.report, 'calls': [{'model': 'second'}]}
         result = client.post(path, json={"audit_id": audit_id})
         assert result.status_code == 201, result.text
     last = anchor["fingerprint"]

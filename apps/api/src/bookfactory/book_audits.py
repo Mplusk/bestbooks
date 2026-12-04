@@ -567,7 +567,6 @@ def claim_book_audit(db: Session, audit_id: str) -> dict | None:
         "manifest": item.manifest,
         "context": item.manifest,
         "binding": item.verification_binding if item.audit_phase == "verification" else item.binding,
-        "primary_report": item.primary_report if item.audit_phase == "verification" else None,
         "fence": item.fence,
     }
 

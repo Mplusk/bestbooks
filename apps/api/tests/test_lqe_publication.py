@@ -113,8 +113,8 @@ def test_current_quality_and_audit_required(client, monkeypatch):  # noqa: F811
                 manifest_sha256=digest,
                 binding=binding,
                 audit_phase="complete", primary_status="PASS", verification_status="PASS",
-                verification_binding={"model": "second", "provider": "gemini"},
-                report=audit_report, primary_report=audit_report, verification_report=verification,
+                verification_binding={"independent_review_method": "blind-source-only-v1", "model": "second", "provider": "gemini"},
+                report=audit_report, primary_report=audit_report, verification_report={**verification, "independent_review_method": "blind-source-only-v1"},
             )
         )
     assert client.get(path).json()["status"] == "BLOCKED"

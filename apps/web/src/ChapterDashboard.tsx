@@ -12,6 +12,7 @@ type Data = {
   scenes: { scene_id: string; revision_id: string }[];
   reports: {
     current: boolean;
+    admission_confirmed?: boolean;
     status: string;
     model: string;
     error?: string;
@@ -111,7 +112,7 @@ export function chapterRow(
         t.right_revision_id === texts[i + 1]?.revision_id,
     );
   const passed = !!(
-    row?.status === 'PASS' &&
+    row?.status === 'PASS' && row.admission_confirmed === true &&
     quality &&
     Number.isFinite(quality.total) &&
     !quality.blockers.length &&
@@ -131,7 +132,7 @@ export function chapterRow(
             : !row
               ? 'Оценка устарела'
               : row.status === 'PASS' && !passed
-                ? 'Неполная проверка'
+                ? 'Проверка не подтверждена'
                 : (names[row.status] ?? row.status);
   return { c, stats, row, quality, pairs, passed, status, validPairs };
 }

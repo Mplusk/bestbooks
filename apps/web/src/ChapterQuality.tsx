@@ -12,7 +12,7 @@ type Quality = {
   evidence:{quote:string; severity:string; explanation:string; recommendation:string; scene_id:string}[];
 };
 type Audit = {
-  id:string; current:boolean; status:string; error?:string; created_at:string;
+  id:string; current:boolean; admission_confirmed?:boolean; status:string; error?:string; created_at:string;
   provider:string; model:string; revisions:Scene[];
   audit_phase?:string; primary_status?:string|null; verification_status?:string|null; verification_report?:unknown;
   verification_model?:string|null; verification_provider?:string|null;
@@ -27,7 +27,8 @@ const labels:Record<string,string> = {
 function download(title:string, row:Audit, markdown:boolean) {
   const data=JSON.stringify({title,...row},null,2);
   const safe=(s:string)=>s.replace(/[<>&\\`*_{}[\]()#+.!|~-]/g,'\\$&');
-  const body=markdown ? ['# '+safe(title),safe(labels[row.status]??row.status), scoreExplanation,
+  const state = row.status === 'PASS' && row.admission_confirmed !== true ? 'Проверка не подтверждена для допуска' : (labels[row.status]??row.status);
+  const body=markdown ? ['# '+safe(title),safe(state), scoreExplanation,
     ...row.revisions.map(s=>safe(s.title)+' · '+s.revision_id),
     ...criteria.map(([k,n])=>n+' · '+(row.report?.quality?.scores[k]??'—')),
     ...(row.report?.quality?.evidence??[]).map(f=>safe([f.quote,f.explanation,f.recommendation].join(' — '))),
@@ -41,8 +42,9 @@ export function ChapterResult({title,row}:{title:string;row:Audit}) {
   const second = row.verification_report && typeof row.verification_report === 'object' && !Array.isArray(row.verification_report)
     ? row.verification_report as {quality?:Quality} : null;
   return <article className="quality-report">
-    <strong>{labels[row.status]??row.status}</strong>
+    <strong>{row.status === 'PASS' && row.admission_confirmed !== true ? 'Проверка не подтверждена для допуска' : (labels[row.status]??row.status)}</strong>
     {!row.current && <p className="notice">Историческая оценка. Актуальность не подтверждена.</p>}
+    {row.current && row.status === 'PASS' && row.admission_confirmed !== true && <p className="notice">Совпадение текста не подтверждает независимую слепую проверку. Для допуска нужна новая актуальная проверка.</p>}
     <p>{new Date(row.created_at).toLocaleString('ru-RU')} · {row.provider} · {row.report?.output?._actual_model||row.model}</p>
     {row.audit_phase === 'verification' && <p>Повторная независимая проверка ещё не завершена.</p>}
     {row.primary_status && <p>Первая оценка: {labels[row.primary_status] || row.primary_status}. Повторная оценка: {row.verification_status ? (labels[row.verification_status] || row.verification_status) : 'ещё нет результата'}.</p>}
