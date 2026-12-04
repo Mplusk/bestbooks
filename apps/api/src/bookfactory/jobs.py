@@ -1328,6 +1328,16 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
             stream=role == "writer",
         )
         response = dict(actual_model=result.model, response_id=result.response_id, transport=transport)
+        # GigaChat structured responses may omit body `id`.  Preserve only the
+        # UUID obtained by the adapter from the actual response header, keeping
+        # it separate from body IDs. Test adapters remain transport=test and
+        # cannot establish provider provenance by carrying this value alone.
+        header_id = getattr(result, "provider_request_id", None)
+        if (role == "extractor" and c.provider == "gigachat" and isinstance(api, GigaChatAdapter)
+            and getattr(result, "identifier_source", None) == "response_header"
+            and isinstance(header_id, str) and re.fullmatch(
+                r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", header_id)):
+            response.update(provider_request_id=header_id, identifier_source="response_header")
         try:
             output = cls.model_validate_json(result.text).model_dump() if cls else result.text
         except ValidationError as exc:
