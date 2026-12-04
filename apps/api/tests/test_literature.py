@@ -647,8 +647,18 @@ def test_complete_scoped_validation_accepts_atomically_and_rejects_reuse(client,
         },
     ]
     with client.factory.begin() as db:
-        report = final_validate(db, p["id"], s["id"], s["revision_id"], source, steps)
+        from bookfactory import jobs, literature
+        from fastapi.encoders import jsonable_encoder
+        steps[0].update(provider="openai", actual_model="extractor", model="extractor", transport="provider")
+        steps[1].update(provider="openai", actual_model="critic-a", model="critic-a", transport="provider")
+        steps[2].update(provider="deepseek", actual_model="critic-b", model="critic-b", transport="provider")
+        run = jobs.Run(id=literature.uid(), project_id=p["id"], scene_id=s["id"], kind="review",
+                       body_hash="synthetic", status="succeeded", source=source,
+                       routing={"bindings": {step["role"]: {"provider": step["provider"], "model": step["model"]} for step in steps}}, instructions="", steps=[])
+        db.add(run)
+        report = final_validate(db, p["id"], s["id"], s["revision_id"], source, steps, run)
         assert report["status"] == "PASS"
+        run.steps = steps + [{"role": "final_validate", "status": "PASS", "output": jsonable_encoder(report)}]
     route = f"/api/v1/projects/{p['id']}/scenes/{s['id']}/accept"
     payload = {
         "expected_revision_id": s["revision_id"],
@@ -1256,6 +1266,9 @@ def test_knowledge_provenance_survives_archive_with_remapped_event(client):
 def test_replacing_accepted_scene_requires_review_for_removed_facts_and_deduplicates(
     client, monkeypatch
 ):
+    # This isolated regression exercises replacement/deduplication after the
+    # separate review-provenance gate (covered by test_scene_independence).
+    monkeypatch.setattr("bookfactory.literature.require_current_scene_review_method", lambda *_: None)
     from sqlalchemy import select
     from bookfactory.branches import BranchHead, main_branch
     from bookfactory.literature import Fact, Scene, Validation, manifest_hash, uid

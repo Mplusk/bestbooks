@@ -750,15 +750,7 @@ def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Dep
         or report.coverage.get("not_run")
     ):
         raise HTTPException(409, "Обязательные проверки не завершены")
-    # Older custom-profile reports did not establish model independence.
-    if report.coverage.get("independent_review") != "PASS":
-        from .jobs import Run
-        runs = db.scalars(select(Run).where(Run.project_id == project_id, Run.scene_id == scene_id)).all()
-        if any(run.routing.get("preset") == "custom" and any(
-            s.get("role") == "final_validate" and isinstance(s.get("output"), dict)
-            and s["output"].get("id") == report.id for s in (run.steps or []) if isinstance(s, dict)
-        ) for run in runs):
-            raise HTTPException(409, "Для принятия нужна новая независимая проверка другой моделью")
+    require_current_scene_review_method(db, project_id, scene_id, report)
     from .lqe_independent import require_latest_for_acceptance
     require_latest_for_acceptance(db, project_id, scene_id, obj.revision_id, report.created_at)
     from .branches import BranchHead, CanonCommit, main_branch
@@ -1187,14 +1179,63 @@ def save_ai_extractions(
     }
 
 
-def independent_scene_review(db, run, revision, selected, steps):
-    """Verify actual identities of each generated input and at least one reviewer."""
-    from .jobs import Run
-    from .planning import different_models
+def require_current_scene_review_method(db, project_id, scene_id, report):
+    """A marker alone or an archive without original calls is not provenance."""
+    from .jobs import Run, valid_reused_extraction
+    from .lqe_independent import model_name
+    if (report.coverage.get("independent_review") != "PASS"
+        or report.coverage.get("scene_review_method") != "two-actual-reviewers-v1"):
+        raise HTTPException(409, "Для принятия нужна новая независимая проверка другой моделью")
+    runs = db.scalars(select(Run).where(Run.project_id == project_id, Run.scene_id == scene_id)).all()
+    matches = [(run, step) for run in runs for step in (run.steps or [])
+               if isinstance(step, dict) and step.get("role") == "final_validate"
+               and isinstance(step.get("output"), dict) and step["output"].get("id") == report.id]
+    if len(matches) != 1:
+        raise HTTPException(409, "Для принятия нужна новая независимая проверка другой моделью")
+    run, step = matches[0]
+    output = step["output"]
+    if (step.get("status") != "PASS" or output.get("status") != "PASS"
+        or output.get("scene_id") != scene_id or output.get("revision_id") != report.revision_id or output.get("coverage") != report.coverage
+        or output.get("issues") != report.issues or not isinstance(run.source, dict)
+        or run.kind not in {"write", "review"} or run.source.get("scene_revision_id") != report.revision_id):
+        raise HTTPException(409, "Повреждено происхождение итоговой проверки")
+    wanted = manifest_hash(run.source)
+    if report.coverage.get("source_manifest_hash") != wanted:
+        raise HTTPException(409, "Повреждено происхождение итоговой проверки")
+    selected = {}
+    for role in ("extractor", "continuity_reviewer", "style_reviewer"):
+        candidates = [s for s in run.steps if isinstance(s, dict) and s.get("role") == role
+                      and s.get("target_revision_id") == report.revision_id
+                      and ((s.get("status") == "succeeded" and s.get("source_manifest_hash") == wanted)
+                           or (role == "extractor" and s.get("status") == "reused"
+                               and valid_reused_extraction(db, run, s)))]
+        if not candidates:
+            raise HTTPException(409, "Не подтверждены исходные вызовы проверки")
+        selected[role] = candidates[-1]
+    rev = db.get(Revision, report.revision_id)
+    if (not rev or rev.scene_id != scene_id or not independent_scene_review(db, run, rev, selected, run.steps)
+        or not all(model_name(selected[r].get("actual_model")) for r in selected)):
+        raise HTTPException(409, "Не подтверждена независимость фактических моделей")
 
-    reviewers = [selected.get(role) or {} for role in ("continuity_reviewer", "style_reviewer")]
-    producer = selected.get("extractor") or {}
-    if not any(different_models(producer, reviewer) for reviewer in reviewers):
+
+def independent_scene_review(db, run, revision, selected, steps):
+    """Require two distinct actual reviewers and independence from each producer."""
+    from .jobs import Run
+
+    reviewers = []
+    for role in ("continuity_reviewer", "style_reviewer"):
+        reviewer = scene_step_identity(run, role, selected.get(role) or {})
+        if not reviewer:
+            return False
+        reviewers.append(reviewer)
+    raw_producer = selected.get("extractor") or {}
+    producer_run = db.get(Run, raw_producer.get("origin_run_id")) if raw_producer.get("status") == "reused" else run
+    producer = scene_step_identity(producer_run, "extractor", raw_producer)
+    if not producer:
+        return False
+    if not distinct_scene_reviewers(*reviewers):
+        return False
+    if not any(distinct_scene_reviewers(producer, reviewer) for reviewer in reviewers):
         return False
     if revision.source != "ai":
         return True
@@ -1208,13 +1249,56 @@ def independent_scene_review(db, run, revision, selected, steps):
             if not isinstance(step, dict) or step.get("result_revision_id") != revision.id:
                 continue
             if step.get("role") == "writer":
-                candidates.append(step)
+                candidates.append(scene_step_identity(candidate, "writer", step))
             elif step.get("role") in {"regression_previous", "regression_original"}:
                 editors = [s for s in candidate_steps[:i] if isinstance(s, dict) and s.get("role") == "editor" and s.get("status") == "succeeded"]
                 if editors:
-                    candidates.append(editors[-1])
-    return bool(candidates and all(any(different_models(candidate, reviewer) for reviewer in reviewers)
+                    candidates.append(scene_step_identity(candidate, "editor", editors[-1]))
+    return bool(candidates and all(candidate and any(distinct_scene_reviewers(candidate, reviewer) for reviewer in reviewers)
                                    for candidate in candidates))
+
+
+def scene_step_identity(run, role, step):
+    """Verify the actual call against its own frozen route, including fallback."""
+    from .lqe_independent import model_name
+    if run is None or not isinstance(step, dict):
+        return None
+    if step.get("status") != "succeeded" and not (role == "extractor" and step.get("status") == "reused"):
+        return None
+    routing = getattr(run, "routing", None)
+    if not isinstance(routing, dict):
+        return None
+    bindings = routing.get("bindings", {})
+    route = bindings.get(role) if isinstance(bindings, dict) else None
+    if not isinstance(route, dict):
+        return None
+    index = step.get("fallback_index")
+    choices = route.get("fallbacks") or []
+    if index is not None:
+        if type(index) is not int or not isinstance(choices, list) or index < 0 or index >= len(choices):
+            return None
+        route = choices[index]
+    if (step.get("transport") != "provider" or not isinstance(route, dict) or not route.get("provider") or not route.get("model")
+        or step.get("provider") != route.get("provider") or step.get("model") != route.get("model")
+        or not model_name(step.get("actual_model"))):
+        return None
+    result = dict(step)
+    if route.get("resolved_model"):
+        if model_name(route["resolved_model"]) != model_name(step.get("actual_model")):
+            return None
+        result["resolved_model"] = route["resolved_model"]
+    return result
+
+
+def distinct_scene_reviewers(first, second):
+    from .planning import different_models
+    from .lqe_independent import model_name
+    first_name, second_name = model_name(first.get("actual_model")), model_name(second.get("actual_model"))
+    def known_names(step):
+        return {model_name(step.get(k)) for k in ("actual_model", "model", "resolved_model")} - {""}
+    return bool(first.get("transport") == second.get("transport") == "provider"
+                and first_name and second_name and different_models(first, second)
+                and not (known_names(first) & known_names(second)))
 
 
 def final_validate(
@@ -1276,7 +1360,7 @@ def final_validate(
         selected[role] = candidates[-1]
         covered.append(role)
     independent_review = None
-    if run is not None and run.routing.get("preset") == "custom":
+    if run is not None:
         independent_review = "PASS" if independent_scene_review(db, run, rev, selected, steps) else "INCONCLUSIVE"
         if independent_review != "PASS":
             incomplete.append("independent_review")
@@ -1787,6 +1871,7 @@ def final_validate(
     }
     if independent_review is not None:
         coverage["independent_review"] = independent_review
+        coverage["scene_review_method"] = "two-actual-reviewers-v1"
     if all_decisions:
         coverage["decision_reviews"] = {
             role: (selected.get(role, {}).get("output") or {}).get("decision_assessments", [])

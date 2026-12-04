@@ -126,7 +126,17 @@ def test_occurrence_requires_both_reviews_and_never_grants_state(
                 ),
             ),
         ]
-        result = literature.final_validate(db, p, sid, rev, source, steps)
+        # Fabricated provider records exercise acceptance/provenance logic;
+        # no external service is contacted in this fixture.
+        for item, name in zip(steps, ("extractor", "reviewer-a", "reviewer-b"), strict=True):
+            item.update(provider="fixture", model=name, actual_model=name, transport="provider")
+        run = jobs.Run(id=literature.uid(), project_id=p, scene_id=sid, kind="review", body_hash="synthetic",
+                       status="succeeded", source=source, instructions="", steps=[], routing={"bindings": {
+                           item["role"]: {"provider": item["provider"], "model": item["model"]} for item in steps}})
+        db.add(run)
+        result = literature.final_validate(db, p, sid, rev, source, steps, run)
+        from fastapi.encoders import jsonable_encoder
+        run.steps = steps + [{"role": "final_validate", "status": result["status"], "output": jsonable_encoder(result)}]
         assert result["status"] == expected, result
         if case in {"missing", "conflict"}:
             reason = (

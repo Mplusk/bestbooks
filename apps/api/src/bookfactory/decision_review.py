@@ -39,6 +39,11 @@ def decision_coverage(decisions, reviewer_steps):
         expected_atoms[key] = hashes
     if not expected:
         return [], []
+    from .literature import distinct_scene_reviewers
+
+    if not distinct_scene_reviewers(reviewer_steps.get("continuity_reviewer") or {},
+                                    reviewer_steps.get("style_reviewer") or {}):
+        incomplete.append("decision_reviewers_not_independent")
     for role in ("continuity_reviewer", "style_reviewer"):
         step = reviewer_steps.get(role)
         if not step:

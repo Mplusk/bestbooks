@@ -402,7 +402,9 @@ def test_catalog_routing_and_durable_jobs(
         if client.get(P + "/jobs/" + run).json()["status"] != "queued":
             break
     result = client.get(P + "/jobs/" + run).json()
-    expected = {"normal": "succeeded", "stale": "paused_stale", "legacy_unblind": "paused_provider"}.get(
+    # This integration suite uses a fake transport. It may exercise all stages,
+    # but it cannot yield a production-proven final scene PASS.
+    expected = {"normal": "paused_review", "stale": "paused_stale", "legacy_unblind": "paused_provider"}.get(
         scenario, "paused_review"
     )
     assert result["status"] == expected, (
@@ -454,13 +456,17 @@ def test_catalog_routing_and_durable_jobs(
         ]
         return
     applied = min(required_repairs, 3)
-    assert head["text"] == versions[applied if scenario == "normal" else 0]
+    # Proposed edits remain provisional while test transport cannot establish
+    # the production review required to promote them.
+    assert head["text"] == versions[0]
     assert roles.count("editor") == applied
     assert roles.count("quality") == roles.count("extractor") == applied + 1
     assert roles.count("regression_previous") == applied
     assert roles.count("regression_original") == max(0, applied - 1)
     assert roles[-1] == "final_validate"
-    assert (steps[-1]["status"] == "PASS") == (scenario == "normal")
+    if scenario == "normal":
+        assert steps[-1]["status"] == "INCONCLUSIVE"
+        assert "independent_review" in steps[-1]["output"]["coverage"]["not_run"]
     if preset == "openai_gemini" and not required_repairs:
         review_findings.append(dict(criterion="style",severity="LOW",quote=originals[0],
                                     explanation="Проверить оборот",recommendation="Уточнить формулировку"))

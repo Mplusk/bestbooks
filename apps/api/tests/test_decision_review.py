@@ -13,8 +13,22 @@ def assessment(decision_id="decision-1", quote="Точная цитата.", sta
 
 
 def reviewers(first, second):
-    return {"continuity_reviewer": {"output": {"decision_assessments": first}},
-            "style_reviewer": {"output": {"decision_assessments": second}}}
+    return {"continuity_reviewer": {"provider": "openai", "actual_model": "first", "transport": "provider", "output": {"decision_assessments": first}},
+            "style_reviewer": {"provider": "openai", "actual_model": "second", "transport": "provider", "output": {"decision_assessments": second}}}
+
+
+def test_decision_review_requires_distinct_actual_models():
+    decisions = [{"id": "decision-1", "evidence_snapshot": {"quote": "Точная цитата."}}]
+    selected = reviewers([assessment()], [assessment()])
+    selected["style_reviewer"]["actual_model"] = "models/FIRST"
+    assert "decision_reviewers_not_independent" in decision_coverage(decisions, selected)[0]
+    selected["style_reviewer"]["actual_model"] = None
+    assert "decision_reviewers_not_independent" in decision_coverage(decisions, selected)[0]
+    selected["style_reviewer"]["provider"] = "deepseek"
+    selected["style_reviewer"]["actual_model"] = "first"
+    assert "decision_reviewers_not_independent" in decision_coverage(decisions, selected)[0]
+    selected["style_reviewer"]["actual_model"] = "second"
+    assert decision_coverage(decisions, selected) == ([], [])
 
 
 def assessment_with_atom(atom):

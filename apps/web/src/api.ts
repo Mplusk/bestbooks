@@ -115,6 +115,10 @@ export type Job = {
     provider?: string;
     model?: string;
     actual_model?: string | null;
+    response_id?: string | null;
+    provider_finish_reason?: string;
+    usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number;
+      completion_tokens_details?: { reasoning_tokens?: number; safety_tokens?: number } };
     quality?: import('./RegressionReport').Quality;
     verification_quality?: import('./RegressionReport').Quality;
     independent_review_method?: string;

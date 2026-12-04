@@ -24,12 +24,12 @@ def trace_job(site, monkeypatch):
             {"connection_id": connection_id, "model": "backup", "reasons": ["model_unavailable"]},
         ]},
         "continuity_reviewer": {"connection_id": connection_id, "model": "reviewer"},
-        "style_reviewer": {"connection_id": connection_id, "model": "reviewer"},
+        "style_reviewer": {"connection_id": connection_id, "model": "reviewer2"},
     }
     with factory.begin() as db:
         db.add(providers.Connection(id=connection_id, provider="openai", name="Тест", generation=1))
         db.flush()
-        for model in ("selected", "backup", "reviewer", "new-setting"):
+        for model in ("selected", "backup", "reviewer", "reviewer2", "new-setting"):
             db.add(providers.Catalog(connection_id=connection_id, model=model, name=model, raw={}, methods=[], probes={
                 "responses/structured": {"result": "supported", "generation": 1},
                 "resolved/responses": "version-" + model,
@@ -91,6 +91,55 @@ def test_new_credentials_do_not_silently_change_a_queued_request(trace_job, monk
     detail = client.get(P + "/jobs/" + run_id).json()
     assert calls == []
     assert detail["status"] == "paused_stale" and "Подключение модели изменилось" in detail["error"]
+
+
+def test_incomplete_diagnostic_is_recorded_on_failed_step(trace_job, monkeypatch):
+    client, _, _, _, run_id, _ = trace_job
+    error = ProviderError("incomplete")
+    error.bookfactory_attempts = [{"operation": "chat_completions", "attempt": 1}]
+    error.bookfactory_result = {"transport": "test", "provider_finish_reason": "length",
+        "actual_model": "deepseek-flash", "response_id": "88beaa90-17fd-45fc-939c-2ef75e2d913c",
+        "usage": {"completion_tokens": 60, "completion_tokens_details": {"reasoning_tokens": 50}}}
+    def fail(*_args, **_kwargs):
+        raise error
+    monkeypatch.setattr(jobs, "call", fail)
+    jobs.execute.run(run_id)
+    detail = client.get(P + "/jobs/" + run_id).json()
+    assert detail["status"] == "paused_provider" and detail["error"] == "incomplete"
+    step = detail["steps"][0]
+    assert step["status"] == "failed" and step["transport"] == "test"
+    assert step["provider_finish_reason"] == "length" and step["usage"]["completion_tokens"] == 60
+    assert step["actual_model"] == "deepseek-flash" and step["response_id"] == error.bookfactory_result["response_id"]
+
+
+def test_known_identical_reviewer_models_are_rejected_before_provider_calls(trace_job, monkeypatch):
+    client, factory, project, connection_id, run_id, bindings = trace_job
+    with factory() as db:
+        scene_id = db.get(jobs.Run, run_id).scene_id
+    monkeypatch.setattr(jobs, "call", lambda *_args, **_kwargs: pytest.fail("No provider call expected"))
+    reviewer = {"connection_id": connection_id, "model": "reviewer"}
+    with factory.begin() as db:
+        db.add(providers.Profile(scope=project, preset="custom", bindings={
+            **bindings, "continuity_reviewer": reviewer, "style_reviewer": reviewer,
+        }))
+    refused = client.post(P + "/jobs", json={"project_id": project, "scene_id": scene_id, "kind": "review"})
+    assert refused.status_code == 409 and "одной фактической модели" in refused.json()["detail"]
+    with factory.begin() as db:
+        db.add(providers.Profile(scope=project, preset="openai", bindings={
+            **bindings, "continuity_reviewer": reviewer, "style_reviewer": reviewer,
+        }))
+    refused_preset = client.post(P + "/jobs", json={"project_id": project, "scene_id": scene_id, "kind": "review"})
+    assert refused_preset.status_code == 409 and "одной фактической модели" in refused_preset.json()["detail"]
+    # A distinct resolved backup makes independence possible, but the normal
+    # runtime evidence check must still inspect the actual responses.
+    with factory.begin() as db:
+        db.add(providers.Profile(scope=project, preset="custom", bindings={
+            **bindings, "continuity_reviewer": reviewer,
+            "style_reviewer": {**reviewer, "fallbacks": [{"connection_id": connection_id,
+                "model": "reviewer2", "reasons": ["model_unavailable"]}]},
+        }))
+    allowed = client.post(P + "/jobs", json={"project_id": project, "scene_id": scene_id, "kind": "review"})
+    assert allowed.status_code == 202, allowed.text
 
 
 def test_provider_version_drift_preserves_trace_but_stops_the_stage(trace_job, monkeypatch):

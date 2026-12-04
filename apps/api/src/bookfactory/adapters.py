@@ -8,6 +8,7 @@ import math
 import time
 import json
 import os
+import re
 import ssl
 from uuid import uuid4
 
@@ -301,6 +302,37 @@ class DeepSeekAdapter:
     def embed(self, model, text):
         raise ProviderError("schema_unsupported")
 
+    @staticmethod
+    def incomplete_details(finish, actual, ident, usage):
+        """Keep bounded response metadata only; never persist response text."""
+        allowed = {"length", "content_filter", "tool_calls", "insufficient_system_resource", "aborted"}
+        details = {"provider_finish_reason": finish if isinstance(finish, str) and finish in allowed else "unknown"}
+        # Restrict identifiers to documented model families and UUIDs. A
+        # provider-controlled string must not become an arbitrary log channel.
+        if isinstance(actual, str) and re.fullmatch(
+            r"(?i:deepseek-(?:flash|v4-pro|v4-flash|v4-flash-vision-exp|v4\.1-flash)(?:-[0-9]{4})?)", actual
+        ):
+            details["actual_model"] = actual
+        if isinstance(ident, str) and re.fullmatch(
+            r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", ident
+        ):
+            details["response_id"] = ident
+        counters = {}
+        if isinstance(usage, dict):
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens"):
+                value = usage.get(key)
+                if type(value) is int and 0 <= value <= 2**63 - 1:
+                    counters[key] = value
+            extra = usage.get("completion_tokens_details")
+            if isinstance(extra, dict):
+                numeric = {k: v for k in ("reasoning_tokens", "safety_tokens")
+                           if type(v := extra.get(k)) is int and 0 <= v <= 2**63 - 1}
+                if numeric:
+                    counters["completion_tokens_details"] = numeric
+        if counters:
+            details["usage"] = counters
+        return details
+
     def generate(self, model, family, instruction, payload, limit, schema=None, stream=False):
         if family != "chatCompletions":
             raise ProviderError("schema_unsupported")
@@ -350,7 +382,9 @@ class DeepSeekAdapter:
             text = message.get("content") or ""
             finish, actual, ident, usage = choices[0].get("finish_reason"), result.get("model"), result.get("id"), result.get("usage") or {}
         if finish != "stop":
-            raise ProviderError("incomplete")
+            exc = ProviderError("incomplete")
+            exc.bookfactory_result = self.incomplete_details(finish, actual, ident, usage)
+            raise exc
         if not isinstance(text, str) or not text.strip():
             raise ProviderError("empty_result")
         if schema:

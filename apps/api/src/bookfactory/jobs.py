@@ -649,9 +649,18 @@ def start(db, data, key=None, retry_of=None, commit=True):
         if any(known_identity_overlap(a, b) for a in [author, *author.get("fallbacks", [])]
                for b in [reviewer, *reviewer.get("fallbacks", [])]):
             raise HTTPException(409, "Для генерации и проверки назначьте разные модели, включая резервные")
-    if data.kind in {"write", "review"} and routing["preset"] == "custom":
+    if data.kind in {"write", "review"}:
         bindings = routing["bindings"]
         critics = [bindings[role] for role in ("continuity_reviewer", "style_reviewer")]
+        # Reject only the proven impossible case. Unknown aliases/versions are
+        # left to the mandatory check of actual identities after the calls.
+        critic_choices = [choice for critic in critics for choice in [critic, *critic.get("fallbacks", [])]]
+        resolved = [choice.get("resolved_model") for choice in critic_choices]
+        if all(isinstance(value, str) and value.strip() for value in resolved) and len({
+            value.strip().casefold().removeprefix("models/") for value in resolved
+        }) == 1:
+            raise HTTPException(409, "Обе проверки назначены одной фактической модели. Выберите разные модели рецензентов.")
+    if data.kind in {"write", "review"} and routing["preset"] == "custom":
         producers = [bindings["extractor"]]
         if "writer" in routing["sequence"]:
             producers.append(bindings["writer"])
@@ -1182,7 +1191,14 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
         # A failed or deferred delivery still consumed actual network attempts.
         try:
             exc.bookfactory_attempts = list(api.attempt_log)
-            exc.bookfactory_result = {"transport": transport, **response}
+            # Only the DeepSeek adapter's bounded diagnostic metadata is kept;
+            # raw response text and reasoning are never copied into job steps.
+            prior = getattr(exc, "bookfactory_result", {})
+            diagnostic = (DeepSeekAdapter.incomplete_details(prior.get("provider_finish_reason"),
+                          prior.get("actual_model"), prior.get("response_id"), prior.get("usage"))
+                          if isinstance(api, DeepSeekAdapter) and isinstance(exc, ProviderError)
+                          and str(exc) == "incomplete" and isinstance(prior, dict) else {})
+            exc.bookfactory_result = {"transport": transport, **diagnostic, **response}
         except (AttributeError, TypeError):
             pass
         raise
@@ -1486,7 +1502,10 @@ def execute(id):
                                     for s in r.steps
                                 )
                                 record["status"] = "invalid_quote" if invalid else "incomplete"
-                                record["reason"] = str(exc) if invalid else "Неполная проверка критериев или замечаний"
+                                record["reason"] = (str(exc) if invalid else
+                                    "Проверяющий не объяснил замечание или не указал действие либо недостающие данные"
+                                    if isinstance(exc, lqe_quality.IncompleteFinding) else
+                                    "Неполная проверка критериев или замечаний")
                                 if retry:
                                     record["retry_instruction"] = lqe_quality.QUOTE_RETRY
                                 r.steps = [*r.steps[:-1], dict(record)]
@@ -1662,7 +1681,8 @@ def execute(id):
                             }
                             r.status = "paused_user" if pending == "pause_requested" else "queued"
                     elif blockers:
-                        r.status, r.error = "paused_review", "Остаются замечания или не достигнуты пороги качества"
+                        r.status, r.error = "paused_review", (lqe_edits.repeated_reason(r)
+                            or "Остаются замечания или не достигнуты пороги качества")
                     else:
                         r.status = "succeeded"
                     if r.status == "succeeded" and r.routing.get("provisional_base"):

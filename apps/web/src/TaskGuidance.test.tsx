@@ -18,8 +18,20 @@ it('explains incomplete coverage with concrete next actions without claiming suc
   expect(screen.getByText('Нужно уточнить, к каким карточкам мира относятся упоминания.')).toBeTruthy();
   expect(screen.getByText('Для событий нужно уточнить время по цитатам.')).toBeTruthy();
   expect(screen.getByText('Письмо в сумке')).toBeTruthy();
+  expect(screen.getByText('Что не так:')).toBeTruthy();
+  expect(screen.getByText(/Проверяющий не указал безопасный способ исправления/)).toBeTruthy();
   expect(screen.getByRole('link', { name: 'Открыть сцену и её отчёты' }).getAttribute('href')).toBe('/projects/p/scenes/s');
   expect(screen.queryByText('Итоговая проверка пройдена')).toBeNull();
+});
+
+it('separates the reviewer problem, exact quotation and suggested action', () => {
+  show({ ...base, steps: [{ role: 'final_validate', status: 'FAIL', output: {
+    status: 'FAIL', coverage: { not_run: [] }, issues: [{ severity: 'major', message: 'Неясно, где письмо', quote: 'Письмо рядом', suggestion: 'Уточнить место письма' }],
+  } }] });
+  expect(screen.getByText('Неясно, где письмо')).toBeTruthy();
+  expect(screen.getByText('Письмо рядом')).toBeTruthy();
+  expect(screen.getByText('Предложение проверяющего:')).toBeTruthy();
+  expect(screen.getByText('Уточнить место письма')).toBeTruthy();
 });
 
 it('shows which quoted facts require attention while keeping the result incomplete', () => {
@@ -44,6 +56,18 @@ it('warns that an unknown result may have been billed', () => {
   show({ ...base, status: 'unknown_remote_outcome' });
   expect(screen.getByText(/Неизвестно, завершился ли запрос и был ли он тарифицирован/)).toBeTruthy();
   expect(screen.queryByRole('button')).toBeNull();
+});
+
+it('explains that a context limit stopped generation before the provider call', () => {
+  show({ ...base, status: 'paused_provider', error: 'context_overflow_required' });
+  expect(screen.getByText(/на этом этапе запрос на генерацию не отправлен/i)).toBeTruthy();
+  expect(screen.queryByText('Итоговая проверка пройдена')).toBeNull();
+});
+
+it('explains an incomplete provider response without recommending an automatic retry', () => {
+  show({ ...base, status: 'paused_provider', error: 'incomplete' });
+  expect(screen.getByText(/Провайдер вернул незавершённый ответ/)).toBeTruthy();
+  expect(screen.queryByText(/доступна кнопка «Проверить заново/)).toBeNull();
 });
 
 it('explains passing evidence without promising acceptance', () => {

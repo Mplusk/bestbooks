@@ -347,13 +347,8 @@ def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptI
             raise HTTPException(409, "Проверка сцены устарела или не пройдена")
         from .lqe_independent import require_latest_for_acceptance
         require_latest_for_acceptance(db, project_id, sid, actual[sid], report.created_at, branch_id=branch.id)
-        if c.get("independent_review") != "PASS":
-            runs = db.scalars(select(jobs.Run).where(jobs.Run.project_id == project_id, jobs.Run.scene_id == sid)).all()
-            if any(run.routing.get("preset") == "custom" and any(
-                s.get("role") == "final_validate" and isinstance(s.get("output"), dict)
-                and s["output"].get("id") == report.id for s in (run.steps or []) if isinstance(s, dict)
-            ) for run in runs):
-                raise HTTPException(409, "Для принятия нужна новая независимая проверка другой моделью")
+        from .literature import require_current_scene_review_method
+        require_current_scene_review_method(db, project_id, sid, report)
         allowed = set(c.get("canon_fact_ids", []))
         proposed = db.scalars(
             select(Fact).where(
@@ -687,6 +682,8 @@ def accept_local_step(db: Session, obj: Campaign, run: jobs.Run):
         raise HTTPException(409, "Нет итоговой проверки текущей версии ветки")
     current = jobs.scene_context(db, obj.project_id, sid, branch.id)
     c = report.coverage
+    from .literature import require_current_scene_review_method
+    require_current_scene_review_method(db, obj.project_id, sid, report)
     if (
         report.status != "PASS"
         or c.get("kind") != "final_validation"

@@ -49,7 +49,9 @@ def test_anchored_review_then_revalidate_is_auditable(client, monkeypatch):  # n
         "fallbacks": [],
     }
     routing = {
-        "bindings": {"extractor": binding},
+        "bindings": {"extractor": binding,
+                     "continuity_reviewer": {"provider": "fixture", "model": "reviewer-a"},
+                     "style_reviewer": {"provider": "fixture", "model": "reviewer-b"}},
         "configuration": {},
         "sequence": ["extractor", "continuity_reviewer", "style_reviewer"],
     }
@@ -74,6 +76,8 @@ def test_anchored_review_then_revalidate_is_auditable(client, monkeypatch):  # n
             "extractor_input_version": 1,
             "provider": "fixture",
             "model": "offline",
+            "actual_model": "extractor",
+            "transport": "provider",
             "fallback_index": None,
             "target_revision_id": revision,
             "source_manifest_hash": literature.manifest_hash(source),
@@ -172,6 +176,7 @@ def test_anchored_review_then_revalidate_is_auditable(client, monkeypatch):  # n
             {
                 **common,
                 "role": "continuity_reviewer",
+                "provider": "fixture", "model": "reviewer-a", "actual_model": "reviewer-a", "transport": "provider",
                 "output": {
                     "findings": [],
                     "plan_compliance": {
@@ -182,12 +187,17 @@ def test_anchored_review_then_revalidate_is_auditable(client, monkeypatch):  # n
                     "extraction_coverage": {"status": "PASS", "reason": "Подтверждено"},
                 },
             },
-            {**common, "role": "style_reviewer", "output": {"findings": []}},
+            {**common, "role": "style_reviewer", "provider": "fixture", "model": "reviewer-b", "actual_model": "reviewer-b", "transport": "provider", "output": {"findings": []}},
         ]
         result = literature.final_validate(
             db, p, sid, revision, current_source, reports, run=run
         )
         assert result["status"] == "PASS", result
+        from fastapi.encoders import jsonable_encoder
+        run.status = "succeeded"
+        run.steps = reports + [{"role": "final_validate", "status": "PASS", "output": jsonable_encoder(result)}]
+        db.add(run)
+        db.flush()
         return result
 
     with client.factory.begin() as db:

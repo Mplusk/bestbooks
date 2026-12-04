@@ -70,6 +70,16 @@ def install(app):
     jobs.adapter = SyntheticAdapter
     audit_worker.adapter = SyntheticAdapter
 
+    @app.post('/test/enable-downstream-fixture')
+    def enable_downstream_fixture():
+        # This module is imported only by the loopback test server. Bypass
+        # provenance checks solely to exercise subsequent audit/release UI.
+        # Stored calls remain marked transport=test; no provider is contacted.
+        from bookfactory import literature
+        literature.independent_scene_review = lambda *_args, **_kwargs: True
+        literature.require_current_scene_review_method = lambda *_args, **_kwargs: None
+        return {'transport': 'synthetic'}
+
     @app.post('/test/sync-catalog/{connection_id}')
     def sync_catalog(connection_id: str):
         providers.sync_one(connection_id)

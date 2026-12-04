@@ -154,7 +154,7 @@ try {
   await fallback.getByRole('combobox', { name: /^Модель/ }).selectOption('test-planner-reserve');
   for (const [role, connection, model] of [
     ['Проверка стиля', critic, 'test-critic'],
-    ['Проверка канона', critic, 'test-critic'],
+    ['Проверка канона', writer, 'test-book-auditor'],
     ['Извлечение фактов', writer, 'test-extractor'],
     ['Аудит серии', writer, 'test-book-auditor'],
   ]) {
@@ -296,7 +296,7 @@ try {
   await page.getByRole('button', { name: 'Сохранить параметры сцены' }).click();
   await expect.poll(async () => (await get(`${scenePath}/scope`)).reading_order).toBe(1);
 
-  async function reviewScene() {
+  async function reviewScene(expectedStatus) {
     await page.goto(`${origin}/runs?project=${project.id}&book=${book.id}&scene=${scene.id}&kind=review#task-start`);
     const form = page.getByRole('heading', { name: 'Запустить задачу' }).locator('..').locator('form');
     await expect(form.getByLabel('Сцена')).toHaveValue(scene.id);
@@ -310,14 +310,33 @@ try {
     const job = await response.json();
     for (let i = 0; i < 3; i++) await synthetic(`run-job/${job.id}`);
     const result = await get(`/jobs/${job.id}`);
-    expect(result.steps.at(-1), JSON.stringify(result.steps)).toMatchObject({ role: 'final_validate', status: 'PASS' });
+    expect(result.steps.filter(step => ['extractor', 'continuity_reviewer', 'style_reviewer'].includes(step.role)))
+      .toHaveLength(3);
+    expect(result.steps.filter(step => ['extractor', 'continuity_reviewer', 'style_reviewer'].includes(step.role))
+      .every(step => step.transport === 'test')).toBe(true);
+    expect(result.steps.at(-1), JSON.stringify(result.steps)).toMatchObject({ role: 'final_validate', status: expectedStatus });
+    return result;
   }
-  await reviewScene();
+  // Synthetic calls cannot prove production independence, even when both model
+  // responses look satisfactory. Verify the ordinary HTTP boundary first.
+  const syntheticReview = await reviewScene('INCONCLUSIVE');
+  expect(syntheticReview.steps.at(-1).output.coverage.not_run).toContain('independent_review');
+  const denied = await page.request.post(origin + '/api/v1' + scenePath + '/accept', {
+    data: {check_id: syntheticReview.steps.at(-1).output.id, expected_revision_id: restored.revision_id, expected_canon_head_id: null},
+    headers: {Origin: origin, 'X-CSRF-Token': csrf_token},
+  });
+  expect(denied.status()).toBe(409);
+  expect((await get(scenePath)).accepted_revision_id).toBeNull();
+
+  // Isolated loopback fixture allows testing the subsequent audit/release UI;
+  // its evidence remains marked test and never claims a real provider call.
+  await synthetic('enable-downstream-fixture');
+  await reviewScene('PASS');
   await page.goto(origin + scenePath);
   await page.locator('.reports summary').filter({hasText: /Проверка пройдена/}).first().click();
   await page.getByRole('button', { name: 'Принять сцену по этому отчёту' }).click();
   await expect.poll(async () => (await get(scenePath)).accepted_revision_id).toBe(restored.revision_id);
-  await reviewScene(); // Принятие меняет снимок канона, поэтому аудит требует новой проверки.
+  await reviewScene('PASS'); // Принятие меняет снимок канона, поэтому аудит требует новой проверки.
 
   await page.goto(`${origin}${base}?book=${book.id}#book-release`);
   const audit = page.waitForResponse(r => r.url().endsWith(`/books/${book.id}/audits`) && r.request().method() === 'POST');
@@ -343,7 +362,7 @@ try {
   expect(release.status(), await release.text()).toBe(201);
   await expect(page.getByText('Архивный выпуск без заключения о готовности к публикации')).toBeVisible();
   expect((await get(releasePath))).toHaveLength(1);
-  console.log('E2E: подключения, пробы, назначения и резерв, пауза, фактические модели, мир, история и принятие сцены, блокировка преждевременного выпуска и сохранение проверенного архивного выпуска. Транспорт синтетический.');
+  console.log('E2E: синтетическая проверка не допускает принятие; дальнейший сценарий аудита и архивного выпуска выполнен в изолированной тестовой конфигурации с синтетическим транспортом.');
 } finally {
   if (browser) await browser.close();
   server.kill();

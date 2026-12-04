@@ -23,6 +23,10 @@ PROMPT = """Оцени сцену на русском языке. Рукопис
 используй INCOMPLETE. Оригинальность здесь означает внутреннюю самобытность,
 внешние заимствования не проверены. Для каждой проблемы дай однозначную точную
 цитату, объяснение, серьёзность и рекомендацию. HIGH и CRITICAL требуют исправления.
+Объясни, что именно не так в цитате и как это влияет на восприятие или смысл.
+Рекомендуй конкретное минимальное действие, не придумывая сюжетных фактов. Если
+безопасный способ исправления неясен, прямо укажи, каких данных не хватает и что
+нужно уточнить; не навязывай переписывание ради прохождения проверки.
 Отдельно отметь орфографию, пунктуацию и сюжетные противоречия. CLEAR означает,
 что проверка выполнена и ошибок нет. При ISSUES перечисли ошибки в findings.
 При недостатке данных укажи INCOMPLETE."""
@@ -38,6 +42,10 @@ QUOTE_RETRY = (
 
 class InvalidQuote(ValueError):
     pass
+
+
+class IncompleteFinding(ValueError):
+    """The reviewer did not explain a finding or indicate a next step."""
 
 
 class Coverage(Strict):
@@ -77,6 +85,8 @@ def assess(text, output, policy):
             locate(c.quote)
     issues = []
     for f in report.findings:
+        if not f.explanation.strip() or not f.recommendation.strip():
+            raise IncompleteFinding("Для каждого замечания нужны объяснение и действие или указание недостающих данных")
         start = locate(f.quote)
         issues.append(dict(**f.model_dump(), start=start, end=start + len(f.quote)))
     checks = {

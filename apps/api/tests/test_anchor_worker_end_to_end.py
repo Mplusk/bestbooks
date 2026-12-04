@@ -22,6 +22,13 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
     from bookfactory.context_facts import visible_facts
     from bookfactory.revalidation import Revalidation
 
+    # This synthetic end-to-end scenario tests temporal facts beyond the
+    # transport gate. Actual test-transport rejection is tested separately in
+    # test_scene_independence; do not change the stored transport provenance.
+    real_identity = literature.scene_step_identity
+    monkeypatch.setattr(literature, "scene_step_identity", lambda run, role, step:
+                        real_identity(run, role, {**step, "transport": "provider"}))
+
     p, s, _ = make_assertion(client)
     project, scene, revision = p["id"], s["id"], s["revision_id"]
     base = f"/api/v1/projects/{project}"

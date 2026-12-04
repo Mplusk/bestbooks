@@ -15,6 +15,14 @@ const providerNames: Record<string, string> = { openai: 'OpenAI', gemini: 'Gemin
 const name = (model: string | null | undefined, provider?: string) =>
   model ? [provider && (providerNames[provider] || provider), model].filter(Boolean).join(' · ') : 'Нет данных';
 const normalize = (id: string) => id.trim().toLowerCase().replace(/^models\//, '');
+const finishReasons: Record<string, string> = {
+  length: 'Достигнут предел ответа или контекста.',
+  content_filter: 'Ответ остановлен фильтром провайдера.',
+  tool_calls: 'Модель запросила вызов инструмента; проверка не завершена.',
+  insufficient_system_resource: 'Провайдер прервал запрос из-за нехватки ресурсов.',
+  aborted: 'Провайдер прервал генерацию.',
+  unknown: 'Провайдер не сообщил распознаваемую причину.',
+};
 
 type Step = NonNullable<Job['steps']>[number];
 type Binding = NonNullable<NonNullable<Job['routing_snapshot']>['bindings']>[string];
@@ -100,6 +108,10 @@ export function TaskModelTrace({ job }: { job: Job }) {
               <div><dt>Запрошено</dt><dd>{name(step.model, step.provider)}</dd></div>
               <div><dt>В ответе</dt><dd>{name(step.actual_model, step.provider)}</dd></div>
             </dl>
+            {step.provider_finish_reason && <p>Причина завершения: {finishReasons[step.provider_finish_reason] || finishReasons.unknown}</p>}
+            {step.usage?.completion_tokens != null && <p>Выходных токенов: {step.usage.completion_tokens}
+              {step.usage.completion_tokens_details?.reasoning_tokens != null &&
+                `, из них рассуждение: ${step.usage.completion_tokens_details.reasoning_tokens}`}.</p>}
           </div>;
         })}
       </li>)}

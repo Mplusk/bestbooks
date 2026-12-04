@@ -54,3 +54,16 @@ it('does not present a task interrupted before receipt as a confirmed model resp
   expect(screen.getByText('Назначено').parentElement?.textContent).toContain('selected');
   expect(screen.queryByText('В ответе')).toBeNull();
 });
+
+it('explains a completed but incomplete provider response without treating it as success', () => {
+  render(<TaskModelTrace job={{ ...job, status: 'paused_provider', error: 'incomplete',
+    routing_snapshot: { sequence: ['extractor'], bindings: { extractor: { model: 'deepseek-flash', provider: 'deepseek' } } }, steps: [
+    { role: 'extractor', status: 'failed', error: 'incomplete', model: 'deepseek-flash', provider: 'deepseek',
+      actual_model: 'deepseek-flash', stage_index: 0, transport: 'test', provider_finish_reason: 'length',
+      usage: { completion_tokens: 8000, completion_tokens_details: { reasoning_tokens: 7900 } } },
+  ] }} />);
+  expect(screen.getByText('Ответ получен, этап не завершён')).toBeTruthy();
+  expect(screen.getByText(/Достигнут предел ответа или контекста/)).toBeTruthy();
+  expect(screen.getByText(/рассуждение: 7900/)).toBeTruthy();
+  expect(screen.queryByText('Модель подтверждена ответом')).toBeNull();
+});

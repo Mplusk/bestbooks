@@ -257,8 +257,17 @@ def test_chapter_acceptance_promotes_all_only_after_audits(client, monkeypatch):
                     "output": {"findings": []},
                 },
             ]
-            checked = literature.final_validate(db, p["id"], s["id"], rev, source, steps)
+            steps[0].update(provider="openai", actual_model="extractor", model="extractor", transport="provider")
+            steps[1].update(provider="openai", actual_model="critic-a", model="critic-a", transport="provider")
+            steps[2].update(provider="deepseek", actual_model="critic-b", model="critic-b", transport="provider")
+            run = jobs.Run(id=literature.uid(), project_id=p["id"], scene_id=s["id"],
+                kind="review", body_hash="synthetic", status="succeeded", source=source,
+                routing={"bindings": {step["role"]: {"provider": step["provider"], "model": step["model"]} for step in steps}}, instructions="", steps=[])
+            db.add(run)
+            checked = literature.final_validate(db, p["id"], s["id"], rev, source, steps, run)
             assert checked["status"] == "PASS"
+            from fastapi.encoders import jsonable_encoder
+            run.steps = steps + [{"role": "final_validate", "status": "PASS", "output": jsonable_encoder(checked)}]
             reports[s["id"]] = checked["id"]
     import json
     from types import SimpleNamespace
@@ -480,13 +489,14 @@ def test_branch_campaign_advances_only_after_branch_final_validation(client, mon
                 "output": {"findings": []},
             },
         ]
-        report = literature.final_validate(db, p["id"], scenes[0]["id"], rev, source, steps)
+        steps[0].update(provider="openai", actual_model="writer-model", model="writer-model", transport="provider")
+        steps[1].update(provider="openai", actual_model="reviewer-one", model="reviewer-one", transport="provider")
+        steps[2].update(provider="deepseek", actual_model="reviewer-two", model="reviewer-two", transport="provider")
+        run.routing = {"bindings": {step["role"]: {"provider": step["provider"], "model": step["model"]} for step in steps}}
+        report = literature.final_validate(db, p["id"], scenes[0]["id"], rev, source, steps, run)
         assert report["status"] == "PASS"
         from fastapi.encoders import jsonable_encoder
 
-        steps[0].update(provider="openai", actual_model="writer-model")
-        for step in steps[1:]:
-            step.update(provider="gemini", actual_model="reviewer-model")
         run.steps = steps + [
             {"role": "final_validate", "status": "PASS", "output": jsonable_encoder(report)}
         ]
@@ -503,7 +513,7 @@ def test_branch_campaign_advances_only_after_branch_final_validation(client, mon
     with client.factory.begin() as db:
         obj = db.get(campaigns.Campaign, cid)
         run = db.get(jobs.Run, obj.job_id)
-        run.steps[1].update(provider="gemini", actual_model="reviewer-model")
+        run.steps[1].update(provider="openai", actual_model="reviewer-one")
         flag_modified(run, "steps")
         obj.status = "running"
     with client.factory() as db:
@@ -556,13 +566,14 @@ def test_branch_campaign_advances_only_after_branch_final_validation(client, mon
                 "output": {"findings": []},
             },
         ]
-        report = literature.final_validate(db, p["id"], scenes[1]["id"], rev, source, steps)
+        steps[0].update(provider="openai", actual_model="writer-model", model="writer-model", transport="provider")
+        steps[1].update(provider="openai", actual_model="reviewer-one", model="reviewer-one", transport="provider")
+        steps[2].update(provider="deepseek", actual_model="reviewer-two", model="reviewer-two", transport="provider")
+        run.routing = {"bindings": {step["role"]: {"provider": step["provider"], "model": step["model"]} for step in steps}}
+        report = literature.final_validate(db, p["id"], scenes[1]["id"], rev, source, steps, run)
         assert report["status"] == "PASS"
         from fastapi.encoders import jsonable_encoder
 
-        steps[0].update(provider="openai", actual_model="writer-model")
-        for step in steps[1:]:
-            step.update(provider="gemini", actual_model="reviewer-model")
         run.steps = steps + [
             {"role": "final_validate", "status": "PASS", "output": jsonable_encoder(report)}
         ]

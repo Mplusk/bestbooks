@@ -136,8 +136,14 @@ def test_quote_local_identity(fixture, case):  # noqa: F811
                 else review,
             ),
         ]
+        # Fabricated provider records for the in-process provenance test.
+        for item, name in zip(steps, ("extractor", "reviewer-a", "reviewer-b"), strict=True):
+            item.update(provider="fixture", model=name, actual_model=name, transport="provider")
+        run.routing = {"bindings": {item["role"]: {"provider": item["provider"], "model": item["model"]} for item in steps}}
         result = literature.final_validate(db, p, sid, rev, run.source, steps, run=run)
         assert result["status"] == ("PASS" if case == "ok" else "INCONCLUSIVE"), result
+        from fastapi.encoders import jsonable_encoder
+        run.steps = steps + [{"role": "final_validate", "status": result["status"], "output": jsonable_encoder(result)}]
         head = main_branch(db, p).canon_head_id
     response = client.post(
         base + f"/scenes/{sid}/accept",
