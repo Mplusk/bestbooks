@@ -34,7 +34,7 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
     base = f"/api/v1/projects/{project}"
     positions = (
         [
-            ("Карандаш лежал на полке.", "полка", "6"),
+            ("Полка: карандаш лежал на ней.", "полка", "6"),
             ("Тим убрал карандаш в ящик.", "ящик", "8"),
         ]
         if movement
@@ -186,6 +186,11 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
                     )
             else:
                 output = {"findings": [], "summary": "Тестовый транспорт"}
+                output["anchor_assessments"] = [
+                    {key: anchor[key] for key in ("anchor_id", "anchor_version", "fingerprint", "quote")}
+                    | {"status": "PASS", "reason": "Факт и время подтверждены в фикстуре"}
+                    for anchor in payload["источники"].get("accepted_scene_anchor_evidence", [])
+                ]
                 if "plan_compliance" in schema["properties"]:
                     roles.append("continuity_reviewer")
                     assert payload["извлечения"][0]["facts"][0]["quote"] == quote
@@ -471,6 +476,23 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
         jobs.execute.run(first_refresh)
     with client.factory() as db:
         run = db.get(jobs.Run, first_refresh)
+        assert run.status == "succeeded", run.error
+        assert run.steps[-1]["output"]["status"] == "PASS"
+
+    # Accepting the second scene makes its own accepted anchor part of its
+    # context too. A fresh report must explicitly assess that anchor before
+    # the whole-book manifest may call this scene current.
+    with client.factory.begin() as db:
+        run = jobs.start(
+            db, jobs.TaskInput(project_id=project, scene_id=second["id"], kind="review",
+                               reuse_extraction_run_id=second_original),
+            key="second-refresh", commit=False,
+        )
+        second_refresh = run.id
+    for _ in range(2):
+        jobs.execute.run(second_refresh)
+    with client.factory() as db:
+        run = db.get(jobs.Run, second_refresh)
         assert run.status == "succeeded", run.error
         assert run.steps[-1]["output"]["status"] == "PASS"
 

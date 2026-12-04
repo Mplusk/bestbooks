@@ -171,6 +171,11 @@ def test_anchored_review_then_revalidate_is_auditable(client, monkeypatch):  # n
             "target_revision_id": revision,
             "source_manifest_hash": literature.manifest_hash(current_source),
         }
+        anchor_assessments = [
+            {key: anchor[key] for key in ("anchor_id", "anchor_version", "fingerprint", "quote")}
+            | {"status": "PASS", "reason": "Факт и время подтверждены в фикстуре"}
+            for anchor in current_source.get("accepted_scene_anchor_evidence", [])
+        ]
         reports = [
             reused,
             {
@@ -179,6 +184,7 @@ def test_anchored_review_then_revalidate_is_auditable(client, monkeypatch):  # n
                 "provider": "fixture", "model": "reviewer-a", "actual_model": "reviewer-a", "transport": "provider",
                 "output": {
                     "findings": [],
+                    "anchor_assessments": anchor_assessments,
                     "plan_compliance": {
                         "status": "PASS",
                         "reason": "Подтверждено",
@@ -187,7 +193,7 @@ def test_anchored_review_then_revalidate_is_auditable(client, monkeypatch):  # n
                     "extraction_coverage": {"status": "PASS", "reason": "Подтверждено"},
                 },
             },
-            {**common, "role": "style_reviewer", "provider": "fixture", "model": "reviewer-b", "actual_model": "reviewer-b", "transport": "provider", "output": {"findings": []}},
+            {**common, "role": "style_reviewer", "provider": "fixture", "model": "reviewer-b", "actual_model": "reviewer-b", "transport": "provider", "output": {"findings": [], "anchor_assessments": anchor_assessments}},
         ]
         result = literature.final_validate(
             db, p, sid, revision, current_source, reports, run=run
