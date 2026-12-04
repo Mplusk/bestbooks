@@ -321,6 +321,14 @@ class ArchivedDecisionRecord(BaseModel):
     provenance: dict
 
 
+class ArchivedCandidateResolutionRecord(BaseModel):
+    id: str
+    scene_id: str
+    revision_id: str
+    fact_id: str
+    original: dict
+
+
 class ArchivedDecisionCanonRecord(BaseModel):
     id: str
     scene_id: str
@@ -389,6 +397,7 @@ class Archive(BaseModel):
     revalidations: list[RevalidationRecord] = Field(default_factory=list, max_length=100000)
     history: list[HistoryRecord] = Field(default_factory=list, max_length=100000)
     archived_decisions: list[ArchivedDecisionRecord] = Field(default_factory=list, max_length=100000)
+    archived_candidate_resolutions: list[ArchivedCandidateResolutionRecord] = Field(default_factory=list, max_length=100000)
     archived_decision_canon: list[ArchivedDecisionCanonRecord] = Field(default_factory=list, max_length=100000)
     archived_decision_events: list[ArchivedDecisionEventRecord] = Field(default_factory=list, max_length=100000)
     historical_books: list[HistoricalBookRecord] = Field(default_factory=list, max_length=50000)
@@ -568,6 +577,9 @@ def content_hash(data: Archive) -> str:
     if data.archived_decisions:
         label(data.archived_decisions, "decision-history:", lambda x: remap_decision_history(x.provenance, labels))
         fields["archived_decisions"] = data.archived_decisions
+    if data.archived_candidate_resolutions:
+        label(data.archived_candidate_resolutions, "candidate-history:", lambda x: x.original)
+        fields["archived_candidate_resolutions"] = data.archived_candidate_resolutions
     if data.archived_decision_canon or data.archived_decision_events:
         label(data.validations, "validation:", lambda x: (
             ref(x.scene_id), ref(x.revision_id), x.status, x.created_at.isoformat()))
@@ -587,7 +599,7 @@ def content_hash(data: Archive) -> str:
         rows = []
         for item in records:
             row = item.model_dump(mode="json")
-            if name in {"archived_decisions", "archived_decision_events"}:
+            if name in {"archived_decisions", "archived_decision_events", "archived_candidate_resolutions"}:
                 # Original IDs are evidence, not references in the new project.
                 original_field = "provenance" if name == "archived_decisions" else "original"
                 provenance = row.pop(original_field)
@@ -639,12 +651,26 @@ def content_hash(data: Archive) -> str:
 def export_archive(
     project_id: str, db: Session = Depends(get_db), include_history_payload: bool = False
 ):
+    # Serialize the complete snapshot with project-scoped author writes.
+    p = project(db, project_id, lock=True)
     from .extraction_decisions import ExtractionDecision
     from .archived_decisions import ArchivedDecision, ArchivedDecisionCanon, ArchivedDecisionEvent
     from .decision_canon import DecisionCanonProvenance, DecisionCanonEvent
     from .semantic import Entity, WorldEvent
     from .archived_decision_evidence import validate_decision_provenance
     from .extraction_decisions import encode_decision
+    from .archived_candidate_resolutions import ArchivedCandidateResolution, export_original
+    from .candidate_resolutions import CandidateResolution, _history as candidate_history
+    archived_candidate_resolutions = [values(x, ("id", "scene_id", "revision_id", "fact_id", "original"))
+        for x in db.scalars(select(ArchivedCandidateResolution).where(
+            ArchivedCandidateResolution.project_id == project_id)).all()]
+    candidate_rows = db.scalars(select(CandidateResolution).where(
+        CandidateResolution.project_id == project_id)).all()
+    for key in {(x.scene_id, x.run_id, x.fact_id) for x in candidate_rows}:
+        candidate_history(db, project_id, *key)
+    archived_candidate_resolutions.extend({"id": x.id, "scene_id": x.scene_id,
+        "revision_id": x.revision_id, "fact_id": x.fact_id, "original": export_original(x)}
+        for x in candidate_rows)
     archived_decisions = [values(x, ("id", "scene_id", "revision_id", "fact_id", "provenance"))
         for x in db.scalars(select(ArchivedDecision).where(ArchivedDecision.project_id == project_id)).all()]
     for decision in db.scalars(select(ExtractionDecision).where(ExtractionDecision.project_id == project_id)).all():
@@ -718,7 +744,6 @@ def export_archive(
     from .history import ArchiveHistory, history_from_live, safe_data
     from .historical_books import HistoricalBookSource
 
-    p = project(db, project_id)
     books = db.scalars(
         select(Book).where(Book.project_id == project_id).order_by(Book.order, Book.id)
     ).all()
@@ -1040,6 +1065,7 @@ def export_archive(
         ],
         history=history,
         archived_decisions=archived_decisions,
+        archived_candidate_resolutions=archived_candidate_resolutions,
         archived_decision_canon=archived_decision_canon,
         archived_decision_events=archived_decision_events,
         historical_books=[
@@ -1058,7 +1084,7 @@ def export_archive(
             for x in historical_books
         ],
     )
-    if data.archived_decisions or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("approved_decision_ids") for r in data.validations):
+    if data.archived_decisions or data.archived_candidate_resolutions or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("approved_decision_ids") for r in data.validations):
         try:
             validate_archive(data)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -1075,6 +1101,7 @@ def export_archive(
             "Нормализованный хеш покрывает тексты, форматирование, мир, планы, факты, главы и ветки; отчёты и релизы проверяются отдельными хешами архива.",
             "После импорта история помечена как непроверенная.",
             "Задачи раскрытия полей, доказательства их сверки и локальные сертификаты не переносятся; исторические ссылки остаются непроверенными, после импорта требуется новая сверка.",
+            "Декларации разбора кандидатов переносятся только как непроверенная история и не участвуют в проверке.",
         ],
     }
     sizes = {f.sha256: f.size for f in files}
@@ -1088,7 +1115,7 @@ def export_archive(
         z.writestr("project.json", payload)
         z.writestr(
             "README_IMPORT.md",
-            "Импорт создаёт новый проект. Архив не содержит ключей; переносит только типы данных, реализованные в этой версии. Задачи раскрытия полей, доказательства их сверки и локальные сертификаты не переносятся; исторические ссылки непроверены, требуется новая сверка.",
+            "Импорт создаёт новый проект. Архив не содержит ключей; декларации разбора кандидатов переносятся только как непроверенная история. Задачи раскрытия полей, доказательства их сверки и локальные сертификаты не переносятся; требуется новая сверка.",
         )
         for checksum in sorted({f.sha256 for f in files}):
             path = storage_path(checksum)
@@ -1129,6 +1156,7 @@ def validate_archive(data: Archive):
         data.revalidations,
         data.history,
         data.archived_decisions,
+        data.archived_candidate_resolutions,
         data.archived_decision_canon,
         data.archived_decision_events,
         data.historical_books,
@@ -1153,6 +1181,30 @@ def validate_archive(data: Archive):
     styles = {x.id: x for x in data.style_cards}
     fact_ids = {x.id for x in data.facts}
     facts_by_id = {x.id: x for x in data.facts}
+    from .archived_candidate_resolutions import validate_original
+    candidate_groups = {}
+    for archived in data.archived_candidate_resolutions:
+        revision, fact = revs.get(archived.revision_id), facts_by_id.get(archived.fact_id)
+        if (not revision or revision.scene_id != archived.scene_id or not fact
+            or fact.source_revision_id != archived.revision_id or fact.source_type != "model_extraction"):
+            raise ValueError("Архивный разбор относится к другой сцене")
+        validate_original(archived.original, revision.text)
+        original = archived.original
+        candidate = original["snapshot"]["candidate"]
+        if any(getattr(fact, key) != candidate.get(key) for key in (
+            "subject", "predicate", "value", "quote", "modality", "holder", "start_offset", "end_offset", "quote_sha256")):
+            raise ValueError("Архивный разбор не соответствует извлечению")
+        if fact.basis_event_id is not None or candidate.get("basis_event_id") is not None:
+            raise ValueError("История с основанием знания пока не переносится")
+        key = tuple(original[k] for k in ("project_id", "scene_id", "run_id", "fact_id"))
+        candidate_groups.setdefault(key, []).append(original)
+    for group in candidate_groups.values():
+        group.sort(key=lambda x: x["version"])
+        previous = None
+        for version, original in enumerate(group, 1):
+            if original["version"] != version or original["supersedes_id"] != previous:
+                raise ValueError("Повреждена цепочка разбора кандидата")
+            previous = original["id"]
     from .archived_decision_evidence import validate_decision_provenance
     from .semantic import entity_name_key
 
@@ -1942,6 +1994,7 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
                 data.revalidations,
                 data.history,
                 data.archived_decisions,
+                data.archived_candidate_resolutions,
                 data.archived_decision_canon,
                 data.archived_decision_events,
                 data.historical_books,
@@ -2431,6 +2484,11 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
                 )
             )
         from .archived_decisions import ArchivedDecision, ArchivedDecisionCanon, ArchivedDecisionEvent
+        from .archived_candidate_resolutions import ArchivedCandidateResolution
+        for x in data.archived_candidate_resolutions:
+            db.add(ArchivedCandidateResolution(id=ids[x.id], project_id=p.id,
+                scene_id=ids[x.scene_id], revision_id=ids[x.revision_id], fact_id=ids[x.fact_id],
+                original=x.original))
         for x in data.archived_decisions:
             db.add(ArchivedDecision(id=ids[x.id], project_id=p.id,
                 scene_id=ids[x.scene_id], revision_id=ids[x.revision_id], fact_id=ids[x.fact_id],
@@ -2482,7 +2540,7 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
             "content_hash_verified": bool(expected_content_hash),
             "warnings": [
                 "Восстановлены данные реализованных модулей; импортированный канон требует проверки.",
-                "Задачи раскрытия полей, доказательства их сверки и локальные сертификаты не перенесены; исторические ссылки непроверены."
+                "Задачи раскрытия полей, доказательства их сверки и локальные сертификаты не перенесены; декларации кандидатов сохранены только как непроверенная история."
             ],
         }
     except (

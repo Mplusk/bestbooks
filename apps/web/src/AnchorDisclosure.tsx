@@ -21,9 +21,11 @@ type Task = { id: string; anchor_id: string; revision_id: string; status: string
   local_certificate_allowed?: boolean; local_certificate?: Certificate | null;
   anchor_version?: number; fingerprint?: string; fields?: string[]; reason?: string; supporting_quotes?: string[];
   first_result: Result | null; second_result: Result | null };
-type Stored = { key: string; hash: string; taskId?: string };
+type Stored = { key: string; hash: string; taskId?: string; priorHashes?: string[] };
 const labels: Record<string, string> = { subject: 'Участник', value: 'Значение', holder: 'Носитель знания', predicate: 'Тип факта' };
 const statuses: Record<string, string> = { queued: 'Ожидает запуска', running: 'Выполняется', succeeded: 'Две проверки завершены', paused_stale: 'Исходные данные изменились', paused_review: 'Нужен разбор', paused_provider: 'Проблема модели или подключения', unknown_remote_outcome: 'Результат обращения к модели неизвестен' };
+const isDeepSeekFlash = (model: Model | undefined) => model?.provider === 'deepseek' &&
+  model.model.trim().toLowerCase().replace(/^models\//, '') === 'deepseek-flash';
 
 async function hashBody(body: string) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body));
@@ -54,6 +56,7 @@ export function AnchorDisclosure({ project, scene }: { project: string; scene: s
     {open && <>
       <p>Передача относится только к выбранному факту этой сцены. Двум моделям будут отправлены весь текст текущей сцены, данные выбранного факта и указанные цитаты. Запросы могут быть платными.</p>
       <p>Это решение о передаче данных на сверку. Оно не подтверждает факт, не изменяет канон и не означает готовность книги к публикации.</p>
+      <p>До отправки сервис оценивает размер запроса. Для OpenAI эта предварительная оценка может быть излишне строгой.</p>
       {preview.isLoading && <p role="status">Загрузка данных сцены…</p>}
       {preview.error && <p role="alert">Не удалось загрузить данные: {preview.error.message}</p>}
       {preview.data && <>
@@ -81,6 +84,8 @@ function DisclosureEditor({ project, scene, path, source, anchor }: { project: s
   const [operator, setOperator] = useState<'' | 'owner' | 'delegated_codex'>('');
   const [first, setFirst] = useState('');
   const [second, setSecond] = useState('');
+  const [firstLimit, setFirstLimit] = useState<number | null>(null);
+  const [secondLimit, setSecondLimit] = useState<number | null>(null);
   const [selected, setSelected] = useState<Field[]>([]);
   const [quotes, setQuotes] = useState('');
   const [reason, setReason] = useState('');
@@ -106,20 +111,39 @@ function DisclosureEditor({ project, scene, path, source, anchor }: { project: s
   async function submit() {
     if (submitting.current || busy || submitted || (activeElsewhere && !recovering) || !operator || !allSelected || unsupported || !validModels || !reason.trim() || !quotes.trim() || source.model_problem) return;
     submitting.current = true; setBusy(true); setError('');
+    let used = stored;
     try {
       const body = JSON.stringify({ operator, expected_revision_id: source.revision_id, expected_canon_head_id: source.canon_head_id,
         anchor_id: anchor.anchor_id, expected_anchor_version: anchor.anchor_version, expected_fingerprint: anchor.fingerprint,
         fields: [...selected].sort(), supporting_quotes: quotes.split('\n').map(s => s.trim()).filter(Boolean), reason: reason.trim(),
-        reviewers: [firstModel, secondModel].map(m => ({connection_id: m!.connection_id, model: m!.model, family: m!.family})) });
+        reviewers: [{model: firstModel!, limit: firstLimit}, {model: secondModel!, limit: secondLimit}].map(({model, limit}) =>
+          ({connection_id: model.connection_id, model: model.model, family: model.family, ...(limit ? {output_limit: limit} : {})})) });
       const hash = await hashBody(body);
-      let existing = stored;
-      if (existing && existing.hash !== hash) throw new Error('Предыдущий запрос мог быть отправлен. Верните прежние данные и повторите с тем же ключом.');
+      let existing = used;
+      const prior = Array.isArray(existing?.priorHashes) ? existing.priorHashes.filter(value => typeof value === 'string') : [];
+      if (existing && existing.hash !== hash && existing.hash !== 'preflight-rejected' && !prior.includes(hash))
+        throw new Error('Предыдущий запрос мог быть отправлен. Верните прежние данные и повторите с тем же ключом.');
       if (!existing) { existing = { key: crypto.randomUUID(), hash }; localStorage.setItem(storage, JSON.stringify(existing)); setStored(existing); }
+      else if (existing.hash !== hash) {
+        const priorHashes = [...new Set([...prior, existing.hash].filter(value => value && value !== 'preflight-rejected'))];
+        existing = {...existing, hash, priorHashes}; localStorage.setItem(storage, JSON.stringify(existing)); setStored(existing);
+      }
+      used = existing;
       const result = await api<Task>(path, { ...json(JSON.parse(body)), headers: { 'Idempotency-Key': existing.key } });
       const next = { ...existing, taskId: result.id }; localStorage.setItem(storage, JSON.stringify(next)); setStored(next);
       void queryClient.invalidateQueries({queryKey: ['anchor-disclosure-preview', project, scene]});
     } catch (e) {
-      if (e instanceof ApiError && e.status === 422) { localStorage.removeItem(storage); setStored(null); }
+      const detail = e instanceof ApiError ? (e.details as {detail?: {code?: unknown}} | undefined)?.detail : undefined;
+      const editable = e instanceof ApiError && (e.status === 422 ||
+        (e.status === 409 && detail?.code === 'disclosure_preflight_not_started'));
+      if (editable && used?.key) {
+        // Keep the key: a concurrent duplicate can only resolve to the same
+        // server-side task or a key/body conflict, never a second paid task.
+        const prior = Array.isArray(used.priorHashes) ? used.priorHashes.filter(value => typeof value === 'string') : [];
+        const priorHashes = [...new Set([...prior, used.hash].filter(value => value && value !== 'preflight-rejected'))];
+        const rejected = {...used, hash:'preflight-rejected', priorHashes};
+        localStorage.setItem(storage, JSON.stringify(rejected)); setStored(rejected);
+      }
       setError(e instanceof Error ? e.message : 'Не удалось запустить сверку');
     } finally { submitting.current = false; setBusy(false); }
   }
@@ -142,12 +166,29 @@ function DisclosureEditor({ project, scene, path, source, anchor }: { project: s
         <option value="delegated_codex">Codex по поручению владельца</option></select></label>
       <p>Указанный оператор записывается как заявленный; автоматическая проверка личности не выполняется.</p>
       <p>Выберите две модели разных провайдеров для этой сверки. Назначения книги не изменятся.</p>
-      {[{title: 'Первая модель', value: first, set: setFirst}, {title: 'Вторая модель', value: second, set: setSecond}].map(choice =>
-        <label key={choice.title}>{choice.title}<select value={choice.value} onChange={e => choice.set(e.target.value)}>
-          <option value="">Выберите модель</option>{source.models.map(m => <option
-            key={JSON.stringify([m.connection_id, m.model, m.family])} value={JSON.stringify([m.connection_id, m.model, m.family])}>
-            {m.connection_name} · {m.provider} · {m.model}
-          </option>)}</select></label>)}
+      {[{title: 'Первая модель', value: first, set: setFirst, model: firstModel, limit: firstLimit, setLimit: setFirstLimit},
+        {title: 'Вторая модель', value: second, set: setSecond, model: secondModel, limit: secondLimit, setLimit: setSecondLimit}].map(choice =>
+        <div key={choice.title}>
+          <label>{choice.title}<select value={choice.value} onChange={e => {
+            const value = e.target.value;
+            choice.set(value);
+            const selectedModel = source.models.find(m => JSON.stringify([m.connection_id, m.model, m.family]) === value);
+            choice.setLimit(isDeepSeekFlash(selectedModel) ? 16000 : null);
+          }}>
+            <option value="">Выберите модель</option>{source.models.map(m => <option
+              key={JSON.stringify([m.connection_id, m.model, m.family])} value={JSON.stringify([m.connection_id, m.model, m.family])}>
+              {m.connection_name} · {m.provider} · {m.model}
+            </option>)}
+          </select></label>
+          {isDeepSeekFlash(choice.model) && <label>Лимит ответа — {choice.title.toLowerCase()}<select
+            value={choice.limit ?? ''} onChange={e => choice.setLimit(e.target.value ? Number(e.target.value) : null)}>
+            <option value="16000">До 16 000 токенов (рекомендуется)</option>
+            <option value="">Стандартный предел — до 3 000 токенов</option>
+          </select></label>}
+        </div>)}
+      {(isDeepSeekFlash(firstModel) || isDeepSeekFlash(secondModel)) && <p>
+        DeepSeek Flash использует часть лимита на рассуждения. Увеличение предела до 16 000 может повысить стоимость: провайдер тарифицирует использованные входные и выходные токены, включая рассуждения. Сервис проверит выбранный предел по доступным данным модели до запуска; завершение ответа не гарантировано. Для повтора ранее отправленного запроса сохраните его прежний предел.
+      </p>}
       {!!firstModel && !!secondModel && firstModel.provider === secondModel.provider && <p role="alert">Для независимой сверки нужны разные провайдеры.</p>}
       <label>Дословные цитаты текущей сцены, по одной в строке<textarea value={quotes} onChange={e => setQuotes(e.target.value)} /></label>
       <label>Основание передачи<textarea value={reason} onChange={e => setReason(e.target.value)} maxLength={2000} /></label>
@@ -161,6 +202,7 @@ function DisclosureEditor({ project, scene, path, source, anchor }: { project: s
     {task.data && ['succeeded', 'paused_stale', 'paused_review', 'paused_provider'].includes(task.data.status) &&
       <button type="button" className="button" onClick={() => {
         localStorage.removeItem(storage); setStored(null); setOperator(''); setSelected([]); setFirst(''); setSecond('');
+        setFirstLimit(null); setSecondLimit(null);
         setQuotes(''); setReason(''); setError('');
       }}>Подготовить новую сверку</button>}
   </section>;

@@ -43,6 +43,8 @@ from . import book_progress
 from . import anchor_disclosure
 from . import anchor_local_certificate
 from . import anchor_disclosure_continuation
+from . import candidate_resolutions
+from . import archived_candidate_resolutions  # Register restored history for migrations and fresh schemas.
 
 app = FastAPI(title="BookFactory", docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(auth.router, prefix="/api/v1")
@@ -80,6 +82,7 @@ for module in (
     anchor_disclosure,
     anchor_local_certificate,
     anchor_disclosure_continuation,
+    candidate_resolutions,
 ):
     app.include_router(module.router, prefix="/api/v1", dependencies=[Depends(auth.owner)])
 

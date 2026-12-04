@@ -8,10 +8,12 @@
 
 ```mermaid
 erDiagram
+    accepted_candidate_resolutions
     anchor_disclosure_continuations
     anchor_disclosure_local_certificates
     anchor_disclosure_tasks
     archive_history
+    archived_candidate_resolutions
     archived_decision_canon
     archived_decision_events
     archived_extraction_decisions
@@ -65,6 +67,12 @@ erDiagram
     world_entities
     world_events
     world_scene_scopes
+    literature_facts ||--o{ accepted_candidate_resolutions : "fact_id"
+    literature_projects ||--o{ accepted_candidate_resolutions : "project_id"
+    literature_revisions ||--o{ accepted_candidate_resolutions : "revision_id"
+    editorial_runs ||--o{ accepted_candidate_resolutions : "run_id"
+    literature_scenes ||--o{ accepted_candidate_resolutions : "scene_id"
+    accepted_candidate_resolutions |o--o{ accepted_candidate_resolutions : "supersedes_id"
     anchor_disclosure_tasks ||--o{ anchor_disclosure_continuations : "child_task_id"
     literature_projects ||--o{ anchor_disclosure_continuations : "project_id"
     anchor_disclosure_tasks ||--o{ anchor_disclosure_continuations : "source_task_id"
@@ -79,6 +87,10 @@ erDiagram
     literature_revisions ||--o{ anchor_disclosure_tasks : "revision_id"
     literature_scenes ||--o{ anchor_disclosure_tasks : "scene_id"
     literature_projects ||--o{ archive_history : "project_id"
+    literature_facts ||--o{ archived_candidate_resolutions : "fact_id"
+    literature_projects ||--o{ archived_candidate_resolutions : "project_id"
+    literature_revisions ||--o{ archived_candidate_resolutions : "revision_id"
+    literature_scenes ||--o{ archived_candidate_resolutions : "scene_id"
     literature_facts ||--o{ archived_decision_canon : "accepted_fact_id"
     literature_canon_commits ||--o{ archived_decision_canon : "commit_id"
     archived_extraction_decisions ||--o{ archived_decision_canon : "decision_id"
@@ -211,6 +223,26 @@ erDiagram
 
 </details>
 
+## accepted_candidate_resolutions
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `fact_id` | VARCHAR(36) | нет | literature_facts.id |
+| `version` | INTEGER | нет | — |
+| `supersedes_id` | VARCHAR(36) | да | accepted_candidate_resolutions.id |
+| `operator` | VARCHAR(24) | нет | — |
+| `disposition` | VARCHAR(32) | нет | — |
+| `reason` | TEXT | нет | — |
+| `snapshot` | JSON | нет | — |
+| `snapshot_hash` | VARCHAR(64) | нет | — |
+| `record_hash` | VARCHAR(64) | нет | — |
+| `created_at` | TIMESTAMP WITH TIME ZONE | нет | — |
+
 ## anchor_disclosure_continuations
 
 | Столбец | Тип | NULL | Ключ или ссылка |
@@ -273,6 +305,17 @@ erDiagram
 | `project_id` | VARCHAR(36) | нет | literature_projects.id |
 | `kind` | VARCHAR(32) | нет | — |
 | `data` | JSON | нет | — |
+
+## archived_candidate_resolutions
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `fact_id` | VARCHAR(36) | нет | literature_facts.id |
+| `original` | JSON | нет | — |
 
 ## archived_decision_canon
 

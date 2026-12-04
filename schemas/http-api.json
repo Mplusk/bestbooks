@@ -2545,6 +2545,60 @@
         "title": "Request",
         "type": "object"
       },
+      "ResolutionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "disposition": {
+            "enum": [
+              "retain",
+              "exclude_noncanonical",
+              "revoke"
+            ],
+            "title": "Disposition",
+            "type": "string"
+          },
+          "expected_revision_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Expected Revision Id",
+            "type": "string"
+          },
+          "expected_snapshot_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Expected Snapshot Hash",
+            "type": "string"
+          },
+          "expected_version": {
+            "minimum": 0.0,
+            "title": "Expected Version",
+            "type": "integer"
+          },
+          "operator": {
+            "enum": [
+              "owner",
+              "delegated_codex"
+            ],
+            "title": "Operator",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision_id",
+          "expected_snapshot_hash",
+          "expected_version",
+          "operator",
+          "disposition",
+          "reason"
+        ],
+        "title": "ResolutionRequest",
+        "type": "object"
+      },
       "Restore": {
         "properties": {
           "expected_revision_id": {
@@ -9709,6 +9763,79 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/candidate-resolution-history": {
+      "get": {
+        "description": "Owner can inspect imported history; it is never an active decision.",
+        "operationId": "imported_history_api_v1_projects__project_id__scenes__scene_id__candidate_resolution_history_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Imported History",
+        "tags": [
+          "Разбор кандидатов принятой сцены"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/scenes/{scene_id}/checks": {
       "get": {
         "operationId": "list_checks_api_v1_projects__project_id__scenes__scene_id__checks_get",
@@ -9802,6 +9929,148 @@
         "summary": "Check Scene",
         "tags": [
           "literature"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/extractions/{run_id}/{fact_id}/candidate-resolutions": {
+      "get": {
+        "operationId": "preview_api_v1_projects__project_id__scenes__scene_id__extractions__run_id___fact_id__candidate_resolutions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "fact_id",
+            "required": true,
+            "schema": {
+              "title": "Fact Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview",
+        "tags": [
+          "Разбор кандидатов принятой сцены"
+        ]
+      },
+      "post": {
+        "operationId": "create_api_v1_projects__project_id__scenes__scene_id__extractions__run_id___fact_id__candidate_resolutions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "fact_id",
+            "required": true,
+            "schema": {
+              "title": "Fact Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolutionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create",
+        "tags": [
+          "Разбор кандидатов принятой сцены"
         ]
       }
     },

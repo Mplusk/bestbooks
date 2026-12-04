@@ -1396,6 +1396,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/candidate-resolution-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Imported History
+         * @description Owner can inspect imported history; it is never an active decision.
+         */
+        get: operations["imported_history_api_v1_projects__project_id__scenes__scene_id__candidate_resolution_history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/scenes/{scene_id}/checks": {
         parameters: {
             query?: never;
@@ -1408,6 +1428,24 @@ export interface paths {
         put?: never;
         /** Check Scene */
         post: operations["check_scene_api_v1_projects__project_id__scenes__scene_id__checks_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/extractions/{run_id}/{fact_id}/candidate-resolutions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview */
+        get: operations["preview_api_v1_projects__project_id__scenes__scene_id__extractions__run_id___fact_id__candidate_resolutions_get"];
+        put?: never;
+        /** Create */
+        post: operations["create_api_v1_projects__project_id__scenes__scene_id__extractions__run_id___fact_id__candidate_resolutions_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2981,6 +3019,27 @@ export interface components {
             instructions: string;
             /** Project Id */
             project_id?: string | null;
+        };
+        /** ResolutionRequest */
+        ResolutionRequest: {
+            /**
+             * Disposition
+             * @enum {string}
+             */
+            disposition: "retain" | "exclude_noncanonical" | "revoke";
+            /** Expected Revision Id */
+            expected_revision_id: string;
+            /** Expected Snapshot Hash */
+            expected_snapshot_hash: string;
+            /** Expected Version */
+            expected_version: number;
+            /**
+             * Operator
+             * @enum {string}
+             */
+            operator: "owner" | "delegated_codex";
+            /** Reason */
+            reason: string;
         };
         /** Restore */
         Restore: {
@@ -7064,6 +7123,41 @@ export interface operations {
             };
         };
     };
+    imported_history_api_v1_projects__project_id__scenes__scene_id__candidate_resolution_history_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_checks_api_v1_projects__project_id__scenes__scene_id__checks_get: {
         parameters: {
             query?: never;
@@ -7107,6 +7201,78 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_api_v1_projects__project_id__scenes__scene_id__extractions__run_id___fact_id__candidate_resolutions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+                run_id: string;
+                fact_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_api_v1_projects__project_id__scenes__scene_id__extractions__run_id___fact_id__candidate_resolutions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+                run_id: string;
+                fact_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolutionRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             201: {

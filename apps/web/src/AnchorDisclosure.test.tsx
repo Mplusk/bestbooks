@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AnchorDisclosure } from './AnchorDisclosure';
-import { api } from './api';
+import { api, ApiError } from './api';
 
 vi.mock('./api', async original => ({ ...(await original<typeof import('./api')>()), api: vi.fn() }));
 const anchor = { anchor_id: 'a', anchor_version: 2, fingerprint: 'f'.repeat(64), quote: 'Тим взял письмо.',
@@ -82,6 +82,123 @@ it('does not send if the two choices are from the same provider', async () => {
   expect(screen.getByText('Для независимой сверки нужны разные провайдеры.')).toBeTruthy();
   expect((screen.getByRole('button', {name:'Отправить выбранный факт на сверку'}) as HTMLButtonElement).disabled).toBe(true);
   expect(vi.mocked(api).mock.calls.filter(c => c[1]?.method === 'POST')).toHaveLength(0);
+});
+it('uses a visible larger output allowance for DeepSeek Flash and leaves the other reviewer untouched', async () => {
+  const flash = {...preview, models:[preview.models[0], {...preview.models[1], model:'deepseek-flash'}]};
+  vi.mocked(api).mockImplementation(async (path, init) => init?.method === 'POST' || path.endsWith('/task') ? task : flash);
+  show(); await chooseAnchor();
+  fireEvent.click(screen.getByLabelText('Значение'));
+  fireEvent.change(screen.getByLabelText('Кто принимает решение'), {target:{value:'owner'}});
+  fireEvent.change(screen.getByLabelText('Первая модель'), {target:{value:JSON.stringify(['c1','giga','chatCompletions'])}});
+  fireEvent.change(screen.getByLabelText('Вторая модель'), {target:{value:JSON.stringify(['c2','deepseek-flash','chatCompletions'])}});
+  expect((screen.getByLabelText('Лимит ответа — вторая модель') as HTMLSelectElement).value).toBe('16000');
+  expect(screen.getByText(/может повысить стоимость/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Дословные цитаты текущей сцены, по одной в строке'), {target:{value:'Тим взял письмо.'}});
+  fireEvent.change(screen.getByLabelText('Основание передачи'), {target:{value:'Сверка'}});
+  fireEvent.click(screen.getByRole('button', {name:'Отправить выбранный факт на сверку'}));
+  await waitFor(() => expect(vi.mocked(api).mock.calls.filter(c => c[1]?.method === 'POST')).toHaveLength(1));
+  const body = JSON.parse(String(vi.mocked(api).mock.calls.find(c => c[1]?.method === 'POST')?.[1]?.body));
+  expect(body.reviewers).toEqual([{connection_id:'c1',model:'giga',family:'chatCompletions'},
+    {connection_id:'c2',model:'deepseek-flash',family:'chatCompletions',output_limit:16000}]);
+});
+it('can recover an old standard-limit request without silently changing its frozen body', async () => {
+  const flash = {...preview, models:[preview.models[0], {...preview.models[1], model:'deepseek-flash'}]};
+  vi.mocked(api).mockImplementation(async (path, init) => {
+    if (path.endsWith('/task')) return task;
+    if (!init) return flash;
+    if (vi.mocked(api).mock.calls.filter(c => c[1]?.method === 'POST').length === 1) throw new Error('Потерян ответ');
+    return task;
+  });
+  show(); await chooseAnchor();
+  fireEvent.click(screen.getByLabelText('Значение'));
+  fireEvent.change(screen.getByLabelText('Кто принимает решение'), {target:{value:'owner'}});
+  fireEvent.change(screen.getByLabelText('Первая модель'), {target:{value:JSON.stringify(['c1','giga','chatCompletions'])}});
+  fireEvent.change(screen.getByLabelText('Вторая модель'), {target:{value:JSON.stringify(['c2','deepseek-flash','chatCompletions'])}});
+  fireEvent.change(screen.getByLabelText('Лимит ответа — вторая модель'), {target:{value:''}});
+  fireEvent.change(screen.getByLabelText('Дословные цитаты текущей сцены, по одной в строке'), {target:{value:'Тим взял письмо.'}});
+  fireEvent.change(screen.getByLabelText('Основание передачи'), {target:{value:'Сверка'}});
+  fireEvent.click(screen.getByRole('button', {name:'Отправить выбранный факт на сверку'}));
+  await screen.findByText('Потерян ответ');
+  fireEvent.change(screen.getByLabelText('Лимит ответа — вторая модель'), {target:{value:'16000'}});
+  fireEvent.click(screen.getByRole('button', {name:'Отправить выбранный факт на сверку'}));
+  await screen.findByText(/Верните прежние данные/);
+  expect(vi.mocked(api).mock.calls.filter(c => c[1]?.method === 'POST')).toHaveLength(1);
+  fireEvent.change(screen.getByLabelText('Лимит ответа — вторая модель'), {target:{value:''}});
+  fireEvent.click(screen.getByRole('button', {name:'Отправить выбранный факт на сверку'}));
+  await screen.findByText(/Проверяющий 1:/);
+  const posts = vi.mocked(api).mock.calls.filter(c => c[1]?.method === 'POST');
+  expect(posts).toHaveLength(2); expect(posts[0]).toEqual(posts[1]);
+  expect(JSON.parse(String(posts[0][1]?.body)).reviewers[1]).not.toHaveProperty('output_limit');
+});
+it('allows correcting a definite preflight refusal with the same key, but not a generic 409', async () => {
+  const flash = {...preview, models:[preview.models[0], {...preview.models[1], model:'deepseek-flash'}]};
+  let first = true;
+  vi.mocked(api).mockImplementation(async (path, init) => {
+    if (path.endsWith('/task')) return task;
+    if (!init) return flash;
+    if (first) { first = false; throw new ApiError(409, 'Лимит недоступен', {detail:{code:'disclosure_preflight_not_started'}}); }
+    return task;
+  });
+  show(); await chooseAnchor();
+  fireEvent.click(screen.getByLabelText('Значение'));
+  fireEvent.change(screen.getByLabelText('Кто принимает решение'), {target:{value:'owner'}});
+  fireEvent.change(screen.getByLabelText('Первая модель'), {target:{value:JSON.stringify(['c1','giga','chatCompletions'])}});
+  fireEvent.change(screen.getByLabelText('Вторая модель'), {target:{value:JSON.stringify(['c2','deepseek-flash','chatCompletions'])}});
+  fireEvent.change(screen.getByLabelText('Дословные цитаты текущей сцены, по одной в строке'), {target:{value:'Тим взял письмо.'}});
+  fireEvent.change(screen.getByLabelText('Основание передачи'), {target:{value:'Сверка'}});
+  fireEvent.click(screen.getByRole('button', {name:'Отправить выбранный факт на сверку'}));
+  await screen.findByText('Лимит недоступен');
+  fireEvent.change(screen.getByLabelText('Лимит ответа — вторая модель'), {target:{value:''}});
+  fireEvent.click(screen.getByRole('button', {name:'Отправить выбранный факт на сверку'}));
+  await screen.findByText(/Проверяющий 1:/);
+  const posts = vi.mocked(api).mock.calls.filter(c => c[1]?.method === 'POST');
+  expect(posts).toHaveLength(2);
+  expect(new Headers(posts[0][1]?.headers).get('Idempotency-Key')).toBe(new Headers(posts[1][1]?.headers).get('Idempotency-Key'));
+  expect(JSON.parse(String(posts[0][1]?.body)).reviewers[1].output_limit).toBe(16000);
+  expect(JSON.parse(String(posts[1][1]?.body)).reviewers[1]).not.toHaveProperty('output_limit');
+});
+it('does not allow changing a request after a generic 409', async () => {
+  vi.mocked(api).mockImplementation(async (_path, init) => {
+    if (!init) return preview;
+    throw new ApiError(409, 'Сверка уже выполняется', {detail:'Сверка уже выполняется'});
+  });
+  show(); await chooseAnchor(); ready();
+  fireEvent.click(screen.getByRole('button', {name:'Отправить выбранный факт на сверку'}));
+  await screen.findByText('Сверка уже выполняется');
+  fireEvent.change(screen.getByLabelText('Основание передачи'), {target:{value:'Другое'}});
+  fireEvent.click(screen.getByRole('button', {name:'Отправить выбранный факт на сверку'}));
+  await screen.findByText(/Верните прежние данные/);
+  expect(vi.mocked(api).mock.calls.filter(c => c[1]?.method === 'POST')).toHaveLength(1);
+});
+it.each([409, 422])('can recover the earlier body if a parallel request won and the edited body gets %s', async (status) => {
+  const flash = {...preview, models:[preview.models[0], {...preview.models[1], model:'deepseek-flash'}]};
+  vi.mocked(api).mockImplementation(async (path, init) => {
+    if (path.endsWith('/task')) return task;
+    if (!init) return flash;
+    const n = vi.mocked(api).mock.calls.filter(c => c[1]?.method === 'POST').length;
+    if (n === 1) throw new ApiError(409, 'Лимит недоступен', {detail:{code:'disclosure_preflight_not_started'}});
+    if (n === 2) throw new ApiError(status, 'Запрос отклонён', {detail:'invalid'});
+    return task;
+  });
+  show(); await chooseAnchor();
+  fireEvent.click(screen.getByLabelText('Значение'));
+  fireEvent.change(screen.getByLabelText('Кто принимает решение'), {target:{value:'owner'}});
+  fireEvent.change(screen.getByLabelText('Первая модель'), {target:{value:JSON.stringify(['c1','giga','chatCompletions'])}});
+  fireEvent.change(screen.getByLabelText('Вторая модель'), {target:{value:JSON.stringify(['c2','deepseek-flash','chatCompletions'])}});
+  fireEvent.change(screen.getByLabelText('Дословные цитаты текущей сцены, по одной в строке'), {target:{value:'Тим взял письмо.'}});
+  fireEvent.change(screen.getByLabelText('Основание передачи'), {target:{value:'Сверка'}});
+  fireEvent.click(screen.getByRole('button', {name:'Отправить выбранный факт на сверку'}));
+  await screen.findByText('Лимит недоступен');
+  fireEvent.change(screen.getByLabelText('Лимит ответа — вторая модель'), {target:{value:''}});
+  fireEvent.click(screen.getByRole('button', {name:'Отправить выбранный факт на сверку'}));
+  await screen.findByText('Запрос отклонён');
+  fireEvent.change(screen.getByLabelText('Лимит ответа — вторая модель'), {target:{value:'16000'}});
+  fireEvent.click(screen.getByRole('button', {name:'Отправить выбранный факт на сверку'}));
+  await screen.findByText(/Проверяющий 1:/);
+  const posts = vi.mocked(api).mock.calls.filter(c => c[1]?.method === 'POST');
+  expect(posts).toHaveLength(3);
+  expect(posts[0]).toEqual(posts[2]);
+  expect(new Headers(posts[0][1]?.headers).get('Idempotency-Key')).toBe(new Headers(posts[1][1]?.headers).get('Idempotency-Key'));
 });
 it('retains the result in scene history after the hidden field is resolved', async () => {
   vi.mocked(api).mockResolvedValue({...preview, anchors: [], tasks: [{...task, proof_current:false}]}); show();

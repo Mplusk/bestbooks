@@ -112,8 +112,11 @@
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/anchor-disclosures/{task_id}/local-certificate` | Create |
 | PUT | `/api/v1/projects/{project_id}/scenes/{scene_id}/assertion-time-anchor` | Set Anchor |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/assertion-time-anchors` | List Anchors |
+| GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/candidate-resolution-history` | Imported History |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/checks` | List Checks |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/checks` | Check Scene |
+| GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/extractions/{run_id}/{fact_id}/candidate-resolutions` | Preview |
+| POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/extractions/{run_id}/{fact_id}/candidate-resolutions` | Create |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/extractions/{run_id}/{fact_id}/decisions` | Get Decisions |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/extractions/{run_id}/{fact_id}/decisions` | Add Decision |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/lqe/{run_id}/decisions` | Decide |

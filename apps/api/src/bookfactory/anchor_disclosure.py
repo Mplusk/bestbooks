@@ -121,6 +121,40 @@ def freeze_bindings(db, bindings):
     return selected
 
 
+def preflight_new_disclosure(snapshot):
+    """Reject provably impossible selected limits before either paid reviewer runs.
+
+    Only new tasks use this guard. Existing idempotency keys and frozen tasks
+    retain their original semantics. Local byte estimation matches the worker's
+    fallback for GigaChat and DeepSeek; for OpenAI it is a conservative screen,
+    not a substitute for its exact remote token count.
+    """
+    from .capabilities import generation_limits
+    from .anchor_disclosure_worker import (
+        DisclosureReview, INSTRUCTION, V3_CONTRACT_SHA256,
+        DisclosureReviewV4, INSTRUCTION_V4, V4_CONTRACT_SHA256,
+    )
+    from .jobs import strict_schema
+
+    contract = snapshot["worker_contract_sha256"]
+    if contract == V3_CONTRACT_SHA256:
+        instruction, schema = INSTRUCTION, strict_schema(DisclosureReview)
+    elif contract == V4_CONTRACT_SHA256:
+        instruction, schema = INSTRUCTION_V4, strict_schema(DisclosureReviewV4)
+    else:
+        raise HTTPException(409, "Версия проверки не поддерживается")
+    material = instruction + encoded(snapshot["payload"]) + json.dumps(schema, ensure_ascii=False)
+    for binding in snapshot["bindings"]:
+        cap, output = generation_limits(binding, 64000, 3000)
+        requested = binding.get("output_limit")
+        if requested is not None and output < requested:
+            raise HTTPException(409, {"code": "disclosure_preflight_not_started",
+                "message": "Выбранный лимит ответа недоступен по настройкам модели. Сверка не запущена; измените лимит или настройки."})
+        if cap <= 0 or len(material.encode("utf-8")) > cap * 0.9:
+            raise HTTPException(409, {"code": "disclosure_preflight_not_started",
+                "message": "Не удалось подтвердить, что сцена и выбранный лимит поместятся в контекст модели. Сверка не запущена; оценка может быть излишне строгой."})
+
+
 @router.post("/projects/{project_id}/scenes/{scene_id}/anchor-disclosures", status_code=202)
 def start(project_id: str, scene_id: str, body: Request,
           idempotency_key: str = Header(min_length=1, max_length=128), db: Session = Depends(get_db)):
@@ -187,6 +221,7 @@ def start(project_id: str, scene_id: str, body: Request,
         if snapshot["worker_contract_sha256"] != V4_CONTRACT_SHA256:
             raise HTTPException(409, "Версия проверки не поддерживается")
         snapshot["payload"]["citations"] = citation_manifest(revision.text, body.supporting_quotes)
+    preflight_new_disclosure(snapshot)
     task = DisclosureTask(id=literature.uid(), project_id=project_id, scene_id=scene_id,
                           revision_id=revision.id, anchor_id=anchor.id, request_key=idempotency_key,
                           body_hash=body_hash, status="queued", phase="first", snapshot=snapshot,
