@@ -1,5 +1,50 @@
 {
   "$defs": {
+    "AnchorAssessment": {
+      "additionalProperties": false,
+      "properties": {
+        "anchor_id": {
+          "title": "Anchor Id",
+          "type": "string"
+        },
+        "anchor_version": {
+          "minimum": 1,
+          "title": "Anchor Version",
+          "type": "integer"
+        },
+        "fingerprint": {
+          "title": "Fingerprint",
+          "type": "string"
+        },
+        "quote": {
+          "title": "Quote",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "PASS",
+            "FAIL",
+            "INCONCLUSIVE"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "anchor_id",
+        "anchor_version",
+        "fingerprint",
+        "quote",
+        "status",
+        "reason"
+      ],
+      "title": "AnchorAssessment",
+      "type": "object"
+    },
     "DecisionAssessment": {
       "additionalProperties": false,
       "properties": {
@@ -158,6 +203,13 @@
   },
   "additionalProperties": false,
   "properties": {
+    "anchor_assessments": {
+      "items": {
+        "$ref": "#/$defs/AnchorAssessment"
+      },
+      "title": "Anchor Assessments",
+      "type": "array"
+    },
     "decision_assessments": {
       "items": {
         "$ref": "#/$defs/DecisionAssessment"
@@ -188,7 +240,8 @@
     "findings",
     "summary",
     "occurrence_assessments",
-    "decision_assessments"
+    "decision_assessments",
+    "anchor_assessments"
   ],
   "title": "Report",
   "type": "object"

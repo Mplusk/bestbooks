@@ -117,15 +117,24 @@ export function EditorialSettings() {
                 </select>
               </label>
               <label>
-                Максимум циклов исправлений
+                Максимум этапов редактора за запуск
                 <input
                   type="number"
                   name="repair_rounds"
                   min={0}
-                  max={5}
-                  defaultValue={policies.data.values.repair_rounds}
+                  max={3}
+                  required
+                  defaultValue={Math.min(3, policies.data.values.repair_rounds)}
                 />
               </label>
+              <p className="muted">
+                Не более трёх этапов редактора в одном запуске, включая неудачные этапы. Это не лимит сетевых запросов; новый запуск получает отдельный предел.
+              </p>
+              {policies.data.values.repair_rounds > 3 && (
+                <p className="notice">
+                  Ранее было сохранено значение {policies.data.values.repair_rounds}; сейчас применяется максимум 3. При сохранении будет записано указанное выше значение.
+                </p>
+              )}
               <label>
                 Интервал аудита глав
                 <input

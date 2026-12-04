@@ -1364,6 +1364,14 @@ def final_validate(
         independent_review = "PASS" if independent_scene_review(db, run, rev, selected, steps) else "INCONCLUSIVE"
         if independent_review != "PASS":
             incomplete.append("independent_review")
+    prior_anchors = source.get("accepted_scene_anchor_evidence", [])
+    if prior_anchors:
+        # Context alone is not evidence that either model read it. Both actual,
+        # distinct reviewers must assess each exact version-bound anchor.
+        from .anchor_review import assess
+        anchor_incomplete, anchor_issues = assess(prior_anchors, selected, rev.text, independent_review)
+        incomplete.extend(anchor_incomplete)
+        issues.extend(anchor_issues)
     extracted = selected.get("extractor", {})
     evidence = extracted.get("extraction", {})
     all_decisions = source.get("extraction_decisions", [])

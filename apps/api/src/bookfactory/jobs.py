@@ -179,6 +179,15 @@ PROMPTS = {
 
 for _reviewer in ("continuity_reviewer", "style_reviewer"):
     PROMPTS[_reviewer] += (
+        " Если в источниках есть accepted_scene_anchor_evidence, отдельно сверь каждый "
+        "ранее принятый факт и его время с точной цитатой текущей сцены и новым извлечением. "
+        "Не меняй факт, время или канон ради совпадения. Эти сведения не доказывают "
+        "полноту нового извлечения; redacted_fields означает, что эти поля не переданы, "
+        "и их нельзя угадывать. Для каждой привязки верни ровно одну anchor_assessments "
+        "с точными anchor_id, anchor_version, fingerprint, quote, статусом и объяснением. "
+        "При скрытых критичных полях, неясном участнике, состоянии или времени ставь "
+        "INCONCLUSIVE. При противоречии ставь FAIL. Если привязок нет, верни пустой список. "
+        "Спорные различия опиши с цитатой. "
         " Для каждого scene_occurrence независимо проверь исходный текст, план и контекст. "
         "В occurrence_assessments ровно один раз повтори subject и quote из извлечения. "
         "Проверь, что это действительно описанное бытовое действие указанного персонажа, "
@@ -223,11 +232,21 @@ class OccurrenceAssessment(BaseModel):
     scope_reason: str
 
 
+class AnchorAssessment(BaseModel):
+    anchor_id: str
+    anchor_version: int = Field(strict=True, ge=1)
+    fingerprint: str
+    quote: str
+    status: Literal["PASS", "FAIL", "INCONCLUSIVE"]
+    reason: str
+
+
 class Report(BaseModel):
     findings: list[Finding]
     summary: str
     occurrence_assessments: list[OccurrenceAssessment] = Field(default_factory=list)
     decision_assessments: list[DecisionAssessment] = Field(default_factory=list)
+    anchor_assessments: list[AnchorAssessment] = Field(default_factory=list)
 
 
 class Compliance(BaseModel):
@@ -400,6 +419,88 @@ def extractor_entity_hints(db, project_id, scene_text):
     return sorted(hints)
 
 
+def accepted_scene_anchor_evidence(db, project_id, scene_id, revision_id):
+    """Only accepted, uniquely quoted anchors from this exact main-branch revision."""
+    from .assertion_anchors import AssertionTimeAnchor, assertion_fingerprint
+    from .branches import BranchHead, CanonCommit, main_branch
+    from .formal_predicates import FORMAL_PREDICATES
+
+    project = db.get(literature.Project, project_id)
+    scene = literature.scene(db, project_id, scene_id)
+    revision = db.get(literature.Revision, revision_id)
+    if not project or project.restored_unverified or not revision:
+        return []
+    anchors = db.scalars(select(AssertionTimeAnchor).where(
+        AssertionTimeAnchor.project_id == project_id,
+        AssertionTimeAnchor.scene_id == scene_id,
+        AssertionTimeAnchor.revision_id == revision_id,
+    )).all()
+    if not anchors:
+        return []
+    branch = main_branch(db, project_id)
+    head = db.get(BranchHead, (branch.id, scene_id))
+    scene_accepted = scene.accepted_revision_id == revision_id
+    head_accepted = bool(head and head.accepted_revision_id == revision_id)
+    if scene_accepted != head_accepted:
+        raise HTTPException(409, "Принятая версия сцены не совпадает со снимком основной ветки")
+    if not scene_accepted:
+        return []
+    # Follow the live branch history; an unrelated or superseded commit for the
+    # same revision must not be presented as accepted evidence.
+    commit, current_id, visited = None, branch.canon_head_id, set()
+    while current_id and current_id not in visited:
+        visited.add(current_id)
+        node = db.get(CanonCommit, current_id)
+        if not node or node.project_id != project_id or node.branch_id != branch.id:
+            break
+        if node.scene_id == scene_id and node.revision_id == revision_id:
+            commit = node
+            break
+        current_id = node.parent_id
+    validation = db.get(literature.Validation, commit.validation_id) if commit else None
+    if (not commit or commit.snapshot.get(scene_id, {}).get("accepted_revision_id") != revision_id
+        or not validation or validation.project_id != project_id or validation.scene_id != scene_id
+        or validation.revision_id != revision_id or validation.status != "PASS"
+        or revision.sha256 != literature.digest(revision.text)):
+        raise HTTPException(409, "Не подтверждён снимок принятых временных привязок сцены")
+    accepted = set(commit.fact_ids or [])
+    evidence = []
+    for anchor in anchors:
+        fact = db.get(literature.Fact, anchor.fact_id)
+        if not fact or fact.project_id != project_id or fact.source_revision_id != revision_id:
+            raise HTTPException(409, "Не подтверждён исходный факт временной привязки")
+        if fact.status != "accepted":
+            continue
+        if (fact.id not in accepted or revision.scene_id != scene_id or not fact.quote
+            or revision.text.count(fact.quote) != 1 or assertion_fingerprint(fact, revision) != anchor.fingerprint):
+            raise HTTPException(409, "Не подтверждено доказательство принятой временной привязки")
+        # A recorded subject/value may be an inference from later material.
+        # Forward it only when its exact text occurs in this very scene.
+        local_fields = {}
+        redacted = []
+        for field in ("subject", "value", "holder"):
+            value = getattr(fact, field)
+            if value is None:
+                continue
+            if value and literature.normalized(value).casefold() in literature.normalized(revision.text).casefold():
+                local_fields[field] = value
+            else:
+                redacted.append(field)
+        predicate = fact.predicate.strip().casefold()
+        if predicate in FORMAL_PREDICATES or predicate == "scene_occurrence":
+            local_fields["predicate"] = predicate
+        else:
+            redacted.append("predicate")
+        evidence.append({
+            "anchor_id": anchor.id, "anchor_version": anchor.version,
+            "fact_id": fact.id, "revision_id": revision_id,
+            "fingerprint": anchor.fingerprint, "quote": fact.quote,
+            "at": str(anchor.at), "calendar_id": anchor.calendar_id, "layer": anchor.layer,
+            "redacted_fields": redacted, **local_fields,
+        })
+    return sorted(evidence, key=lambda item: item["anchor_id"])
+
+
 def scene_context(db, project_id, scene_id, branch_id=None):
     if scene_id is None:
         from .planning import outline_context
@@ -411,6 +512,9 @@ def scene_context(db, project_id, scene_id, branch_id=None):
     snapshot["minor_details"] = policies(db)["values"]["minor_details"]
     snapshot["world"] = semantic.scene_memory(db, project_id, scene_id)
     if branch_id is None:
+        anchor_evidence = accepted_scene_anchor_evidence(db, project_id, scene_id, snapshot["scene_revision_id"])
+        if anchor_evidence:
+            snapshot["accepted_scene_anchor_evidence"] = anchor_evidence
         from .extraction_decisions import latest_scene_decisions
 
         decisions = latest_scene_decisions(
@@ -572,6 +676,14 @@ def start(db, data, key=None, retry_of=None, commit=True):
             422, "Укажите сцену для сценовой задачи или выберите планирование серии без сцены"
         )
     source = scene_context(db, data.project_id, data.scene_id, data.branch_id)
+    if data.kind in {"review", "write"}:
+        hidden = {field for item in source.get("accepted_scene_anchor_evidence", [])
+                  for field in item.get("redacted_fields", [])}
+        if hidden:
+            labels = {"subject": "участник", "value": "значение", "holder": "носитель знания", "predicate": "тип факта"}
+            names = ", ".join(labels.get(field, field) for field in sorted(hidden))
+            raise HTTPException(409, "Проверка не запущена: в принятых фактах не подтверждены по тексту сцены поля: "
+                                + names + ". Нужна безопасная сверка формулировок с цитатами; модель не вызвана.")
     if pinned and (source.get("scene_revision_id") != data.expected_revision_id or not source["text"].strip()):
         raise HTTPException(409, "Версия изменилась или сцена пуста")
     book_id = (
@@ -1148,7 +1260,10 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     from .lqe_profiles import policy_instructions
     sys_prompt += policy_instructions("quality" if role in specialists.ROLES else role, configuration)
     model = binding["model"]
-    model_source = {k: v for k, v in source.items() if k not in {"extractor_entity_hints", "style_scene_word_count"}}
+    excluded = {"extractor_entity_hints", "style_scene_word_count"}
+    if role not in {"continuity_reviewer", "style_reviewer"}:
+        excluded.add("accepted_scene_anchor_evidence")
+    model_source = {k: v for k, v in source.items() if k not in excluded}
     payload_data = {
         "источники": model_source,
         "указания_автора": instructions,
@@ -1165,7 +1280,7 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
         }
     payload = extractor_payload(source, instructions) if role == "extractor" else json.dumps(payload_data, ensure_ascii=False)
     if role in PAIRS:
-        payload = json.dumps(source, ensure_ascii=False)
+        payload = json.dumps({k: v for k, v in source.items() if k != "accepted_scene_anchor_evidence"}, ensure_ascii=False)
     from .capabilities import generation_limits
 
     cap, limit = generation_limits(
