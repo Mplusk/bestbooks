@@ -123,6 +123,8 @@ def test_archive_preserves_reviewed_edit_source_and_rejects_unknown_source(clien
 
 def test_release_inherits_and_restores_checked_chronology(client, monkeypatch):
     from bookfactory import independent_audits, providers, lqe_publication
+    # Synthetic validation fixture exercises release and archive chronology.
+    monkeypatch.setattr(literature, "require_current_scene_review_method", lambda *_: None)
     monkeypatch.setattr(independent_audits, 'current', lambda *_: True)
     monkeypatch.setattr(providers, 'effective', lambda *_: {'version': 1, 'preset': 'custom', 'bindings': {'series_auditor': {}}})
     monkeypatch.setattr(lqe_publication, '_route_current', lambda *_: True)

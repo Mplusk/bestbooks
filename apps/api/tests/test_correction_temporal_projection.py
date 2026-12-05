@@ -250,7 +250,7 @@ def test_legacy_review_without_span_coverage_cannot_authorize_correction(correct
         run = db.scalar(select(jobs.Run).where(jobs.Run.project_id == project, jobs.Run.scene_id == scene["id"]))
         source_hash = literature.manifest_hash(run.source)
         coverage = dict(report.coverage, independent_review="PASS", scene_review_method="two-actual-reviewers-v1",
-                        source_manifest_hash=source_hash)
+                        source_manifest_hash=source_hash, canon_fact_ids=[])
         report.coverage = coverage
         run.routing = {}
         run.steps = [{"role": role, "status": "succeeded", "target_revision_id": scene["revision_id"],
@@ -260,6 +260,8 @@ def test_legacy_review_without_span_coverage_cannot_authorize_correction(correct
             "role": "final_validate", "status": "PASS", "output": {"id": report.id,
                 "status": "PASS", "scene_id": scene["id"], "revision_id": scene["revision_id"],
                 "coverage": coverage, "issues": report.issues}}]
+        run.steps[0]["extraction"] = {"ids": [], "rejected": []}
+        run.steps[0]["output"] = {"facts": []}
         db.flush()
         REAL_REVIEW_GUARD(db, project, scene["id"], report)
         with pytest.raises(HTTPException) as error:
