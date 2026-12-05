@@ -51,7 +51,7 @@ def _review_run(id, source, snapshot, revision, derivative=False):
         source=source, routing={"bindings": bindings}, steps=steps, instructions="", stage=0, body_hash="synthetic")
 
 
-def _prepare(db, source_type="author"):
+def _prepare(db, source_type="author", seed_count=7):
     text = "Тим решил показать письмо Соне."
     digest = hashlib.sha256(text.encode()).hexdigest()
     db.add(literature.Project(id="p", title="Синтетический мир", wizard_config={}))
@@ -63,7 +63,7 @@ def _prepare(db, source_type="author"):
     for id, name, kind in (("tim", "Тим", "character"), ("letter", "письмо", "item"), ("sonya", "Соня", "character")):
         db.add(Entity(id=id, project_id="p", name=name, kind=kind, aliases=[]))
     db.add(literature.Validation(id="seed-validation", project_id="p", scene_id="s", revision_id="r", status="PASS", coverage={}, issues=[]))
-    for i in range(7):
+    for i in range(seed_count):
         db.add(literature.Fact(id=f"old-{i}", project_id="p", subject="Тим", predicate=f"seed{i}", value=f"старое {i}",
             source_type=source_type, source_revision_id="r", status="accepted"))
     db.flush()
@@ -71,7 +71,7 @@ def _prepare(db, source_type="author"):
     head = db.get(BranchHead, (branch.id, "s")); head.draft_revision_id = head.accepted_revision_id = "r"
     db.add(CanonCommit(id="head", project_id="p", branch_id=branch.id, scene_id="s", revision_id="r",
         validation_id="seed-validation", snapshot={"s": {"draft_revision_id": "r", "accepted_revision_id": "r"}},
-        fact_ids=[f"old-{i}" for i in range(7)]))
+        fact_ids=[f"old-{i}" for i in range(seed_count)]))
     branch.canon_head_id = "head"; db.flush()
     source = jobs.scene_context(db, "p", "s")
     raw = {"subject": "Тим", "predicate": "location", "value": "почта", "quote": text}
@@ -134,6 +134,35 @@ def _prepare(db, source_type="author"):
 def _admit(db, approval):
     _, commit_id = omission_canon_apply._stage_report_and_intentions(db, "p", "s", "r", "head", [approval])
     return commit_id
+
+
+def test_first_omission_can_be_staged_when_accepted_scene_had_no_facts(isolated_engine):
+    """Synthetic model records, no network calls. An empty canon is a valid prior state."""
+    factory = sessionmaker(isolated_engine, expire_on_commit=False)
+    with factory.begin() as db:
+        approval = _prepare(db, seed_count=0)
+        commit_id = _admit(db, approval)
+        fact = db.get(literature.Fact, "new-fact")
+        assert fact.status == "accepted"
+        assert db.get(CanonCommit, commit_id).fact_ids == ["new-fact"]
+        assert omission_canon.historical_intention_marker(db, "p", fact)[:3] == ("story", "reality", 101)
+
+
+@pytest.mark.parametrize("field", ["proof_bundle", "intention_review_run"])
+def test_historical_marker_rejects_rehashed_report_with_altered_full_evidence(isolated_engine, field):
+    factory = sessionmaker(isolated_engine, expire_on_commit=False)
+    with factory.begin() as db:
+        commit_id = _admit(db, _prepare(db))
+        fact = db.get(literature.Fact, "new-fact")
+        report = db.get(literature.Validation, db.get(CanonCommit, commit_id).validation_id)
+        omission_canon.historical_intention_marker(db, "p", fact)
+        coverage = copy.deepcopy(report.coverage)
+        coverage["approved_omissions"][0][field] = {"tampered": True}
+        coverage["evidence_hash"] = manifest_hash({k: v for k, v in coverage.items() if k != "evidence_hash"})
+        report.coverage = coverage
+        db.flush()
+        with pytest.raises(HTTPException):
+            omission_canon.historical_intention_marker(db, "p", fact)
 
 
 def test_synthetic_provider_records_end_to_end_and_atomicity(isolated_engine):

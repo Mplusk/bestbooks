@@ -4693,6 +4693,18 @@
     "/api/v1/archives/import": {
       "post": {
         "operationId": "import_archive_api_v1_archives_import_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "preserve_ids",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Preserve Ids",
+              "type": "boolean"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "multipart/form-data": {
@@ -5240,6 +5252,46 @@
         ]
       }
     },
+    "/api/v1/jobs/{id}/issues": {
+      "get": {
+        "operationId": "job_issues_api_v1_jobs__id__issues_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Job Issues",
+        "tags": [
+          "Редакционные задания"
+        ]
+      }
+    },
     "/api/v1/jobs/{id}/{action}": {
       "post": {
         "operationId": "action_api_v1_jobs__id___action__post",
@@ -5553,6 +5605,16 @@
             "schema": {
               "default": false,
               "title": "Include History Payload",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_evidence",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Evidence",
               "type": "boolean"
             }
           }

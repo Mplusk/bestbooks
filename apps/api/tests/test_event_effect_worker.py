@@ -129,6 +129,8 @@ def test_effect_source_rejects_stale_unregistered_and_unmatched_atoms(monkeypatc
     monkeypatch.setattr(action_contracts, "check_action_contract", lambda *a: ({"predicate": "holder"}, None))
     source, _ = event_effect_source.build(DB(), "p", "s", context)
     assert source["typed_fact"] == fact and source["event_effect_evidence"]["quote"] == quote
+    from bookfactory.portable_effect_bundle import state_snapshot
+    assert source["event_state_hash"] == literature.manifest_hash(state_snapshot("p", [], []))
     with pytest.raises(HTTPException):
         event_effect_source.build(DB(), "p", "s", {**context, "atom_hash": "0" * 64})
     monkeypatch.setattr(extraction_decisions, "latest_scene_decisions", lambda *a: [])

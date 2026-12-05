@@ -20,6 +20,7 @@
 | POST | `/api/v1/jobs` | Queue |
 | GET | `/api/v1/jobs/{id}` | Job |
 | GET | `/api/v1/jobs/{id}/events` | Events |
+| GET | `/api/v1/jobs/{id}/issues` | Job Issues |
 | POST | `/api/v1/jobs/{id}/{action}` | Action |
 | GET | `/api/v1/projects` | List Projects |
 | POST | `/api/v1/projects` | Create Project |

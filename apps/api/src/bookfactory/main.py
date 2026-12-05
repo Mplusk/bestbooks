@@ -46,6 +46,7 @@ from . import anchor_disclosure_continuation
 from . import candidate_resolutions
 from . import archived_candidate_resolutions  # Register restored history for migrations and fresh schemas.
 from . import archived_omission_proposals  # Register non-active restored omission history.
+from . import issue_registry  # Register private issue source lineage.
 from . import omission_proposals
 from . import omission_provenance  # Register the append-only evidence model.
 from . import omission_canon  # Register prospective canonical omission provenance.

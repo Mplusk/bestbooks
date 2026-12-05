@@ -328,3 +328,62 @@ def verify_canonical(original, revision_text):
     except (HTTPException, KeyError, TypeError, AttributeError, IndexError, ValueError) as exc:
         raise ValueError("Не подтверждено переносимое происхождение канонического намерения") from exc
     return True
+
+
+def canonical_passport(original, revision_text):
+    """Freeze verified original evidence under a stable, content-derived ID.
+
+    The passport records original IDs and does not attest any mapping to a
+    restored project's rows. It must not be used to activate imported canon.
+    """
+    import uuid
+
+    verify_canonical(original, revision_text)
+    evidence = copy.deepcopy(original)
+    digest = manifest_hash(evidence)
+    identity = str(uuid.uuid5(uuid.NAMESPACE_URL, "bookfactory:canonical-intention:v1:" + digest))
+    return {"format": "canonical-intention-v1", "id": identity,
+            "evidence_sha256": digest, "evidence": evidence}
+
+
+def verify_canonical_passport(passport, revision_text):
+    """Recheck content and provenance without interpreting local database IDs."""
+    if not isinstance(passport, dict) or set(passport) != {"format", "id", "evidence_sha256", "evidence"}:
+        raise ValueError("Некорректный паспорт канонического намерения")
+    if passport.get("format") != "canonical-intention-v1":
+        raise ValueError("Неизвестный формат паспорта канонического намерения")
+    expected = canonical_passport(passport.get("evidence"), revision_text)
+    if passport != expected:
+        raise ValueError("Паспорт не соответствует сохранённым доказательствам")
+    return True
+
+
+def verify_local_canonical_view(passport, revision_text, trusted_ids, local_view):
+    """Compare complete local rows with a passport using a trusted ID mapping.
+
+    The caller must establish that every pair belongs to the appropriate
+    project and record type. An archive-provided mapping is not trusted.
+    This comparison alone must never enable import or activate canon.
+    """
+    from .archive_full import remap_refs
+
+    verify_canonical_passport(passport, revision_text)
+    if (not isinstance(trusted_ids, dict) or not trusted_ids
+        or any(not isinstance(k, str) or not k or not isinstance(v, str) or not v
+               for k, v in trusted_ids.items())
+        or len(set(trusted_ids.values())) != len(trusted_ids)):
+        raise ValueError("Некорректное сопоставление идентификаторов")
+    if not isinstance(local_view, dict) or set(local_view) != {"fact", "commit", "acceptance_report"}:
+        raise ValueError("Неполное представление локальной истории")
+    evidence = passport["evidence"]
+    # Require the root identities to be remapped. Nested IDs are checked by
+    # full structural equality and by the caller's independently trusted map.
+    for value in (evidence["fact"]["id"], evidence["commit"]["id"],
+                  evidence["acceptance_report"]["id"], evidence["link"]["project_id"],
+                  evidence["link"]["scene_id"], evidence["link"]["revision_id"]):
+        if value not in trusted_ids:
+            raise ValueError("В сопоставлении отсутствует обязательная ссылка")
+    expected = {key: remap_refs(evidence[key], trusted_ids) for key in local_view}
+    if local_view != expected:
+        raise ValueError("Локальная история не соответствует исходным доказательствам")
+    return True

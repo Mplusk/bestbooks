@@ -4,15 +4,16 @@ import hashlib
 import io
 import json
 import zipfile
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import DateTime, ForeignKey, String, or_, select
+from sqlalchemy import DateTime, ForeignKey, String, or_, select, text
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .db import Base, get_db
+from . import archive_evidence
 from .literature import (
     Book,
     Fact,
@@ -337,6 +338,7 @@ class ArchivedOmissionProposalRecord(BaseModel):
     entity_id: str
     object_entity_id: str | None = None
     recipient_entity_id: str | None = None
+    canonical_refs: list[dict] = Field(default_factory=list, max_length=100)
     original: dict
 
 
@@ -443,7 +445,32 @@ def remap_decision_history(provenance, ids):
     return {**provenance, "local_identity": remap_refs(provenance["local_identity"], ids)}
 
 
+def utc_archive(data: Archive) -> Archive:
+    """SQLite returns naive UTC. Normalize typed dates only, never raw evidence."""
+    groups = {}
+    for name in type(data).model_fields:
+        rows = getattr(data, name)
+        if not isinstance(rows, list):
+            continue
+        normalized = []
+        for row in rows:
+            if not isinstance(row, BaseModel):
+                normalized.append(row)
+                continue
+            dates = {
+                key: (value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc))
+                for key, value in vars(row).items() if isinstance(value, datetime)
+            }
+            normalized.append(row.model_copy(update=dates) if dates else row)
+        groups[name] = normalized
+    return data.model_copy(update=groups)
+
+
 def content_hash(data: Archive) -> str:
+    return _stored_content_hash(utc_archive(data))
+
+
+def _stored_content_hash(data: Archive) -> str:
     """Hash the normalized literary graph using content-derived labels, not UUIDs.
 
     Processing/session records are excluded; textual revisions, formatting, world,
@@ -622,6 +649,8 @@ def content_hash(data: Archive) -> str:
                     for optional in ("object_entity_id", "recipient_entity_id"):
                         if row.get(optional) is None:
                             row.pop(optional, None)
+                    if not row.get("canonical_refs"):
+                        row.pop("canonical_refs", None)
                 actor_snapshot = row.pop("actor_snapshot") if name == "archived_decision_events" else None
                 row = remap_refs(row, labels)
                 row[original_field] = remap_decision_history(provenance, labels) if name == "archived_decisions" else provenance
@@ -666,31 +695,94 @@ def content_hash(data: Archive) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def validate_archived_canonical(db, project_id, row, revision):
+    """Recheck original evidence and local identity; never re-activate proof."""
+    from .archived_omission_proposals import ArchivedOmissionProposal
+    from .portable_review_bundle import verify_canonical
+    origin = row.original
+    canonical = origin.get("canonical_evidence", []) if isinstance(origin, dict) else None
+    if not isinstance(canonical, list) or not isinstance(row.canonical_refs, list) or len(canonical) != len(row.canonical_refs):
+        raise ValueError("Неполная история канонических пропусков")
+    if canonical:
+        archive_evidence.check_restored_chain(db, project_id, row)
+    others = db.scalars(select(ArchivedOmissionProposal).where(ArchivedOmissionProposal.project_id == project_id)).all()
+    seen = set()
+    for saved, refs in zip(canonical, row.canonical_refs):
+        if not isinstance(refs, dict) or set(refs) != {"fact_id", "commit_id", "validation_id"}:
+            raise ValueError("Некорректные ссылки канонического пропуска")
+        fact, commit, report = db.get(Fact, refs["fact_id"]), db.get(CanonCommit, refs["commit_id"]), db.get(Validation, refs["validation_id"])
+        verify_canonical(saved, revision.text)
+        source, link = saved["fact"], saved["link"]
+        if (not fact or not commit or not report or any(x.project_id != project_id for x in (fact, commit, report))
+            or commit.scene_id != row.scene_id or commit.revision_id != row.revision_id
+            or commit.validation_id != report.id or report.scene_id != row.scene_id or report.revision_id != row.revision_id
+            or report.status != saved["acceptance_report"]["status"]
+            or fact.source_revision_id != row.revision_id or fact.id not in (commit.fact_ids or [])
+            or any(getattr(fact, key) != source.get(key) for key in ("subject", "predicate", "value", "source_type", "status",
+                "quote", "quote_sha256", "start_offset", "end_offset", "modality", "holder", "basis_event_id"))
+            or not any(bundle == link["evidence"]["proof_bundle"] for bundle in origin.get("review_bundles", []))
+            or not any(item.get("proof_id") == link["proof_id"] and item.get("run") == link["evidence"]["intention_review_run"]
+                       for item in origin.get("intention_runs", []) if isinstance(item, dict))
+            or fact.id in seen
+            or sum(1 for other in others for ref in (other.canonical_refs or []) if isinstance(ref, dict) and ref.get("fact_id") == fact.id) != 1):
+            raise ValueError("История канонического факта не соответствует локальным данным")
+        seen.add(fact.id)
+
+
+def require_archived_canonical_completeness(db, project_id, scene_id):
+    """Fail closed if a retained accepted fact lost its historical link."""
+    from .archived_omission_proposals import ArchivedOmissionProposal
+    from .omission_canon import OmissionCanonProvenance
+    from .literature import Revision
+    facts = db.scalars(select(Fact).join(Revision, Revision.id == Fact.source_revision_id).where(
+        Fact.project_id == project_id, Fact.status == "accepted", Fact.source_type == "omission_correction",
+        Revision.scene_id == scene_id)).all()
+    rows = db.scalars(select(ArchivedOmissionProposal).where(
+        ArchivedOmissionProposal.project_id == project_id, ArchivedOmissionProposal.scene_id == scene_id)).all()
+    for fact in facts:
+        live = db.scalars(select(OmissionCanonProvenance).where(
+            OmissionCanonProvenance.project_id == project_id, OmissionCanonProvenance.fact_id == fact.id)).all()
+        archived = [ref for row in rows for ref in (row.canonical_refs or []) if isinstance(ref, dict) and ref.get("fact_id") == fact.id]
+        if len(live) + len(archived) != 1:
+            raise ValueError("У принятого намерения отсутствует единственный источник")
+
+
+def require_no_archived_canonical_export(rows):
+    if any(row.get("canonical_refs") or (isinstance(row.get("original"), dict) and row["original"].get("canonical_evidence")) for row in rows):
+        raise HTTPException(409, "Экспорт архивных канонических пропусков пока не поддерживается")
+
+
 @router.get("/projects/{project_id}/archive-export")
 def export_archive(
-    project_id: str, db: Session = Depends(get_db), include_history_payload: bool = False
+    project_id: str, db: Session = Depends(get_db), include_history_payload: bool = False,
+    include_evidence: bool = False,
 ):
     # Serialize the complete snapshot with project-scoped author writes.
     p = project(db, project_id, lock=True)
     from .omission_canon import OmissionCanonProvenance
-    if db.scalar(select(OmissionCanonProvenance.id).where(OmissionCanonProvenance.project_id == project_id).limit(1)):
+    if not include_evidence and db.scalar(select(OmissionCanonProvenance.id).where(OmissionCanonProvenance.project_id == project_id).limit(1)):
         raise HTTPException(409, "Экспорт происхождения канонических пропусков пока не поддерживается")
+    include_evidence = include_evidence or db.get(archive_evidence.RestoredEvidence, project_id) is not None
     from .omission_provenance import OmissionProvenance
-    # Keep the guard until complete reviewed and canonical evidence round-trips
-    # are supported together; an archive must not silently lose provenance.
-    if db.scalar(select(OmissionProvenance.id).where(OmissionProvenance.project_id == project_id).limit(1)):
+    # Reviewed proposals and canonical intentions require isolated history.
+    if not include_evidence and db.scalar(select(OmissionProvenance.id).where(OmissionProvenance.project_id == project_id).limit(1)):
         raise HTTPException(409, "Экспорт проверенных доказательств пропусков пока не поддерживается")
     from .omission_proposals import OmissionProposal
     from .archived_omission_proposals import ArchivedOmissionProposal
-    archived_omission_proposals = [values(x, ("id", "scene_id", "revision_id", "validation_id", "entity_id", "object_entity_id", "recipient_entity_id", "original"))
+    archived_omission_proposals = [values(x, ("id", "scene_id", "revision_id", "validation_id", "entity_id", "object_entity_id", "recipient_entity_id", "canonical_refs", "original"))
         for x in db.scalars(select(ArchivedOmissionProposal).where(
             ArchivedOmissionProposal.project_id == project_id)).all()]
+    if not include_evidence:
+        require_no_archived_canonical_export(archived_omission_proposals)
     from .extraction_decisions import ExtractionDecision
     from .archived_decisions import ArchivedDecision, ArchivedDecisionCanon, ArchivedDecisionEvent
     from .decision_canon import DecisionCanonProvenance, DecisionCanonEvent
     from .semantic import Entity, WorldEvent
     omission_rows = db.scalars(select(OmissionProposal).where(OmissionProposal.project_id == project_id)).all()
     proof_rows = db.scalars(select(OmissionProvenance).where(OmissionProvenance.project_id == project_id)).all()
+    canon_rows = db.scalars(select(OmissionCanonProvenance).where(OmissionCanonProvenance.project_id == project_id)).all()
+    if any(link.proof_id not in {proof.id for proof in proof_rows} for link in canon_rows):
+        raise HTTPException(409, "Нет исходного доказательства канона")
     from .jobs import Run
     intent_runs = db.scalars(select(Run).where(Run.project_id == project_id, Run.kind == "intention_review")).all()
     if any(not isinstance(run.source, dict) or not isinstance(run.source.get("intention_review_context"), dict)
@@ -706,9 +798,8 @@ def export_archive(
         snapshot = report.coverage.get("extraction_snapshot_v1") if report and isinstance(report.coverage, dict) else None
         if not revision or not report or not entity or entity.project_id != project_id:
             raise HTTPException(409, "Нельзя сохранить неполную историю пропусков")
-        record = values(row, ("id", "project_id", "scene_id", "revision_id", "validation_id", "snapshot_hash",
-                              "omission_hash", "version", "payload", "evidence", "evidence_hash"))
-        from .omission_proposals import validate_portable_evidence
+        from .omission_proposals import encode, validate_portable_evidence
+        record = encode(row)
         try:
             validate_portable_evidence(record, snapshot, revision.text)
         except (ValueError, KeyError, TypeError) as exc:
@@ -728,11 +819,16 @@ def export_archive(
             original["intention_entities"] = {"object": {"id": obj.id, "name": obj.name, "kind": obj.kind, "aliases": obj.aliases or []},
                                               "recipient": {"id": recipient.id, "name": recipient.name, "kind": recipient.kind, "aliases": recipient.aliases or []}}
         linked_proofs = [proof for proof in proof_rows if proof.proposal_id == row.id]
+        canonical_by_proof = {link.proof_id: link for link in canon_rows if link.proof_id in {proof.id for proof in linked_proofs}}
         if linked_proofs:
-            from .portable_review_bundle import capture
+            from .portable_review_bundle import capture, verify
             try:
-                original["review_bundles"] = [capture(db, proof, record, snapshot, source_report, revision)
-                                               for proof in linked_proofs]
+                original["review_bundles"] = []
+                for proof in linked_proofs:
+                    link = canonical_by_proof.get(proof.id)
+                    bundle = link.evidence.get("proof_bundle") if link and isinstance(link.evidence, dict) else capture(db, proof, record, snapshot, source_report, revision)
+                    verify(bundle, revision.text)
+                    original["review_bundles"].append(bundle)
             except (HTTPException, ValueError, KeyError, TypeError, AttributeError) as exc:
                 raise HTTPException(409, "Нельзя перенести исходные ответы моделей и доказательства") from exc
         matching_runs = [run for run in intent_runs if run.source["intention_review_context"]["proposal_id"] == row.id]
@@ -746,14 +842,43 @@ def export_archive(
                                and run.source["intention_review_context"].get("parent_review_run_id") == bundle["parent_run"]["id"]]
                     if len(matches) != 1:
                         raise ValueError("Не подтверждён исходный набор ответов")
-                    captured.append({"proof_id": matches[0]["proof_id"],
-                                     "run": capture_intention(db, run.id, matches[0], revision.text)})
+                    link = canonical_by_proof.get(matches[0]["proof_id"])
+                    if link:
+                        from .portable_review_bundle import verify_intention
+                        saved_run = link.evidence.get("intention_review_run")
+                        if not isinstance(saved_run, dict) or saved_run.get("id") != run.id:
+                            raise ValueError("Не подтверждён запуск намерения")
+                        verify_intention(matches[0], saved_run, revision.text)
+                    else:
+                        saved_run = capture_intention(db, run.id, matches[0], revision.text)
+                    captured.append({"proof_id": matches[0]["proof_id"], "run": saved_run})
             except (HTTPException, ValueError, KeyError, TypeError, AttributeError) as exc:
                 raise HTTPException(409, "Нельзя перенести ответы проверки намерения") from exc
             original["intention_runs"] = captured
+        canonical_refs, canonical_evidence = [], []
+        for link in (item for item in canon_rows if item.proof_id in {proof.id for proof in linked_proofs}):
+            from .omission_canon import historical_intention_marker
+            from .portable_review_bundle import verify_canonical
+            fact, commit = db.get(Fact, link.fact_id), db.get(CanonCommit, link.commit_id)
+            acceptance = db.get(Validation, commit.validation_id) if commit else None
+            try:
+                if not fact or not commit or not acceptance:
+                    raise ValueError("missing canonical evidence")
+                historical_intention_marker(db, project_id, fact)
+                saved = {"link": values(link, ("id", "project_id", "scene_id", "revision_id", "commit_id", "proof_id", "fact_id", "evidence", "evidence_hash")),
+                    "fact": {**values(fact, ("id", "project_id", "subject", "predicate", "value", "source_type", "status", "source_revision_id", "quote", "quote_sha256", "start_offset", "end_offset", "modality", "holder", "basis_event_id")), "source_scene_id": row.scene_id},
+                    "commit": values(commit, ("id", "project_id", "branch_id", "parent_id", "scene_id", "revision_id", "validation_id", "snapshot", "fact_ids")),
+                    "acceptance_report": values(acceptance, ("id", "project_id", "scene_id", "revision_id", "status", "coverage", "issues"))}
+                verify_canonical(saved, revision.text)
+            except (HTTPException, ValueError, KeyError, TypeError, AttributeError) as exc:
+                raise HTTPException(409, "Не подтверждены переносимые доказательства принятого намерения") from exc
+            canonical_evidence.append(saved)
+            canonical_refs.append({"fact_id": fact.id, "commit_id": commit.id, "validation_id": acceptance.id})
+        if canonical_evidence:
+            original["canonical_evidence"] = canonical_evidence
         archived_omission_proposals.append({"id": row.id, "scene_id": row.scene_id, "revision_id": row.revision_id,
             "validation_id": row.validation_id, "entity_id": entity.id, "object_entity_id": object_id,
-            "recipient_entity_id": recipient_id, "original": original})
+            "recipient_entity_id": recipient_id, "canonical_refs": canonical_refs, "original": original})
     from .archived_decision_evidence import validate_decision_provenance
     from .extraction_decisions import encode_decision
     from .archived_candidate_resolutions import ArchivedCandidateResolution, export_original
@@ -954,7 +1079,9 @@ def export_archive(
                         "created_at",
                     ),
                 ),
-                "document": x.document or text_doc(x.text, x.id),
+                # The evidence digest distinguishes an absent rich document
+                # from a generated fallback, even when the visible text matches.
+                "document": x.document if include_evidence else (x.document or text_doc(x.text, x.id)),
             }
             for x in revisions
         ],
@@ -1190,7 +1317,7 @@ def export_archive(
     )
     if data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("approved_decision_ids") for r in data.validations):
         try:
-            validate_archive(data)
+            validate_archive(data, allow_original_canon=include_evidence)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             raise HTTPException(409, f"Нельзя сохранить неполную историю решений. {exc}") from exc
     payload = data.model_dump_json().encode("utf-8")
@@ -1210,16 +1337,34 @@ def export_archive(
         ],
     }
     sizes = {f.sha256: f.size for f in files}
+    evidence = b""
+    if include_evidence:
+        try:
+            evidence = archive_evidence.build(db, data)
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
+            raise HTTPException(409, "Нельзя сохранить историю доказательств без потерь") from exc
+        manifest["version"] = 3
+        manifest["files"].append("evidence.json")
+        manifest["evidence_sha256"] = archive_evidence.digest(evidence)
+        manifest["limitations"].append(
+            "История замечаний и доказательства проверенных предложений доступны только для чтения. "
+            "Переносятся сведения о связанных запусках и ответы в проверенных пакетах. "
+            "Для восстановления нужна пустая установка и сохранение идентификаторов.")
+        if any(row.canonical_refs for row in data.archived_omission_proposals):
+            manifest["limitations"].append(archive_evidence.HISTORY_WARNING)
     manifest["blobs"] = sizes
-    if sum(sizes.values()) + len(payload) > MAX_UNPACKED:
+    if sum(sizes.values()) + len(payload) + len(evidence) > MAX_UNPACKED:
         raise HTTPException(413, "Архив превышает лимит распакованного размера")
     out = io.BytesIO()
     # Restored objects may carry the Unix epoch, outside the ZIP date range.
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as z:
         z.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False))
         z.writestr("project.json", payload)
+        if evidence:
+            z.writestr("evidence.json", evidence)
         z.writestr(
             "README_IMPORT.md",
+            "\n\n".join(manifest["limitations"]) if evidence else
             "Импорт создаёт новый проект. Архив не содержит ключей; декларации разбора кандидатов переносятся только как непроверенная история. Задачи раскрытия полей, доказательства их сверки и локальные сертификаты не переносятся; требуется новая сверка.",
         )
         for checksum in sorted({f.sha256 for f in files}):
@@ -1236,7 +1381,7 @@ def export_archive(
     return file_response(out.getvalue(), "application/zip", "zip")
 
 
-def validate_archive(data: Archive):
+def validate_archive(data: Archive, *, allow_original_canon=False):
     groups = (
         data.books,
         data.scenes,
@@ -1288,7 +1433,7 @@ def validate_archive(data: Archive):
     fact_ids = {x.id for x in data.facts}
     facts_by_id = {x.id: x for x in data.facts}
     from .omission_proposals import validate_portable_evidence
-    omission_groups = {}
+    omission_groups, canonical_counts = {}, {}
     for archived in data.archived_omission_proposals:
         revision, report, entity = revs.get(archived.revision_id), reports.get(archived.validation_id), entities.get(archived.entity_id)
         original = archived.original
@@ -1296,7 +1441,7 @@ def validate_archive(data: Archive):
             or report.scene_id != archived.scene_id or report.revision_id != archived.revision_id
             or not entity or not isinstance(original, dict)
             or not {"record", "snapshot", "entity", "validation"} <= set(original)
-            or set(original) - {"record", "snapshot", "entity", "validation", "review_bundles", "intention_entities", "intention_runs"}):
+            or set(original) - {"record", "snapshot", "entity", "validation", "review_bundles", "intention_entities", "intention_runs", "canonical_evidence"}):
             raise ValueError("История пропуска относится к другой сцене")
         record, snapshot, identity = original["record"], original["snapshot"], original["entity"]
         validate_portable_evidence(record, snapshot, revision.text)
@@ -1361,6 +1506,30 @@ def validate_archive(data: Archive):
                     or source_entities["actor"]["kind"] != identity["kind"]):
                     raise ValueError("Сущности проверки намерения не совпадают")
                 seen_run_ids.add(item["run"]["id"])
+        canonical = original.get("canonical_evidence", [])
+        if not isinstance(canonical, list) or len(canonical) != len(archived.canonical_refs):
+            raise ValueError("Неполная история канонических пропусков")
+        if canonical and not allow_original_canon:
+            raise ValueError("Импорт канонической истории недоступен до проверки всех локальных ссылок")
+        from .portable_review_bundle import verify_canonical
+        for saved, refs in zip(canonical, archived.canonical_refs):
+            if not isinstance(refs, dict) or set(refs) != {"fact_id", "commit_id", "validation_id"}:
+                raise ValueError("Некорректные ссылки канонического пропуска")
+            fact, commit, acceptance = facts_by_id.get(refs["fact_id"]), commits.get(refs["commit_id"]), reports.get(refs["validation_id"])
+            verify_canonical(saved, revision.text)
+            original_fact, original_link = saved["fact"], saved["link"]
+            if (not fact or not commit or not acceptance or commit.scene_id != archived.scene_id
+                or commit.revision_id != archived.revision_id or commit.validation_id != acceptance.id
+                or acceptance.status != saved["acceptance_report"]["status"]
+                or fact.source_revision_id != archived.revision_id or fact.id not in commit.fact_ids
+                or any(getattr(fact, key) != original_fact.get(key) for key in (
+                    "subject", "predicate", "value", "source_type", "status", "quote", "quote_sha256",
+                    "start_offset", "end_offset", "modality", "holder", "basis_event_id"))
+                or not any(bundle == original_link["evidence"]["proof_bundle"] for bundle in bundles)
+                or not any(item["proof_id"] == original_link["proof_id"]
+                           and item["run"] == original_link["evidence"]["intention_review_run"] for item in intent_runs)):
+                raise ValueError("История канонического факта не соответствует локальным данным")
+            canonical_counts[fact.id] = canonical_counts.get(fact.id, 0) + 1
         omission_groups.setdefault((record["project_id"], record["validation_id"], record["omission_hash"]), []).append(record)
     for group in omission_groups.values():
         if sorted(item["version"] for item in group) != list(range(1, len(group) + 1)):
@@ -2018,11 +2187,13 @@ def validate_archive(data: Archive):
             "accepted",
             "rejected",
             "superseded",
-        ) or f.source_type not in ("author_declaration", "model_extraction", "author_correction"):
+        ) or f.source_type not in ("author_declaration", "model_extraction", "author_correction", "omission_correction"):
             raise ValueError("Источник или статус факта не поддерживается")
         if f.source_type == "author_correction" and correction_counts.get(f.id) != 1:
             raise ValueError("Отсутствует происхождение исправленного факта")
-        if f.source_type in {"model_extraction", "author_correction"}:
+        if f.source_type == "omission_correction" and canonical_counts.get(f.id) != 1:
+            raise ValueError("Отсутствует происхождение пропущенного факта")
+        if f.source_type in {"model_extraction", "author_correction", "omission_correction"}:
             if (
                 f.source_revision_id not in revs
                 or not f.quote
@@ -2097,7 +2268,7 @@ def validate_archive(data: Archive):
 
 
 @router.post("/archives/import", status_code=201)
-async def import_archive(file: UploadFile = File(...), db: Session = Depends(get_db)):
+async def import_archive(file: UploadFile = File(...), db: Session = Depends(get_db), preserve_ids: bool = False):
     from .semantic import Entity, WorldEvent, SceneScope
     from .assertion_anchors import AssertionTimeAnchor, assertion_fingerprint
     from .campaigns import Chapter, ChapterScene
@@ -2128,16 +2299,42 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
         if (
             not isinstance(manifest, dict)
             or manifest.get("format") != "bookfactory-implemented-data"
-            or manifest.get("version") != 2
+            or manifest.get("version") not in (2, 3)
         ):
             raise ValueError("Неподдерживаемый формат")
         if manifest.get("sha256") != hashlib.sha256(payload).hexdigest():
             raise ValueError("Контрольная сумма не совпадает")
         data = Archive.model_validate_json(payload)
-        validate_archive(data)
+        validate_archive(data, allow_original_canon=preserve_ids and manifest["version"] == 3)
+        evidence = None
+        if manifest["version"] == 3:
+            if (not preserve_ids or not manifest.get("content_sha256")
+                    or manifest.get("files") != ["project.json", "evidence.json"]
+                    or "evidence.json" not in z.namelist()):
+                raise ValueError("Историю можно восстановить только с сохранением идентификаторов")
+            evidence = z.read("evidence.json")
+            try:
+                archive_evidence.validate(archive_evidence.decode(evidence, manifest.get("evidence_sha256")), data)
+            except (ValueError, TypeError, AttributeError, KeyError, RecursionError) as exc:
+                raise ValueError("Повреждена история доказательств") from exc
+        elif "evidence.json" in z.namelist() or "evidence_sha256" in manifest:
+            raise ValueError("Неверная версия архива с историей")
+        if preserve_ids:
+            # Restore is only safe in an installation without projects. Lock
+            # out concurrent project creation in PostgreSQL until commit.
+            if not data.source_project_id:
+                raise ValueError("В архиве отсутствует исходный ID проекта")
+            if db.bind.dialect.name == "postgresql":
+                db.execute(text("LOCK TABLE literature_projects IN EXCLUSIVE MODE"))
+            if db.scalar(select(Project.id).limit(1)) is not None:
+                raise HTTPException(409, "Восстановление с сохранением ID доступно только в пустой установке")
         expected_content_hash = manifest.get("content_sha256")
-        if expected_content_hash and content_hash(data) != expected_content_hash:
-            raise ValueError("Нормализованный хеш содержимого не совпадает")
+        if expected_content_hash:
+            canonical_hash = content_hash(data)
+            if canonical_hash != expected_content_hash and _stored_content_hash(data) != expected_content_hash:
+                raise ValueError("Нормализованный хеш содержимого не совпадает")
+            expected_content_hash = canonical_hash
+        data = utc_archive(data)
         blob_sizes = {}
         for item in data.files:
             if item.sha256 in blob_sizes and blob_sizes[item.sha256] != item.size:
@@ -2155,7 +2352,7 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
         for checksum in blob_sizes:
             store_bytes(z.read("blobs/" + checksum), checksum)
         ids = {
-            obj.id: uid()
+            obj.id: obj.id if preserve_ids else uid()
             for group in (
                 data.books,
                 data.scenes,
@@ -2189,11 +2386,11 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
             for obj in group
         }
         p = Project(
-            id=uid(),
+            id=data.source_project_id if preserve_ids else uid(),
             title=data.title,
             description=data.description,
             wizard_config=data.wizard_config.model_dump(),
-            status="active",
+            status="archived" if any(row.canonical_refs for row in data.archived_omission_proposals) else "active",
             restored_unverified=True,
         )
         if data.source_project_id:
@@ -2292,7 +2489,7 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
         db.flush()
         for x in data.validations:
             coverage = remap_refs(x.coverage, ids)
-            if x.coverage.get("identity_links"):
+            if x.coverage.get("identity_links") and not preserve_ids:
                 # Preserve the original hashed source alongside local references.
                 coverage["archived_identity_manifest"] = x.coverage.get(
                     "archived_identity_manifest", x.coverage.get("source_manifest")
@@ -2678,7 +2875,7 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
                 scene_id=ids[x.scene_id], revision_id=ids[x.revision_id], validation_id=ids[x.validation_id],
                 entity_id=ids[x.entity_id], object_entity_id=ids[x.object_entity_id] if x.object_entity_id else None,
                 recipient_entity_id=ids[x.recipient_entity_id] if x.recipient_entity_id else None,
-                original=x.original))
+                canonical_refs=remap_refs(x.canonical_refs, ids), original=x.original))
         for x in data.archived_candidate_resolutions:
             db.add(ArchivedCandidateResolution(id=ids[x.id], project_id=p.id,
                 scene_id=ids[x.scene_id], revision_id=ids[x.revision_id], fact_id=ids[x.fact_id],
@@ -2717,6 +2914,13 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
                 )
             )
         db.flush()
+        if evidence is not None:
+            db.add(archive_evidence.RestoredEvidence(project_id=p.id,
+                digest=archive_evidence.digest(evidence), payload=evidence.decode()))
+            db.flush()
+            for row in data.archived_omission_proposals:
+                if row.canonical_refs:
+                    archive_evidence.check_restored_chain(db, p.id, row)
         if expected_content_hash:
             restored_zip = export_archive(p.id, db).body
             restored_manifest = json.loads(
@@ -2724,6 +2928,8 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
             )
             if restored_manifest.get("content_sha256") != expected_content_hash:
                 raise ValueError("Контрольный хеш после восстановления не совпадает")
+            if evidence is not None and restored_manifest.get("evidence_sha256") != archive_evidence.digest(evidence):
+                raise ValueError("История изменилась после восстановления")
         db.commit()
         return {
             "id": p.id,
@@ -2732,8 +2938,10 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
             "restored_unverified": True,
             "content_sha256": expected_content_hash,
             "content_hash_verified": bool(expected_content_hash),
+            "identifiers_preserved": preserve_ids,
             "warnings": [
-                "Восстановлены данные реализованных модулей; импортированный канон требует проверки.",
+                archive_evidence.HISTORY_WARNING if any(row.canonical_refs for row in data.archived_omission_proposals)
+                else "Восстановлены данные реализованных модулей; импортированный канон требует проверки.",
                 "Задачи раскрытия полей, доказательства их сверки и локальные сертификаты не перенесены; декларации кандидатов сохранены только как непроверенная история."
             ],
         }
@@ -2742,6 +2950,8 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
         KeyError,
         TypeError,
         UnicodeDecodeError,
+        AttributeError,
+        RecursionError,
         zipfile.BadZipFile,
         ValidationError,
     ) as exc:
@@ -2769,6 +2979,7 @@ def restoration_status(project_id: str, db: Session = Depends(get_db)):
 @router.post("/projects/{project_id}/restoration/attest")
 def attest_restoration(project_id: str, body: RestoreConfirmation, db: Session = Depends(get_db)):
     obj = project(db, project_id, True)
+    archive_evidence.require_promotable(db, project_id)
     if not obj.restored_unverified:
         raise HTTPException(409, "Проект не ожидает подтверждения импорта")
     if body.confirm is not True:

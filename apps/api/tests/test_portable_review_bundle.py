@@ -229,7 +229,7 @@ def test_portable_intention_review_requires_exact_entities_and_models():
 
 
 @pytest.mark.parametrize("intention", [False, True])
-def test_reviewed_omission_archive_roundtrip_rechecks_original_answers(isolated_engine, monkeypatch, intention):
+def test_reviewed_omission_archive_roundtrip_rechecks_original_answers(isolated_engine, monkeypatch, intention, tmp_path):
     """Provider-shaped data are synthetic; no remote transport is contacted."""
     import io
     import zipfile
@@ -284,7 +284,35 @@ def test_reviewed_omission_archive_roundtrip_rechecks_original_answers(isolated_
         from bookfactory import intention_source
         monkeypatch.setattr(intention_source, "build", lambda *a: (intention_run["source"],
             (SimpleNamespace(id="r", scene_id="s", text=text), intention_run["source"]["intention_fact"])))
-    # Test the unfinished format in isolation; production export remains guarded.
+    # The opt-in history format preserves reviewed proof bundles without
+    # reactivating them. Only live provider reads above use synthetic fixtures.
+    from test_restore_original_ids import client_for, post_archive
+    from sqlalchemy.orm import Session
+    with factory() as db:
+        preserved = archive_full.export_archive("p", db, include_evidence=True).body
+    with zipfile.ZipFile(io.BytesIO(preserved)) as z:
+        expected_original = json.loads(z.read("project.json"))["archived_omission_proposals"][0]["original"]
+        assert expected_original["review_bundles"][0]["parent_run"]["steps"] == bundle["parent_run"]["steps"]
+        assert expected_original["review_bundles"][0]["derivative_run"]["steps"] == bundle["derivative_run"]["steps"]
+    for n in range(2):
+        target, engine = client_for(tmp_path / f"preserve-{n}.db")
+        try:
+            response = post_archive(target, preserved)
+            assert response.status_code == 201, response.text
+            assert response.json()["restored_unverified"]
+            with Session(engine) as db:
+                assert db.query(jobs.Run).count() == 0
+                assert db.query(omission_provenance.OmissionProvenance).count() == 0
+            exported_again = target.get("/api/v1/projects/p/archive-export")
+            assert exported_again.status_code == 200, exported_again.text
+            preserved = exported_again.content
+            with zipfile.ZipFile(io.BytesIO(preserved)) as z:
+                restored_original = json.loads(z.read("project.json"))["archived_omission_proposals"][0]["original"]
+                assert restored_original == expected_original
+        finally:
+            target.close()
+            engine.dispose()
+    # Legacy remapping remains guarded. Exercise its internal checks separately.
     from sqlalchemy import false, literal
     real_select = archive_full.select
     def select_without_review_guard(*items):
@@ -378,11 +406,44 @@ def test_reviewed_intention_public_export_remains_guarded(isolated_engine):
         assert exported.status_code == 409, exported.text
 
 
+def test_canonical_export_rejects_legacy_remap(isolated_engine, monkeypatch):
+    """Synthetic provider records: unsafe local remaps never become history."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy import false, literal
+    from sqlalchemy.orm import sessionmaker
+    from bookfactory import archive_full, omission_canon, omission_provenance
+    from bookfactory.db import get_db
+    from test_omission_canon_e2e import _prepare, _admit
+
+    factory = sessionmaker(isolated_engine, expire_on_commit=False)
+    with factory.begin() as db:
+        _admit(db, _prepare(db, source_type="author_declaration"))
+    app = FastAPI()
+    app.include_router(archive_full.router, prefix="/api/v1")
+    def database():
+        with factory() as db:
+            yield db
+    app.dependency_overrides[get_db] = database
+    with TestClient(app) as client:
+        assert client.get("/api/v1/projects/p/archive-export").status_code == 409
+        real_select = archive_full.select
+        def select_without_guard(*items):
+            if len(items) == 1 and any(items[0] is field for field in (omission_canon.OmissionCanonProvenance.id, omission_provenance.OmissionProvenance.id)):
+                return real_select(literal(None)).where(false())
+            return real_select(*items)
+        monkeypatch.setattr(archive_full, "select", select_without_guard)
+        # Even with the endpoint guards bypassed, incomplete remapping fails closed.
+        assert client.get("/api/v1/projects/p/archive-export").status_code == 409
+
+
 def test_canonical_intention_portable_evidence_rechecks_full_chain(isolated_engine):
     from sqlalchemy.orm import sessionmaker
     from bookfactory import literature, omission_canon
     from bookfactory.branches import CanonCommit
-    from bookfactory.portable_review_bundle import verify_canonical
+    from bookfactory.portable_review_bundle import (canonical_passport,
+        verify_canonical, verify_canonical_passport, verify_local_canonical_view)
+    from bookfactory.archive_full import remap_refs
     from test_omission_canon_e2e import _prepare, _admit
 
     factory = sessionmaker(isolated_engine, expire_on_commit=False)
@@ -400,6 +461,66 @@ def test_canonical_intention_portable_evidence_rechecks_full_chain(isolated_engi
             "acceptance_report": values(report, ("id", "project_id", "scene_id", "revision_id", "status", "coverage", "issues"))}
         text = db.get(literature.Revision, "r").text
     assert verify_canonical(json.loads(json.dumps(original, ensure_ascii=False)), text)
+    passport = canonical_passport(original, text)
+    from bookfactory import canonical_chain_snapshot as chain
+    from bookfactory.semantic import Entity
+    with factory.begin() as db:
+        envelope = chain.capture_passport_chain(db, passport, text)
+        records = envelope["data"]["chain"]["data"]["records"]
+        identifiers = {key for rows in records.values() for key in rows}
+        identifiers |= set(envelope["data"]["entities"]) | {"p"}
+        mapping = {value: value for value in identifiers}
+        assert chain.verify_passport_chain_mapping(db, "p", envelope, mapping, text)
+        tim = db.get(Entity, "tim")
+        tim.name = "Подменённый персонаж"
+        db.flush()
+        with pytest.raises(ValueError):
+            chain.verify_passport_chain_mapping(db, "p", envelope, mapping, text)
+        tim.name = "Тим"
+        db.flush()
+        damaged = copy.deepcopy(envelope)
+        damaged["data"]["entities"]["tim"]["name"] = "Подменённый персонаж"
+        with pytest.raises(ValueError):
+            chain.verify_passport_chain_mapping(db, "p", damaged, mapping, text)
+    restored = json.loads(json.dumps(passport, ensure_ascii=False))
+    assert verify_canonical_passport(restored, text)
+    assert canonical_passport(restored["evidence"], text)["id"] == passport["id"]
+    for field in ("id", "evidence_sha256", "format"):
+        changed = copy.deepcopy(restored)
+        changed[field] = "altered"
+        with pytest.raises(ValueError):
+            verify_canonical_passport(changed, text)
+    changed = copy.deepcopy(restored)
+    changed["evidence"]["fact"]["value"] = "изменённый факт"
+    with pytest.raises(ValueError):
+        verify_canonical_passport(changed, text)
+    with pytest.raises(ValueError):
+        verify_canonical_passport(restored, text + " изменено")
+    roots = {original["fact"]["id"], original["commit"]["id"],
+             original["acceptance_report"]["id"], original["link"]["project_id"],
+             original["link"]["scene_id"], original["link"]["revision_id"],
+             original["commit"]["branch_id"]}
+    roots.discard(None)
+    first_ids = {item: "first-" + item for item in roots}
+    rows = {name: original[name] for name in ("fact", "commit", "acceptance_report")}
+    first = {name: remap_refs(value, first_ids) for name, value in rows.items()}
+    assert verify_local_canonical_view(passport, text, first_ids, first)
+    second_ids = {value: "second-" + value for value in first_ids.values()}
+    second = {name: remap_refs(value, second_ids) for name, value in first.items()}
+    composed = {old: second_ids[new] for old, new in first_ids.items()}
+    assert verify_local_canonical_view(passport, text, composed, second)
+    for section, field, replacement in (("commit", "snapshot", {}),
+                                         ("acceptance_report", "coverage", {}),
+                                         ("acceptance_report", "issues", [{"severity": "blocker"}]),
+                                         ("fact", "value", "изменённый факт")):
+        damaged = copy.deepcopy(second)
+        damaged[section][field] = replacement
+        with pytest.raises(ValueError):
+            verify_local_canonical_view(passport, text, composed, damaged)
+    with pytest.raises(ValueError):
+        verify_local_canonical_view(passport, text, {key: "same" for key in roots}, second)
+    with pytest.raises(ValueError):
+        verify_local_canonical_view(passport, text, {}, second)
     for damage in ("model", "holder", "commit", "intent", "commit_project", "blocking_issue", "duplicate_approval", "wrong_mapping", "outer_project", "outer_scene", "outer_revision"):
         bad = copy.deepcopy(original)
         if damage == "model": bad["link"]["evidence"]["intention_review_run"]["steps"][0]["transport"] = "test"

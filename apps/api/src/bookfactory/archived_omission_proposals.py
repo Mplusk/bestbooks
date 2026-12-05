@@ -17,4 +17,5 @@ class ArchivedOmissionProposal(Base):
     entity_id: Mapped[str] = mapped_column(ForeignKey("world_entities.id"), index=True)
     object_entity_id: Mapped[str | None] = mapped_column(ForeignKey("world_entities.id"), nullable=True)
     recipient_entity_id: Mapped[str | None] = mapped_column(ForeignKey("world_entities.id"), nullable=True)
+    canonical_refs: Mapped[list[dict]] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
     original: Mapped[dict] = mapped_column(JSON)

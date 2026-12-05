@@ -16,6 +16,8 @@ import subprocess
 import sys
 import tarfile
 
+from backup_integrity import SCAN, read_tables
+
 container, volume, identity, stage_arg = sys.argv[1:]
 if not re.fullmatch(r"[a-f0-9]{12,64}", container) or not re.fullmatch(
     r"[a-z0-9][a-z0-9_-]*_blobs", volume
@@ -109,6 +111,8 @@ try:
             entries.append({"sha256": fields[0], "size": int(fields[1])})
     if len({item["sha256"] for item in entries}) != len(entries):
         raise RuntimeError("Conflicting sizes for blob hash")
+    send(SCAN)
+    tables = read_tables(line)
     encrypt_pipe(
         [
             "docker",
@@ -131,7 +135,8 @@ finally:
         psql.terminate()
         psql.wait()
 
-manifest = {"version": 2, "mode": "postgres_exported_snapshot_immutable_blobs", "objects": entries}
+manifest = {"version": 3, "mode": "postgres_exported_snapshot_immutable_blobs",
+            "objects": entries, "public_tables": tables}
 with (stage / "manifest.json.age").open("wb") as out:
     subprocess.run(
         ["age", "-r", recipient],

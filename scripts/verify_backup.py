@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tarfile
 
+from backup_integrity import compare_tables, restored_tables
+
 snapshot, identity, container, database = sys.argv[1:]
 snapshot = Path(snapshot)
 if not re.fullmatch(r"[a-f0-9]{12,64}", container) or not re.fullmatch(
@@ -23,7 +25,7 @@ if encrypted_manifest.exists():
         subprocess.check_output(["age", "-d", "-i", identity, str(encrypted_manifest)])
     )
     if (
-        manifest.get("version") != 2
+        manifest.get("version") not in (2, 3)
         or manifest.get("mode") != "postgres_exported_snapshot_immutable_blobs"
     ):
         raise ValueError("Unsupported manifest")
@@ -116,4 +118,10 @@ if exists == "present":
         raise ValueError("Restored database references do not match manifest")
 elif exists != "absent" or expected:
     raise ValueError("Blob reference table is absent")
-print("Restored database and blob checks passed:", len(expected))
+if manifest["version"] == 3:
+    compare_tables(manifest.get("public_tables"), restored_tables(container, database))
+    print("Verified restored public table contents and blobs", file=sys.stderr)
+    print("true")
+else:
+    print("Legacy snapshot lacks per-table checksums. Only blob checks ran here.", file=sys.stderr)
+    print("false")

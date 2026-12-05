@@ -3,14 +3,16 @@
 import copy
 import json
 import os
+import json
 import pytest
 from fastapi import HTTPException
 from sqlalchemy.orm import sessionmaker
 from types import SimpleNamespace
+from types import SimpleNamespace
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 
-from bookfactory import intention_audit_evidence as audit, literature
+from bookfactory import intention_audit_evidence as audit, literature, audit_worker
 from bookfactory.omission_canon import OmissionCanonProvenance
 from bookfactory.release_anchors import require_coverage
 from test_omission_canon_e2e import _prepare, _admit
@@ -61,6 +63,65 @@ def test_release_guard_refuses_uncovered_current_or_previous_intentions(manifest
 
 def test_release_guard_remains_compatible_without_intentions():
     require_coverage({}, {"anchor_coverage": []})
+
+
+@pytest.mark.parametrize("scenes", [
+    [{"scene_id": "s", "revision_id": "r", "text": "Тим решил уйти."},
+     {"scene_id": "s", "revision_id": "r", "text": "Тим решил уйти."}],
+    [{"scene_id": "s", "revision_id": "r", "text": "Тим ушёл."},
+     {"scene_id": "s", "revision_id": "r", "text": "Тим решил уйти."}],
+    [{"scene_id": "s", "revision_id": "r", "text": None}],
+])
+def test_intention_manifest_rejects_ambiguous_scene_sources(scenes):
+    """A forged duplicate must never select a convenient quotation by dict overwrite."""
+    manifest = {"scenes": scenes, "previous_releases": [], "accepted_intentions": [
+        {"scene_id": "s", "revision_id": "r", "quote": "Тим решил уйти."}]}
+    with pytest.raises(ValueError):
+        audit.manifest_intentions(manifest)
+
+
+def test_coverage_requires_every_original_revision_and_evidence():
+    row = {"fact_id": "f", "revision_id": "r", "evidence_hash": "a" * 64,
+           "quote": "Тим задумался.", "value": "показать письмо", "actor_entity_id": "tim",
+           "calendar_id": "story", "at": "10", "layer": "reality", "visibility": "actor_only"}
+    answer = {k: row[k] for k in ("fact_id", "revision_id", "evidence_hash", "quote")}
+    answer.update(status="PASS", reason="Подтверждено цитатой")
+    assert audit.validate_intention_coverage([row], [answer]) == ([], False)
+    for bad in ([], [answer, answer], [{**answer, "revision_id": "other"}],
+                [{**answer, "evidence_hash": "b" * 64}], [{**answer, "reason": ""}],
+                [{**answer, "quote": "Подмена"}]):
+        assert audit.validate_intention_coverage([row], bad)[0]
+    assert audit.validate_intention_coverage([row], [{**answer, "status": "FAIL"}])[1]
+    assert audit.validate_intention_coverage([row], [{**answer, "status": "INCONCLUSIVE"}])[0]
+
+
+def test_chunked_audit_requires_scene_coverage_not_synthesis_only():
+    text = "Тим задумался."
+    row = {"fact_id": "f", "scene_id": "s", "revision_id": "r", "evidence_hash": "a" * 64,
+           "quote": text, "value": "показать письмо", "actor_entity_id": "tim",
+           "calendar_id": "story", "at": "10", "layer": "reality", "visibility": "actor_only"}
+    answer = {k: row[k] for k in ("fact_id", "revision_id", "evidence_hash", "quote")}
+    answer.update(status="PASS", reason="Подтверждено")
+    manifest = {"book_id": "b", "scenes": [{"scene_id": "s", "revision_id": "r", "text": text, "source": {}}],
+                "previous_releases": [], "accepted_intentions": [row]}
+
+    class Transport:
+        def __init__(self, omit): self.omit, self.inputs = omit, []
+        def count_tokens(self, model, material): return 5000 if '"книги"' in material else 10
+        def generate(self, model, family, instruction, payload, limit, schema):
+            data = json.loads(payload); self.inputs.append(data)
+            scene = "сцена" in data
+            out = {"summary": "ok", "findings": [], "chapter_coverage": {"status": "PASS", "reason": "ok"},
+                   "series_coverage": {"status": "PASS", "reason": "ok"}, "anchor_coverage": [],
+                   "intention_coverage": [] if scene and self.omit else [answer]}
+            return SimpleNamespace(text=json.dumps(out, ensure_ascii=False), model=model, response_id="fake", usage={}, hops=[])
+    for omit, expected in ((True, "INCONCLUSIVE"), (False, "PASS")):
+        transport = Transport(omit)
+        report = audit_worker.review_book(transport, {"model": "fake", "family": "test"}, manifest, 1000, 1000)
+        assert report["chapter_coverage"]["status"] == expected
+        assert report["intention_coverage"] == [answer]
+        assert transport.inputs[-1]["сводки"][0]["intention_coverage"] == ([] if omit else [answer])
+        assert transport.inputs[0]["намерения"] == [row]
 
 
 def test_intention_coverage_requires_exact_complete_evidence():

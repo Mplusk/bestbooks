@@ -110,7 +110,7 @@ def _stage_verified_intentions(db, project_id, scene_id, expected_revision_id, e
         old = list(db.scalars(select(Fact).where(Fact.project_id == project_id,
             Fact.source_revision_id == revision.id, Fact.status == "accepted").with_for_update()))
         old_ids = [f.id for f in old]
-        if not old_ids or any(not chain_to_scene(db, branch, scene_id, revision.id, f.id) for f in old):
+        if any(not chain_to_scene(db, branch, scene_id, revision.id, f.id) for f in old):
             reject()
         cursor, seen, original = branch.canon_head_id, set(), None
         while cursor and cursor not in seen:

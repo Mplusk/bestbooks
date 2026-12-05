@@ -164,6 +164,11 @@ def current_manifest(db, row):
         from .chapter_audits import build_manifest
 
         return build_manifest(db, row.project_id, row.chapter_id, row.branch_id)
+    from .intention_audit_evidence import require_supported_chapter_manifest
+    try:
+        require_supported_chapter_manifest(row.manifest)
+    except ValueError as exc:
+        raise HTTPException(409, "Проверка намерений в главе пока не поддерживается") from exc
     if (
         row.binding != row.manifest.get("binding")
         or row.branch_id != row.manifest.get("branch_id")
@@ -174,6 +179,8 @@ def current_manifest(db, row):
 
 
 def assess(manifest, raw):
+    from .intention_audit_evidence import require_supported_chapter_manifest
+    require_supported_chapter_manifest(manifest)
     parsed = ChapterQuality.model_validate(
         {k: v for k, v in raw.items() if k not in ("_actual_model", "_response_id")}
     )

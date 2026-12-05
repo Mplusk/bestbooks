@@ -54,6 +54,8 @@ jobs:
       - name: Run backend tests
         run: |
           docker compose --env-file .env.ci up -d --wait postgres redis
+          python3 scripts/tests/test_backup_integrity.py
+          python3 scripts/tests/test_backup_integrity.py --postgres-ci "$(docker compose --env-file .env.ci ps -q postgres)"
           docker compose --env-file .env.ci exec -T postgres sh -eu -c '
             psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "CREATE TABLE backup_stream_fixture AS SELECT md5(i::text) AS value FROM generate_series(1,150000) AS i"
             pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc -t backup_stream_fixture > /tmp/backup-stream.dump

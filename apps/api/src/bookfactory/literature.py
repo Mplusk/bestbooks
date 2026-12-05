@@ -403,6 +403,9 @@ def archive_project(project_id: str, db: Session = Depends(get_db)):
 @router.post("/projects/{project_id}/unarchive", response_model=ProjectView)
 def unarchive_project(project_id: str, db: Session = Depends(get_db)):
     obj = project(db, project_id, lock=True)
+    if obj.restored_unverified:
+        from .archive_evidence import require_promotable
+        require_promotable(db, project_id)
     obj.status = "active"
     db.commit()
     return project_json(obj)

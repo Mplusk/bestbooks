@@ -61,15 +61,37 @@ def require_current_intentions(db, project_id, scenes, frozen):
         raise HTTPException(409, "Снимок доказательств намерений устарел")
 
 
+def require_supported_chapter_manifest(manifest):
+    """Chapter and LQE reports do not yet assess intention evidence."""
+    if not isinstance(manifest, dict):
+        raise ValueError("Invalid chapter manifest")
+    markers = manifest.get("accepted_intentions", [])
+    if not isinstance(markers, list) or markers:
+        raise ValueError("Intention coverage is not supported by chapter audits")
+
+
 def manifest_intentions(manifest):
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("previous_releases", []), list):
+        raise ValueError("Invalid intention manifest")
     sources = [manifest, *(p["manifest"] for p in manifest.get("previous_releases", []))]
     items = []
     for source in sources:
+        if not isinstance(source, dict):
+            raise ValueError("Invalid intention manifest")
         rows = source.get("accepted_intentions", [])
         scenes = source.get("scenes", [])
         if not isinstance(rows, list) or not isinstance(scenes, list):
             raise ValueError("Invalid intention manifest")
-        texts = {(s["scene_id"], s["revision_id"]): s["text"] for s in scenes}
+        texts = {}
+        for scene in scenes:
+            if (not isinstance(scene, dict) or not isinstance(scene.get("scene_id"), str)
+                or not scene["scene_id"] or not isinstance(scene.get("revision_id"), str)
+                or not scene["revision_id"] or not isinstance(scene.get("text"), str)):
+                raise ValueError("Invalid intention scene")
+            key = (scene["scene_id"], scene["revision_id"])
+            if key in texts:
+                raise ValueError("Duplicate intention scene revision")
+            texts[key] = scene["text"]
         for row in rows:
             if not isinstance(row, dict):
                 raise ValueError("Invalid intention manifest")
@@ -99,7 +121,8 @@ def validate_intention_coverage(intentions, coverage):
         expected[row["fact_id"]] = row
     seen, problems, failed = set(), [], False
     for item in coverage:
-        if not isinstance(item, dict) or item.get("fact_id") not in expected:
+        if (not isinstance(item, dict) or not isinstance(item.get("fact_id"), str)
+            or item.get("fact_id") not in expected):
             problems.append("INTENTION_COVERAGE_INVALID"); continue
         key = item["fact_id"]
         row = expected[key]

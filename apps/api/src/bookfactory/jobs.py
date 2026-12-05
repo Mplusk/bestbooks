@@ -522,6 +522,11 @@ def require_snapshot_attempt_budget(snapshot, prior):
         new = " ".join(re.findall(r"\w+", new.casefold(), flags=re.UNICODE))
         if old == new and old:
             return True
+        # A reviewer may return a narrower exact excerpt after an edit. Treat
+        # a sufficiently long contained quotation as the same possible issue.
+        if (12 <= min(len(old), len(new)) and max(len(old), len(new)) <= 8000
+            and (old in new or new in old)):
+            return True
         # Bound CPU and avoid treating very short, common fragments as identity.
         if not (12 <= len(old) <= 512 and 12 <= len(new) <= 512):
             return False
@@ -552,6 +557,31 @@ def require_snapshot_attempt_budget(snapshot, prior):
     except ValueError as exc:
         raise HTTPException(409, "В снимке нет однозначных исходных проблем") from exc
     counts = dict.fromkeys(current, 0)
+
+    def describe(keys):
+        """Identify the findings that stopped this snapshot without exposing other runs."""
+        descriptions = []
+        for key in sorted(keys)[:5]:
+            if key[0] == "omission":
+                quote = next((x.get("quote") for x in snapshot["omissions"]
+                              if x.get("start_offset") == key[1] and x.get("end_offset") == key[2]), None)
+                label = f"пропуск в позиции {key[1]}–{key[2]}"
+            else:
+                decision = next((x for x in snapshot["decisions"] if x.get("fact_id") == key[1]
+                                 and x.get("kind") == key[2] and (x.get("slot") or "") == key[3]), {})
+                evidence = decision.get("evidence_snapshot")
+                quote = evidence.get("quote") if isinstance(evidence, dict) else None
+                label = f"исправление факта {key[1]}"
+                if key[3]:
+                    label += f", поле {key[3]}"
+            if isinstance(quote, str) and quote.strip():
+                excerpt = " ".join(quote.split())
+                label += f' «{excerpt[:120]}{"…" if len(excerpt) > 120 else ""}»'
+            descriptions.append(label)
+        if len(keys) > 5:
+            descriptions.append(f"и ещё {len(keys) - 5}")
+        return "; ".join(descriptions)
+
     for run in prior:
         source = run.source if isinstance(run.source, dict) else {}
         previous = source.get("correction_snapshot")
@@ -561,6 +591,19 @@ def require_snapshot_attempt_budget(snapshot, prior):
             previous_keys = snapshot_problem_keys(previous)
             if previous.get("revision_id") == snapshot["revision_id"]:
                 overlap = current & previous_keys
+                # The same omission can be reported with a shorter or longer
+                # quote in the same revision. Stop conservatively on any
+                # intersecting intervals; adjacent spans remain independent.
+                previous_omissions = [key for key in previous_keys if key[0] == "omission"]
+                overlap |= {key for key in current if key[0] == "omission" and any(
+                    max(key[1], old[1]) < min(key[2], old[2]) for old in previous_omissions)}
+                # Re-extraction can assign a new fact ID to the same decision.
+                # Retain the budget when its source quotation and slot match.
+                previous_decisions = [value for key, value in cross_revision_keys(previous).items()
+                                      if key[0] == "decision"]
+                overlap |= {key for key, value in cross_revision_keys(snapshot).items()
+                            if key in current and key[0] == "decision"
+                            and any(potentially_same(value, old) for old in previous_decisions)}
             else:
                 old_quotes = set(cross_revision_keys(previous).values())
                 overlap = {key for key, quote_key in cross_revision_keys(snapshot).items()
@@ -570,13 +613,14 @@ def require_snapshot_attempt_budget(snapshot, prior):
         if not overlap:
             continue
         if run.status == "unknown_remote_outcome":
-            raise HTTPException(409, "Исход предыдущей попытки по этой проблеме неизвестен")
+            raise HTTPException(409, f"Исход предыдущей попытки неизвестен: {describe(overlap)}")
         if run.status in {"queued", "running", "waiting_retry", "paused_user", "paused_provider"}:
-            raise HTTPException(409, "Проверка этой проблемы уже выполняется или приостановлена")
+            raise HTTPException(409, f"Проверка уже выполняется или приостановлена: {describe(overlap)}")
         for key in overlap:
             counts[key] += 1
-    if any(count >= 3 for count in counts.values()):
-        raise HTTPException(409, "После трёх попыток проблема требует ручного рассмотрения")
+    exhausted = {key for key, count in counts.items() if count >= 3}
+    if exhausted:
+        raise HTTPException(409, f"После трёх попыток требуется рассмотрение: {describe(exhausted)}")
 
 
 def current_run_source(db, run):
@@ -1459,6 +1503,12 @@ def queue_snapshot_review(project_id: str, scene_id: str, data: SnapshotReviewIn
               instructions="", steps=[])
     db.add(run)
     db.flush()
+    from .issue_registry import attach_snapshot
+    try:
+        attach_snapshot(db, project_id, scene_id, db.get(literature.Revision, scene.revision_id), candidate, run)
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        db.rollback()
+        raise HTTPException(409, "Не удалось сохранить историю замечаний для этого снимка") from exc
     log(db, run)
     db.commit()
     return show(run, True)
@@ -1482,6 +1532,16 @@ def find(db, id):
 @router.get("/jobs/{id}")
 def job(id: str, db: Session = Depends(get_db)):
     return show(find(db, id), True)
+
+
+@router.get("/jobs/{id}/issues")
+def job_issues(id: str, db: Session = Depends(get_db)):
+    from .issue_registry import run_issues
+    run = find(db, id)
+    try:
+        return {"items": run_issues(db, run), "scope": "exact_omission_source"}
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise HTTPException(409, "История замечаний повреждена или не подтверждена") from exc
 
 
 @router.post("/jobs/{id}/{action}")

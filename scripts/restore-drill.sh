@@ -30,7 +30,8 @@ docker exec "$postgres_id" sh -c 'createdb -U "$POSTGRES_USER" "$1"' _ "$databas
 cleanup() { docker exec "$postgres_id" sh -c 'dropdb -U "$POSTGRES_USER" --if-exists "$1"' _ "$database" >/dev/null; }
 trap cleanup EXIT
 age -d -i "$identity" "$snapshot/database.pgdump.age" | docker exec -i "$postgres_id" sh -c 'pg_restore --exit-on-error --no-owner --no-acl -U "$POSTGRES_USER" -d "$1"' _ "$database"
-python3 "$(dirname "${BASH_SOURCE[0]}")/verify_backup.py" "$snapshot" "$identity" "$postgres_id" "$database"
+contents_verified="$(python3 "$(dirname "${BASH_SOURCE[0]}")/verify_backup.py" "$snapshot" "$identity" "$postgres_id" "$database")"
+[[ "$contents_verified" == true || "$contents_verified" == false ]]
 tables="$(docker exec "$postgres_id" sh -c 'psql -U "$POSTGRES_USER" -d "$1" -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema = '\''public'\''"' _ "$database")"
 [[ "$tables" =~ ^[0-9]+$ ]] && (( tables > 1 ))
 version="$(docker exec "$postgres_id" sh -c 'psql -U "$POSTGRES_USER" -d "$1" -Atc "SELECT version_num FROM alembic_version"' _ "$database")"
@@ -39,7 +40,7 @@ projects="$(docker exec "$postgres_id" sh -c 'psql -U "$POSTGRES_USER" -d "$1" -
 revisions="$(docker exec "$postgres_id" sh -c 'psql -U "$POSTGRES_USER" -d "$1" -Atc "SELECT count(*) FROM literature_revisions"' _ "$database")"
 [[ "$projects" =~ ^[0-9]+$ && "$revisions" =~ ^[0-9]+$ ]]
 tmp="$(mktemp "$state/.restore-drill.XXXXXXXX")"
-printf '{"status":"completed","timestamp":"%s","snapshot":"%s","tables":%s,"projects":%s,"revisions":%s}\n' "$(date -u +%FT%TZ)" "$(basename "$snapshot")" "$tables" "$projects" "$revisions" > "$tmp"
+printf '{"status":"completed","timestamp":"%s","snapshot":"%s","tables":%s,"projects":%s,"revisions":%s,"public_table_contents_verified":%s}\n' "$(date -u +%FT%TZ)" "$(basename "$snapshot")" "$tables" "$projects" "$revisions" "$contents_verified" > "$tmp"
 chmod 0644 "$tmp"
 mv -f "$tmp" "$state/restore-drill.json"
 echo 'Restore drill passed; tables:' "$tables"

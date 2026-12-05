@@ -210,6 +210,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/{id}/issues": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Job Issues */
+        get: operations["job_issues_api_v1_jobs__id__issues_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs/{id}/{action}": {
         parameters: {
             query?: never;
@@ -3823,7 +3840,9 @@ export type $defs = Record<string, never>;
 export interface operations {
     import_archive_api_v1_archives_import_post: {
         parameters: {
-            query?: never;
+            query?: {
+                preserve_ids?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -4239,6 +4258,37 @@ export interface operations {
             };
         };
     };
+    job_issues_api_v1_jobs__id__issues_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     action_api_v1_jobs__id___action__post: {
         parameters: {
             query?: never;
@@ -4458,6 +4508,7 @@ export interface operations {
         parameters: {
             query?: {
                 include_history_payload?: boolean;
+                include_evidence?: boolean;
             };
             header?: never;
             path: {

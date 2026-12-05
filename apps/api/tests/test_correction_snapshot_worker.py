@@ -55,6 +55,40 @@ def test_budget_retains_identical_omission_across_revisions_without_blocking_oth
         jobs.require_snapshot_attempt_budget(snap("new-revision", 30, "Тим нашёл письмо"), prior[:1])
 
 
+def test_budget_explains_the_specific_blocked_finding():
+    import pytest
+    from fastapi import HTTPException
+
+    old = {"revision_id": "r", "omissions": [{"start_offset": 5, "end_offset": 12,
+            "quote": "конверт"}], "decisions": []}
+    current = {"revision_id": "r", "omissions": old["omissions"] + [{"start_offset": 20,
+               "end_offset": 25, "quote": "почта"}], "decisions": []}
+    prior = [SimpleNamespace(status="paused_review", source={"correction_snapshot": old}) for _ in range(3)]
+    with pytest.raises(HTTPException) as error:
+        jobs.require_snapshot_attempt_budget(current, prior)
+    assert "трёх попыток" in error.value.detail
+    assert "конверт" in error.value.detail
+    assert "почта" not in error.value.detail
+
+
+def test_budget_blocks_overlapping_quote_spans_in_same_revision():
+    import pytest
+    from fastapi import HTTPException
+
+    def snap(start, end):
+        return {"revision_id": "r", "omissions": [{"start_offset": start, "end_offset": end}], "decisions": []}
+
+    prior = [SimpleNamespace(status="paused_review", source={"correction_snapshot": snap(0, 17)})
+             for _ in range(3)]
+    for changed in (snap(4, 17), snap(0, 12), snap(12, 21), snap(0, 17)):
+        with pytest.raises(HTTPException):
+            jobs.require_snapshot_attempt_budget(changed, prior)
+    jobs.require_snapshot_attempt_budget(snap(17, 25), prior)
+    prior[0].status = "unknown_remote_outcome"
+    with pytest.raises(HTTPException):
+        jobs.require_snapshot_attempt_budget(snap(4, 17), prior[:1])
+
+
 def test_budget_conservatively_blocks_close_edits_across_revisions():
     import pytest
     from fastapi import HTTPException
@@ -68,6 +102,9 @@ def test_budget_conservatively_blocks_close_edits_across_revisions():
     with pytest.raises(HTTPException) as error:
         jobs.require_snapshot_attempt_budget(snap("r2", "Тим нашел письмо за горшком!"), prior)
     assert error.value.status_code == 409
+    # A shorter but still substantial quote must not reset the budget.
+    with pytest.raises(HTTPException):
+        jobs.require_snapshot_attempt_budget(snap("r2", "нашёл письмо за горшком"), prior)
     jobs.require_snapshot_attempt_budget(snap("r2", "Соня открыла окно на почте."), prior)
     prior[0].status = "unknown_remote_outcome"
     with pytest.raises(HTTPException):
@@ -87,7 +124,11 @@ def test_budget_does_not_conflate_different_decision_slots():
              for _ in range(3)]
     with pytest.raises(HTTPException):
         jobs.require_snapshot_attempt_budget(snap("r2", "f2", "value"), prior)
+    # A fresh extraction can change the fact ID without changing the problem.
+    with pytest.raises(HTTPException):
+        jobs.require_snapshot_attempt_budget(snap("r1", "f2", "value"), prior)
     jobs.require_snapshot_attempt_budget(snap("r2", "f2", "subject"), prior)
+    jobs.require_snapshot_attempt_budget(snap("r1", "f2", "subject"), prior)
 
 
 def test_snapshot_queue_freezes_source_and_blocks_google(fixture, monkeypatch):
@@ -140,6 +181,10 @@ def test_snapshot_queue_freezes_source_and_blocks_google(fixture, monkeypatch):
     assert len(result["kind"]) <= jobs.Run.__table__.c.kind.type.length
     assert result["source_manifest"]["correction_snapshot"] == candidate
     assert result["routing_snapshot"]["bindings"]["snapshot_reviewer_a"]["fallbacks"] == []
+    issues = client.get(f"/api/v1/jobs/{result['id']}/issues")
+    assert issues.status_code == 200, issues.text
+    assert issues.json()["items"][0]["source"]["quote"] == quote
+    assert issues.json()["items"][0]["runs"][0]["id"] == result["id"]
     assert client.post(url, json=body).status_code == 409
 
     # Exercise both real worker stages with a simulated adapter. The test
@@ -200,6 +245,9 @@ def test_snapshot_queue_freezes_source_and_blocks_google(fixture, monkeypatch):
     derived_response = client.post(url, json=derived_body)
     assert derived_response.status_code == 202, derived_response.text
     derived = derived_response.json()
+    history = client.get(f"/api/v1/jobs/{derived['id']}/issues")
+    assert history.status_code == 200, history.text
+    assert {x["id"] for x in history.json()["items"][0]["runs"]} == {result["id"], derived["id"]}
     derived_snapshot = derived["source_manifest"]["correction_snapshot"]
     assert derived_snapshot["parent_snapshot_hash"] == candidate["snapshot_hash"]
     assert derived_snapshot["snapshot_hash"] != candidate["snapshot_hash"]

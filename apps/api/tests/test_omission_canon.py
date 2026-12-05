@@ -133,7 +133,8 @@ def test_historical_marker_checks_saved_bundle_and_commit_ancestry(monkeypatch):
         quote_sha256=hashlib.sha256(quote.encode()).hexdigest())
     approval = {"proof_id": "proof", "fact_id": "f", "intention_review_run_id": "run",
                 "intention_review_source_hash": manifest_hash(run["source"]), "actor_entity_id": "actor",
-                "object_entity_id": "letter", "recipient_entity_id": "sonya", "effective_fact_hash": manifest_hash(atom)}
+                "object_entity_id": "letter", "recipient_entity_id": "sonya", "effective_fact_hash": manifest_hash(atom),
+                "proof_bundle": bundle, "intention_review_run": run}
     report = SimpleNamespace(id="v", project_id="p", scene_id="s", revision_id="r", status="PASS", issues=[], coverage={
         "kind": "omission_acceptance_v1", "not_run": [], "approved_omission_proof_ids": ["proof"],
         "canon_fact_ids": ["f"], "approved_omissions": [approval], "base_canon_head_id": "oldhead", "source_manifest_hash": "source"})

@@ -55,6 +55,9 @@ def build(db, project_id, scene_id, context):
     base = scene_context(db, project_id, scene_id)
     entities = db.scalars(select(semantic.Entity).where(semantic.Entity.project_id == project_id)).all()
     events = db.scalars(select(semantic.WorldEvent).where(semantic.WorldEvent.project_id == project_id)).all()
+    from .portable_effect_bundle import state_snapshot
+    # Bind full formal input without disclosing unrelated world facts to models.
+    state_hash = literature.manifest_hash(state_snapshot(project_id, entities, events))
     frame = base.get("world", {}).get("frame")
     proof, reason = check_action_contract(project_id, proposal, revision, frame, entities, events)
     if reason or not isinstance(proof, dict):
@@ -71,4 +74,4 @@ def build(db, project_id, scene_id, context):
                 "quote": quote, "formal_proof": proof}
     return {**base, "correction_snapshot": snapshot, "event_proposal": proposal,
             "typed_fact": facts[0], "event_effect_evidence": evidence,
-            "effect_review_context": context}, (revision, derivative, proposal, frame, entities, events)
+            "effect_review_context": context, "event_state_hash": state_hash}, (revision, derivative, proposal, frame, entities, events)

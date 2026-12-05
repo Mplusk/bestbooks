@@ -204,6 +204,8 @@ def historical_intention_marker(db, project_id, fact):
             and item.get("actor_entity_id") == intent["actor_entity_id"]
             and item.get("object_entity_id") == intent["object_entity_id"]
             and item.get("recipient_entity_id") == intent["recipient_entity_id"]
+            and item.get("proof_bundle") == bundle
+            and item.get("intention_review_run") == run_data
             and item.get("effective_fact_hash") == manifest_hash(atom) for item in approvals) != 1):
             reject()
         timing = atom["timing"]

@@ -29,6 +29,9 @@ erDiagram
     extraction_decisions
     file_objects
     historical_book_sources
+    issue_records
+    issue_runs
+    issue_source_links
     literary_decisions
     literary_diagnostics
     literature_book_audits
@@ -58,6 +61,7 @@ erDiagram
     provider_connections
     publication_evidence
     quality_evaluations
+    restored_evidence
     retrieval_builds
     retrieval_chunks
     retrieval_vectors
@@ -162,6 +166,12 @@ erDiagram
     literature_books ||--o{ historical_book_sources : "book_id"
     literature_projects ||--o{ historical_book_sources : "project_id"
     file_objects ||--o{ historical_book_sources : "source_file_id"
+    literature_projects ||--o{ issue_records : "project_id"
+    literature_scenes ||--o{ issue_records : "scene_id"
+    issue_records ||--o{ issue_runs : "issue_id"
+    editorial_runs ||--o{ issue_runs : "run_id"
+    issue_records ||--o{ issue_source_links : "issue_id"
+    literature_revisions ||--o{ issue_source_links : "revision_id"
     literature_revisions |o--o{ literary_decisions : "result_id"
     literature_revisions ||--o{ literary_decisions : "revision_id"
     editorial_runs ||--o{ literary_decisions : "run_id"
@@ -220,6 +230,7 @@ erDiagram
     literature_revisions ||--o{ protected_passages : "revision_id"
     literature_scenes ||--o{ protected_passages : "scene_id"
     literature_book_releases ||--o{ publication_evidence : "release_id"
+    literature_projects ||--o{ restored_evidence : "project_id"
     literature_branches ||--o{ retrieval_builds : "branch_id"
     literature_projects ||--o{ retrieval_builds : "project_id"
     retrieval_builds ||--o{ retrieval_chunks : "build_id"
@@ -399,6 +410,7 @@ erDiagram
 | `entity_id` | VARCHAR(36) | нет | world_entities.id |
 | `object_entity_id` | VARCHAR(36) | да | world_entities.id |
 | `recipient_entity_id` | VARCHAR(36) | да | world_entities.id |
+| `canonical_refs` | JSON | нет | — |
 | `original` | JSON | нет | — |
 
 ## canon_change_requests
@@ -580,6 +592,33 @@ erDiagram
 | `manifest_sha256` | VARCHAR(64) | нет | — |
 | `status` | VARCHAR(40) | нет | — |
 | `created_at` | INTEGER | нет | — |
+
+## issue_records
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(64) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `root` | JSON | нет | — |
+
+## issue_runs
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(64) | нет | PK |
+| `issue_id` | VARCHAR(64) | нет | issue_records.id |
+| `run_id` | VARCHAR(36) | нет | editorial_runs.id |
+
+## issue_source_links
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(64) | нет | PK |
+| `issue_id` | VARCHAR(64) | нет | issue_records.id |
+| `revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `position` | INTEGER | нет | — |
+| `link` | JSON | нет | — |
 
 ## literary_decisions
 
@@ -980,6 +1019,14 @@ erDiagram
 | `metrics` | JSON | нет | — |
 | `due` | INTEGER | нет | — |
 | `at` | INTEGER | нет | — |
+
+## restored_evidence
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `project_id` | VARCHAR(36) | нет | PK, literature_projects.id |
+| `digest` | VARCHAR(64) | нет | — |
+| `payload` | TEXT | нет | — |
 
 ## retrieval_builds
 

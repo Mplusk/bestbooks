@@ -12,7 +12,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from .db import Base
 
 
-def require_correction_audit_support(db, project_id, revision_ids=None):
+def require_correction_audit_support(db, project_id, revision_ids=None, *, include_omissions=True):
     """Block consumers that do not yet include correction provenance."""
     from sqlalchemy import select
     from .literature import Fact
@@ -21,7 +21,7 @@ def require_correction_audit_support(db, project_id, revision_ids=None):
         return
     query = select(Fact.id).where(
         Fact.project_id == project_id, Fact.status == "accepted",
-        Fact.source_type.in_(("author_correction", "omission_correction")),
+        Fact.source_type.in_(("author_correction", "omission_correction") if include_omissions else ("author_correction",)),
     )
     if revision_ids is not None:
         query = query.where(Fact.source_revision_id.in_(revision_ids))

@@ -203,6 +203,11 @@ def imported_history(project_id: str, scene_id: str, db: Annotated[Session, Depe
 
     project(db, project_id)
     scene(db, project_id, scene_id)
+    from .archive_full import require_archived_canonical_completeness
+    try:
+        require_archived_canonical_completeness(db, project_id, scene_id)
+    except ValueError as exc:
+        raise HTTPException(409, "Повреждена архивная история пропуска") from exc
     rows = db.scalars(select(ArchivedOmissionProposal).where(
         ArchivedOmissionProposal.project_id == project_id,
         ArchivedOmissionProposal.scene_id == scene_id).order_by(ArchivedOmissionProposal.id)).all()
@@ -275,6 +280,8 @@ def imported_history(project_id: str, scene_id: str, db: Annotated[Session, Depe
                         or run_entities["actor"]["kind"] != entity.kind):
                         raise ValueError("bad intention review identities")
                     seen_runs.add(run_id)
+            from .archive_full import validate_archived_canonical
+            validate_archived_canonical(db, project_id, row, revision)
         except (ValueError, KeyError, TypeError) as exc:
             raise HTTPException(409, "Повреждена архивная история пропуска") from exc
         result.append({"id": row.id, "revision_id": row.revision_id, "validation_id": row.validation_id,
