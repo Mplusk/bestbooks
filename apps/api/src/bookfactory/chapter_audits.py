@@ -5,7 +5,7 @@ import time
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from typing import Literal
 from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
@@ -500,7 +500,13 @@ def audit_chapter(audit_id):
                 output_limit,
                 schema,
             )
-            report = (lqe_chapters.ChapterQuality if literary else ChapterReport).model_validate_json(result.text).model_dump()
+            report_schema = lqe_chapters.ChapterQuality if literary else ChapterReport
+            try:
+                report = report_schema.model_validate_json(result.text).model_dump()
+            except ValidationError as exc:
+                # The provider returned; only its structured response failed
+                # local validation. Do not retain response or manuscript text.
+                raise ProviderError("invalid_structured_output") from exc
             report["_actual_model"] = result.model
             report["_response_id"] = result.response_id
             if segmented:
