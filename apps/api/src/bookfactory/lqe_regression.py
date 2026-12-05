@@ -271,6 +271,23 @@ def _evaluate(
         k: _score(v, getattr(result, k), weights, thresholds, minimum)
         for k, v in versions.items()
     }
+    # "present" asserts a concrete defect. The model was instructed to list
+    # that defect in the same version's findings. A missing overlapping
+    # finding makes its verdict internally unsupported, irrespective of label.
+    # This is necessary evidence, not proof that the finding is semantically
+    # the same issue. Do not infer or reverse labels from free-form reasoning.
+    for target in result.targets:
+        for side in ("A", "B"):
+            if getattr(target, side) != "present":
+                continue
+            quote = getattr(target, "quote_" + side.lower())
+            start = versions[side].index(quote)
+            grounded = any(
+                item["start"] < start + len(quote) and start < item["end"]
+                for item in scores[side]["evidence"]
+            )
+            _require(grounded, f"Вариант {side}, цель №{target.index + 1}. "
+                     "Заявленный недостаток не подтверждён замечанием на этой цитате.")
     before, after = scores[other], scores[label]
     failures, doubts = [], []
     if result.preferred == other:

@@ -130,10 +130,28 @@ def test_target_evidence_must_intersect_finding():
 def test_new_issue_and_unresolved_target():
     data = review()
     data["targets"][0]["B"] = "present"
+    data["B"]["findings"].append(defect(NEW))
     assert verdict(data)["status"] == "FAIL"
     data = review()
     data["B"]["findings"].append(defect(NEW, "vocabulary", "HIGH"))
     assert verdict(data)["status"] == "FAIL"
+
+
+@pytest.mark.parametrize("candidate", ["A", "B"])
+def test_missing_finding_for_present_is_ambiguous_without_reversing_labels(candidate):
+    payload = blind_pair(OLD, NEW, TARGETS, {}, candidate)
+    review = passing_review(payload, candidate)
+    original = "B" if candidate == "A" else "A"
+    review["targets"][0][original] = "absent"
+    review["targets"][0][candidate] = "present"
+    review["preferred"] = candidate
+    result = evaluate_pair(OLD, NEW, TARGETS, candidate, review)
+    assert result["status"] == "INCONCLUSIVE"
+    assert candidate in result["reasons"][0] and "цель №1" in result["reasons"][0]
+    assert NEW not in result["reasons"][0]
+    # A supported defect remains a failure, even if the preferred text is the candidate.
+    review[candidate]["findings"].append(defect(NEW))
+    assert evaluate_pair(OLD, NEW, TARGETS, candidate, review)["status"] == "FAIL"
 
 
 @pytest.mark.parametrize(
