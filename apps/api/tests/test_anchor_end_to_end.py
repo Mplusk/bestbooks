@@ -48,11 +48,14 @@ def test_anchored_review_then_revalidate_is_auditable(client, monkeypatch):  # n
         "family": "fixture",
         "fallbacks": [],
     }
+    legacy_schema = jobs.strict_schema(jobs.Extraction)
+    del legacy_schema["$defs"]["Assertion"]["properties"]["source_quote_id"]
+    legacy_schema["$defs"]["Assertion"]["required"].remove("source_quote_id")
     routing = {
         "bindings": {"extractor": binding,
                      "continuity_reviewer": {"provider": "fixture", "model": "reviewer-a"},
                      "style_reviewer": {"provider": "fixture", "model": "reviewer-b"}},
-        "configuration": {},
+        "configuration": {"output_schemas": {"Extraction": legacy_schema}},
         "sequence": ["extractor", "continuity_reviewer", "style_reviewer"],
     }
     with client.factory.begin() as db:
@@ -88,7 +91,7 @@ def test_anchored_review_then_revalidate_is_auditable(client, monkeypatch):  # n
                 (jobs.EDITORIAL_INSTRUCTION + jobs.PROMPTS["extractor"] + "\n").encode()
             ).hexdigest(),
             "schema_sha256": hashlib.sha256(
-                json.dumps(jobs.strict_schema(jobs.Extraction), sort_keys=True).encode()
+                json.dumps(legacy_schema, sort_keys=True).encode()
             ).hexdigest(),
             "output": {"facts": [output]},
             "extraction": {"ids": [fact_id], "rejected": []},

@@ -206,7 +206,8 @@ def test_anchor_archive_roundtrip(client):
         )
 
 
-def test_extraction_reuse_requires_identical_actual_model_input(client):
+@pytest.mark.parametrize("quote_selection", [False, True])
+def test_extraction_reuse_requires_identical_actual_model_input(client, quote_selection):
     import copy
     import hashlib
     import json
@@ -237,7 +238,12 @@ def test_extraction_reuse_requires_identical_actual_model_input(client):
         "family": "openai",
         "fallbacks": [],
     }
-    routing = {"bindings": {"extractor": binding}, "configuration": {}}
+    schema = strict_schema(Extraction)
+    if not quote_selection:
+        del schema["$defs"]["Assertion"]["properties"]["source_quote_id"]
+        schema["$defs"]["Assertion"]["required"].remove("source_quote_id")
+    routing = {"bindings": {"extractor": binding},
+               "configuration": {"output_schemas": {"Extraction": schema}}}
     with client.factory() as db:
         fact = db.get(literature.Fact, fact_id)
         data = {
@@ -255,24 +261,27 @@ def test_extraction_reuse_requires_identical_actual_model_input(client):
         step = {
             "role": "extractor",
             "status": "succeeded",
-            "extractor_input_version": 1,
+            "extractor_input_version": 2 if quote_selection else 1,
             "provider": "openai",
             "model": "model",
             "fallback_index": None,
             "target_revision_id": s["revision_id"],
             "source_manifest_hash": literature.manifest_hash(source),
             "source_hash": hashlib.sha256(
-                extractor_payload(source, "").encode()
+                extractor_payload(source, "", quote_selection=quote_selection).encode()
             ).hexdigest(),
             "prompt_sha256": hashlib.sha256(
                 (EDITORIAL_INSTRUCTION + PROMPTS["extractor"] + "\n").encode()
             ).hexdigest(),
             "schema_sha256": hashlib.sha256(
-                json.dumps(strict_schema(Extraction), sort_keys=True).encode()
+                json.dumps(schema, sort_keys=True).encode()
             ).hexdigest(),
             "output": {"facts": [data]},
             "extraction": {"ids": [fact_id], "rejected": []},
         }
+        if quote_selection:
+            step["quote_selection_method"] = "sentence-id-v1"
+            step["provider_output"] = {"facts": [{**data, "source_quote_id": None}]}
         original = SimpleNamespace(
             id="old",
             project_id=p["id"],
