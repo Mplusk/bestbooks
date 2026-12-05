@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { specialistRoles } from './specialistRoles';
+import { providerOptions } from './providerOptions';
 import { useQuery } from '@tanstack/react-query';
 import { allModels, api, type Binding, type Provider } from './api';
 const roles: Record<string, [string, string][]> = {
@@ -124,14 +125,9 @@ export function RunOverride({
             API
             <select value={family} onChange={(e) => update(role, connection, model, e.target.value, outputLimit)}>
               <option value="">По умолчанию</option>
-              {provider?.provider === 'openai' ? (
-                <option value="responses">Responses</option>
-              ) : provider?.provider === 'gemini' ? (
-                <>
-                  <option value="interactions">Interactions</option>
-                  <option value="generateContent">generateContent</option>
-                </>
-              ) : provider?.provider === 'gigachat' || provider?.provider === 'deepseek' ? <option value="chatCompletions">Chat Completions</option> : null}
+              {provider && providerOptions[provider.provider].families.map(([id, label]) => (
+                <option value={id} key={id}>{label}</option>
+              ))}
             </select>
           </label>
           <label>

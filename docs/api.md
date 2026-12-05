@@ -164,6 +164,8 @@
 | GET | `/api/v1/qualifications/{id}` | Report |
 | GET | `/api/v1/routing` | Routing |
 | PUT | `/api/v1/routing` | Set Routing |
+| GET | `/api/v1/routing/ollama-literary` | Preview |
+| POST | `/api/v1/routing/ollama-literary` | Activate |
 | GET | `/api/v1/routing/readiness` | Readiness |
 | GET | `/api/v1/settings/policies` | Policies |
 | PUT | `/api/v1/settings/policies` | Set Policies |

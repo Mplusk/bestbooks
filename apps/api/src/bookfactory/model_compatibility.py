@@ -16,6 +16,8 @@ def compatibility(provider, methods, raw):
     }
     if provider == "deepseek":
         result["embeddings"] = {"state": "unsupported", "reason": "DeepSeek не поддерживает эмбеддинги в этом подключении"}
+    if provider == "ollama":
+        result["embeddings"] = {"state": "unsupported", "reason": "Эмбеддинги через подключение Ollama Cloud недоступны"}
     output = (
         data.get("supported_output_types")
         or data.get("supportedOutputTypes")

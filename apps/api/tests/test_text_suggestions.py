@@ -95,6 +95,46 @@ def test_same_model_is_rejected_before_provider_request(fake):
     assert exc.value.status_code == 409 and calls == []
 
 
+def test_shared_style_model_uses_the_proven_different_continuity_reviewer(fake, monkeypatch):
+    factory, calls, _, generator, reviewer = fake
+    reviewer.update(connection_id=generator["connection_id"])
+    monkeypatch.setattr(subject.providers, "effective", lambda *a: {"bindings": {
+        "planner": generator, "style_reviewer": generator, "continuity_reviewer": reviewer,
+    }})
+    validated = []
+    monkeypatch.setattr(subject.providers, "require_operation", lambda connection, model, family, role, **_: validated.append(role))
+    task = create(fake)
+    with factory() as db:
+        snapshot = db.get(subject.SuggestionTask, task["id"]).snapshot
+        assert snapshot["bindings"][1]["role"] == "continuity_reviewer"
+    subject.run_one(task["id"])
+    subject.run_one(task["id"])
+    with factory() as db:
+        result = subject.get_suggestions(task["id"], db)
+    assert result["variants"] == ["Первый"] and result["review_model"] == "reviewer"
+    assert result["provider"] == result["review_provider"]
+    assert [call[0] for call in calls] == ["author", "reviewer"]
+    assert validated[-2:] == ["planner", "continuity_reviewer"]
+
+
+def test_legacy_queued_suggestion_keeps_its_review_binding(fake):
+    factory, calls, _, _, _ = fake
+    task = create(fake)
+    with factory.begin() as db:
+        record = db.get(subject.SuggestionTask, task["id"])
+        bindings = [dict(binding) for binding in record.snapshot["bindings"]]
+        for binding in bindings:
+            binding["generation"] = binding.pop("credential_generation")
+            binding["resolved"] = binding.pop("resolved_model")
+            binding.pop("role")
+        record.snapshot = {**record.snapshot, "bindings": bindings}
+    subject.run_one(task["id"])
+    subject.run_one(task["id"])
+    with factory() as db:
+        assert subject.get_suggestions(task["id"], db)["variants"] == ["Первый"]
+    assert [call[0] for call in calls] == ["author", "reviewer"]
+
+
 def test_gemini_model_prefix_and_case_are_normalized():
     assert subject.model_identity(" Gemini ", " MODELS/Gemini-1 ") == subject.model_identity("gemini", "gemini-1")
 
@@ -117,6 +157,24 @@ def test_aliases_that_resolve_to_the_same_actual_model_are_blocked(fake, monkeyp
     with factory() as db:
         result = subject.get_suggestions(task["id"], db)
     assert result["status"] == "failed" and "variants" not in result
+
+
+def test_suggestions_do_not_show_a_response_from_a_different_pinned_model(fake, monkeypatch):
+    factory, calls, _, _, _ = fake
+
+    def binding(db, target):
+        return (SimpleNamespace(id=target["connection_id"], provider="ollama", generation=1),
+                SimpleNamespace(model=target["model"], input_limit=64000, output_limit=8000,
+                                probes={"resolved/test": "pinned-" + target["model"]}), "test")
+
+    monkeypatch.setattr(subject.providers, "get_binding", binding)
+    task = create(fake)
+    subject.run_one(task["id"])
+    with factory() as db:
+        result = subject.get_suggestions(task["id"], db)
+    assert result["status"] == "failed" and "variants" not in result
+    assert "другую версию модели" in result["error"]
+    assert [call[0] for call in calls] == ["author"]
 
 
 def test_expired_running_task_is_unknown_and_never_resent(fake):

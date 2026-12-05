@@ -138,9 +138,10 @@ def _quality(db, result, source, config, profile):
     if not _step_current(db, step, route, selected):
         result.blockers.append("Изменилась модель проверки или её подключение")
         return
-    if source.get("provider") == step.get("provider"):
+    from . import lqe_independent
+    if not lqe_independent.independent_source_author(source, step):
         result.blockers.append(
-            "Нельзя подтвердить независимость критика. Повторите проверку у другого провайдера"
+            "Не подтверждена независимость литературного критика от модели автора"
         )
     report = lqe_quality.assess(
         source["text"], step["output"], config["policies"]["values"]
@@ -149,7 +150,6 @@ def _quality(db, result, source, config, profile):
         result.blockers.append("Сохранённые оценки не совпадают с повторным расчётом")
         return
     from types import SimpleNamespace
-    from . import lqe_independent
     verifier_index = next((i for i in range(len(run.steps) - 1, -1, -1)
                            if run.steps[i].get("role") == "quality_verifier"), None)
     if verifier_index is None:

@@ -1316,20 +1316,29 @@ def independent_scene_review(db, run, revision, selected, steps):
     # The writer records the exact resulting revision. Edits record that revision
     # on the comparison step, with the producing editor immediately beforehand.
     runs = [run, *db.scalars(select(Run).where(Run.project_id == run.project_id, Run.scene_id == run.scene_id)).all()]
-    candidates = []
-    for candidate in runs:
-        candidate_steps = steps if candidate is run else (candidate.steps or [])
-        for i, step in enumerate(candidate_steps):
-            if not isinstance(step, dict) or step.get("result_revision_id") != revision.id:
-                continue
-            if step.get("role") == "writer":
-                candidates.append(scene_step_identity(candidate, "writer", step))
-            elif step.get("role") in {"regression_previous", "regression_original"}:
-                editors = [s for s in candidate_steps[:i] if isinstance(s, dict) and s.get("role") == "editor" and s.get("status") == "succeeded"]
-                if editors:
-                    candidates.append(scene_step_identity(candidate, "editor", editors[-1]))
+    candidates = [
+        author for candidate in runs
+        for author in revision_author_calls(candidate, revision.id, steps if candidate is run else None)
+    ]
     return bool(candidates and all(candidate and any(distinct_scene_reviewers(candidate, reviewer) for reviewer in reviewers)
                                    for candidate in candidates))
+
+
+def revision_author_calls(run, revision_id, steps=None):
+    steps = (run.steps or []) if steps is None else steps
+    editor = None
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        role = step.get("role")
+        if role == "editor" and step.get("status") == "succeeded":
+            editor = step
+        if step.get("result_revision_id") != revision_id:
+            continue
+        if role == "writer":
+            yield scene_step_identity(run, role, step)
+        elif role in {"regression_previous", "regression_original"} and editor:
+            yield scene_step_identity(run, "editor", editor)
 
 
 def scene_step_identity(run, role, step):

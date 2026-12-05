@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, Text, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from .adapters import GeminiAdapter, OpenAIAdapter, GigaChatAdapter, DeepSeekAdapter, normalize_error
+from .adapters import GeminiAdapter, OpenAIAdapter, GigaChatAdapter, DeepSeekAdapter, OllamaAdapter, ProviderError, normalize_error
 from .db import Base, SessionLocal, get_db
 from .provider_keys import decrypt, encrypt, key_hint
 from .model_compatibility import compatibility, category
@@ -92,7 +92,7 @@ class Input(BaseModel):
 
 
 class Connect(Input):
-    provider: Literal["openai", "gemini", "gigachat", "deepseek"]
+    provider: Literal["openai", "gemini", "gigachat", "deepseek", "ollama"]
     gigachat_scope: Literal["GIGACHAT_API_PERS", "GIGACHAT_API_B2B", "GIGACHAT_API_CORP"] | None = None
     name: str = Field(min_length=1, max_length=100)
     api_key: SecretStr = Field(min_length=8, max_length=1000)
@@ -156,6 +156,8 @@ def adapter(c):
         return GigaChatAdapter(key, c.gigachat_scope or "GIGACHAT_API_PERS")
     if c.provider == "deepseek":
         return DeepSeekAdapter(key)
+    if c.provider == "ollama":
+        return OllamaAdapter(key)
     return (OpenAIAdapter if c.provider == "openai" else GeminiAdapter)(key)
 
 
@@ -349,8 +351,15 @@ def get_binding(db, b):
     m = db.get(Catalog, (c.id, b["model"]))
     if not c.enabled or not m or m.state != "available":
         raise HTTPException(409, "Модель недоступна в каталоге подключения")
-    family = b.get("family") or {"openai": "responses", "gemini": "interactions", "gigachat": "chatCompletions", "deepseek": "chatCompletions"}.get(c.provider)
-    if family not in {"openai": {"responses"}, "gemini": {"interactions", "generateContent"}, "gigachat": {"chatCompletions"}, "deepseek": {"chatCompletions"}}.get(c.provider, set()):
+    supported = {
+        "openai": ("responses",),
+        "gemini": ("interactions", "generateContent"),
+        "gigachat": ("chatCompletions",),
+        "deepseek": ("chatCompletions",),
+        "ollama": ("chatCompletions",),
+    }.get(c.provider, ())
+    family = b.get("family") or next(iter(supported), None)
+    if family not in supported:
         raise HTTPException(422, "Семейство API несовместимо с подключением")
     return c, m, family
 
@@ -441,13 +450,15 @@ def probe(id: str, data: Probe, db: Session = Depends(get_db)):
                     m.model,
                     family,
                     "Ответьте кратко.",
-                    "Подтвердите готовность.",
-                    min(4096, m.output_limit or 4096) if c.provider == "deepseek" else (256 if schema else 128),
+                    'Подтвердите готовность единственным объектом {"ok":true}.' if schema and c.provider == "ollama" else "Подтвердите готовность.",
+                    min(4096, m.output_limit or 4096) if c.provider in {"deepseek", "ollama"} else (256 if schema else 128),
                     schema,
                     data.operation == "stream",
                 )
-                if schema and json.loads(result.text) != {"ok": True}:
-                    raise ValueError("invalid output")
+                if schema:
+                    obj = json.loads(result.text)
+                    if not isinstance(obj, dict) or set(obj) != {"ok"} or obj["ok"] is not True:
+                        raise ProviderError("invalid_structured_output")
         status = "supported"
     except Exception as exc:
         status = normalize_error(exc)
@@ -524,6 +535,10 @@ def routing(
 
 @router.put("/routing")
 def set_routing(data: RoutingInput, db: Session = Depends(get_db)):
+    if data.project_id:
+        from .literature import project
+
+        project(db, data.project_id, lock=True)
     effective(db, data.project_id, data.book_id)
     validate_roles(db, data)
     db.add(

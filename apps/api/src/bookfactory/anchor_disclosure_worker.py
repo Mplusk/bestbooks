@@ -8,7 +8,7 @@ from typing import Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, ValidationError
 
-from .adapters import DeepSeekAdapter, GigaChatAdapter, OpenAIAdapter, ProviderError, normalize_error
+from .adapters import DeepSeekAdapter, GigaChatAdapter, OllamaAdapter, OpenAIAdapter, ProviderError, normalize_error
 from .db import SessionLocal
 from .jobs import celery, heartbeat, strict_schema
 from .providers import adapter, get_binding
@@ -53,7 +53,7 @@ INSTRUCTION = (
 
 _SAFE_ERRORS = {
     "auth", "permission", "quota_exhausted", "rate_limit", "incomplete",
-    "invalid_structured_output", "schema_unsupported", "model_unavailable",
+    "invalid_structured_output", "invalid_model_identity", "schema_unsupported", "model_unavailable",
     "context_overflow_required", "local_capacity", "unknown_remote_outcome",
     "attempt_budget_exhausted", "retry_after_unrepresentable", "provider_blocked",
     "route_changed", "safety_block", "empty_result", "invalid_scope",
@@ -102,7 +102,7 @@ def review_disclosure(api, connection, binding, payload_text, payload_sha256, *,
     """One provider delivery against exact frozen bytes; caller records its outcome."""
     if hashlib.sha256(payload_text.encode("utf-8")).hexdigest() != payload_sha256:
         raise ProviderError("invalid_structured_output")
-    if connection.provider not in {"openai", "gigachat", "deepseek"}:
+    if connection.provider not in {"openai", "gigachat", "deepseek", "ollama"}:
         raise ProviderError("provider_blocked")
     # Never silently retry a potentially chargeable generation.
     api.network_attempts = 1
@@ -143,7 +143,7 @@ def review_disclosure(api, connection, binding, payload_text, payload_sha256, *,
     if (connection.provider != "gigachat" or identifier_source != "response_header"
         or not isinstance(provider_request_id, str) or not _PROVIDER_REQUEST_ID.fullmatch(provider_request_id)):
         provider_request_id, identifier_source = None, None
-    transport = "provider" if type(api) in {OpenAIAdapter, GigaChatAdapter, DeepSeekAdapter} else "test"
+    transport = "provider" if type(api) in {OpenAIAdapter, GigaChatAdapter, DeepSeekAdapter, OllamaAdapter} else "test"
     return {"provider": connection.provider, "model": binding["model"], "actual_model": actual,
             "transport": transport, "response_id": response_id, "output": parsed,
             "provider_request_id": provider_request_id, "identifier_source": identifier_source,
@@ -178,7 +178,7 @@ def review_anchor_disclosure(task_id):
                     or connection.provider != binding.get("provider") or family != binding.get("family")
                     or canonical(resolved) != canonical(expected)):
                     raise ProviderError("route_changed")
-            if connection.provider not in {"openai", "gigachat", "deepseek"}:
+            if connection.provider not in {"openai", "gigachat", "deepseek", "ollama"}:
                 raise ProviderError("provider_blocked")
             from .permits import permit
             with permit():

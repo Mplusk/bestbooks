@@ -44,7 +44,7 @@ def verify(run, revision, effective_fact):
         step = steps[0]
         identity = scene_step_identity(run, role, step)
         output = step.get("output")
-        if (not identity or identity.get("provider") not in {"openai", "deepseek", "gigachat"}
+        if (not identity or identity.get("provider") not in {"openai", "deepseek", "gigachat", "ollama"}
             or not isinstance(output, dict) or any(output.get(k) != evidence[k] for k in ("fact_hash", "quote", "intention_hash"))
             or any(output.get(k) != "PASS" for k in ("actor_coreference", "object_identity", "recipient_identity",
                 "narrated_intention", "actor_only_visibility", "action_not_shown_completed"))

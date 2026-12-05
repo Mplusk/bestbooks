@@ -237,7 +237,7 @@ def verify(run, snapshot, revision):
         step = matching[0]
         identity = scene_step_identity(run, role, step)
         output = step.get("output")
-        if (not identity or identity.get("provider") not in {"openai", "deepseek", "gigachat"}
+        if (not identity or identity.get("provider") not in {"openai", "deepseek", "gigachat", "ollama"}
             or not isinstance(output, dict)
             or output.get("snapshot_hash") != digest or output.get("effective_facts_hash") != manifest_hash(effective)):
             reject()

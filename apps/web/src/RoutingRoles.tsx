@@ -1,6 +1,8 @@
 import { Readiness } from './Readiness';
+import { OllamaLiteraryProfile } from './OllamaLiteraryProfile';
 import { ReplaceModels } from './ReplaceModels';
 import { specialistRoles } from './specialistRoles';
+import { providerOptions } from './providerOptions';
 import { useQuery } from '@tanstack/react-query';
 import { Qualification } from './Qualification';
 import { useEffect, useState } from 'react';
@@ -41,7 +43,7 @@ const blank = (): Fallback => ({
   family: null,
   reasons: ['model_unavailable'],
 });
-type Props = { initial: Routing; providers: Provider[]; onSaved: () => void };
+type Props = { initial: Routing; providers: Provider[]; onSaved: () => void; initialProject?: string };
 const sourceLabels: Record<string, string> = {
   workspace: 'Мастерская',
   series: 'Серия',
@@ -49,7 +51,7 @@ const sourceLabels: Record<string, string> = {
   run: 'Запуск',
 };
 export function RoutingRoles(props: Props) {
-  const [project, setProject] = useState(''),
+  const [project, setProject] = useState(props.initialProject ?? ''),
     [book, setBook] = useState('');
   const projects = useQuery({
     queryKey: ['projects'],
@@ -105,6 +107,10 @@ export function RoutingRoles(props: Props) {
           </label>
         )}
       </section>
+      {project && !book && <OllamaLiteraryProfile key={project} project={project} providers={props.providers} onSaved={() => {
+        props.onSaved();
+        void scope.refetch();
+      }} />}
       {value && (
         <RoleEditor
           key={project + '-' + book + '-' + value.version}
@@ -118,7 +124,7 @@ export function RoutingRoles(props: Props) {
           }}
         />
       )}
-      <Readiness key={project + book} project={project} book={book} />
+      <Readiness key={`readiness-${project}-${book}`} project={project} book={book} />
       {project && <Qualification projectId={project} bookId={book || undefined} />}
     </>
   );
@@ -182,7 +188,8 @@ function RoleEditor({
           : role in specialistRoles || ['editor', 'extractor', 'continuity_reviewer', 'style_reviewer', 'series_auditor', 'regression_reviewer'].includes(role)
             ? 'structured'
             : 'text';
-    const family = binding.family || (provider?.provider === 'openai' ? 'responses' : provider?.provider === 'gigachat' || provider?.provider === 'deepseek' ? 'chatCompletions' : 'interactions');
+    const families = provider ? providerOptions[provider.provider].families : [];
+    const family = binding.family || families[0]?.[0] || 'interactions';
     return (
       <div className="binding-fields">
         <label>
@@ -241,14 +248,7 @@ function RoleEditor({
             onChange={(e) => change({ ...binding, family: e.target.value || null })}
           >
             <option value="">По умолчанию</option>
-            {provider?.provider === 'openai' ? (
-              <option value="responses">Responses</option>
-            ) : provider?.provider === 'gemini' ? (
-              <>
-                <option value="interactions">Interactions</option>
-                <option value="generateContent">generateContent</option>
-              </>
-            ) : provider?.provider === 'gigachat' || provider?.provider === 'deepseek' ? <option value="chatCompletions">Chat Completions</option> : null}
+            {families.map(([id, label]) => <option value={id} key={id}>{label}</option>)}
           </select>
         </label>
         {role !== 'embeddings' && role !== 'series_auditor' && (
@@ -314,7 +314,7 @@ function RoleEditor({
                 {initial.presets.map((p) => <option key={p} value={p}>{p === 'custom' ? 'Свободный выбор моделей (custom)' : p}</option>)}
               </select>
             </label>
-            <p className="muted">Для сочетания OpenAI, Gemini, GigaChat и DeepSeek выберите свободный профиль. Остальные профили ограничивают провайдеров по ролям.</p>
+            <p className="muted">Чтобы назначить Ollama Cloud или сочетать разные подключения, выберите свободный профиль. Остальные профили ограничивают провайдеров по ролям.</p>
             <label>Какую роль настроить
               <select value={wizardRole} onChange={(e) => {
                 const role = e.target.value;

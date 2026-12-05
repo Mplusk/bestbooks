@@ -144,7 +144,7 @@ def _snapshot(db, project_id, scene_id, run_id, fact_id):
     commit, validation, lineage = _accepted_commit(db, project_id, scene_id, revision.id, branch)
     step = next(s for s in run.steps if s.get("role") == "extractor" and s.get("status") == "succeeded")
     identity = literature.scene_step_identity(run, "extractor", step)
-    verified = bool(identity and identity.get("provider") in {"openai", "gigachat", "deepseek"}
+    verified = bool(identity and identity.get("provider") in {"openai", "gigachat", "deepseek", "ollama"}
                     and reusable_extractor_identity(run, step))
     routing = run.routing if isinstance(run.routing, dict) else {}
     bindings = routing.get("bindings") if isinstance(routing.get("bindings"), dict) else {}

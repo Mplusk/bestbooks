@@ -9,6 +9,44 @@ BLIND_REVIEW_METHOD = "blind-source-only-v1"
 def model_name(value):
     return value.strip().casefold().removeprefix("models/") if isinstance(value, str) else ""
 
+def ollama_author(db, source):
+    from sqlalchemy import select
+    from .jobs import Run
+
+    revision = db.get(literature.Revision, source["scene_revision_id"])
+    visited = set()
+    while (revision and revision.scene_id == source["scene_id"] and revision.provider == "ollama"
+           and revision.source == "reviewed_edit" and revision.id not in visited):
+        visited.add(revision.id)
+        revision = db.get(literature.Revision, revision.parent_id) if revision.parent_id else None
+    if not revision or revision.scene_id != source["scene_id"] or revision.provider != "ollama" or revision.source != "ai":
+        return None
+    runs = db.scalars(select(Run).where(
+        Run.project_id == source["project_id"], Run.scene_id == source["scene_id"], Run.kind == "write",
+    ))
+    candidates = [author for run in runs for author in literature.revision_author_calls(run, revision.id)]
+    if not candidates or any(not author or author.get("provider") != "ollama" for author in candidates):
+        return None
+    identities = {(model_name(author["model"]), model_name(author["actual_model"])) for author in candidates}
+    if len(identities) == 1:
+        requested, actual = identities.pop()
+        return {"model": requested, "actual_model": actual}
+
+
+def independent_source_author(source, reviewer, *, actual=True):
+    provider = source.get("provider")
+    if not provider or provider != reviewer.get("provider"):
+        return True
+    author = source.get("ollama_author")
+    if provider != "ollama" or not author:
+        return False
+    actual_name = reviewer.get("actual_model" if actual else "resolved_model")
+    authored = {model_name(author.get(key)).partition(":")[0] for key in ("model", "actual_model")}
+    checked = {model_name(reviewer.get(key)).partition(":")[0]
+               for key in ("model", "actual_model", "resolved_model")} - {""}
+    return bool("" not in authored and model_name(actual_name) and checked and authored.isdisjoint(checked))
+
+
 def earlier(run):
     relevant = {"quality", *specialists.ROLES}
     source_hash = literature.manifest_hash(run.source)
@@ -48,7 +86,7 @@ def assess(run, checker):
         if (not different_models(author, primary) or not model_name(author.get("actual_model"))
                 or model_name(author.get("actual_model")) == model_name(primary.get("actual_model"))):
             raise ValueError("Литературный критик не отличается от модели автора")
-    elif run.source.get("provider") and run.source.get("provider") == primary.get("provider"):
+    elif not independent_source_author(run.source, primary):
         raise ValueError("Не подтверждена независимость критика от источника текста")
     if not model_name(checker.get("actual_model")) or not all(
         different_models(s, checker) and model_name(s.get("actual_model"))

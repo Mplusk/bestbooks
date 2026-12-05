@@ -130,7 +130,7 @@ def verify(bundle, revision_text):
                                 reused_for_manifest_hash=wanted)):
                 reject()
         for role in ("snapshot_reviewer_a", "snapshot_reviewer_b"):
-            if parent.routing.get("bindings", {}).get(role, {}).get("provider") not in {"openai", "deepseek", "gigachat"}:
+            if parent.routing.get("bindings", {}).get(role, {}).get("provider") not in {"openai", "deepseek", "gigachat", "ollama"}:
                 reject()
         if parent_verify(parent, snapshot, revision, wanted) != evidence.get("snapshot_hash"):
             reject()

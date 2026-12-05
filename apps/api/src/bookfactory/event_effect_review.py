@@ -69,7 +69,7 @@ def verify(db, project_id, revision, derivative_run, effect_run, proposal, scope
         step = steps[0]
         identity = scene_step_identity(effect_run, role, step)
         output = step.get("output")
-        if (not identity or identity.get("provider") not in {"openai", "deepseek", "gigachat"}
+        if (not identity or identity.get("provider") not in {"openai", "deepseek", "gigachat", "ollama"}
             or not isinstance(output, dict) or output.get("status") != "PASS"
             or output.get("completeness") != "COMPLETE" or output.get("quote") != evidence["quote"]
             or any(output.get(k) != evidence[k] for k in ("snapshot_hash", "fact_hash", "proposal_hash", "effect_hash"))

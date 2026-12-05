@@ -283,7 +283,7 @@ def preview(project_id: str, scene_id: str, db: Session = Depends(get_db)):
     for connection, model in db.execute(select(providers.Connection, providers.Catalog).join(
         providers.Catalog, providers.Catalog.connection_id == providers.Connection.id
     ).where(providers.Connection.enabled.is_(True), providers.Catalog.state == "available")).all():
-        if connection.provider not in {"openai", "gigachat", "deepseek"}:
+        if connection.provider not in {"openai", "gigachat", "deepseek", "ollama"}:
             continue
         target = {"connection_id": connection.id, "model": model.model}
         try:

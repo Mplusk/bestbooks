@@ -2078,6 +2078,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/routing/ollama-literary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview */
+        get: operations["preview_api_v1_routing_ollama_literary_get"];
+        put?: never;
+        /** Activate */
+        post: operations["activate_api_v1_routing_ollama_literary_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/routing/readiness": {
         parameters: {
             query?: never;
@@ -2295,6 +2313,13 @@ export interface components {
             target_entity_id: string;
             /** Target Quote */
             target_quote: string;
+        };
+        /** Activation */
+        Activation: {
+            /** Connection Id */
+            connection_id: string;
+            /** Project Id */
+            project_id: string;
         };
         /** Alternate */
         Alternate: {
@@ -2638,7 +2663,7 @@ export interface components {
              * Provider
              * @enum {string}
              */
-            provider: "openai" | "gemini" | "gigachat" | "deepseek";
+            provider: "openai" | "gemini" | "gigachat" | "deepseek" | "ollama";
         };
         /** ContinueRequest */
         ContinueRequest: {
@@ -9094,6 +9119,71 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["RoutingInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_api_v1_routing_ollama_literary_get: {
+        parameters: {
+            query: {
+                project_id: string;
+                connection_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    activate_api_v1_routing_ollama_literary_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Activation"];
             };
         };
         responses: {

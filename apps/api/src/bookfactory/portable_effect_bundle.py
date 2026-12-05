@@ -154,7 +154,7 @@ def verify_full(bundle, revision_text):
                   and s["output"].get("coverage") == coverage]
         if (len(extraction) != 1 or len(finals) != 1 or extraction[0].get("status") != "succeeded"
             or not scene_step_identity(original, "extractor", extraction[0])
-            or extraction[0].get("provider") not in {"openai", "deepseek", "gigachat"}
+            or extraction[0].get("provider") not in {"openai", "deepseek", "gigachat", "ollama"}
             or extraction[0].get("output") != snapshot.get("original_output")
             or extraction[0].get("extraction", {}).get("ids") != snapshot.get("original_fact_ids")
             or decision.get("id") != context["decision_id"] or decision.get("kind") != "classify_event"

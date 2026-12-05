@@ -22,14 +22,15 @@ def generation_limits(binding, context, default_output, *, unknown_output=16000,
     # DeepSeek thinking and its final JSON share max_tokens. Use a larger
     # default only when neither a role override nor saved workspace limits
     # were specified. A known catalog cap always remains authoritative.
-    deepseek_pro_default = (
-        structured and binding.get("provider") == "deepseek"
-        and binding.get("model", "").lower() == "deepseek-v4-pro"
-        and not binding.get("output_limit") and not limits_version
+    provider = binding.get("provider")
+    model = binding.get("model", "").lower()
+    deepseek_pro = (
+        provider == "deepseek" and model == "deepseek-v4-pro"
+        or provider == "ollama" and model.partition(":")[0] == "deepseek-v4-pro"
     )
-    if deepseek_pro_default:
-        default_output = 32000
-    if structured and binding.get("provider") == "deepseek" and binding.get("model", "").lower() == "deepseek-v4-pro":
+    if structured and deepseek_pro:
+        if not binding.get("output_limit") and not limits_version:
+            default_output = 32000
         unknown_output = max(unknown_output, 32000)
     output = min(
         binding.get("output_limit") or default_output,

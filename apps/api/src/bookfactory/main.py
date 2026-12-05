@@ -53,6 +53,7 @@ from . import omission_proposals
 from . import omission_provenance  # Register the append-only evidence model.
 from . import omission_canon  # Register prospective canonical omission provenance.
 from . import correction_final_report
+from . import ollama_literary
 
 app = FastAPI(title="BookFactory", docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(auth.router, prefix="/api/v1")
@@ -94,6 +95,7 @@ for module in (
     omission_proposals,
     correction_final_report,
     canon_append,
+    ollama_literary,
 ):
     app.include_router(module.router, prefix="/api/v1", dependencies=[Depends(auth.owner)])
 

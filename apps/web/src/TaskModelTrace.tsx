@@ -11,7 +11,7 @@ const stageNames: Record<string, string> = {
   planner: 'План', architect: 'Концепция', summarizer: 'Краткое содержание',
   proposal_reviewer: 'Проверка предложения', series_auditor: 'Аудит серии',
 };
-const providerNames: Record<string, string> = { openai: 'OpenAI', gemini: 'Gemini', deepseek: 'DeepSeek', gigachat: 'GigaChat' };
+const providerNames: Record<string, string> = { openai: 'OpenAI', gemini: 'Gemini', deepseek: 'DeepSeek', gigachat: 'GigaChat', ollama: 'Ollama Cloud' };
 const name = (model: string | null | undefined, provider?: string) =>
   model ? [provider && (providerNames[provider] || provider), model].filter(Boolean).join(' · ') : 'Нет данных';
 const normalize = (id: string) => id.trim().toLowerCase().replace(/^models\//, '');

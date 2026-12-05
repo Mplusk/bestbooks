@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import type { Job } from './api';
+import { invalidModelIdentity } from './providerOptions';
 
 type Issue = { severity?: string; description?: string; message?: string; quote?: string; suggestion?: string };
 type BlockedFact = { fact_id?: string; subject?: string; predicate?: string; quote?: string; reason?: string };
@@ -56,6 +57,7 @@ const missing: Record<string, string> = {
 const providerProblems: Record<string, string> = {
   quota_exhausted: 'Провайдер сообщил, что квота исчерпана. После восстановления квоты можно продолжить задачу; для другого подключения потребуется новый запуск, поскольку этот запомнил прежнюю модель.',
   context_overflow_required: 'Для выбранной модели полный контекст слишком велик или его размер нельзя подтвердить. На этом этапе запрос на генерацию не отправлен; предыдущие этапы могли выполняться и тарифицироваться. Выберите модель с подтверждённым большим контекстом или разделите задачу.',
+  invalid_model_identity: invalidModelIdentity,
   incomplete: 'Провайдер вернул незавершённый ответ. Он не использован как результат этапа. Причина и расход показаны в данных этапа, если провайдер их сообщил.',
 };
 

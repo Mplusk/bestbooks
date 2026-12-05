@@ -37,6 +37,7 @@ from .adapters import (
     DeferredRetry,
     GeminiAdapter,
     GigaChatAdapter,
+    OllamaAdapter,
     OpenAIAdapter,
     ProviderError,
     normalize_error,
@@ -97,6 +98,37 @@ def quality_identity_overlap(first, second):
         return {value.strip().casefold().removeprefix("models/") for value in
                 (binding.get("model"), binding.get("resolved_model")) if isinstance(value, str) and value.strip()}
     return bool(names(first) & names(second))
+
+def proposal_reviewer_binding(db, bindings, creator, *, include_fallbacks=False):
+    """Select a checked reviewer whose possible models differ from the creator."""
+    from . import providers
+
+    creators = [creator, *creator.get("fallbacks", [])] if include_fallbacks else [creator]
+    for role in ("style_reviewer", "continuity_reviewer", "regression_reviewer"):
+        candidate = bindings.get(role)
+        if not candidate:
+            continue
+        alternatives = candidate.get("fallbacks", []) if include_fallbacks else []
+        checked = []
+        try:
+            for binding in (candidate, *alternatives):
+                connection, model, family = providers.get_binding(db, binding)
+                providers.require_operation(connection, model, family, role, operation="structured")
+                checked.append({
+                    **binding,
+                    "provider": connection.provider,
+                    "family": family,
+                    "credential_generation": connection.generation,
+                    "resolved_model": (getattr(model, "probes", None) or {}).get("resolved/" + family),
+                    "input_limit": model.input_limit,
+                    "catalog_output_limit": model.output_limit,
+                })
+        except HTTPException:
+            continue
+        if not any(known_identity_overlap(author, reviewer) for author in creators for reviewer in checked):
+            return role, {**checked[0], "fallbacks": checked[1:]}
+    raise HTTPException(409, "Для генерации и проверки назначьте разные модели с успешной проверкой структурированных ответов")
+
 
 LQE_MODELS = {"editor": lqe_edits.Edits, "quality": lqe_quality.QualityReview, "quality_verifier": lqe_quality.QualityReview,
               **dict.fromkeys(PAIRS, lqe_regression.PairReview)}
@@ -852,6 +884,11 @@ def scene_context(db, project_id, scene_id, branch_id=None, *, include_disclosur
 
         return outline_context(db, project_id)
     snapshot = literature.build_scene_context(db, project_id, scene_id, branch_id)
+    if snapshot.get("provider") == "ollama":
+        from .lqe_independent import ollama_author
+
+        if author := ollama_author(db, snapshot):
+            snapshot["ollama_author"] = author
     from .settings import policies
 
     snapshot["minor_details"] = policies(db)["values"]["minor_details"]
@@ -1114,11 +1151,7 @@ def start(db, data, key=None, retry_of=None, commit=True):
         routing["sequence"] = ([] if source["text"].strip() else ["writer"]) + [*PIPELINES["review"], "quality", "quality_verifier"]
     roles = ["style_reviewer"] if data.kind == "quality" else PIPELINES[data.kind]
     if data.kind in {"plan", "summarize", "concept", "outline"}:
-        import copy
-        reviewer = routing["bindings"].get("style_reviewer")
-        if not reviewer:
-            raise HTTPException(409, "Для независимой проверки предложения настройте модель проверки стиля")
-        routing["bindings"]["proposal_reviewer"] = copy.deepcopy(reviewer)
+        roles = [role for role in roles if role != "proposal_reviewer"]
     if data.kind in {"quality", "write"}:
         from .lqe_independent import BLIND_REVIEW_METHOD
 
@@ -1161,11 +1194,14 @@ def start(db, data, key=None, retry_of=None, commit=True):
             )
             selected["resolved_model"] = getattr(m, "probes", {}).get("resolved/" + family)
     if data.kind in {"plan", "summarize", "concept", "outline"}:
+        from .capabilities import freeze_manual_limits
+
         author = routing["bindings"][PIPELINES[data.kind][0]]
-        reviewer = routing["bindings"]["proposal_reviewer"]
-        if any(known_identity_overlap(a, b) for a in [author, *author.get("fallbacks", [])]
-               for b in [reviewer, *reviewer.get("fallbacks", [])]):
-            raise HTTPException(409, "Для генерации и проверки назначьте разные модели, включая резервные")
+        selected_role, reviewer = proposal_reviewer_binding(db, routing["bindings"], author, include_fallbacks=True)
+        checked = freeze_manual_limits(db, reviewer, reviewer["family"])
+        checked["fallbacks"] = [freeze_manual_limits(db, target, target["family"]) for target in reviewer["fallbacks"]]
+        routing["bindings"]["proposal_reviewer"] = checked
+        routing["proposal_reviewer_role"] = selected_role
     if data.kind in {"write", "review"}:
         bindings = routing["bindings"]
         critics = [bindings[role] for role in ("continuity_reviewer", "style_reviewer")]
@@ -1199,15 +1235,20 @@ def start(db, data, key=None, retry_of=None, commit=True):
         from .capabilities import manual
         from .providers import require_operation
         participants = [bindings["quality"], *[bindings[role] for role in specialists.passes(bindings)]]
-        if source.get("provider") and source["provider"] == bindings["quality"].get("provider"):
-            raise HTTPException(409, "Для литературной оценки назначьте другого провайдера, поскольку модель автора неизвестна")
+        from .lqe_independent import independent_source_author
+        if not all(independent_source_author(source, choice, actual=False) for choice in
+                   [bindings["quality"], *bindings["quality"].get("fallbacks", [])]):
+            raise HTTPException(409, "Для литературной оценки нужна подтверждённая модель, отличная от модели автора")
         if data.kind == "write" and "writer" in routing["sequence"]:
             author = bindings["writer"]
             if any(quality_identity_overlap(a, b) for a in [author, *author.get("fallbacks", [])]
                    for b in [bindings["quality"], *bindings["quality"].get("fallbacks", [])]):
                 raise HTTPException(409, "Для написания и литературной оценки назначьте разные модели")
         chosen = None
-        for candidate_role in ("continuity_reviewer", "style_reviewer", "regression_reviewer", "writer"):
+        verifier_roles = ("continuity_reviewer", "style_reviewer", "regression_reviewer", "writer")
+        if all(p.get("provider") == "ollama" for p in participants):
+            verifier_roles += ("extractor",)
+        for candidate_role in verifier_roles:
             if candidate_role not in bindings:
                 continue
             candidate = copy.deepcopy(bindings[candidate_role])
@@ -1372,7 +1413,7 @@ def queue_intention_review(project_id: str, scene_id: str, data: IntentionReview
             raise HTTPException(409, "Назначьте две модели проверки")
         binding["fallbacks"] = []
         conn, model, family = get_binding(db, binding)
-        if conn.provider not in {"openai", "deepseek", "gigachat"}:
+        if conn.provider not in {"openai", "deepseek", "gigachat", "ollama"}:
             raise HTTPException(409, "Для проверки намерения выберите модели без Google")
         require_operation(conn, model, family, role, operation="structured")
         profile = manual(db, conn.id, model.model, family)
@@ -1437,7 +1478,7 @@ def queue_effect_review(project_id: str, scene_id: str, data: EffectReviewInput,
             raise HTTPException(409, "Назначьте две модели проверки")
         binding["fallbacks"] = []
         conn, model, family = get_binding(db, binding)
-        if conn.provider not in {"openai", "deepseek", "gigachat"}:
+        if conn.provider not in {"openai", "deepseek", "gigachat", "ollama"}:
             raise HTTPException(409, "Для проверки последствий выберите модели без Google")
         require_operation(conn, model, family, role, operation="structured")
         profile = manual(db, conn.id, model.model, family)
@@ -1532,7 +1573,7 @@ def queue_snapshot_review(project_id: str, scene_id: str, data: SnapshotReviewIn
             raise HTTPException(409, "Назначьте две модели проверки")
         binding["fallbacks"] = []
         conn, model, family = get_binding(db, binding)
-        if conn.provider not in {"openai", "deepseek", "gigachat"}:
+        if conn.provider not in {"openai", "deepseek", "gigachat", "ollama"}:
             raise HTTPException(409, "Для проверки снимка выберите модели без Google")
         require_operation(conn, model, family, role, operation="structured")
         profile = manual(db, conn.id, model.model, family)
@@ -2031,7 +2072,7 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
         schema = configuration.get("output_schemas", {}).get(cls.__name__) or strict_schema(cls)
         if cls is specialists.FocusReview:
             schema = specialist["schema"]
-    transport = "provider" if type(api) in {OpenAIAdapter, GeminiAdapter, GigaChatAdapter, DeepSeekAdapter} else "test"
+    transport = "provider" if type(api) in {OpenAIAdapter, GeminiAdapter, GigaChatAdapter, DeepSeekAdapter, OllamaAdapter} else "test"
     response = {}
     token_material = sys_prompt + payload + json.dumps(schema or {})
     try:
@@ -2217,7 +2258,7 @@ def execute(id):
                 role,
                 operation="structured" if role in LQE_MODELS or role in SNAPSHOT_ROLES or role in EFFECT_ROLES or role in INTENTION_ROLES or role == "proposal_reviewer" or r.source.get("scope") == "series" else None,
             )
-            if role in SNAPSHOT_ROLES | EFFECT_ROLES | INTENTION_ROLES and c.provider not in {"openai", "deepseek", "gigachat"}:
+            if role in SNAPSHOT_ROLES | EFFECT_ROLES | INTENTION_ROLES and c.provider not in {"openai", "deepseek", "gigachat", "ollama"}:
                 raise HTTPException(409, "Google недоступен для этой проверки")
             branch_id = r.source.get("branch_id")
             if r.routing.get("provisional_base"):
@@ -2467,6 +2508,7 @@ def execute(id):
                                         lqe_edits.Edits.model_validate(edit["output"]).edits,
                                         edit["candidate"],
                                     ))
+                                r.steps = [*r.steps[:-1], dict(record)]
                                 r.source = scene_context(db, r.project_id, r.scene_id, branch_id)
                                 more = [*PIPELINES["review"], *specialists.passes(r.routing["bindings"]), "quality", "quality_verifier"]
                             else:

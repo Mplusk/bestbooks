@@ -128,6 +128,25 @@
         "title": "ActionContract",
         "type": "object"
       },
+      "Activation": {
+        "additionalProperties": false,
+        "properties": {
+          "connection_id": {
+            "title": "Connection Id",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "connection_id"
+        ],
+        "title": "Activation",
+        "type": "object"
+      },
       "Alternate": {
         "additionalProperties": false,
         "properties": {
@@ -1220,7 +1239,8 @@
               "openai",
               "gemini",
               "gigachat",
-              "deepseek"
+              "deepseek",
+              "ollama"
             ],
             "title": "Provider",
             "type": "string"
@@ -12908,6 +12928,92 @@
           }
         },
         "summary": "Set Routing",
+        "tags": [
+          "ИИ"
+        ]
+      }
+    },
+    "/api/v1/routing/ollama-literary": {
+      "get": {
+        "operationId": "preview_api_v1_routing_ollama_literary_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "connection_id",
+            "required": true,
+            "schema": {
+              "title": "Connection Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview",
+        "tags": [
+          "ИИ"
+        ]
+      },
+      "post": {
+        "operationId": "activate_api_v1_routing_ollama_literary_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Activation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Activate",
         "tags": [
           "ИИ"
         ]

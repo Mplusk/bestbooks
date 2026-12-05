@@ -4,14 +4,15 @@ from bookfactory.planning import SeriesOutline
 from test_private_workspace import site as site, login, P
 
 
-@pytest.mark.parametrize("critic_provider,critic_actual,verdict,accepted", [
-    ("gemini", "critic", "PASS", True),
-    ("openai", "model", "PASS", False),
-    ("openai", "models/MODEL", "PASS", False),
-    ("gemini", None, "PASS", False),
-    ("gemini", "critic", "INCONCLUSIVE", False),
+@pytest.mark.parametrize("critic_provider,critic_actual,verdict,accepted,shared_style", [
+    ("gemini", "critic", "PASS", True, False),
+    ("openai", "model", "PASS", False, False),
+    ("openai", "models/MODEL", "PASS", False, False),
+    ("gemini", None, "PASS", False, False),
+    ("gemini", "critic", "INCONCLUSIVE", False, False),
+    ("openai", "critic", "PASS", True, True),
 ])
-def test_series_proposal_precedes_first_scene_and_preserves_canon(site, monkeypatch, critic_provider, critic_actual, verdict, accepted):
+def test_series_proposal_precedes_first_scene_and_preserves_canon(site, monkeypatch, critic_provider, critic_actual, verdict, accepted, shared_style):
     client, mailbox, factory = site
     login(client, mailbox)
     p = client.post(P + "/projects", json={"title": "Весна у реки"}).json()["id"]
@@ -36,14 +37,12 @@ def test_series_proposal_precedes_first_scene_and_preserves_canon(site, monkeypa
         db.flush()
         db.add(providers.Catalog(connection_id=reviewer.id, model="critic", name="fixture", raw={}, methods=[],
                                  probes={("interactions" if critic_provider == "gemini" else "responses") + "/structured": {"result": "supported", "generation": 1}}))
-        db.add(
-            providers.Profile(
-                scope=p,
-                preset="custom",
-                bindings={"architect": {"connection_id": conn.id, "model": "model"},
-                          "style_reviewer": {"connection_id": reviewer.id, "model": "critic"}},
-            )
-        )
+        author = {"connection_id": conn.id, "model": "model"}
+        critic = {"connection_id": reviewer.id, "model": "critic"}
+        bindings = {"architect": author, "style_reviewer": author if shared_style else critic}
+        if shared_style:
+            bindings["continuity_reviewer"] = critic
+        db.add(providers.Profile(scope=p, preset="custom", bindings=bindings))
     output = {
         "title": "Половодье",
         "logline": "Лида ищет пропавшую переправу.",
@@ -78,6 +77,10 @@ def test_series_proposal_precedes_first_scene_and_preserves_canon(site, monkeypa
     monkeypatch.setattr(jobs, "call", native)
     task = client.post(P + "/jobs", json=request)
     assert task.status_code == 202, task.text
+    with factory() as db:
+        queued = db.get(jobs.Run, task.json()["id"])
+        assert queued.routing["proposal_reviewer_role"] == ("continuity_reviewer" if shared_style else "style_reviewer")
+        assert queued.routing["bindings"]["proposal_reviewer"]["model"] == "critic"
     jobs.execute.run(task.json()["id"])
     assert client.get(P + "/projects/" + p + "/documents").json() == []
     jobs.execute.run(task.json()["id"])

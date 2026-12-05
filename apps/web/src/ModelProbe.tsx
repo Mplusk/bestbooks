@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { api, json, type Model } from './api';
+import { api, json, type Model, type Provider } from './api';
+import { invalidModelIdentity, providerOptions } from './providerOptions';
 export function ModelProbe({
   model,
   connectionId,
@@ -8,7 +9,7 @@ export function ModelProbe({
 }: {
   model: Model;
   connectionId: string;
-  provider: string;
+  provider?: Provider['provider'];
 }) {
   const qc = useQueryClient();
   const [operation, setOperation] = useState('text');
@@ -25,23 +26,21 @@ export function ModelProbe({
           <option value="text">Текст</option>
           <option value="structured">Структурированный ответ</option>
           <option value="stream">Поток</option>
-          {provider !== 'deepseek' && <option value="embeddings">Эмбеддинги</option>}
+          {provider !== 'deepseek' && provider !== 'ollama' && <option value="embeddings">Эмбеддинги</option>}
         </select>
       </label>
       <label>
         API
         <select value={family} onChange={(e) => setFamily(e.target.value)}>
           <option value="">По умолчанию</option>
-          {provider === 'openai' ? (
-            <option value="responses">Responses</option>
-          ) : provider === 'gemini' ? (
-            <>
-              <option value="interactions">Interactions</option>
-              <option value="generateContent">generateContent</option>
-            </>
-          ) : provider === 'gigachat' || provider === 'deepseek' ? <option value="chatCompletions">Chat Completions</option> : null}
+          {provider && providerOptions[provider].families.map(([id, label]) => (
+            <option value={id} key={id}>{label}</option>
+          ))}
         </select>
       </label>
+      {provider === 'ollama' && operation === 'structured' && (
+        <p className="muted">BookFactory запросит JSON и проверит его по схеме после получения.</p>
+      )}
       <button
         className="button"
         disabled={busy || capability?.state === 'unsupported'}
@@ -53,7 +52,9 @@ export function ModelProbe({
               `/providers/${encodeURIComponent(connectionId)}/probe`,
               json({ model: model.id, operation, family: family || null }),
             );
-            setResult(`Результат: ${r.result}. Квалификация: ${r.qualification}.`);
+            setResult(r.result === 'invalid_model_identity'
+              ? invalidModelIdentity
+              : `Результат: ${r.result}. Квалификация: ${r.qualification}.`);
             await qc.invalidateQueries({ queryKey: ['models', connectionId] });
           } catch (e) {
             setError(e instanceof Error ? e.message : 'Проверка не выполнена');

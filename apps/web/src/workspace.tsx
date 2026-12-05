@@ -52,6 +52,7 @@ import {
 import { Transfers } from './Transfers';
 import { Documents } from './Documents';
 import { ModelProbe } from './ModelProbe';
+import { providerOptions } from './providerOptions';
 import { WorldPanel } from './WorldPanel';
 import { RichScene } from './RichScene';
 import { Branches } from './Branches';
@@ -136,6 +137,7 @@ function Modal({
 function Shell({ session }: { session: Session }) {
   const [open, setOpen] = useState(false);
   const nav = useNavigate();
+  const { search } = useLocation();
   const logout = async () => {
     try {
       await api('/auth/logout', json({}));
@@ -218,7 +220,7 @@ function Shell({ session }: { session: Session }) {
           <Route path="/projects/:id/branches" element={<Branches />} />
           <Route path="/projects/:id/chapters" element={<Chapters />} />
           <Route path="/projects/:id/scenes/:sceneId" element={<ScenePage />} />
-          <Route path="/settings/ai" element={<AISettings />} />
+          <Route path="/settings/ai" element={<AISettings key={search} search={search} />} />
           <Route path="/settings/system" element={<SystemStatus />} />
           <Route path="/settings/editorial" element={<EditorialSettings />} />
           <Route path="/runs" element={<RunsPage />} />
@@ -735,7 +737,7 @@ const jobKindLabels: Record<string, string> = {
   quality: 'Литературная оценка', compare: 'Сравнение правки', plan: 'Планирование',
   summarize: 'Краткое содержание', concept: 'Концепция серии', outline: 'План серии',
 };
-export function AISettings() {
+export function AISettings({ search = '' }: { search?: string }) {
   const client = useQueryClient();
   const providers = useQuery({
     queryKey: ['providers'],
@@ -743,8 +745,13 @@ export function AISettings() {
     refetchInterval: 10000,
   });
   const routing = useQuery({ queryKey: ['routing'], queryFn: () => api<Routing>('/routing') });
-  const [tab, setTab] = useState<'connections' | 'roles'>('connections');
-  const [provider, setProvider] = useState<'openai' | 'gemini' | 'gigachat' | 'deepseek'>('openai');
+  const searchParams = new URLSearchParams(search);
+  const [tab, setTab] = useState<'connections' | 'roles'>(() =>
+    searchParams.get('tab') === 'roles' ? 'roles' : 'connections',
+  );
+  const [provider, setProvider] = useState<Provider['provider']>(() =>
+    searchParams.get('provider') === 'ollama' ? 'ollama' : 'openai',
+  );
   const [gigachatScope, setGigachatScope] = useState('GIGACHAT_API_PERS');
   const [name, setName] = useState('');
   const [key, setKey] = useState('');
@@ -813,7 +820,7 @@ export function AISettings() {
                       <small aria-label="Последние четыре символа ключа">•••• {p.key_hint}</small>
                     )}
                     <p>
-                      {p.provider === 'openai' ? 'OpenAI' : p.provider === 'gemini' ? 'Google Gemini' : p.provider === 'gigachat' ? 'GigaChat' : 'DeepSeek'} ·{' '}
+                      {providerOptions[p.provider].label} ·{' '}
                       {p.enabled ? p.status : 'Отключено'}
                       {p.provider === 'gigachat' && p.gigachat_scope ? ' · ' + p.gigachat_scope : ''}
                     </p>
@@ -850,7 +857,7 @@ export function AISettings() {
                 setError(null);
                 setNotice('');
                 try {
-                  await api('/providers', json({ provider, name: name || provider, api_key: key,
+                  await api('/providers', json({ provider, name: name || (provider === 'ollama' ? providerOptions.ollama.label : provider), api_key: key,
                     ...(provider === 'gigachat' ? { gigachat_scope: gigachatScope } : {}) }));
                   setKey('');
                   setName('');
@@ -863,11 +870,13 @@ export function AISettings() {
             >
               <label>
                 Провайдер
-                <select value={provider} onChange={(e) => setProvider(e.target.value as 'openai' | 'gemini' | 'gigachat' | 'deepseek')}>
-                  <option value="openai">OpenAI</option>
-                  <option value="gemini">Google Gemini</option>
-                  <option value="gigachat">GigaChat</option>
-                  <option value="deepseek">DeepSeek</option>
+                <select value={provider} onChange={(e) => {
+                  setProvider(e.target.value as Provider['provider']);
+                  setKey('');
+                }}>
+                  {Object.entries(providerOptions).map(([id, option]) => (
+                    <option value={id} key={id}>{option.label}</option>
+                  ))}
                 </select>
               </label>
               {provider === 'gigachat' && <label>
@@ -899,6 +908,9 @@ export function AISettings() {
               </label>
               {provider === 'gigachat' && <p className="muted">Вставьте ключ авторизации из проекта GigaChat API.</p>}
               {provider === 'deepseek' && <p className="muted">Введите API-ключ DeepSeek. Доступные модели появятся после обновления каталога.</p>}
+              {provider === 'ollama' && (
+                <p className="muted">Введите API-ключ для облачного аккаунта Ollama. <a href="https://ollama.com/settings/keys" target="_blank" rel="noreferrer">Ключи Ollama</a></p>
+              )}
               <Button className="primary">Подключить</Button>
             </form>
           </section>
@@ -927,7 +939,7 @@ export function AISettings() {
             ) : models.data?.items.length ? (
               <div className="model-list">
                 {models.data.items.map((m) => (
-                  <div key={m.id}>
+                  <div key={modelsFor + '/' + m.id}>
                     <strong>{m.id}</strong>
                     <small>
                       {m.state} {m.input_limit ? `· контекст ${m.input_limit.toLocaleString('ru-RU')}` : ''}
@@ -943,7 +955,7 @@ export function AISettings() {
                       <ModelProbe
                         model={m}
                         connectionId={modelsFor}
-                        provider={providers.data?.items.find((p) => p.id === modelsFor)?.provider ?? ''}
+                        provider={providers.data?.items.find((p) => p.id === modelsFor)?.provider}
                       />
                     </details>
                   </div>
@@ -961,6 +973,7 @@ export function AISettings() {
       ) : routing.data ? (
         <RoutingRoles
           initial={routing.data}
+          initialProject={searchParams.get('project') ?? ''}
           providers={providers.data?.items ?? []}
           onSaved={() => void client.invalidateQueries({ queryKey: ['routing'] })}
         />

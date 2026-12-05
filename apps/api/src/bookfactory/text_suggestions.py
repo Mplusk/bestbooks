@@ -10,10 +10,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import literature, providers
-from .adapters import DeepSeekAdapter, GeminiAdapter, GigaChatAdapter, OpenAIAdapter
+from .adapters import DeepSeekAdapter, GeminiAdapter, GigaChatAdapter, OllamaAdapter, OpenAIAdapter
 from .capabilities import generation_limits, manual
 from .db import Base, SessionLocal, get_db
-from .jobs import strict_schema
+from .jobs import proposal_reviewer_binding, strict_schema
 from .permits import permit
 from .settings import policies
 
@@ -133,21 +133,19 @@ def suggest(data: Request, idempotency_key: str = Header(min_length=1, max_lengt
         if data.book_id:
             b = literature.book(db, data.project_id, data.book_id)
             context["book"] = {"title": b.title, "description": b.description}
-    profile = providers.effective(db, data.project_id, data.book_id)
-    gen = profile["bindings"].get("planner") or profile["bindings"].get("writer")
-    check = profile["bindings"].get("style_reviewer")
-    if not gen or not check:
-        raise HTTPException(409, "Назначьте модели планирования и проверки стиля")
-    selected = []
-    for binding, role in ((gen, "planner"), (check, "style_reviewer")):
-        connection, model, family = providers.get_binding(db, binding)
-        providers.require_operation(connection, model, family, role, operation="structured")
-        selected.append({**binding, "provider": connection.provider, "generation": connection.generation,
-                         "resolved": getattr(model, "probes", {}).get("resolved/" + family),
-                         "family": family, "input_limit": model.input_limit, "catalog_output_limit": model.output_limit})
-    identities = [{model_identity(b["provider"], value) for value in (b["model"], b["resolved"]) if isinstance(value, str) and value.strip()} for b in selected]
-    if identities[0] & identities[1]:
-        raise HTTPException(409, "Для создания и проверки вариантов назначьте разные модели")
+    bindings = providers.effective(db, data.project_id, data.book_id)["bindings"]
+    creator_role = "planner" if bindings.get("planner") else "writer"
+    generator = bindings.get(creator_role)
+    if not generator:
+        raise HTTPException(409, "Назначьте модель для создания вариантов")
+    connection, model, family = providers.get_binding(db, generator)
+    providers.require_operation(connection, model, family, creator_role, operation="structured")
+    creator = {**generator, "role": creator_role, "provider": connection.provider,
+               "credential_generation": connection.generation,
+               "resolved_model": getattr(model, "probes", {}).get("resolved/" + family),
+               "family": family, "input_limit": model.input_limit, "catalog_output_limit": model.output_limit}
+    reviewer_role, reviewer = proposal_reviewer_binding(db, bindings, creator)
+    selected = [creator, {**reviewer, "role": reviewer_role}]
     task = SuggestionTask(id=literature.uid(), request_key=idempotency_key, body_hash=digest,
                           status="queued", phase="generate", created_at=providers.now(),
                           snapshot={"body": body, "context": context, "bindings": selected, "policy": policies(db)["values"]})
@@ -192,20 +190,23 @@ def run_one(task_id: str):
         with SessionLocal() as db:
             binding = snapshot["bindings"][0 if phase == "generate" else 1]
             connection, model, family = providers.get_binding(db, binding)
-            if connection.generation != binding["generation"] or connection.provider != binding["provider"]:
+            generation = binding.get("credential_generation", binding.get("generation"))
+            if connection.generation != generation or connection.provider != binding["provider"] or family != binding["family"]:
                 raise ValueError("Настройка подключения изменилась")
-            providers.require_operation(connection, model, family, "planner" if phase == "generate" else "style_reviewer", operation="structured")
+            role = binding.get("role", "planner" if phase == "generate" else "style_reviewer")
+            providers.require_operation(connection, model, family, role, operation="structured")
             if limits := manual(db, connection.id, model.model, family):
                 binding = {**binding, **{k: v for k, v in limits.flags.items() if k in {"input_limit", "shared_window"}}}
                 binding["catalog_output_limit"] = limits.flags.get("output_limit", model.output_limit)
             api = providers.adapter(connection)
+        expected = binding.get("resolved_model", binding.get("resolved"))
         if phase == "review":
             generated_identity = model_identity(generated["provider"], generated["model"])
             if any(generated_identity == model_identity(binding["provider"], value)
-                   for value in (binding["model"], binding.get("resolved")) if isinstance(value, str) and value.strip()):
+                   for value in (binding["model"], expected) if isinstance(value, str) and value.strip()):
                 raise ValueError("Для независимой проверки требуется другая модель")
         api.network_attempts = 1
-        transport = "provider" if type(api) in {OpenAIAdapter, GeminiAdapter, GigaChatAdapter, DeepSeekAdapter} else "test"
+        transport = "provider" if type(api) in {OpenAIAdapter, GeminiAdapter, GigaChatAdapter, DeepSeekAdapter, OllamaAdapter} else "test"
         body = snapshot["body"]
         payload = {"field": body["field"], "current": body["current"], "context": body["context"],
                    "instructions": body["instructions"], "count": body["count"], "project_context": snapshot["context"]}
@@ -230,6 +231,8 @@ def run_one(task_id: str):
         if not response.model or not isinstance(response.model, str) or not response.model.strip():
             raise ValueError("Провайдер не сообщил фактическую модель")
         actual = response.model.strip()
+        if binding.get("role") and expected and model_identity(connection.provider, actual) != model_identity(connection.provider, expected):
+            raise ValueError("Провайдер сообщил другую версию модели")
         if phase == "generate":
             values = [v.strip() for v in Suggestions.model_validate_json(response.text).variants]
             if len(values) != body["count"] or any(not v or len(v) > 8000 for v in values) or len(set(values)) != len(values):
