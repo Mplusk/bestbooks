@@ -98,11 +98,30 @@ def test_ollama_glm_chapter_gets_thinking_budget_without_overriding_explicit_lim
     chapter_audits.audit_chapter.run(run)
     assert calls[-1] == ("glm-5.3", 32000)
 
+    binding[1].output_limit = 16000
+    run = client.post(path).json()["id"]
+    chapter_audits.audit_chapter.run(run)
+    chapter_audits.audit_chapter.run(run)
+    assert calls[-1] == ("glm-5.3", 16000)
+
     requested["limit"] = 4096
     run = client.post(path).json()["id"]
     chapter_audits.audit_chapter.run(run)
     chapter_audits.audit_chapter.run(run)
     assert calls[-1] == ("glm-5.3", 4096)
+
+    binding[1].output_limit = None
+    requested["limit"] = 32000
+    run = client.post(path).json()["id"]
+    chapter_audits.audit_chapter.run(run)
+    chapter_audits.audit_chapter.run(run)
+    assert calls[-1] == ("glm-5.3", 32000)
+
+    binding[1].output_limit = 16000
+    run = client.post(path).json()["id"]
+    chapter_audits.audit_chapter.run(run)
+    chapter_audits.audit_chapter.run(run)
+    assert calls[-1] == ("glm-5.3", 16000)
 
 
 def test_ollama_incomplete_verifier_keeps_primary_and_safe_diagnostics(client, monkeypatch):  # noqa: F811

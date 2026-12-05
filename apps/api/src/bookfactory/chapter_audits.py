@@ -444,11 +444,15 @@ def audit_chapter(audit_id):
             literary = manifest.get("kind") == lqe_chapters.KIND
             data = manifest
             from .capabilities import generation_limits
+            # A user-specified output limit is already validated when the
+            # routing profile is saved. An absent catalog limit must not cap
+            # that explicit value to the conservative 8k default.
+            unknown_output = max(8000, work["binding"].get("output_limit") or 0)
             cap, output_limit = generation_limits(
                 {**work["binding"],
                  "input_limit": work["binding"].get("input_limit") or model.input_limit,
                  "catalog_output_limit": work["binding"].get("catalog_output_limit") or model.output_limit},
-                64000, 8000, unknown_output=8000, structured=True,
+                64000, 8000, unknown_output=unknown_output, structured=True,
             )
             if literary:
                 schema, system = manifest["schema"], manifest["system"]
@@ -459,7 +463,7 @@ def audit_chapter(audit_id):
                     work["binding"],
                     limits.get("context_tokens", 64000),
                     limits.get("review_output", 8000),
-                    unknown_output=8000,
+                    unknown_output=unknown_output,
                     structured=True,
                     limits_version=manifest["limits"].get("version", 0),
                 )
