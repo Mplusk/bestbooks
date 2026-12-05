@@ -112,6 +112,21 @@ def test_stream_exposes_only_content_and_preserves_returned_identity():
         api.close()
 
 
+def test_incomplete_response_exposes_only_bounded_diagnostics():
+    api = adapter(lambda _: httpx.Response(200, json={
+        "model": "glm-5.3", "id": "fixture", "choices": [{
+            "message": {"content": "private manuscript"}, "finish_reason": "length"}],
+        "usage": {"completion_tokens": 8000, "reasoning": "private thinking"},
+    }))
+    try:
+        with pytest.raises(ProviderError, match="incomplete") as exc:
+            api.generate("glm-5.3", "chatCompletions", "test", "fixture", 8000, {"type": "object"})
+        assert exc.value.bookfactory_result == {"provider_finish_reason": "length", "usage": {"completion_tokens": 8000}}
+        assert "private" not in repr(exc.value.bookfactory_result)
+    finally:
+        api.close()
+
+
 @pytest.mark.parametrize("status, reply, finish, code", [
     (401, "", "stop", "auth"),
     (402, "", "stop", "quota_exhausted"),

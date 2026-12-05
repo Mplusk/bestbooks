@@ -467,6 +467,18 @@ class OllamaAdapter(ChatCompletionsAdapter):
 
     endpoint = "https://ollama.com/v1"
 
+    def incomplete(self, finish, actual, ident, usage):
+        exc = ProviderError("incomplete")
+        allowed = {"length", "content_filter", "tool_calls", "stop"}
+        details = {"provider_finish_reason": finish if isinstance(finish, str) and finish in allowed else "unknown"}
+        if isinstance(usage, dict):
+            details["usage"] = {
+                key: value for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+                if type(value := usage.get(key)) is int and 0 <= value <= 2**63 - 1
+            }
+        exc.bookfactory_result = details
+        return exc
+
     def list_models(self):
         models = {item["id"]: item for item in self.models_response()}
         # The catalog can list only a dated DeepSeek revision. Look up the

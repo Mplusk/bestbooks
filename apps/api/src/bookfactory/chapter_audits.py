@@ -417,7 +417,7 @@ def complete(db, audit_id, fence, report=None, error=None):
 
 @celery.task(name="bookfactory.audit_chapter", acks_late=True)
 def audit_chapter(audit_id):
-    from .adapters import normalize_error, ProviderError
+    from .adapters import normalize_error, ProviderError, OllamaAdapter
     from .permits import permit
 
     with SessionLocal.begin() as db:
@@ -463,6 +463,17 @@ def audit_chapter(audit_id):
                     structured=True,
                     limits_version=manifest["limits"].get("version", 0),
                 )
+                if (work["binding"].get("provider") == "ollama"
+                    and work["binding"].get("model", "").casefold().partition(":")[0] == "glm-5.3"
+                    and not work["binding"].get("output_limit")
+                    and not manifest["limits"].get("version")):
+                    # The default GLM reasoning level is max. Its thinking and
+                    # report share this budget, so reserve space for both.
+                    cap, output_limit = generation_limits(
+                        {**work["binding"], "output_limit": 32000},
+                        limits.get("context_tokens", 64000), 32000,
+                        unknown_output=32000, structured=True,
+                    )
                 data = {"chapter_title": manifest["chapter_title"], "scenes": [
                     {"revision_id": s["revision_id"], "title": s["title"], **s["source"]}
                     for s in manifest["scenes"]
@@ -513,6 +524,12 @@ def audit_chapter(audit_id):
                 report = {"_segmented_step": True, "output": report}
     except Exception as exc:
         error = normalize_error(exc)
+        if error == "incomplete" and isinstance(api, OllamaAdapter):
+            details = getattr(exc, "bookfactory_result", {})
+            reason = details.get("provider_finish_reason", "unknown")
+            usage = details.get("usage", {})
+            tokens = usage.get("completion_tokens")
+            error = "incomplete/" + reason + (f" output={tokens}" if tokens is not None else "")
     finally:
         if api:
             api.close()

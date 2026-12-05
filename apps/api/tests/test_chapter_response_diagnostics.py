@@ -65,3 +65,70 @@ def test_invalid_second_response_keeps_first_assessment(client, monkeypatch):  #
     assert report["status"] == "paused_provider" and report["error"] == "invalid_structured_output"
     assert report["primary_status"] == "PASS" and report["report"]["output"]["transitions"] == raw["transitions"]
     assert calls == ["m", "v"]
+
+
+def test_ollama_glm_chapter_gets_thinking_budget_without_overriding_explicit_limit(client, monkeypatch):  # noqa: F811
+    from bookfactory import providers
+
+    _, path, _, _, raw, _, _ = setup(client, monkeypatch)
+    requested = {"limit": None}
+    monkeypatch.setattr(providers, "effective", lambda *_: {
+        "preset": "custom", "version": 1,
+        "bindings": {
+            "style_reviewer": {"model": "deepseek-v4-pro", "connection_id": "c"},
+            "continuity_reviewer": {"model": "glm-5.3", "connection_id": "c", "output_limit": requested["limit"]},
+        },
+    })
+    binding = (SimpleNamespace(generation=1, provider="ollama"),
+               SimpleNamespace(input_limit=64000, output_limit=None, probes={}), "chatCompletions")
+    monkeypatch.setattr(providers, "get_binding", lambda *_: binding)
+    monkeypatch.setattr(chapter_audits, "get_binding", lambda *_: binding)
+    calls = []
+
+    class Transport:
+        def count_tokens(self, *_): return 100
+        def generate(self, model, family, system, payload, limit, schema):
+            calls.append((model, limit))
+            return SimpleNamespace(text=json.dumps(raw), model=model, response_id="fixture")
+        def close(self): pass
+
+    monkeypatch.setattr(chapter_audits, "adapter", lambda _: Transport())
+    run = client.post(path).json()["id"]
+    chapter_audits.audit_chapter.run(run)
+    chapter_audits.audit_chapter.run(run)
+    assert calls[-1] == ("glm-5.3", 32000)
+
+    requested["limit"] = 4096
+    run = client.post(path).json()["id"]
+    chapter_audits.audit_chapter.run(run)
+    chapter_audits.audit_chapter.run(run)
+    assert calls[-1] == ("glm-5.3", 4096)
+
+
+def test_ollama_incomplete_verifier_keeps_primary_and_safe_diagnostics(client, monkeypatch):  # noqa: F811
+    from bookfactory.adapters import OllamaAdapter
+
+    _, path, _, _, raw, _, _ = setup(client, monkeypatch)
+    calls = []
+
+    class Transport(OllamaAdapter):
+        def __init__(self): pass
+        def count_tokens(self, *_): return 100
+        def generate(self, model, family, system, payload, limit, schema):
+            calls.append(model)
+            if model == "v":
+                raise self.incomplete("length", model, "fixture", {
+                    "completion_tokens": 8000, "reasoning": "private words"})
+            return SimpleNamespace(text=json.dumps(raw), model=model, response_id="fixture")
+        def close(self): pass
+
+    monkeypatch.setattr(chapter_audits, "adapter", lambda _: Transport())
+    run = client.post(path).json()["id"]
+    chapter_audits.audit_chapter.run(run)
+    chapter_audits.audit_chapter.run(run)
+    report = client.get(path).json()["reports"][0]
+    assert report["status"] == "paused_provider"
+    assert report["error"] == "incomplete/length output=8000"
+    assert report["primary_status"] == "PASS" and report["report"]["output"]
+    assert "private words" not in json.dumps(report)
+    assert calls == ["m", "v"]
