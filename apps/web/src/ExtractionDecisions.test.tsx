@@ -18,6 +18,7 @@ it('uses the reviewed source and the latest revoked version when assigning a car
       : url === path
         ? {
             fact,
+            can_set_anchor: true,
             history: [
               {
                 kind: 'resolve_entity',
@@ -84,7 +85,7 @@ it('binds only explicitly confirmed story time to the displayed evidence and anc
   vi.mocked(api).mockImplementation(async (url, init) => {
     if (init?.method === 'PUT') return { at: '9007199254740993', version: 4 };
     return url.endsWith('/decisions')
-      ? { fact, anchor, history: [], predicates: [], revision_id: 'rev', evidence_fingerprint: 'fingerprint' }
+      ? { fact, anchor, can_set_anchor: true, history: [], predicates: [], revision_id: 'rev', evidence_fingerprint: 'fingerprint' }
       : [];
   });
   const client = new QueryClient();
@@ -114,5 +115,31 @@ it('binds only explicitly confirmed story time to the displayed evidence and anc
     layer: 'reality',
     justification: 'По плану',
   });
+  client.clear();
+});
+
+it.each([
+  { canSet: true, showsForm: true },
+  { canSet: false, showsForm: false },
+])('uses server eligibility for an accepted scene ($canSet)', async ({ canSet, showsForm }) => {
+  const fact = { id: 'f', subject: 'Тим', predicate: 'location', value: 'дом', quote: 'Тим дома.',
+    start_offset: 0, end_offset: 9, quote_sha256: 'sha' };
+  vi.mocked(api).mockImplementation(async (url) =>
+    url.endsWith('/decisions')
+      ? { fact, accepted: true, can_set_anchor: canSet, anchor: null, history: [], predicates: [],
+          revision_id: 'rev', evidence_fingerprint: 'fingerprint' }
+      : []);
+  const client = new QueryClient();
+  render(<QueryClientProvider client={client}>
+    <ExtractionDecisions project="p" scene="s" run="r" ids={['f']} output={{ facts: [fact] }} />
+  </QueryClientProvider>);
+  fireEvent.change(screen.getByLabelText(/Выберите утверждение/), { target: { value: 'f' } });
+  fireEvent.click(await screen.findByText(/Время утверждения · не задано/));
+  if (showsForm) {
+    expect(screen.getByText('Записать время утверждения')).toBeTruthy();
+  } else {
+    expect(screen.queryByText('Записать время утверждения')).toBeNull();
+    expect(screen.getByText(/Для изменения времени нужна новая версия сцены/)).toBeTruthy();
+  }
   client.clear();
 });

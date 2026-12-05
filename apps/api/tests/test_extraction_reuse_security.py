@@ -74,8 +74,12 @@ def test_reuse_rejects_altered_provenance(isolated_engine, tamper):
         fact = db.get(literature.Fact, extracted["ids"][0])
         source = {"project_id": project, "scene_id": scene["id"],
                   "scene_revision_id": scene["revision_id"], "text": scene["text"]}
-        routing = {"bindings": {"extractor": {"provider": "openai", "model": "m"}}, "configuration": {}}
         schema = jobs.strict_schema(jobs.Extraction)
+        # This fixture represents a persisted run made before quote selectors.
+        del schema["$defs"]["Assertion"]["properties"]["source_quote_id"]
+        schema["$defs"]["Assertion"]["required"].remove("source_quote_id")
+        routing = {"bindings": {"extractor": {"provider": "openai", "model": "m"}},
+                   "configuration": {"output_schemas": {"Extraction": schema}}}
         prompt = jobs.EDITORIAL_INSTRUCTION + jobs.PROMPTS["extractor"] + "\n"
         data = {k: getattr(fact, k) for k in (
             "subject", "predicate", "value", "quote", "modality", "holder", "basis_event_id")}

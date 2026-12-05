@@ -264,6 +264,7 @@ def get_decisions(project_id: str, scene_id: str, run_id: str, fact_id: str, db:
     ))
     return {"revision_id": revision.id, "original_manifest_hash": source_hash, "original_output_hash": output_hash,
             "anchor": anchor_json(anchor) if anchor else None, "accepted": accepted,
+            "can_set_anchor": not accepted or (fact.status == "proposal" and anchor is None),
             "history": history, "predicates": sorted(FORMAL_PREDICATES | {"unclassified"}),
             "evidence_fingerprint": fingerprint, "context_hash": context_hash,
             "fact": _evidence_snapshot(fact) | {"id": fact.id},

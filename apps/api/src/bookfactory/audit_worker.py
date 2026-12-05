@@ -60,6 +60,12 @@ INSTRUCTION = (
 
 
 def review_book(api, binding, manifest, input_limit, output_limit, primary_report=None):
+    from .capabilities import generation_limits
+    input_cap, output_cap = generation_limits(
+        {**binding, "input_limit": binding.get("input_limit") or input_limit,
+         "catalog_output_limit": binding.get("catalog_output_limit") or output_limit},
+        64000, 8000, unknown_output=8000, structured=True,
+    )
     meta = {k: v for k, v in manifest.items() if k not in {"scenes", "previous_releases", "assertion_time_anchors", "accepted_intentions"}}
     instruction = INSTRUCTION
     anchors = manifest_anchors(manifest)
@@ -90,7 +96,7 @@ def review_book(api, binding, manifest, input_limit, output_limit, primary_repor
             count = api.count_tokens(binding["model"], material)
         except Exception:
             count = len(material.encode())
-        return count <= min(input_limit or 16000, 64000) * 0.90
+        return count <= input_cap * 0.90
 
     def ask(payload):
         if time.monotonic() > deadline or not fits(payload):
@@ -100,7 +106,7 @@ def review_book(api, binding, manifest, input_limit, output_limit, primary_repor
             binding["family"],
             instruction,
             payload,
-            min(output_limit or 8000, 8000),
+            output_cap,
             schema,
         )
         parsed = AuditReport.model_validate_json(result.text).model_dump()

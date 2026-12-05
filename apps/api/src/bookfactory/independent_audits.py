@@ -28,11 +28,13 @@ def choose(db, project_id, book_id, primary):
             (first_resolved and first_resolved == canonical(selected.get("model"))) or
             (resolved and resolved == canonical(primary.get("model")))):
             continue
-        return {**selected, "role": role, "provider": conn.provider, "family": family,
+        binding = {**selected, "role": role, "provider": conn.provider, "family": family,
                 "credential_generation": conn.generation, "input_limit": model.input_limit,
                 "catalog_output_limit": model.output_limit, "routing_version": profile["version"],
                 "resolved_model": resolved or None, "primary_resolved_model": first_resolved or None,
                 "independent_review_method": BLIND_AUDIT_METHOD}
+        from .capabilities import freeze_manual_limits
+        return freeze_manual_limits(db, binding, family)
     raise HTTPException(409, "Для независимой проверки назначьте и проверьте вторую модель в настройках ИИ")
 
 def current(db, project_id, book_id, binding, primary=None):
@@ -47,9 +49,17 @@ def current(db, project_id, book_id, binding, primary=None):
             return False
         conn, model, family = providers.get_binding(db, binding)
         providers.require_operation(conn, model, family, binding["role"])
+        from .capabilities import manual
+        cap = manual(db, binding["connection_id"], binding["model"], family)
+        if binding.get("capability_revision") != (cap.id if cap else None):
+            return False
         resolved = canonical(getattr(model, "probes", {}).get("resolved/" + family)) or None
         if primary:
             _, first, first_family = providers.get_binding(db, primary)
+            primary_cap = (manual(db, primary["connection_id"], primary["model"], first_family)
+                           if primary.get("connection_id") and primary.get("model") else None)
+            if primary.get("capability_revision") != (primary_cap.id if primary_cap else None):
+                return False
             first_resolved = canonical(getattr(first, "probes", {}).get("resolved/" + first_family)) or None
             if first_resolved != binding.get("primary_resolved_model"):
                 return False

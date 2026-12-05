@@ -142,6 +142,10 @@ def test_reused_extraction_requires_frozen_original_provider_run():
     origin["id"] = "origin"
     step = origin["steps"][0]
     schema = jobs.strict_schema(jobs.Extraction)
+    del schema["$defs"]["Assertion"]["properties"]["source_quote_id"]
+    schema["$defs"]["Assertion"]["required"].remove("source_quote_id")
+    current["routing"].setdefault("configuration", {})["output_schemas"] = {"Extraction": schema}
+    origin["routing"] = copy.deepcopy(current["routing"])
     system = jobs.EDITORIAL_INSTRUCTION + jobs.PROMPTS["extractor"] + "\n"
     step.update(extractor_input_version=1,
         source_hash=hashlib.sha256(jobs.extractor_payload(origin["source"], "").encode()).hexdigest(),

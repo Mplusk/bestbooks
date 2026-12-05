@@ -256,6 +256,8 @@ def create_audit(db, project_id, chapter_id, branch_id):
         "credential_generation": conn.generation,
         "routing_version": profile["version"],
     }
+    from .capabilities import freeze_manual_limits
+    binding = freeze_manual_limits(db, binding, family)
     from .independent_audits import choose
     verification_binding = choose(db, project_id, manifest["book_id"], binding)
     row = ChapterAudit(
@@ -441,11 +443,14 @@ def audit_chapter(audit_id):
             manifest = work["manifest"]
             literary = manifest.get("kind") == lqe_chapters.KIND
             data = manifest
-            cap = min(model.input_limit or 16000, 64000)
-            output_limit = min(model.output_limit or 8000, 8000)
+            from .capabilities import generation_limits
+            cap, output_limit = generation_limits(
+                {**work["binding"],
+                 "input_limit": work["binding"].get("input_limit") or model.input_limit,
+                 "catalog_output_limit": work["binding"].get("catalog_output_limit") or model.output_limit},
+                64000, 8000, unknown_output=8000, structured=True,
+            )
             if literary:
-                from .capabilities import generation_limits
-
                 schema, system = manifest["schema"], manifest["system"]
                 if work["retry_instruction"]:
                     system += "\n" + work["retry_instruction"]
@@ -455,6 +460,8 @@ def audit_chapter(audit_id):
                     limits.get("context_tokens", 64000),
                     limits.get("review_output", 8000),
                     unknown_output=8000,
+                    structured=True,
+                    limits_version=manifest["limits"].get("version", 0),
                 )
                 data = {"chapter_title": manifest["chapter_title"], "scenes": [
                     {"revision_id": s["revision_id"], "title": s["title"], **s["source"]}

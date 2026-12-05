@@ -1224,6 +1224,12 @@ def require_current_scene_review_method(db, project_id, scene_id, report, *, req
     if (not rev or rev.scene_id != scene_id or not independent_scene_review(db, run, rev, selected, run.steps)
         or not all(model_name(selected[r].get("actual_model")) for r in selected)):
         raise HTTPException(409, "Не подтверждена независимость фактических моделей")
+    from .extraction_quotes import verify as verify_selected_quotes, verify_input
+    extractor_step = selected["extractor"]
+    extractor_run = db.get(Run, extractor_step.get("origin_run_id")) if extractor_step.get("status") == "reused" else run
+    if (not verify_selected_quotes(rev.text, extractor_step)
+        or not extractor_run or not verify_input(extractor_run, extractor_step)):
+        raise HTTPException(409, "Не подтверждено происхождение выбранных цитат")
     from .anchor_review import assess as assess_anchors
     try:
         anchor_incomplete, anchor_issues = assess_anchors(

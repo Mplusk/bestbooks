@@ -44,6 +44,17 @@
           "title": "Quote",
           "type": "string"
         },
+        "source_quote_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Source Quote Id"
+        },
         "subject": {
           "title": "Subject",
           "type": "string"
@@ -60,7 +71,8 @@
         "quote",
         "modality",
         "holder",
-        "basis_event_id"
+        "basis_event_id",
+        "source_quote_id"
       ],
       "title": "Assertion",
       "type": "object"

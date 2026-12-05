@@ -72,13 +72,39 @@ def test_review_exposes_exact_anchor_and_rejects_changed_evidence(fixture):
     created = client.put(url,json=body)
     assert created.status_code == 200, created.text
     assert client.put(url,json=body).status_code == 409
-    updated = client.get(path).json()
+    response = client.get(path)
+    assert response.status_code == 200, response.text
+    updated = response.json()
     assert updated["anchor"] == created.json()
     assert updated["anchor"]["at"] == body["at"]
     assert updated["context_hash"] != source["context_hash"]
     with factory() as db:
         assert db.get(literature.Scene,s["id"]).accepted_revision_id is None
         assert db.get(literature.Fact,fact_id).status == "proposal"
+
+
+def test_accepted_scene_exposes_only_first_proposal_anchor(fixture, monkeypatch):
+    client, factory, p, scene, _, _, fact_id, path = fixture
+    with factory.begin() as db:
+        db.get(literature.Scene, scene["id"]).accepted_revision_id = scene["revision_id"]
+    source = client.get(path).json()
+    assert source["accepted"] and source["can_set_anchor"] and source["anchor"] is None
+    url = path.split("/extractions/")[0] + "/assertion-time-anchor"
+    body = dict(expected_revision_id=scene["revision_id"], fact_id=fact_id, at="1",
+                calendar_id="story", layer="reality", justification="Утро в сцене",
+                expected_evidence_fingerprint=source["evidence_fingerprint"], expected_version=None)
+    assert client.put(url, json=body).status_code == 200
+    # This fixture has no canon commit for its artificial accepted pointer.
+    # The source eligibility still has to reflect the persisted anchor.
+    monkeypatch.setattr(jobs, "scene_context", lambda *args: {})
+    response = client.get(path)
+    assert response.status_code == 200, response.text
+    updated = response.json()
+    assert updated["accepted"] and not updated["can_set_anchor"]
+    assert client.put(url, json={**body, "expected_version": 1, "at": "2"}).status_code == 409
+    with factory.begin() as db:
+        db.get(literature.Fact, fact_id).status = "accepted"
+    assert not client.get(path).json()["can_set_anchor"]
 
 
 def preflight(client, path):

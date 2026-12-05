@@ -108,6 +108,7 @@ export function TaskModelTrace({ job }: { job: Job }) {
               <div><dt>Запрошено</dt><dd>{name(step.model, step.provider)}</dd></div>
               <div><dt>В ответе</dt><dd>{name(step.actual_model, step.provider)}</dd></div>
             </dl>
+            {step.requested_output_limit != null && <p>Предел ответа в запросе · {step.requested_output_limit} токенов</p>}
             {step.provider_finish_reason && <p>Причина завершения: {finishReasons[step.provider_finish_reason] || finishReasons.unknown}</p>}
             {step.usage?.completion_tokens != null && <p>Выходных токенов: {step.usage.completion_tokens}
               {step.usage.completion_tokens_details?.reasoning_tokens != null &&

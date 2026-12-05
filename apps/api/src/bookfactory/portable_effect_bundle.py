@@ -145,6 +145,10 @@ def verify_full(bundle, revision_text):
             raise ValueError("Stale or foreign source")
         extraction = [s for s in original.steps if isinstance(s, dict) and s.get("role") == "extractor"
                       and s.get("target_revision_id") == revision.id and s.get("status") in {"succeeded", "reused"}]
+        from .extraction_quotes import verify as verify_selected_quotes, verify_input
+        if (len(extraction) != 1 or not verify_selected_quotes(revision_text, extraction[0])
+            or not verify_input(original, extraction[0])):
+            raise ValueError("Unverified quote selection")
         finals = [s for s in original.steps if isinstance(s, dict) and s.get("role") == "final_validate"
                   and isinstance(s.get("output"), dict) and s["output"].get("id") == report["id"]
                   and s["output"].get("coverage") == coverage]

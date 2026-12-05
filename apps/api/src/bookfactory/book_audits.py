@@ -509,6 +509,8 @@ def start_book_audit(project_id: str, book_id: str, db: Session = Depends(get_db
         "routing_version": profile["version"],
         "preset": profile["preset"],
     }
+    from .capabilities import freeze_manual_limits
+    binding = freeze_manual_limits(db, binding, family)
     if profile["preset"] in ("openai_gemini", "gemini_openai"):
         authors = {
             x["source"].get("provider") for x in manifest["scenes"] if x["source"].get("provider")

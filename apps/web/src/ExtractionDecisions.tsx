@@ -23,6 +23,7 @@ type Decision = {
 type Source = {
   fact: Fact & { id: string; start_offset: number; end_offset: number; quote_sha256: string };
   accepted: boolean;
+  can_set_anchor: boolean;
   anchor: null | { at: string; calendar_id: string; layer: string; justification: string; version: number };
   history: Decision[];
   predicates: string[];
@@ -234,7 +235,7 @@ function Editor({ base, path, scene }: { base: string; path: string; scene: stri
             Версия привязки {src.anchor.version} · {src.anchor.justification}
           </p>
         )}
-        {src.accepted ? (
+        {!src.can_set_anchor ? (
           <p>Эта версия уже принята. Для изменения времени нужна новая версия сцены.</p>
         ) : (
           <form

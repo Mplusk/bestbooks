@@ -87,10 +87,14 @@ def verify(bundle, revision_text):
             or extraction[0].get("extraction", {}).get("ids") != snapshot.get("original_fact_ids")):
             reject()
         step = extraction[0]
+        from .extraction_quotes import verify as verify_selected_quotes, verify_input
+        if not verify_selected_quotes(revision_text, step):
+            reject()
         origin_data = bundle["origin_run"]
         if step["status"] == "succeeded":
             if (origin_data is not None or snapshot.get("origin_run_id") != original.id
                 or step.get("source_manifest_hash") != wanted
+                or not verify_input(original, step)
                 or not scene_step_identity(original, "extractor", step)):
                 reject()
         else:

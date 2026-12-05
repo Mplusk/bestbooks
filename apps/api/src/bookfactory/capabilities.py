@@ -11,8 +11,26 @@ from .providers import Catalog, get_binding, now
 router = APIRouter(tags=["Возможности моделей"])
 
 
-def generation_limits(binding, context, default_output, *, unknown_output=16000):
+def smallest_limit(*values):
+    """Keep the most restrictive known positive provider or manual limit."""
+    return min((v for v in values if type(v) is int and v > 0), default=None)
+
+
+def generation_limits(binding, context, default_output, *, unknown_output=16000,
+                      structured=False, limits_version=0):
     """Reserve exactly the output allowance sent to the provider."""
+    # DeepSeek thinking and its final JSON share max_tokens. Use a larger
+    # default only when neither a role override nor saved workspace limits
+    # were specified. A known catalog cap always remains authoritative.
+    deepseek_pro_default = (
+        structured and binding.get("provider") == "deepseek"
+        and binding.get("model", "").lower() == "deepseek-v4-pro"
+        and not binding.get("output_limit") and not limits_version
+    )
+    if deepseek_pro_default:
+        default_output = 32000
+    if structured and binding.get("provider") == "deepseek" and binding.get("model", "").lower() == "deepseek-v4-pro":
+        unknown_output = max(unknown_output, 32000)
     output = min(
         binding.get("output_limit") or default_output,
         binding.get("catalog_output_limit") or unknown_output,
@@ -65,6 +83,23 @@ def manual(db, conn, model, family):
         .order_by(Capability.id.desc())
         .limit(1)
     )
+
+
+def freeze_manual_limits(db, binding, family):
+    """Pin configured limits without raising a reported provider cap."""
+    if not binding.get("connection_id") or not binding.get("model"):
+        return binding
+    cap = manual(db, binding["connection_id"], binding["model"], family)
+    if not cap:
+        return binding
+    result = dict(binding)
+    for key, source in (("input_limit", "input_limit"),
+                        ("catalog_output_limit", "output_limit")):
+        if source in cap.flags:
+            result[key] = smallest_limit(cap.flags[source], result.get(key))
+    result["shared_window"] = cap.flags.get("shared_window")
+    result["capability_revision"] = cap.id
+    return result
 
 
 @router.post("/providers/{id}/capabilities")

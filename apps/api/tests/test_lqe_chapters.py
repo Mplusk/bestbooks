@@ -114,6 +114,11 @@ def test_chapter_role_budget_and_shared_window(client, monkeypatch):  # noqa: F8
 
     observed = []
     _, path, *_ = setup(client, monkeypatch, requested=32000, observed=observed)
+    # This scenario exercises a manual limit below the provider's limit.
+    binding = (SimpleNamespace(generation=1, provider="openai"),
+               SimpleNamespace(input_limit=64000, output_limit=32000), "responses")
+    for module in (providers, audits):
+        monkeypatch.setattr(module, "get_binding", lambda *_: binding)
     flags = {"output_limit": 24000, "shared_window": 64000}
     monkeypatch.setattr(capabilities, "manual", lambda *_: SimpleNamespace(id=1, flags=flags))
 

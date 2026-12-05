@@ -115,6 +115,7 @@ export type Job = {
     provider?: string;
     model?: string;
     actual_model?: string | null;
+    requested_output_limit?: number;
     response_id?: string | null;
     provider_finish_reason?: string;
     usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number;

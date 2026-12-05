@@ -344,6 +344,7 @@ class Assertion(BaseModel):
     modality: Literal["narrated_observation", "belief", "dialogue", "plan", "uncertain_memory"]
     holder: str | None = None
     basis_event_id: str | None = None
+    source_quote_id: str | None = None
 
 
 class Extraction(BaseModel):
@@ -1143,7 +1144,7 @@ def start(db, data, key=None, retry_of=None, commit=True):
         target = routing["bindings"][role]
         for selected in [target, *target.get("fallbacks", [])]:
             c, m, family = get_binding(db, selected)
-            from .capabilities import manual
+            from .capabilities import manual, smallest_limit
             from .providers import require_operation
 
             require_operation(c, m, family, role, operation="structured" if series_level or role == "proposal_reviewer" else None)
@@ -1156,7 +1157,7 @@ def start(db, data, key=None, retry_of=None, commit=True):
                 shared_window=overrides.get("shared_window"),
                 capability_revision=profile.id if profile else None,
                 credential_generation=c.generation,
-                catalog_output_limit=overrides.get("output_limit", m.output_limit),
+                catalog_output_limit=smallest_limit(overrides.get("output_limit"), m.output_limit),
             )
             selected["resolved_model"] = getattr(m, "probes", {}).get("resolved/" + family)
     if data.kind in {"plan", "summarize", "concept", "outline"}:
@@ -1222,7 +1223,7 @@ def start(db, data, key=None, retry_of=None, commit=True):
                                     shared_window=overrides.get("shared_window"),
                                     capability_revision=profile.id if profile else None,
                                     credential_generation=c.generation,
-                                    catalog_output_limit=overrides.get("output_limit", m.output_limit))
+                                    catalog_output_limit=smallest_limit(overrides.get("output_limit"), m.output_limit))
                 if any(quality_identity_overlap(a, b) for p in participants for a in [p, *p.get("fallbacks", [])]
                        for b in [candidate, *candidate.get("fallbacks", [])]):
                     continue
@@ -1346,7 +1347,7 @@ class IntentionReviewInput(BaseModel):
 def queue_intention_review(project_id: str, scene_id: str, data: IntentionReviewInput,
                            db: Session = Depends(get_db)):
     import copy
-    from .capabilities import manual
+    from .capabilities import manual, smallest_limit
     from .intention_source import build
     from .providers import require_operation
     from .settings import snapshot as settings_snapshot
@@ -1378,7 +1379,7 @@ def queue_intention_review(project_id: str, scene_id: str, data: IntentionReview
         flags = profile.flags if profile else {}
         binding.update(provider=conn.provider, family=family, input_limit=flags.get("input_limit", model.input_limit),
             shared_window=flags.get("shared_window"), capability_revision=profile.id if profile else None,
-            credential_generation=conn.generation, catalog_output_limit=flags.get("output_limit", model.output_limit),
+            credential_generation=conn.generation, catalog_output_limit=smallest_limit(flags.get("output_limit"), model.output_limit),
             resolved_model=getattr(model, "probes", {}).get("resolved/" + family))
         routing["bindings"][role] = binding
     if quality_identity_overlap(routing["bindings"]["intention_reviewer_a"], routing["bindings"]["intention_reviewer_b"]):
@@ -1396,7 +1397,7 @@ def queue_intention_review(project_id: str, scene_id: str, data: IntentionReview
 def queue_effect_review(project_id: str, scene_id: str, data: EffectReviewInput,
                         db: Session = Depends(get_db)):
     import copy
-    from .capabilities import manual
+    from .capabilities import manual, smallest_limit
     from .event_effect_source import build
     from .providers import require_operation
     from .settings import snapshot as settings_snapshot
@@ -1443,7 +1444,7 @@ def queue_effect_review(project_id: str, scene_id: str, data: EffectReviewInput,
         flags = profile.flags if profile else {}
         binding.update(provider=conn.provider, family=family, input_limit=flags.get("input_limit", model.input_limit),
             shared_window=flags.get("shared_window"), capability_revision=profile.id if profile else None,
-            credential_generation=conn.generation, catalog_output_limit=flags.get("output_limit", model.output_limit),
+            credential_generation=conn.generation, catalog_output_limit=smallest_limit(flags.get("output_limit"), model.output_limit),
             resolved_model=getattr(model, "probes", {}).get("resolved/" + family))
         routing["bindings"][role] = binding
     if quality_identity_overlap(routing["bindings"]["effect_reviewer_a"], routing["bindings"]["effect_reviewer_b"]):
@@ -1464,7 +1465,7 @@ def queue_effect_review(project_id: str, scene_id: str, data: EffectReviewInput,
 def queue_snapshot_review(project_id: str, scene_id: str, data: SnapshotReviewInput,
                           db: Session = Depends(get_db)):
     import copy
-    from .capabilities import manual
+    from .capabilities import manual, smallest_limit
     from .providers import require_operation
     from .settings import snapshot as settings_snapshot
 
@@ -1538,7 +1539,7 @@ def queue_snapshot_review(project_id: str, scene_id: str, data: SnapshotReviewIn
         flags = profile.flags if profile else {}
         binding.update(provider=conn.provider, family=family, input_limit=flags.get("input_limit", model.input_limit),
                        shared_window=flags.get("shared_window"), capability_revision=profile.id if profile else None,
-                       credential_generation=conn.generation, catalog_output_limit=flags.get("output_limit", model.output_limit),
+                       credential_generation=conn.generation, catalog_output_limit=smallest_limit(flags.get("output_limit"), model.output_limit),
                        resolved_model=getattr(model, "probes", {}).get("resolved/" + family))
         routing["bindings"][role] = binding
     if quality_identity_overlap(routing["bindings"]["snapshot_reviewer_a"], routing["bindings"]["snapshot_reviewer_b"]):
@@ -1721,7 +1722,7 @@ def extractor_retry_quotes(configuration):
     return configuration.get("prompts", {}).get("retry_extraction_quotes", [])
 
 
-def extractor_payload(source, instructions, retry_quotes=()):
+def extractor_payload(source, instructions, retry_quotes=(), *, quote_selection=False):
     # Extraction describes the text, not the current canon.  Names are hints,
     # and later independent reviewers see the complete current world.
     model_source = {
@@ -1730,6 +1731,16 @@ def extractor_payload(source, instructions, retry_quotes=()):
         if k in source
     }
     payload_data = {"источники": model_source, "указания_автора": instructions, "извлечения": None}
+    if quote_selection:
+        from .extraction_quotes import fragments
+        available = fragments(source.get("text", ""))
+        if available:
+            payload_data["исходные_цитаты"] = available
+            payload_data["выбор_цитаты"] = (
+                "Если утверждение подтверждается целым фрагментом из списка, укажи его id "
+                "в source_quote_id. Иначе укажи null и скопируй точную уникальную quote "
+                "из текста. Не объединяй сведения из разных фрагментов без основания."
+            )
     if retry_quotes:
         payload_data["цитаты_прежних_пропусков"] = retry_quotes
         payload_data["сверка_пропусков"] = (
@@ -1787,6 +1798,11 @@ def extractor_configuration(configuration):
     }
 
 
+def extractor_quote_selection(configuration):
+    schema = configuration.get("output_schemas", {}).get("Extraction") or strict_schema(Extraction)
+    return "source_quote_id" in schema.get("$defs", {}).get("Assertion", {}).get("properties", {})
+
+
 def reusable_source_status(original):
     """Only a non-resumable, definite source may seed a paid recheck."""
     if not original or original.status not in {"paused_review", "succeeded"}:
@@ -1823,8 +1839,9 @@ def reusable_extraction(db, original, current):
     ):
         return None
     configuration = current.routing.get("configuration", {})
-    payload = extractor_payload(original.source, original.instructions, extractor_retry_quotes(original.routing.get("configuration", {})))
-    if payload != extractor_payload(current.source, current.instructions, extractor_retry_quotes(configuration)):
+    selection = extractor_quote_selection(configuration)
+    payload = extractor_payload(original.source, original.instructions, extractor_retry_quotes(original.routing.get("configuration", {})), quote_selection=selection)
+    if payload != extractor_payload(current.source, current.instructions, extractor_retry_quotes(configuration), quote_selection=selection):
         return None
     steps = [s for s in original.steps if s.get("role") == "extractor" and s.get("status") == "succeeded"]
     if len(steps) != 1:
@@ -1839,7 +1856,7 @@ def reusable_extraction(db, original, current):
     facts = step.get("output", {}).get("facts")
     evidence = step.get("extraction", {})
     if (
-        step.get("extractor_input_version") != 1
+        step.get("extractor_input_version") != (2 if selection else 1)
         or step.get("fallback_index") is not None
         or step.get("provider") != binding.get("provider")
         or step.get("model") != binding.get("model")
@@ -1853,6 +1870,9 @@ def reusable_extraction(db, original, current):
         or len(evidence.get("ids", [])) != len(facts)
         or len(set(evidence.get("ids", []))) != len(facts)
     ):
+        return None
+    from .extraction_quotes import verify
+    if not verify(current.source.get("text", ""), step):
         return None
     from .assertion_anchors import extraction_fingerprint
 
@@ -1991,7 +2011,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
             ),
         }
     payload = (
-        extractor_payload(source, instructions, extractor_retry_quotes(configuration))
+        extractor_payload(source, instructions, extractor_retry_quotes(configuration),
+                          quote_selection=extractor_quote_selection(configuration))
         if role == "extractor" else json.dumps(payload_data, ensure_ascii=False)
     )
     if role in PAIRS:
@@ -2002,6 +2023,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
         binding,
         limits.get("context_tokens", 64000),
         limits.get("review_output", 8000) if cls else limits.get("writer_output", 16000),
+        structured=bool(cls),
+        limits_version=configuration.get("limits", {}).get("version", 0),
     )
     schema = None
     if cls:
@@ -2043,14 +2066,29 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
             output = cls.model_validate_json(result.text).model_dump() if cls else result.text
         except ValidationError as exc:
             raise ProviderError("invalid_structured_output") from exc
+        extra_evidence = {}
+        if role == "extractor":
+            from .extraction_quotes import METHOD, resolve
+            provider_output = output
+            try:
+                if (not extractor_quote_selection(configuration)
+                    and any(item.get("source_quote_id") is not None for item in provider_output["facts"])):
+                    raise ValueError("Selection unavailable in legacy schema")
+                output = resolve(source.get("text", ""), provider_output)
+            except ValueError as exc:
+                raise ProviderError("invalid_source_quote_selector") from exc
+            if extractor_quote_selection(configuration):
+                extra_evidence = {"provider_output": provider_output, "quote_selection_method": METHOD}
         return dict(
             role=role,
             status="succeeded",
             output=output,
+            **extra_evidence,
             provider=c.provider,
             model=model,
             **response,
             usage=result.usage,
+            requested_output_limit=limit,
             hops=result.hops,
             attempts=api.attempt_log,
             token_count=count,
@@ -2060,7 +2098,7 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
             if schema
             else None,
             source_hash=hashlib.sha256(payload.encode()).hexdigest(),
-            **({"extractor_input_version": 1} if role == "extractor" else {}),
+            **({"extractor_input_version": 2 if extractor_quote_selection(configuration) else 1} if role == "extractor" else {}),
             **({"extraction_span_method": METHOD, "extraction_span_manifest": scene_manifest} if span_review or corrected_review else {}),
         )
     except Exception as exc:
@@ -2074,7 +2112,7 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
                           prior.get("actual_model"), prior.get("response_id"), prior.get("usage"))
                           if isinstance(api, DeepSeekAdapter) and isinstance(exc, ProviderError)
                           and str(exc) == "incomplete" and isinstance(prior, dict) else {})
-            exc.bookfactory_result = {"transport": transport, **diagnostic, **response}
+            exc.bookfactory_result = {"transport": transport, "requested_output_limit": limit, **diagnostic, **response}
         except (AttributeError, TypeError):
             pass
         raise
