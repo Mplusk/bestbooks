@@ -5,6 +5,7 @@ import json
 import os
 import zipfile
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -160,3 +161,56 @@ def test_live_history_is_project_scoped_read_only_and_round_trips(tmp_path):
             client.close()
         for current_engine in engines:
             current_engine.dispose()
+
+
+@pytest.mark.parametrize("secret", [
+    {"metadata": {"api_key": "test-key-not-real"}},
+    {"metadata": ["Bearer test-credential-not-real"]},
+])
+def test_secret_in_history_blocks_export_and_import_without_disclosure(tmp_path, secret):
+    source, engine = client_for(tmp_path / "secret-source.db")
+    target, target_engine = client_for(tmp_path / "secret-target.db")
+    try:
+        pid = source.post("/api/v1/projects", json={"title": "Свой"}).json()["id"]
+        # A normal usage counter is not treated as an access token.
+        snapshot = {"usage": {"prompt_tokens": 17, "completion_tokens": 9}}
+        payload = {"id": "t1", "project_id": pid, "snapshot": snapshot,
+                   "snapshot_hash": manifest_hash(snapshot)}
+        with Session(engine) as db:
+            row = AnchorDisclosureArchive(source_table="anchor_disclosure_tasks",
+                                          payload=payload, archived_at=1)
+            db.add(row)
+            db.commit()
+            row_id = row.seq
+        clean = source.get(f"/api/v1/projects/{pid}/archive-export?include_evidence=true")
+        assert clean.status_code == 200, clean.text
+
+        def inject(project):
+            proof = project["anchor_disclosure_archive"][0]
+            inner = proof["payload"]["snapshot"]
+            inner.update(secret)
+            proof["payload"]["snapshot_hash"] = manifest_hash(inner)
+            proof["payload_sha256"] = manifest_hash(proof["payload"])
+
+        forged = post_archive(target, _edit_zip(clean.content, inject))
+        assert forged.status_code == 422
+        assert "test-key-not-real" not in forged.text
+        assert "test-credential-not-real" not in forged.text
+
+        with Session(engine) as db:
+            row = db.get(AnchorDisclosureArchive, row_id)
+            changed = dict(row.payload)
+            changed["snapshot"] = {**snapshot, **secret}
+            changed["snapshot_hash"] = manifest_hash(changed["snapshot"])
+            row.payload = changed
+            db.commit()
+        for suffix in ("", "?include_evidence=true"):
+            blocked = source.get(f"/api/v1/projects/{pid}/archive-export{suffix}")
+            assert blocked.status_code == 409
+            assert "test-key-not-real" not in blocked.text
+            assert "test-credential-not-real" not in blocked.text
+    finally:
+        source.close()
+        target.close()
+        engine.dispose()
+        target_engine.dispose()

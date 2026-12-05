@@ -933,6 +933,12 @@ def export_archive(
                                            "archived_at": record.created_at,
                                            "payload_sha256": manifest_hash(payload)})
                 seen[key] = payload
+    try:
+        for item in disclosure_archive:
+            archive_evidence.check_sensitive(item["payload"])
+    except (ValueError, TypeError, RecursionError) as exc:
+        # Proofs are immutable. Never redact data to make an export succeed.
+        raise HTTPException(409, "История сверки содержит закрытые данные и не может быть экспортирована") from exc
     for decision in db.scalars(select(ExtractionDecision).where(ExtractionDecision.project_id == project_id)).all():
         from .jobs import Run
         run = db.get(Run, decision.run_id)
@@ -1460,6 +1466,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
         "anchor_disclosure_local_certificates",
     }
     for row in data.anchor_disclosure_archive:
+        archive_evidence.check_sensitive(row.payload)
         if (row.source_table not in allowed_disclosure_tables
                 or not isinstance(row.payload, dict)
                 or row.payload.get("project_id") != data.source_project_id
