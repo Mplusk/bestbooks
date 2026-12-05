@@ -38,6 +38,7 @@ from . import lqe_textru
 from . import lqe_plans
 from . import archived_decisions
 from . import decision_canon  # Register provenance table for migrations and fresh schemas.
+from . import anchor_disclosure_archive  # Register archive table for migrations and fresh schemas.
 from . import text_suggestions
 from . import book_progress
 from . import candidate_resolutions
