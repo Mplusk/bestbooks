@@ -21,6 +21,10 @@ def assess(anchors, selected, text, independent_review):
         for item in anchors:
             row = next(row for row in rows if row.get("anchor_id") == item.get("anchor_id"))
             redacted = item.get("redacted_fields") or []
+            if redacted:
+                # The reviewer cannot assess meaning omitted from the prompt.
+                # Explicit disclosure describes the limit, it does not lift it.
+                incomplete.append(role + "_anchor_redacted")
             if (type(row.get("anchor_version")) is not int
                 or any(row.get(key) != item.get(key) for key in ("anchor_version", "fingerprint", "quote"))
                 or not isinstance(row.get("reason"), str) or not row["reason"].strip()

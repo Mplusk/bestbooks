@@ -911,6 +911,28 @@ def export_archive(
         for x in db.scalars(select(AnchorDisclosureArchive)).all()
         if isinstance(x.payload, dict) and x.payload.get("project_id") == project_id
     ]
+    if include_evidence:
+        # Live disclosure runs are historical evidence in a portable archive.
+        # They must never be restored into executable task tables.
+        from .anchor_disclosure import DisclosureTask
+        from .anchor_disclosure_continuation import Continuation
+        from .anchor_local_certificate import LocalCertificate
+
+        seen = {(row["source_table"], row["payload"].get("id")): row["payload"]
+                for row in disclosure_archive}
+        for model in (DisclosureTask, Continuation, LocalCertificate):
+            records = db.scalars(select(model).where(model.project_id == project_id).order_by(model.id)).all()
+            for record in records:
+                payload = {column.name: getattr(record, column.name) for column in model.__table__.columns}
+                key = (model.__tablename__, record.id)
+                if key in seen:
+                    if seen[key] != payload:
+                        raise HTTPException(409, "Различается исходная и архивная история сверки привязок")
+                    continue
+                disclosure_archive.append({"source_table": model.__tablename__, "payload": payload,
+                                           "archived_at": record.created_at,
+                                           "payload_sha256": manifest_hash(payload)})
+                seen[key] = payload
     for decision in db.scalars(select(ExtractionDecision).where(ExtractionDecision.project_id == project_id)).all():
         from .jobs import Run
         run = db.get(Run, decision.run_id)
@@ -1443,6 +1465,21 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                 or row.payload.get("project_id") != data.source_project_id
                 or manifest_hash(row.payload) != row.payload_sha256):
             raise ValueError("Повреждена архивная история сверки привязок")
+        # These historical values are hashed by their original producers.
+        # Retain their bytes semantically and check nested proofs when present;
+        # a new outer hash must not conceal changes to the old snapshot.
+        if row.source_table == "anchor_disclosure_tasks":
+            snapshot, checksum = row.payload.get("snapshot"), row.payload.get("snapshot_hash")
+        elif row.source_table == "anchor_disclosure_local_certificates":
+            snapshot, checksum = row.payload.get("payload"), row.payload.get("certificate_sha256")
+        else:
+            snapshot, checksum = None, None
+        if (snapshot is None) != (checksum is None) or (
+            snapshot is not None
+            and (not isinstance(snapshot, dict) or not isinstance(checksum, str)
+                 or manifest_hash(snapshot) != checksum)
+        ):
+            raise ValueError("Повреждён исходный снимок архивной истории")
     if data.source_project_id and data.source_project_id in ids:
         raise ValueError("ID проекта совпадает с ID объекта")
     books = {x.id for x in data.books}
@@ -2336,6 +2373,12 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
             raise ValueError("Контрольная сумма не совпадает")
         data = Archive.model_validate_json(payload)
         validate_archive(data, allow_original_canon=preserve_ids and manifest["version"] == 3)
+        if data.anchor_disclosure_archive and not preserve_ids:
+            raise HTTPException(
+                409,
+                "Архив содержит исходные доказательства с привязкой к идентификаторам. "
+                "Восстановите его с сохранением ID в пустую установку.",
+            )
         evidence = None
         if manifest["version"] == 3:
             if (not preserve_ids or not manifest.get("content_sha256")
@@ -2938,7 +2981,8 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
             for x in data.anchor_disclosure_archive:
                 db.add(AnchorDisclosureArchive(
                     source_table=x.source_table,
-                    payload=remap_refs(x.payload, ids),
+                    payload=x.payload,
+                    imported=True,
                     archived_at=x.archived_at))
         for x in data.attestations:
             db.add(

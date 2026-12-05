@@ -107,6 +107,25 @@ def test_append_adds_fact_without_touching_existing_canon(accepted_scene):
     assert fx.db.get(literature.Revision, fx.scene["revision_id"]).text == TEXT
 
 
+def test_reviewed_proposal_cannot_be_substituted_after_review(accepted_scene):
+    fx = accepted_scene
+    fact = fx.db.get(Fact, fx.new_fact_id)
+    rev = fx.db.get(literature.Revision, fx.revision_id)
+    keys = ("subject", "predicate", "value", "quote", "modality", "holder", "basis_event_id")
+    item = {key: getattr(fact, key) for key in keys}
+    extractor = {"extraction": {"ids": [fact.id], "rejected": []}, "output": {"facts": [item]}}
+    literature.verify_reviewed_proposals(fx.db, fx.project, rev, extractor, [fact.id])
+    with pytest.raises(HTTPException):
+        literature.verify_reviewed_proposals(fx.db, fx.project, rev, extractor, ["not-reviewed"])
+    fact.value = "Он закрыл окно."
+    with pytest.raises(HTTPException):
+        literature.verify_reviewed_proposals(fx.db, fx.project, rev, extractor, [fact.id])
+    fact.value = item["value"]
+    fact.start_offset += 1
+    with pytest.raises(HTTPException):
+        literature.verify_reviewed_proposals(fx.db, fx.project, rev, extractor, [fact.id])
+
+
 @pytest.mark.parametrize("override,match", [
     ({"expected_canon_head_id": "wrong"}, "STALE_VALIDATION"),
     ({"expected_revision_id": "wrong"}, "неизменной принятой версии"),
@@ -196,21 +215,23 @@ def archive_client(fx):
 
 def seed_disclosure_archive(fx):
     from bookfactory.anchor_disclosure_archive import AnchorDisclosureArchive
+    snapshot = {"operator": "owner"}
+    certificate = {"scene_id": fx.scene_id}
     rows = [
         AnchorDisclosureArchive(source_table="anchor_disclosure_tasks", archived_at=1700000000,
                                 payload={"id": "t1", "project_id": fx.project, "scene_id": fx.scene_id,
                                          "revision_id": fx.revision_id, "status": "succeeded",
-                                         "snapshot": {"operator": "owner"}}),
+                                         "snapshot": snapshot, "snapshot_hash": literature.manifest_hash(snapshot)}),
         AnchorDisclosureArchive(source_table="anchor_disclosure_local_certificates", archived_at=1700000001,
                                 payload={"id": "lc1", "project_id": fx.project, "task_id": "t1",
-                                         "certificate_sha256": "0" * 64}),
+                                         "payload": certificate, "certificate_sha256": literature.manifest_hash(certificate)}),
     ]
     fx.db.add_all(rows)
     fx.db.commit()
     return rows
 
 
-def test_appended_canon_survives_archive_export_import(accepted_scene):
+def test_appended_canon_survives_archive_export_import(accepted_scene, tmp_path):
     fx = accepted_scene
     append_to_canon(fx.project, fx.scene["id"], body(fx), fx.db)
     # Как и при обычном принятии, у дополненного факта есть временная привязка.
@@ -224,14 +245,19 @@ def test_appended_canon_survives_archive_export_import(accepted_scene):
         at=1100, calendar_id="story", layer="reality",
         justification="Синтетическое доказательство", version=1))
     seed_disclosure_archive(fx)
-    client, factory = archive_client(fx)
+    client, _ = archive_client(fx)
     archive = client.get(f"/api/v1/projects/{fx.project}/archive-export")
     assert archive.status_code == 200, archive.text
-    restored = client.post("/api/v1/archives/import",
+    blocked = client.post("/api/v1/archives/import",
+                           files={"file": ("project.zip", archive.content, "application/zip")})
+    assert blocked.status_code == 409
+    from test_restore_original_ids import client_for
+    target, engine = client_for(tmp_path / "restored.db")
+    restored = target.post("/api/v1/archives/import?preserve_ids=true",
                            files={"file": ("project.zip", archive.content, "application/zip")})
     assert restored.status_code == 201, restored.text
     new_project = restored.json()["id"]
-    with factory() as db:
+    with Session(engine) as db:
         facts = db.scalars(select(Fact).where(Fact.project_id == new_project)).all()
         appended = [f for f in facts if f.quote == QUOTE_NEW]
         assert len(appended) == 1 and appended[0].status == "accepted"
@@ -244,8 +270,10 @@ def test_appended_canon_survives_archive_export_import(accepted_scene):
                 and r.payload.get("project_id") == new_project]
         assert len(mine) == 2
         task = next(r for r in mine if r.source_table == "anchor_disclosure_tasks")
-        assert task.payload["status"] == "succeeded" and task.payload["scene_id"] != fx.scene_id
+        assert task.payload["status"] == "succeeded" and task.payload["scene_id"] == fx.scene_id
         assert task.archived_at == 1700000000
+    target.close()
+    engine.dispose()
 
 
 def test_redacted_scope_pass_never_verifies_hidden_meaning(accepted_scene):
@@ -265,7 +293,7 @@ def test_redacted_scope_pass_never_verifies_hidden_meaning(accepted_scene):
     selected = {role: {"output": {"anchor_assessments": [dict(review)]}}
                 for role in ("continuity_reviewer", "style_reviewer")}
     incomplete, _ = assess([anchor], selected, anchor["quote"], "PASS")
-    assert incomplete == []
+    assert set(incomplete) == {"continuity_reviewer_anchor_redacted", "style_reviewer_anchor_redacted"}
     # Но этот ограниченный PASS не даёт права принять в канон факт о скрытом
     # смысле: цитаты «Тайна будущей сцены» нет в тексте ревизии. Уже на входе
     # конвейер извлечения отклоняет такое предложение.
@@ -317,15 +345,10 @@ def test_zip_never_mixes_disclosure_history_of_two_projects(accepted_scene):
     assert len(rows) == 2
     assert all(r["payload"]["project_id"] == fx.project for r in rows)
     assert "foreign" not in json.dumps(rows, ensure_ascii=False)
-    # И после импорта чужая история не появляется в новом проекте.
+    # Копирование с новыми ID закрыто: история связана с исходными объектами.
     restored = client.post("/api/v1/archives/import",
                            files={"file": ("project.zip", archive.content, "application/zip")})
-    assert restored.status_code == 201, restored.text
-    new_project = restored.json()["id"]
-    with factory() as db:
-        mine = [r for r in db.scalars(select(AnchorDisclosureArchive)).all()
-                if r.payload.get("project_id") == new_project]
-        assert len(mine) == 2 and all("foreign" not in json.dumps(r.payload, ensure_ascii=False) for r in mine)
+    assert restored.status_code == 409
 
 
 def test_append_rejects_contradiction_with_retained_canon(accepted_scene):
@@ -370,7 +393,7 @@ def test_append_rejects_contradiction_with_retained_canon(accepted_scene):
     assert fx.db.get(Fact, conflict.id).status == "proposal"
 
 
-def test_append_rekeys_duplicate_evidence_and_exports(accepted_scene):
+def test_append_does_not_rewrite_review_for_duplicate_evidence(accepted_scene):
     fx = accepted_scene
     # Повторное извлечение уже принятого действия: коммит хранит исходный ID,
     # а доказательства повторно привязываются к нему — экспорт не ломается.
@@ -395,15 +418,16 @@ def test_append_rekeys_duplicate_evidence_and_exports(accepted_scene):
     rows = fx.report.coverage["scene_occurrences"]
     fx.report.coverage = {**fx.report.coverage,
                           "canon_fact_ids": [duplicate.id, other_result["ids"][0]],
-                          "scene_occurrences": [{**rows[1], "fact_id": duplicate.id}, rows[1]]}
+                          "scene_occurrences": [{**rows[1], "fact_id": duplicate.id},
+                                                {**rows[1], "fact_id": other_result["ids"][0]}]}
     fx.db.commit()
-    append_to_canon(fx.project, fx.scene["id"],
-                    body(fx, fact_ids=[duplicate.id, other_result["ids"][0]]), fx.db)
-    assert fx.db.get(Fact, duplicate.id).status == "superseded"
-    commit = fx.db.get(CanonCommit, fx.branch.canon_head_id)
-    assert old.id in commit.fact_ids and duplicate.id not in commit.fact_ids
-    keyed = {r["fact_id"] for r in fx.db.get(literature.Validation, fx.report_id).coverage["scene_occurrences"]}
-    assert old.id in keyed
+    before = dict(fx.report.coverage)
+    with pytest.raises(HTTPException, match="без изменения отчёта"):
+        append_to_canon(fx.project, fx.scene["id"],
+                        body(fx, fact_ids=[duplicate.id, other_result["ids"][0]]), fx.db)
+    assert fx.report.coverage == before
+    assert fx.db.get(Fact, duplicate.id).status == "proposal"
+    assert fx.branch.canon_head_id == fx.expected_head
 
 
 def test_anchor_registration_allowed_for_proposal_on_accepted_revision(accepted_scene):

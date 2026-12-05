@@ -799,7 +799,9 @@ def test_formal_fact_is_compared_to_scoped_world(client, monkeypatch, claim, exp
 
 
 def test_multiscene_book_audit_and_release_are_bound_to_frozen_inputs(client, monkeypatch):
-    from bookfactory import independent_audits, providers, lqe_publication, lqe_chapters
+    from bookfactory import independent_audits, providers, lqe_publication, lqe_chapters, literature
+    # This fixture constructs synthetic validations and isolates book snapshots.
+    monkeypatch.setattr(literature, "require_current_scene_review_method", lambda *_: None)
     monkeypatch.setattr(independent_audits, 'current', lambda *_: True)
     monkeypatch.setattr(providers, 'effective', lambda *_: {'version': 1, 'preset': 'custom', 'bindings': {'series_auditor': {}}})
     monkeypatch.setattr(lqe_publication, '_route_current', lambda *_: True)

@@ -1303,6 +1303,82 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/anchor-disclosures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview
+         * @description Owner-only preview. Reading a value here never sends it to a model.
+         */
+        get: operations["preview_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures_get"];
+        put?: never;
+        /** Start */
+        post: operations["start_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/anchor-disclosures/{task_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Task */
+        get: operations["get_task_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures__task_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/anchor-disclosures/{task_id}/continue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Continue Second
+         * @description Never retry a first reviewer or an uncertain remote outcome.
+         */
+        post: operations["continue_second_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures__task_id__continue_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/anchor-disclosures/{task_id}/local-certificate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Certificate */
+        get: operations["get_certificate_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures__task_id__local_certificate_get"];
+        put?: never;
+        /** Create */
+        post: operations["create_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures__task_id__local_certificate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/scenes/{scene_id}/assertion-time-anchor": {
         parameters: {
             query?: never;
@@ -2564,6 +2640,16 @@ export interface components {
              */
             provider: "openai" | "gemini" | "gigachat" | "deepseek";
         };
+        /** ContinueRequest */
+        ContinueRequest: {
+            /**
+             * Operator
+             * @enum {string}
+             */
+            operator: "owner" | "delegated_codex";
+            /** Output Limit */
+            output_limit: number;
+        };
         /** Corpus */
         Corpus: {
             /**
@@ -2604,6 +2690,13 @@ export interface components {
             parent_id?: string | null;
             /** Title */
             title: string;
+        };
+        /** CreateCertificate */
+        CreateCertificate: {
+            /** Expected Canon Head Id */
+            expected_canon_head_id: string;
+            /** Expected Snapshot Hash */
+            expected_snapshot_hash: string;
         };
         /** DecisionBody */
         DecisionBody: {
@@ -3135,7 +3228,7 @@ export interface components {
             snapshot_review_run_id: string;
         };
         /** Request */
-        Request: {
+        "Request-Output": {
             /** Book Id */
             book_id?: string | null;
             /**
@@ -3387,6 +3480,17 @@ export interface components {
             /** Source File Id */
             source_file_id: string;
         };
+        /** Target */
+        Target: {
+            /** Connection Id */
+            connection_id: string;
+            /** Family */
+            family?: ("responses" | "interactions" | "generateContent" | "chatCompletions") | null;
+            /** Model */
+            model: string;
+            /** Output Limit */
+            output_limit?: number | null;
+        };
         /** TaskInput */
         TaskInput: {
             /** Branch Id */
@@ -3427,7 +3531,7 @@ export interface components {
             error?: string | null;
             /** Id */
             id: string;
-            input: components["schemas"]["Request"];
+            input: components["schemas"]["Request-Output"];
             /** Model */
             model?: string | null;
             /** Phase */
@@ -3590,6 +3694,32 @@ export interface components {
             /** Value */
             value: string;
         };
+        /** Request */
+        bookfactory__anchor_disclosure__Request: {
+            /** Anchor Id */
+            anchor_id: string;
+            /** Expected Anchor Version */
+            expected_anchor_version: number;
+            /** Expected Canon Head Id */
+            expected_canon_head_id: string;
+            /** Expected Fingerprint */
+            expected_fingerprint: string;
+            /** Expected Revision Id */
+            expected_revision_id: string;
+            /** Fields */
+            fields: ("subject" | "value" | "holder")[];
+            /**
+             * Operator
+             * @enum {string}
+             */
+            operator: "delegated_codex" | "owner";
+            /** Reason */
+            reason: string;
+            /** Reviewers */
+            reviewers: components["schemas"]["Target"][];
+            /** Supporting Quotes */
+            supporting_quotes: string[];
+        };
         /** Decision */
         bookfactory__changes__Decision: {
             /** Base Hash */
@@ -3676,6 +3806,35 @@ export interface components {
             due_book_id: string;
             /** Entity Id */
             entity_id: string;
+        };
+        /** Request */
+        bookfactory__text_suggestions__Request: {
+            /** Book Id */
+            book_id?: string | null;
+            /**
+             * Context
+             * @default
+             */
+            context: string;
+            /**
+             * Count
+             * @default 3
+             */
+            count: number;
+            /**
+             * Current
+             * @default
+             */
+            current: string;
+            /** Field */
+            field: string;
+            /**
+             * Instructions
+             * @default
+             */
+            instructions: string;
+            /** Project Id */
+            project_id?: string | null;
         };
         /** Choice */
         bookfactory__world_observations__Choice: {
@@ -6967,6 +7126,218 @@ export interface operations {
             };
         };
     };
+    preview_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "idempotency-key": string;
+            };
+            path: {
+                project_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["bookfactory__anchor_disclosure__Request"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_task_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures__task_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    continue_second_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures__task_id__continue_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "idempotency-key": string;
+            };
+            path: {
+                project_id: string;
+                scene_id: string;
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContinueRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_certificate_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures__task_id__local_certificate_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_api_v1_projects__project_id__scenes__scene_id__anchor_disclosures__task_id__local_certificate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCertificate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     set_anchor_api_v1_projects__project_id__scenes__scene_id__assertion_time_anchor_put: {
         parameters: {
             query?: never;
@@ -8968,7 +9339,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Request"];
+                "application/json": components["schemas"]["bookfactory__text_suggestions__Request"];
             };
         };
         responses: {

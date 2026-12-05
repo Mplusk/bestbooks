@@ -1224,6 +1224,16 @@ def require_current_scene_review_method(db, project_id, scene_id, report, *, req
     if (not rev or rev.scene_id != scene_id or not independent_scene_review(db, run, rev, selected, run.steps)
         or not all(model_name(selected[r].get("actual_model")) for r in selected)):
         raise HTTPException(409, "Не подтверждена независимость фактических моделей")
+    from .anchor_review import assess as assess_anchors
+    try:
+        anchor_incomplete, anchor_issues = assess_anchors(
+            run.source.get("accepted_scene_anchor_evidence", []), selected, rev.text, "PASS"
+        )
+    except (AttributeError, TypeError, ValueError):
+        raise HTTPException(409, "Не подтверждена проверка привязок")
+    if anchor_incomplete or anchor_issues:
+        raise HTTPException(409, "Не подтверждена полная проверка привязок")
+    verify_reviewed_proposals(db, project_id, rev, selected["extractor"], report.coverage.get("canon_fact_ids"))
     from .fact_span_coverage import METHOD, assess, manifest
     method = run.routing.get("extraction_span_method")
     span_summary = report.coverage.get("extraction_span_coverage")
@@ -1244,6 +1254,36 @@ def require_current_scene_review_method(db, project_id, scene_id, report, *, req
 
         if not decision_review_provenance(run.source, run.steps, selected, run.id, report.coverage):
             raise HTTPException(409, "Не подтверждена независимая проверка исправленных фактов")
+
+
+def verify_reviewed_proposals(db, project_id, revision, extractor, allowed):
+    """Reconstruct the extraction to prevent substitution after review."""
+    if not isinstance(extractor, dict):
+        raise HTTPException(409, "Не подтверждены проверенные предложения")
+    data = extractor.get("extraction")
+    result = extractor.get("output")
+    if not isinstance(data, dict) or not isinstance(result, dict):
+        raise HTTPException(409, "Не подтверждены проверенные предложения")
+    ids = data.get("ids")
+    output = result.get("facts")
+    if (not isinstance(allowed, list) or not isinstance(ids, list)
+        or not isinstance(output, list) or data.get("rejected")
+        or any(not isinstance(x, str) or not x for x in ids + allowed)
+        or len(ids) != len(output) or len(set(ids)) != len(ids)
+        or len(set(allowed)) != len(allowed) or not set(allowed).issubset(ids)):
+        raise HTTPException(409, "Не подтверждены проверенные предложения")
+    for identifier, item in zip(ids, output):
+        fact = db.get(Fact, identifier)
+        if (not fact or fact.project_id != project_id or fact.source_revision_id != revision.id
+            or not isinstance(item, dict)
+            or any(item.get(k) != getattr(fact, k) for k in (
+                "subject", "predicate", "value", "quote", "modality", "holder", "basis_event_id"))
+            or not fact.quote or fact.quote_sha256 != digest(fact.quote)
+            or type(fact.start_offset) is not int or type(fact.end_offset) is not int
+            or fact.start_offset < 0 or fact.end_offset != fact.start_offset + len(fact.quote)
+            or revision.text[fact.start_offset:fact.end_offset] != fact.quote
+            or revision.text.count(fact.quote) != 1):
+            raise HTTPException(409, "Проверенное предложение изменилось")
 
 
 def independent_scene_review(db, run, revision, selected, steps):

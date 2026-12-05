@@ -330,6 +330,10 @@ def build_book_manifest(
         )
         if report is None:
             raise HTTPException(409, "Нужна актуальная проверка принятой сцены на текущем снимке")
+        # A previously saved PASS may predate stronger anchor disclosure rules.
+        # Reconstruct the original model evidence before it reaches publication.
+        from .literature import require_current_scene_review_method
+        require_current_scene_review_method(db, project_id, s.id, report)
         document = rev.document or text_doc(rev.text, rev.id)
         items.append(
             {

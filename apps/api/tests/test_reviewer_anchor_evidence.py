@@ -152,11 +152,12 @@ def test_prior_anchor_needs_two_complete_exact_independent_assessments():
     redacted_anchor = anchor | {"redacted_fields": ["value"]}
     assert "style_reviewer_anchor_evidence" in assess(
         [redacted_anchor], selected, anchor["quote"], "PASS")[0]
-    # Защита: PASS засчитывается только при явном disclosure_scope="redacted",
-    # означающем проверку лишь цитаты, версии и времени.
+    # Явное признание ограничения не подтверждает скрытый смысл.
     scoped = {role: {"output": {"anchor_assessments": [dict(review, disclosure_scope="redacted")]}}
               for role in ("continuity_reviewer", "style_reviewer")}
-    assert assess([redacted_anchor], scoped, anchor["quote"], "PASS") == ([], [])
+    assert set(assess([redacted_anchor], scoped, anchor["quote"], "PASS")[0]) == {
+        "continuity_reviewer_anchor_redacted", "style_reviewer_anchor_redacted"
+    }
     # И наоборот: scope="redacted" для полностью раскрытой привязки недопустим.
     assert assess([anchor], scoped, anchor["quote"], "PASS")[0]
     failed = {**selected, "style_reviewer": {"output": {"anchor_assessments": [review | {"status": "FAIL"}]}}}

@@ -125,33 +125,31 @@ def append_to_canon(project_id: str, scene_id: str, body: CanonAppend, db: Sessi
     for fact in sorted(facts, key=lambda f: f.id):
         key = dedup_key(fact)
         if key in taken or key in unique:
-            fact.status = "superseded"
             superseded.append((fact, existing_by_key.get(key) or unique.get(key)))
         else:
             unique[key] = fact
-            fact.status = "accepted"
     proposed = list(unique.values())
     if not proposed:
         raise HTTPException(409, "Все выбранные факты уже присутствуют в каноне")
     require_links(db, project_id, decisions, report.coverage, proposed)
 
-    # Evidence rows reference the extracted (possibly duplicate) proposal IDs,
-    # while the commit keeps the originally accepted fact IDs. Re-key the
-    # occurrence rows onto the retained facts so archive validation matches.
+    # Never rewrite a completed review. Every retained occurrence must already
+    # have its own evidence in the frozen report.
     rows = list(report.coverage.get("scene_occurrences", []))
     if superseded and rows:
         keyed = {r.get("fact_id"): r for r in rows}
-        additions = []
         for duplicate, retained in superseded:
             row = keyed.get(duplicate.id)
             if retained is not None and row is not None and retained.id not in keyed:
-                additions.append({**row, "fact_id": retained.id})
-        if additions:
-            report.coverage = {**report.coverage, "scene_occurrences": rows + additions}
+                raise HTTPException(409, "Нужна проверка сохранённого факта без изменения отчёта")
 
     head = db.get(BranchHead, (main.id, scene_id))
     if head is None or head.draft_revision_id != obj.revision_id:
         raise HTTPException(409, "STALE_VALIDATION")
+    for duplicate, _ in superseded:
+        duplicate.status = "superseded"
+    for fact in proposed:
+        fact.status = "accepted"
     heads = db.scalars(select(BranchHead).where(BranchHead.branch_id == main.id)).all()
     snapshot = {
         h.scene_id: {
