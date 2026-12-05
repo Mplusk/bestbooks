@@ -39,6 +39,7 @@ from . import lqe_plans
 from . import archived_decisions
 from . import decision_canon  # Register provenance table for migrations and fresh schemas.
 from . import anchor_disclosure_archive  # Register archive table for migrations and fresh schemas.
+from . import canon_append
 from . import text_suggestions
 from . import book_progress
 from . import candidate_resolutions
@@ -86,6 +87,7 @@ for module in (
     candidate_resolutions,
     omission_proposals,
     correction_final_report,
+    canon_append,
 ):
     app.include_router(module.router, prefix="/api/v1", dependencies=[Depends(auth.owner)])
 

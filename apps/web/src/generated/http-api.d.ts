@@ -1357,6 +1357,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/canon-append": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Append To Canon */
+        post: operations["append_to_canon_api_v1_projects__project_id__scenes__scene_id__canon_append_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/scenes/{scene_id}/checks": {
         parameters: {
             query?: never;
@@ -2404,6 +2421,17 @@ export interface components {
             transition_only: boolean;
             /** Value */
             value: string;
+        };
+        /** CanonAppend */
+        CanonAppend: {
+            /** Check Id */
+            check_id: string;
+            /** Expected Canon Head Id */
+            expected_canon_head_id?: string | null;
+            /** Expected Revision Id */
+            expected_revision_id: string;
+            /** Fact Ids */
+            fact_ids: string[];
         };
         /** CapabilityInput */
         CapabilityInput: {
@@ -7021,6 +7049,42 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    append_to_canon_api_v1_projects__project_id__scenes__scene_id__canon_append_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CanonAppend"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
