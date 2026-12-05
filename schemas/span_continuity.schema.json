@@ -12,6 +12,14 @@
           "title": "Anchor Version",
           "type": "integer"
         },
+        "disclosure_scope": {
+          "enum": [
+            "full",
+            "redacted"
+          ],
+          "title": "Disclosure Scope",
+          "type": "string"
+        },
         "fingerprint": {
           "title": "Fingerprint",
           "type": "string"
@@ -40,7 +48,8 @@
         "fingerprint",
         "quote",
         "status",
-        "reason"
+        "reason",
+        "disclosure_scope"
       ],
       "title": "AnchorAssessment",
       "type": "object"

@@ -1,6 +1,8 @@
 """Synthetic persisted reviews only. No external model requests."""
 
 from types import SimpleNamespace
+import pytest
+from fastapi import HTTPException
 
 from test_literature import client, make_scene  # noqa: F401
 
@@ -96,6 +98,12 @@ def test_current_quality_and_audit_required(client, monkeypatch):  # noqa: F811
         )
         branch.canon_head_id = "commit"
         db.flush()
+        # A stored PASS without the original independent reviewer calls cannot
+        # enter the book manifest or publication.
+        with pytest.raises(HTTPException, match="независимая проверка"):
+            book_audits.build_book_manifest(db, p, b)
+        # The rest of this test isolates later publication gates.
+        monkeypatch.setattr(literature, "require_current_scene_review_method", lambda *_: None)
         manifest = book_audits.build_book_manifest(db, p, b)
         digest = literature.manifest_hash(manifest)
         coverage = {"status": "PASS", "reason": "Проверено"}

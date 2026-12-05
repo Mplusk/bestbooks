@@ -106,7 +106,7 @@ def test_actor_only_visibility_respects_time_layer_branch_and_global_consumers(f
 
 def test_historical_marker_checks_saved_bundle_and_commit_ancestry(monkeypatch):
     """Simulated provider verifiers isolate stale-head and tampering checks."""
-    from bookfactory import omission_canon, portable_review_bundle, intentions, anchor_local_certificate
+    from bookfactory import branches, omission_canon, portable_review_bundle, intentions
 
     quote = "Тим решил показать письмо Соне."
     timing = {"at": "101", "calendar_id": "story", "layer": "reality", "justification": "Утром",
@@ -149,7 +149,7 @@ def test_historical_marker_checks_saved_bundle_and_commit_ancestry(monkeypatch):
     monkeypatch.setattr(portable_review_bundle, "verify", lambda *a: True)
     monkeypatch.setattr(portable_review_bundle, "verify_intention", lambda *a: {"fact_hash": manifest_hash(atom)})
     monkeypatch.setattr(intentions, "validate_entities", lambda *a: intent)
-    monkeypatch.setattr(anchor_local_certificate, "chain_to_scene", lambda *a, **k: (commit, commit))
+    monkeypatch.setattr(branches, "chain_to_scene", lambda *a, **k: (commit, commit))
     with patch("bookfactory.branches.main_branch", return_value=SimpleNamespace(id="branch", canon_head_id="later")):
         assert omission_canon.historical_intention_marker(DB(), "p", fact)[:3] == ("story", "reality", 101)
         approval["recipient_entity_id"] = "foreign"
@@ -157,7 +157,7 @@ def test_historical_marker_checks_saved_bundle_and_commit_ancestry(monkeypatch):
         with pytest.raises(HTTPException): omission_canon.historical_intention_marker(DB(), "p", fact)
         approval["recipient_entity_id"] = "sonya"
         report.coverage["evidence_hash"] = manifest_hash({k: v for k, v in report.coverage.items() if k != "evidence_hash"})
-        monkeypatch.setattr(anchor_local_certificate, "chain_to_scene", lambda *a, **k: None)
+        monkeypatch.setattr(branches, "chain_to_scene", lambda *a, **k: None)
         with pytest.raises(HTTPException): omission_canon.historical_intention_marker(DB(), "p", fact)
 
 

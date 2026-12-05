@@ -356,6 +356,10 @@ class DeepSeekAdapter:
                 {"role": "user", "content": payload}], "max_tokens": limit, "stream": stream}
         if schema:
             body["response_format"] = {"type": "json_object"}
+            if model == "deepseek-flash":
+                # The provider counts reasoning against max_tokens. Keep the
+                # output budget available for the required structured report.
+                body["thinking"] = {"type": "disabled"}
         if stream:
             chunks, usage, actual, ident, finish = [], {}, None, None, None
             with self.client.stream("POST", "https://api.deepseek.com/chat/completions", json=body) as response:

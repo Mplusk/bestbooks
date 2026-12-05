@@ -16,6 +16,8 @@ def test_original_pinned_predecessor_and_archive_roundtrip(isolated_engine, tmp_
     from bookfactory.book_audits import BookAudit, build_book_manifest
     from bookfactory import jobs, book_audits, lqe_publication
     from bookfactory.literature import Scene, Revision, Validation, manifest_hash, uid
+    # This synthetic fixture isolates historical-book archive behavior.
+    monkeypatch.setattr(literature, "require_current_scene_review_method", lambda *_: None)
 
     monkeypatch.setenv("BLOB_DIR", str(tmp_path / "blobs"))
     factory = sessionmaker(isolated_engine, expire_on_commit=False)

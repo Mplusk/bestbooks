@@ -9,6 +9,7 @@
 ```mermaid
 erDiagram
     accepted_candidate_resolutions
+    anchor_disclosure_archive
     anchor_disclosure_continuations
     anchor_disclosure_local_certificates
     anchor_disclosure_tasks
@@ -279,6 +280,16 @@ erDiagram
 | `snapshot_hash` | VARCHAR(64) | нет | — |
 | `record_hash` | VARCHAR(64) | нет | — |
 | `created_at` | TIMESTAMP WITH TIME ZONE | нет | — |
+
+## anchor_disclosure_archive
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `seq` | INTEGER | нет | PK |
+| `source_table` | VARCHAR(64) | нет | — |
+| `payload` | JSON | нет | — |
+| `archived_at` | INTEGER | нет | — |
+| `imported` | BOOLEAN | нет | — |
 
 ## anchor_disclosure_continuations
 

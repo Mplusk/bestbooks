@@ -186,19 +186,28 @@ def stage_anchor(project_id: str, scene_id: str, body: AnchorInput, db: Session)
     # author edits the scene into a new revision to reconsider its time anchor.
     from .branches import BranchHead
 
-    if current.accepted_revision_id == body.expected_revision_id or db.scalar(
+    revision = db.get(Revision, body.expected_revision_id)
+    fact_for_gate = db.get(Fact, body.fact_id)
+    # Исключение: создание (не перезапись) привязки для ещё не принятого
+    # предложения не меняет время уже принятого канона — путь canon-append.
+    allows_new_proposal_anchor = (
+        body.expected_version is None
+        and fact_for_gate is not None
+        and fact_for_gate.status != "accepted"
+    )
+    if not allows_new_proposal_anchor and (current.accepted_revision_id == body.expected_revision_id or db.scalar(
         select(BranchHead.scene_id)
         .where(
             BranchHead.scene_id == scene_id,
             BranchHead.accepted_revision_id == body.expected_revision_id,
         )
         .limit(1)
-    ):
+    )):
         raise HTTPException(
             409, "Время принятой ревизии неизменно; создайте новую ревизию"
         )
     revision = db.get(Revision, body.expected_revision_id)
-    fact = db.get(Fact, body.fact_id)
+    fact = fact_for_gate
     if (
         not revision
         or revision.scene_id != scene_id

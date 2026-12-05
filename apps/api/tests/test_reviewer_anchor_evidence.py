@@ -64,7 +64,11 @@ def test_reviewers_receive_only_current_scene_accepted_evidence(isolated_engine,
         evidence = before["accepted_scene_anchor_evidence"]
         assert len(evidence) == 1 and evidence[0]["quote"] == "Тим открыл окно."
         assert evidence[0]["revision_id"] == first["revision_id"] and evidence[0]["at"] == "1000"
+        # Значение «Тайна будущей сцены» отсутствует в тексте сцены и является
+        # выводом из будущих событий: оно не должно попадать в контекст модели.
         assert "value" not in evidence[0] and "value" in evidence[0]["redacted_fields"]
+        assert evidence[0]["subject"] == "Тим" and evidence[0]["predicate"] == "scene_occurrence"
+        assert "Тайна будущей сцены" not in json.dumps(evidence, ensure_ascii=False)
         assert "тайну" not in json.dumps(evidence, ensure_ascii=False)
         assert "accepted_scene_anchor_evidence" not in jobs.extractor_payload(before, "")
         head = db.get(BranchHead, (branch.id, first["id"]))
@@ -121,6 +125,12 @@ def test_reviewers_receive_only_current_scene_accepted_evidence(isolated_engine,
                   SimpleNamespace(provider="openai"), role, before, "", [], {})
         sources = transport.payload["источники"]
         assert ("accepted_scene_anchor_evidence" in sources) == (role in {"continuity_reviewer", "style_reviewer"})
+        # Ни один провайдер не получает скрытое значение даже в составе доказательств.
+        assert "Тайна будущей сцены" not in payload_text(transport.payload)
+
+
+def payload_text(payload):
+    return json.dumps(payload, ensure_ascii=False)
 
 
 def test_prior_anchor_needs_two_complete_exact_independent_assessments():
@@ -137,7 +147,19 @@ def test_prior_anchor_needs_two_complete_exact_independent_assessments():
     for rows in ([], [review, review]):
         altered = {**selected, "style_reviewer": {"output": {"anchor_assessments": rows}}}
         assert "style_reviewer_anchor_coverage" in assess([anchor], altered, anchor["quote"], "PASS")[0]
-    assert assess([anchor | {"redacted_fields": ["value"]}], selected, anchor["quote"], "PASS")[0]
+    # Контрпример: модель ставит PASS, не видя скрытый смысл факта и не
+    # подтверждая ограничение проверки. Такой PASS отклоняется.
+    redacted_anchor = anchor | {"redacted_fields": ["value"]}
+    assert "style_reviewer_anchor_evidence" in assess(
+        [redacted_anchor], selected, anchor["quote"], "PASS")[0]
+    # Явное признание ограничения не подтверждает скрытый смысл.
+    scoped = {role: {"output": {"anchor_assessments": [dict(review, disclosure_scope="redacted")]}}
+              for role in ("continuity_reviewer", "style_reviewer")}
+    assert set(assess([redacted_anchor], scoped, anchor["quote"], "PASS")[0]) == {
+        "continuity_reviewer_anchor_redacted", "style_reviewer_anchor_redacted"
+    }
+    # И наоборот: scope="redacted" для полностью раскрытой привязки недопустим.
+    assert assess([anchor], scoped, anchor["quote"], "PASS")[0]
     failed = {**selected, "style_reviewer": {"output": {"anchor_assessments": [review | {"status": "FAIL"}]}}}
     assert assess([anchor], failed, anchor["quote"], "PASS")[1][0]["severity"] == "major"
     # Existing historical reports without this new evidence are unaffected.
@@ -146,17 +168,16 @@ def test_prior_anchor_needs_two_complete_exact_independent_assessments():
 
 
 @pytest.mark.parametrize("kind", ["review", "write"])
-def test_review_with_redacted_prior_anchor_stops_before_provider(monkeypatch, kind):
+def test_accepted_scene_with_paraphrased_anchor_is_not_blocked(monkeypatch, kind):
     monkeypatch.setattr(jobs, "scene_context", lambda *_: {
-        "accepted_scene_anchor_evidence": [{"redacted_fields": ["subject", "value"]}],
+        "scene_revision_id": "rev", "text": "Тим открыл окно.", "plan": {"id": "p"}, "style": {"id": "s"},
+        "accepted_scene_anchor_evidence": [{"anchor_id": "a", "value": "Перефраз", "redacted_fields": []}],
     })
-    calls = []
-    monkeypatch.setattr(jobs, "adapter", lambda *_: calls.append(True))
-    with pytest.raises(HTTPException) as error:
+    class ReachedSceneLookup(Exception): pass
+    def reached(*_): raise ReachedSceneLookup()
+    monkeypatch.setattr(literature, "scene", reached)
+    with pytest.raises(ReachedSceneLookup):
         jobs.start(None, jobs.TaskInput(project_id="p", scene_id="s", kind=kind))
-    assert error.value.status_code == 409
-    assert "участник" in error.value.detail and "значение" in error.value.detail
-    assert "модель не вызвана" in error.value.detail and not calls
 
 
 def test_empty_new_draft_is_not_blocked_by_anchor_preflight(monkeypatch):

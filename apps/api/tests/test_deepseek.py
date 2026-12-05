@@ -24,6 +24,8 @@ def test_catalog_and_json_mode():
         assert req.url.host == "api.deepseek.com" and req.url.path == "/chat/completions"
         body = json.loads(req.content)
         assert body["response_format"] == {"type": "json_object"}
+        assert body["thinking"] == {"type": "disabled"}
+        assert body["max_tokens"] == 256
         assert '"ok"' in body["messages"][0]["content"] and "JSON" in body["messages"][0]["content"]
         return httpx.Response(200, json={"model": "deepseek-flash", "id": "r", "choices": [{"message": {"content": '{"ok":true}', "reasoning_content": "do not leak"}, "finish_reason": "stop"}]})
     a = adapter(handle)
@@ -35,6 +37,7 @@ def test_catalog_and_json_mode():
 
 def test_stream_reasoning_is_not_text():
     def handle(req):
+        assert "thinking" not in json.loads(req.content)
         return httpx.Response(200, text='data: {"choices":[{"delta":{"reasoning_content":"hidden","content":"Да"},"finish_reason":null}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
     a = adapter(handle)
     parts = []

@@ -789,6 +789,51 @@
         "title": "Candidate",
         "type": "object"
       },
+      "CanonAppend": {
+        "additionalProperties": false,
+        "properties": {
+          "check_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Check Id",
+            "type": "string"
+          },
+          "expected_canon_head_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Canon Head Id"
+          },
+          "expected_revision_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Expected Revision Id",
+            "type": "string"
+          },
+          "fact_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Fact Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "check_id",
+          "expected_revision_id",
+          "fact_ids"
+        ],
+        "title": "CanonAppend",
+        "type": "object"
+      },
       "CapabilityInput": {
         "properties": {
           "family": {
@@ -10196,6 +10241,65 @@
         "summary": "Imported History",
         "tags": [
           "Разбор кандидатов принятой сцены"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/canon-append": {
+      "post": {
+        "operationId": "append_to_canon_api_v1_projects__project_id__scenes__scene_id__canon_append_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CanonAppend"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Append To Canon",
+        "tags": [
+          "Дополнение канона"
         ]
       }
     },

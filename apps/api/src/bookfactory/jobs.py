@@ -215,9 +215,13 @@ for _reviewer in ("continuity_reviewer", "style_reviewer"):
         "ранее принятый факт и его время с точной цитатой текущей сцены и новым извлечением. "
         "Не меняй факт, время или канон ради совпадения. Эти сведения не доказывают "
         "полноту нового извлечения; redacted_fields означает, что эти поля не переданы, "
-        "и их нельзя угадывать. Для каждой привязки верни ровно одну anchor_assessments "
+        "и их нельзя угадывать; само наличие скрытых полей не является противоречием и "
+        "не повод для INCONCLUSIVE. Для каждой привязки верни ровно одну anchor_assessments "
         "с точными anchor_id, anchor_version, fingerprint, quote, статусом и объяснением. "
-        "При скрытых критичных полях, неясном участнике, состоянии или времени ставь "
+        "Если у привязки есть redacted_fields, обязательно укажи disclosure_scope=\"redacted\": "
+        "тогда PASS означает только совпадение цитаты, версии и времени, а не проверку скрытого "
+        "смысла; без redacted_fields укажи disclosure_scope=\"full\". "
+        "При неясном участнике, состоянии или времени ставь "
         "INCONCLUSIVE. При противоречии ставь FAIL. Если привязок нет, верни пустой список. "
         "Спорные различия опиши с цитатой. "
         " Для каждого scene_occurrence независимо проверь исходный текст, план и контекст. "
@@ -271,6 +275,9 @@ class AnchorAssessment(BaseModel):
     quote: str
     status: Literal["PASS", "FAIL", "INCONCLUSIVE"]
     reason: str
+    # Required when the anchor evidence lists redacted_fields: the reviewer
+    # explicitly confirms it assessed only the disclosed quote/time evidence.
+    disclosure_scope: Literal["full", "redacted"] = "full"
 
 
 class Report(BaseModel):
@@ -914,7 +921,6 @@ def scene_context(db, project_id, scene_id, branch_id=None, *, include_disclosur
     snapshot = jsonable_encoder(snapshot)
     if include_disclosure and branch_id is None and snapshot.get("accepted_scene_anchor_evidence"):
         from .anchor_disclosure import apply_verified
-
         snapshot = apply_verified(db, project_id, scene_id, snapshot)
     return snapshot
 
