@@ -66,7 +66,7 @@ def test_effect_review_queue_and_durable_worker(fixture, monkeypatch):
     monkeypatch.setattr(jobs, "SessionLocal", factory)
     monkeypatch.setattr(jobs, "heartbeat", lambda *a, **k: nullcontext())
     monkeypatch.setattr(jobs, "adapter", lambda c: FakeAdapter())
-    monkeypatch.setattr(capabilities, "generation_limits", lambda *a: (64000, 8000))
+    monkeypatch.setattr(capabilities, "generation_limits", lambda *a, **k: (64000, 8000))
     monkeypatch.setattr(capabilities, "observe", lambda *a: None)
     jobs.execute.run(run_id)
     jobs.execute.run(run_id)
