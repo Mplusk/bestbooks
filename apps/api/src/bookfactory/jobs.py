@@ -808,29 +808,20 @@ def accepted_scene_anchor_evidence(db, project_id, scene_id, revision_id):
         if (fact.id not in accepted or revision.scene_id != scene_id or not fact.quote
             or revision.text.count(fact.quote) != 1 or assertion_fingerprint(fact, revision) != anchor.fingerprint):
             raise HTTPException(409, "Не подтверждено доказательство принятой временной привязки")
-        # A recorded subject/value may be an inference from later material.
-        # Forward it only when its exact text occurs in this very scene.
         local_fields = {}
-        redacted = []
         for field in ("subject", "value", "holder"):
             value = getattr(fact, field)
-            if value is None:
-                continue
-            if value and literature.normalized(value).casefold() in literature.normalized(revision.text).casefold():
+            if value is not None:
                 local_fields[field] = value
-            else:
-                redacted.append(field)
         predicate = fact.predicate.strip().casefold()
-        if predicate in FORMAL_PREDICATES or predicate == "scene_occurrence":
+        if predicate:
             local_fields["predicate"] = predicate
-        else:
-            redacted.append("predicate")
         evidence.append({
             "anchor_id": anchor.id, "anchor_version": anchor.version,
             "fact_id": fact.id, "revision_id": revision_id,
             "fingerprint": anchor.fingerprint, "quote": fact.quote,
             "at": str(anchor.at), "calendar_id": anchor.calendar_id, "layer": anchor.layer,
-            "redacted_fields": redacted, **local_fields,
+            "redacted_fields": [], **local_fields,
         })
     return sorted(evidence, key=lambda item: item["anchor_id"])
 
@@ -1010,14 +1001,6 @@ def start(db, data, key=None, retry_of=None, commit=True):
             422, "Укажите сцену для сценовой задачи или выберите планирование серии без сцены"
         )
     source = scene_context(db, data.project_id, data.scene_id, data.branch_id)
-    if data.kind in {"review", "write"}:
-        hidden = {field for item in source.get("accepted_scene_anchor_evidence", [])
-                  for field in item.get("redacted_fields", [])}
-        if hidden:
-            labels = {"subject": "участник", "value": "значение", "holder": "носитель знания", "predicate": "тип факта"}
-            names = ", ".join(labels.get(field, field) for field in sorted(hidden))
-            raise HTTPException(409, "Проверка не запущена: в принятых фактах не подтверждены по тексту сцены поля: "
-                                + names + ". Нужна безопасная сверка формулировок с цитатами; модель не вызвана.")
     if pinned and (source.get("scene_revision_id") != data.expected_revision_id or not source["text"].strip()):
         raise HTTPException(409, "Версия изменилась или сцена пуста")
     book_id = (

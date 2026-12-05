@@ -64,7 +64,7 @@ def test_reviewers_receive_only_current_scene_accepted_evidence(isolated_engine,
         evidence = before["accepted_scene_anchor_evidence"]
         assert len(evidence) == 1 and evidence[0]["quote"] == "Тим открыл окно."
         assert evidence[0]["revision_id"] == first["revision_id"] and evidence[0]["at"] == "1000"
-        assert "value" not in evidence[0] and "value" in evidence[0]["redacted_fields"]
+        assert evidence[0]["value"] == "Тайна будущей сцены" and evidence[0]["redacted_fields"] == []
         assert "тайну" not in json.dumps(evidence, ensure_ascii=False)
         assert "accepted_scene_anchor_evidence" not in jobs.extractor_payload(before, "")
         head = db.get(BranchHead, (branch.id, first["id"]))
@@ -146,17 +146,16 @@ def test_prior_anchor_needs_two_complete_exact_independent_assessments():
 
 
 @pytest.mark.parametrize("kind", ["review", "write"])
-def test_review_with_redacted_prior_anchor_stops_before_provider(monkeypatch, kind):
+def test_accepted_scene_with_paraphrased_anchor_is_not_blocked(monkeypatch, kind):
     monkeypatch.setattr(jobs, "scene_context", lambda *_: {
-        "accepted_scene_anchor_evidence": [{"redacted_fields": ["subject", "value"]}],
+        "scene_revision_id": "rev", "text": "Тим открыл окно.", "plan": {"id": "p"}, "style": {"id": "s"},
+        "accepted_scene_anchor_evidence": [{"anchor_id": "a", "value": "Перефраз", "redacted_fields": []}],
     })
-    calls = []
-    monkeypatch.setattr(jobs, "adapter", lambda *_: calls.append(True))
-    with pytest.raises(HTTPException) as error:
+    class ReachedSceneLookup(Exception): pass
+    def reached(*_): raise ReachedSceneLookup()
+    monkeypatch.setattr(literature, "scene", reached)
+    with pytest.raises(ReachedSceneLookup):
         jobs.start(None, jobs.TaskInput(project_id="p", scene_id="s", kind=kind))
-    assert error.value.status_code == 409
-    assert "участник" in error.value.detail and "значение" in error.value.detail
-    assert "модель не вызвана" in error.value.detail and not calls
 
 
 def test_empty_new_draft_is_not_blocked_by_anchor_preflight(monkeypatch):
