@@ -477,6 +477,10 @@ def audit_chapter(audit_id):
                 return payload, count <= cap * 0.9
 
             segmented = literary and work["segments"] is not None
+            if literary and not segmented and len(data["scenes"]) == 1:
+                # This restriction follows from the frozen prompt and is
+                # included in the token count before contacting the model.
+                schema = lqe_chapters.provider_schema(schema, 1)
             if not segmented:
                 payload, fits = prepare(system, data)
                 segmented = literary and not fits and len(manifest["scenes"]) > 1 and not work["retry_instruction"]

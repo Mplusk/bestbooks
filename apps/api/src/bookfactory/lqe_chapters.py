@@ -1,6 +1,7 @@
 """Literary review of complete ordered main-branch chapters in the chapter audit queue."""
 
 import hashlib
+from copy import deepcopy
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -42,6 +43,36 @@ class Transition(lqe_quality.Strict):
 
 class ChapterQuality(lqe_quality.QualityReview):
     transitions: list[Transition]
+
+
+def single_scene_output(scenes, raw):
+    """Recognize only the observed no-transition placeholder, preserving raw evidence."""
+    if len(scenes) != 1 or not isinstance(raw, dict) or raw.get("findings") != []:
+        return raw
+    transitions = raw.get("transitions")
+    if not isinstance(transitions, list) or len(transitions) != 1:
+        return raw
+    revision = scenes[0]["revision_id"]
+    placeholder = {
+        "left_revision_id": revision,
+        "right_revision_id": revision,
+        "left_quote": "",
+        "right_quote": "",
+        "reason": "Проверяемая глава содержит одну сцену, поэтому переходов между соседними сценами нет.",
+        "status": "INCOMPLETE",
+    }
+    if transitions[0] != placeholder:
+        return raw
+    return {**raw, "transitions": []}
+
+
+def provider_schema(schema, scene_count):
+    """Narrow the existing schema without modifying the frozen audit manifest."""
+    if scene_count != 1:
+        return schema
+    constrained = deepcopy(schema)
+    constrained["properties"]["transitions"]["maxItems"] = 0
+    return constrained
 
 
 def members(db, p, c, lock=False):
@@ -181,10 +212,11 @@ def current_manifest(db, row):
 def assess(manifest, raw):
     from .intention_audit_evidence import require_supported_chapter_manifest
     require_supported_chapter_manifest(manifest)
-    parsed = ChapterQuality.model_validate(
-        {k: v for k, v in raw.items() if k not in ("_actual_model", "_response_id")}
-    )
     scenes = manifest["scenes"]
+    parsed = ChapterQuality.model_validate(
+        {k: v for k, v in single_scene_output(scenes, raw).items()
+         if k not in ("_actual_model", "_response_id")}
+    )
     text = "\n\n".join(s["source"]["text"] for s in scenes)
     review = parsed.model_dump(exclude={"transitions"})
     quality = lqe_quality.assess(text, review, manifest["policy"]["values"])

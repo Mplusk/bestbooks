@@ -20,6 +20,7 @@ SYNTHESIS = """
 
 def excerpts(scene, output):
     text = scene["source"]["text"]
+    output = lqe_chapters.single_scene_output([scene], output)
     return {
         "revision_id": scene["revision_id"],
         "title": scene["title"],
