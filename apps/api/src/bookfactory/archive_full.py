@@ -1908,8 +1908,10 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
     for r in data.revisions:
         if r.scene_id not in scenes or digest(r.text) != r.sha256:
             raise ValueError("Ревизия или её хеш неверны")
-        if r.source not in ("human", "ai", "import", "restore", "reviewed_edit"):
+        if r.source not in ("human", "ai", "ai_variant", "import", "restore", "reviewed_edit"):
             raise ValueError("Неизвестный источник ревизии")
+        if r.source == "ai_variant" and not r.parent_id:
+            raise ValueError("У альтернативы отсутствует исходная ревизия")
         if r.parent_id and (
             r.parent_id not in revs
             or revs[r.parent_id].scene_id != r.scene_id

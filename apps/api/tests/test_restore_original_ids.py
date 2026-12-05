@@ -88,6 +88,34 @@ def test_restore_dates_across_postgres_and_sqlite(tmp_path, legacy):
         eb.dispose()
 
 
+def test_late_ai_variant_survives_without_replacing_current_text(tmp_path):
+    a, ea = client_for(tmp_path / "a.db")
+    b, eb = client_for(tmp_path / "b.db")
+    try:
+        pid = a.post("/api/v1/projects", json={"title": "Мир"}).json()["id"]
+        url = f"/api/v1/projects/{pid}"
+        bid = a.post(url + "/books", json={"title": "Книга"}).json()["id"]
+        scene = a.post(f"{url}/books/{bid}/scenes", json={"title": "Сцена", "text": "Утро."}).json()
+        sid, parent = scene["id"], scene["revision_id"]
+        route = f"{url}/scenes/{sid}"
+        current = a.put(route, json={"expected_revision_id": parent, "text": "Рассвет."}).json()
+        with sessionmaker(ea).begin() as db:
+            variant = literature.save_alternate(db, pid, sid, parent, "Светает.", "synthetic")
+            assert variant
+        archive = a.get(url + "/archive-export?include_evidence=true")
+        assert archive.status_code == 200
+        assert post_archive(b, archive.content).status_code == 201
+        assert b.get(route).json()["revision_id"] == current["revision_id"]
+        with sessionmaker(eb)() as db:
+            rev = db.get(literature.Revision, variant)
+            assert (rev.source, rev.parent_id, rev.text) == ("ai_variant", parent, "Светает.")
+    finally:
+        a.close()
+        b.close()
+        ea.dispose()
+        eb.dispose()
+
+
 def test_two_original_id_restores_and_busy_installation_rejected(tmp_path):
     a, ea = client_for(tmp_path / "a.db")
     b, eb = client_for(tmp_path / "b.db")
