@@ -8,6 +8,8 @@ import hashlib
 import json
 import re
 
+from .formal_predicates import FORMAL_PREDICATES
+
 METHOD = "independent-scene-spans-v1"
 MAX_SPAN_CHARS = 800
 TARGET_SPAN_CHARS = 350
@@ -20,8 +22,8 @@ INSTRUCTION = (
     "COVERED означает, что все важные события, состояния, знания, решения и "
     "причинные связи фрагмента присутствуют в извлечениях с подходящим типом; перечисли точные "
     "цитаты соответствующих извлечённых фактов в extracted_quotes. "
-    "Записи scene_occurrence и unclassified не подтверждают сохранение значимого события. "
-    "Если важное событие названо бытовым действием или осталось unclassified, "
+    "Записи scene_occurrence, story_event и unclassified не подтверждают сохранение значимого события в каноне. "
+    "Если важное событие названо бытовым действием или осталось предложением story_event или unclassified, "
     "пометь MISSING и объясни точную ошибку и нужное исправление. "
     "NO_SIGNIFICANT_FACTS ставь только если фрагмент не содержит важных фактов; "
     "extracted_quotes и omissions тогда пустые. MISSING означает, что хотя бы "
@@ -114,7 +116,9 @@ def assess(text, extracted_facts, selected, expected_manifest):
     formal_quotes = {item["quote"] for item in extracted_facts
                      if isinstance(item, dict) and isinstance(item.get("quote"), str)
                      and item.get("quote") and isinstance(item.get("predicate"), str)
-                     and item["predicate"].strip().casefold() not in {"scene_occurrence", "unclassified"}}
+                     and item["predicate"].strip().casefold() not in {"scene_occurrence", "story_event", "unclassified"}
+                     and (item.get("modality", "narrated_observation") != "narrated_observation"
+                          or item["predicate"].strip().casefold() in FORMAL_PREDICATES)}
 
     def linked_to_chunk(quote, chunk, permitted):
         if not isinstance(quote, str) or not quote or quote not in permitted:

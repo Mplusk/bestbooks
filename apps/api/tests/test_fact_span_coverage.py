@@ -105,6 +105,17 @@ def test_complete_evidence_requires_a_formal_fact_in_each_relevant_span():
     assert coverage.assess(TEXT + " Изменено.", facts, reviewed(assessments), coverage.manifest(TEXT))[0]
 
 
+@pytest.mark.parametrize("predicate", ["depart", "story_event"])
+def test_unknown_narrated_event_does_not_count_as_formal_coverage(predicate):
+    facts = FACTS + [{"predicate": predicate, "quote": "Лиса спрятала ключ.",
+                      "modality": "narrated_observation"}]
+    assessments = rows()
+    assessments[2].update(status="COVERED", extracted_quotes=["Лиса спрятала ключ."], omissions=[])
+    missing, issues, _ = coverage.assess(TEXT, facts, reviewed(assessments), coverage.manifest(TEXT))
+    assert set(missing) == {"continuity_reviewer_extraction_span_coverage", "style_reviewer_extraction_span_coverage"}
+    assert not issues
+
+
 def test_spans_cover_unicode_newlines_and_long_words_and_are_bounded():
     text = "Первое!\r\n" + "Ж" * 810 + "  Конец?"
     chunks = coverage.spans(text)
