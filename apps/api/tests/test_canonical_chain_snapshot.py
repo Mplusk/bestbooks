@@ -72,12 +72,13 @@ def test_chain_snapshot_checks_two_restored_project_copies(isolated_engine):
         original_head = _admit(db, _prepare(db))
         original = chain.capture_chain(db, "p", original_head)
 
-        def restore(source, prefix):
+        def restore(source):
             data = source["data"]
             ids = {identifier for rows in data["records"].values() for identifier in rows}
             ids |= {data["project_id"]}
             ids |= {row["book_id"] for row in data["records"]["scene"].values()}
-            mapping = {identifier: prefix + identifier for identifier in ids}
+            # Use the same 36-character identifiers as the real importer.
+            mapping = {identifier: literature.uid() for identifier in ids}
             db.add(literature.Project(id=mapping[data["project_id"]], title="копия", wizard_config={}))
             db.flush()
             for book_id in {row["book_id"] for row in data["records"]["scene"].values()}:
@@ -89,13 +90,13 @@ def test_chain_snapshot_checks_two_restored_project_copies(isolated_engine):
                 db.flush()
             return mapping
 
-        first_map = restore(original, "one-")
-        assert chain.verify_chain_mapping(db, "one-p", original, first_map)
-        first = chain.capture_chain(db, "one-p", first_map[original_head])
-        second_map = restore(first, "two-")
+        first_map = restore(original)
+        assert chain.verify_chain_mapping(db, first_map["p"], original, first_map)
+        first = chain.capture_chain(db, first_map["p"], first_map[original_head])
+        second_map = restore(first)
         composed = {key: second_map[value] for key, value in first_map.items()}
-        assert chain.verify_chain_mapping(db, "two-one-p", original, composed)
+        assert chain.verify_chain_mapping(db, composed["p"], original, composed)
         wrong_type = dict(composed)
         wrong_type[original_head], wrong_type["s"] = wrong_type["s"], wrong_type[original_head]
         with pytest.raises(ValueError):
-            chain.verify_chain_mapping(db, "two-one-p", original, wrong_type)
+            chain.verify_chain_mapping(db, composed["p"], original, wrong_type)
