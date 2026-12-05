@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import DateTime, ForeignKey, String, or_, select, text
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
@@ -369,6 +369,14 @@ class ArchivedDecisionEventRecord(BaseModel):
     actor_snapshot: dict
 
 
+class AnchorDisclosureArchiveRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source_table: str
+    payload: dict
+    archived_at: int
+    payload_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class HistoricalBookRecord(BaseModel):
     id: str
     book_id: str
@@ -414,6 +422,7 @@ class Archive(BaseModel):
     archived_omission_proposals: list[ArchivedOmissionProposalRecord] = Field(default_factory=list, max_length=100000)
     archived_decision_canon: list[ArchivedDecisionCanonRecord] = Field(default_factory=list, max_length=100000)
     archived_decision_events: list[ArchivedDecisionEventRecord] = Field(default_factory=list, max_length=100000)
+    anchor_disclosure_archive: list[AnchorDisclosureArchiveRecord] = Field(default_factory=list, max_length=100000)
     historical_books: list[HistoricalBookRecord] = Field(default_factory=list, max_length=50000)
 
 
@@ -895,6 +904,13 @@ def export_archive(
         for x in candidate_rows)
     archived_decisions = [values(x, ("id", "scene_id", "revision_id", "fact_id", "provenance"))
         for x in db.scalars(select(ArchivedDecision).where(ArchivedDecision.project_id == project_id)).all()]
+    from .anchor_disclosure_archive import AnchorDisclosureArchive
+    disclosure_archive = [
+        {"source_table": x.source_table, "payload": x.payload, "archived_at": x.archived_at,
+         "payload_sha256": manifest_hash(x.payload)}
+        for x in db.scalars(select(AnchorDisclosureArchive)).all()
+        if isinstance(x.payload, dict) and x.payload.get("project_id") == project_id
+    ]
     for decision in db.scalars(select(ExtractionDecision).where(ExtractionDecision.project_id == project_id)).all():
         from .jobs import Run
         run = db.get(Run, decision.run_id)
@@ -1299,6 +1315,7 @@ def export_archive(
         archived_omission_proposals=archived_omission_proposals,
         archived_decision_canon=archived_decision_canon,
         archived_decision_events=archived_decision_events,
+        anchor_disclosure_archive=disclosure_archive,
         historical_books=[
             values(
                 x,
@@ -1415,6 +1432,17 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
     ids = [x.id for group in groups for x in group]
     if len(ids) != len(set(ids)):
         raise ValueError("Повторяющийся ID")
+    allowed_disclosure_tables = {
+        "anchor_disclosure_tasks",
+        "anchor_disclosure_continuations",
+        "anchor_disclosure_local_certificates",
+    }
+    for row in data.anchor_disclosure_archive:
+        if (row.source_table not in allowed_disclosure_tables
+                or not isinstance(row.payload, dict)
+                or row.payload.get("project_id") != data.source_project_id
+                or manifest_hash(row.payload) != row.payload_sha256):
+            raise ValueError("Повреждена архивная история сверки привязок")
     if data.source_project_id and data.source_project_id in ids:
         raise ValueError("ID проекта совпадает с ID объекта")
     books = {x.id for x in data.books}
@@ -2905,6 +2933,13 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
                 revision_id=ids[x.revision_id], commit_id=ids[x.commit_id], original_fact_id=ids[x.original_fact_id],
                 decision_id=ids[x.decision_id], validation_id=ids[x.validation_id], actor_entity_id=ids[x.actor_entity_id],
                 original=x.original, actor_snapshot=x.actor_snapshot))
+        if data.anchor_disclosure_archive:
+            from .anchor_disclosure_archive import AnchorDisclosureArchive
+            for x in data.anchor_disclosure_archive:
+                db.add(AnchorDisclosureArchive(
+                    source_table=x.source_table,
+                    payload=remap_refs(x.payload, ids),
+                    archived_at=x.archived_at))
         for x in data.attestations:
             db.add(
                 RestoreAttestation(

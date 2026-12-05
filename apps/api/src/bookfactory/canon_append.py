@@ -54,6 +54,9 @@ def append_to_canon(project_id: str, scene_id: str, body: CanonAppend, db: Sessi
     ):
         raise HTTPException(409, "Обязательные проверки не завершены")
     literature.require_current_scene_review_method(db, project_id, scene_id, report)
+    from .lqe_independent import require_latest_for_acceptance
+
+    require_latest_for_acceptance(db, project_id, scene_id, obj.revision_id, report.created_at)
     from .branches import BranchHead, CanonCommit, main_branch
     from .jobs import scene_context
 
@@ -101,8 +104,7 @@ def append_to_canon(project_id: str, scene_id: str, body: CanonAppend, db: Sessi
     if decisions and not report.coverage.get("identity_links"):
         raise HTTPException(409, "Принятие с авторскими решениями требует проверки связей")
 
-    comparison_key, dedup_key, _ = fact_identity_factory(db, project_id)
-    assert_no_temporal_conflicts(db, project_id, facts)
+    _, dedup_key, _ = fact_identity_factory(db, project_id)
 
     # Never displace or duplicate existing canon: a fact already accepted in
     # meaning and time is not re-accepted, and duplicates inside the batch lose.
@@ -113,12 +115,18 @@ def append_to_canon(project_id: str, scene_id: str, body: CanonAppend, db: Sessi
             Fact.source_revision_id == obj.revision_id,
         )
     ).all()
+    # Contradictions are checked against the whole resulting canon, not only
+    # inside the batch: a new value incompatible with a retained fact is 409.
+    assert_no_temporal_conflicts(db, project_id, [*existing, *facts])
     taken = {dedup_key(f) for f in existing}
+    existing_by_key = {dedup_key(f): f for f in existing}
     unique = {}
+    superseded = []
     for fact in sorted(facts, key=lambda f: f.id):
         key = dedup_key(fact)
         if key in taken or key in unique:
             fact.status = "superseded"
+            superseded.append((fact, existing_by_key.get(key) or unique.get(key)))
         else:
             unique[key] = fact
             fact.status = "accepted"
@@ -126,6 +134,20 @@ def append_to_canon(project_id: str, scene_id: str, body: CanonAppend, db: Sessi
     if not proposed:
         raise HTTPException(409, "Все выбранные факты уже присутствуют в каноне")
     require_links(db, project_id, decisions, report.coverage, proposed)
+
+    # Evidence rows reference the extracted (possibly duplicate) proposal IDs,
+    # while the commit keeps the originally accepted fact IDs. Re-key the
+    # occurrence rows onto the retained facts so archive validation matches.
+    rows = list(report.coverage.get("scene_occurrences", []))
+    if superseded and rows:
+        keyed = {r.get("fact_id"): r for r in rows}
+        additions = []
+        for duplicate, retained in superseded:
+            row = keyed.get(duplicate.id)
+            if retained is not None and row is not None and retained.id not in keyed:
+                additions.append({**row, "fact_id": retained.id})
+        if additions:
+            report.coverage = {**report.coverage, "scene_occurrences": rows + additions}
 
     head = db.get(BranchHead, (main.id, scene_id))
     if head is None or head.draft_revision_id != obj.revision_id:

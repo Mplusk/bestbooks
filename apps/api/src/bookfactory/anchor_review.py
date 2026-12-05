@@ -20,6 +20,7 @@ def assess(anchors, selected, text, independent_review):
             continue
         for item in anchors:
             row = next(row for row in rows if row.get("anchor_id") == item.get("anchor_id"))
+            redacted = item.get("redacted_fields") or []
             if (type(row.get("anchor_version")) is not int
                 or any(row.get(key) != item.get(key) for key in ("anchor_version", "fingerprint", "quote"))
                 or not isinstance(row.get("reason"), str) or not row["reason"].strip()
@@ -28,6 +29,12 @@ def assess(anchors, selected, text, independent_review):
             elif row.get("status") == "FAIL":
                 issues.append({"category": "ANCHOR_REVIEW", "severity": "major", "quote": item["quote"],
                                "description": row["reason"], "anchor_id": item["anchor_id"], "role": role})
+            elif redacted and row.get("disclosure_scope") != "redacted":
+                # PASS над скрытым смыслом недопустим: рецензент обязан явно
+                # подтвердить, что оценивал только переданные доказательства.
+                incomplete.append(role + "_anchor_evidence")
+            elif not redacted and row.get("disclosure_scope") == "redacted":
+                incomplete.append(role + "_anchor_evidence")
             elif row.get("status") != "PASS":
                 incomplete.append(role + "_anchor_review")
     return incomplete, issues

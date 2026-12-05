@@ -218,6 +218,9 @@ for _reviewer in ("continuity_reviewer", "style_reviewer"):
         "и их нельзя угадывать; само наличие скрытых полей не является противоречием и "
         "не повод для INCONCLUSIVE. Для каждой привязки верни ровно одну anchor_assessments "
         "с точными anchor_id, anchor_version, fingerprint, quote, статусом и объяснением. "
+        "Если у привязки есть redacted_fields, обязательно укажи disclosure_scope=\"redacted\": "
+        "тогда PASS означает только совпадение цитаты, версии и времени, а не проверку скрытого "
+        "смысла; без redacted_fields укажи disclosure_scope=\"full\". "
         "При неясном участнике, состоянии или времени ставь "
         "INCONCLUSIVE. При противоречии ставь FAIL. Если привязок нет, верни пустой список. "
         "Спорные различия опиши с цитатой. "
@@ -272,6 +275,9 @@ class AnchorAssessment(BaseModel):
     quote: str
     status: Literal["PASS", "FAIL", "INCONCLUSIVE"]
     reason: str
+    # Required when the anchor evidence lists redacted_fields: the reviewer
+    # explicitly confirms it assessed only the disclosed quote/time evidence.
+    disclosure_scope: Literal["full", "redacted"] = "full"
 
 
 class Report(BaseModel):
