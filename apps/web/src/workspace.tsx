@@ -1106,11 +1106,12 @@ function RunsPage() {
               </p>
               <TaskModelTrace job={details.data} />
               <TaskGuidance job={details.data} />
-              {availableJobActions(details.data.status, details.data.error).length > 0 && (
+              {availableJobActions(details.data.status, details.data.error, details.data.kind).length > 0 && (
                 <div className="row-actions task-commands" aria-label="Управление задачей">
-                  {availableJobActions(details.data.status, details.data.error).map(action => (
+                  {availableJobActions(details.data.status, details.data.error, details.data.kind).map(action => (
                     <Button key={action} disabled={busy || !!details.error} onClick={() => void command(`/jobs/${urlId(selected)}/${action}`, {})}>
-                      {({ pause: 'Пауза', resume: 'Продолжить', cancel: 'Отменить', retry: 'Повторить' } as Record<string, string>)[action]}
+                      {action === 'retry' && details.data?.status === 'paused_review' ? 'Извлечь факты заново' :
+                        ({ pause: 'Пауза', resume: 'Продолжить', cancel: 'Отменить', retry: 'Повторить' } as Record<string, string>)[action]}
                     </Button>
                   ))}
                 </div>

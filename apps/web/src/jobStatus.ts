@@ -27,11 +27,13 @@ export function jobStatus(status: string): string {
   return labels[status] ?? `Неизвестный статус (${status})`;
 }
 
-export function availableJobActions(status: string, error?: string | null): string[] {
+export function availableJobActions(status: string, error?: string | null, kind?: string): string[] {
+  const canRetry = ['failed', 'cancelled', 'unknown_remote_outcome', 'paused_stale', 'paused_provider', 'succeeded'].includes(status)
+    || (kind === 'review' && status === 'paused_review');
   return [
     ...(['queued', 'running', 'waiting_retry'].includes(status) ? ['pause'] : []),
     ...(['paused_user', 'paused_provider'].includes(status) && !['attempt_budget_exhausted', 'retry_after_unrepresentable'].includes(error || '') ? ['resume'] : []),
     ...(!['cancelled', 'succeeded', 'failed'].includes(status) ? ['cancel'] : []),
-    ...(['failed', 'cancelled', 'unknown_remote_outcome', 'paused_stale', 'paused_provider', 'succeeded'].includes(status) ? ['retry'] : []),
+    ...(canRetry ? ['retry'] : []),
   ];
 }

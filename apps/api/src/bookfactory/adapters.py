@@ -208,8 +208,20 @@ class GigaChatAdapter:
                 yield name, name, item, [], None, None
 
     def count_tokens(self, model, text):
-        # Caller falls back to conservative UTF-8 byte count on exception.
-        raise ProviderError("token_count_unavailable")
+        # Count the entire prompt and schema with the same model tokenizer.
+        # Callers retain a safety margin for message framing. If the endpoint
+        # fails or returns an unexpected result, they use a byte upper bound.
+        response = self.check(self.client.post(
+            "https://api.giga.chat/v1/tokens/count",
+            headers=self.headers(),
+            json={"model": model, "input": [text]},
+        )).json()
+        if not isinstance(response, list) or len(response) != 1 or not isinstance(response[0], dict):
+            raise ProviderError("token_count_unavailable")
+        value = response[0].get("tokens")
+        if type(value) is not int or value < 0 or (text and not value):
+            raise ProviderError("token_count_unavailable")
+        return value
 
     def embed(self, model, text):
         result = self.check(self.client.post("https://api.giga.chat/v1/embeddings",

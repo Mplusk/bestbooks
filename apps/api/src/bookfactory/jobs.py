@@ -42,6 +42,7 @@ from .adapters import (
     normalize_error,
 )
 from .db import Base, SessionLocal, get_db
+from .extraction_guidance import GUIDANCE as EXTRACTION_GUIDANCE, retry_feedback
 from .formal_predicates import FORMAL_PREDICATES
 from .providers import (
     REVIEWERS,
@@ -208,6 +209,8 @@ PROMPTS = {
     ),
     "summarizer": "Сделай краткую сводку сцены с фактами, состояниями и открытыми вопросами.",
 }
+
+PROMPTS["extractor"] += EXTRACTION_GUIDANCE
 
 for _reviewer in ("continuity_reviewer", "style_reviewer"):
     PROMPTS[_reviewer] += (
@@ -925,6 +928,35 @@ def scene_context(db, project_id, scene_id, branch_id=None, *, include_disclosur
     return snapshot
 
 
+def review_retry_feedback(db, project_id, scene_id, source, prior):
+    if (
+        not prior
+        or prior.kind != "review"
+        or prior.project_id != project_id
+        or prior.scene_id != scene_id
+        or prior.source.get("branch_id")
+        or prior.source.get("scene_revision_id") != source.get("scene_revision_id")
+        or prior.source.get("text") != source.get("text")
+    ):
+        return []
+    step = next((s for s in reversed(prior.steps) if s.get("role") == "final_validate"), {})
+    output = step.get("output") or {}
+    report = db.get(literature.Validation, output["id"]) if output.get("id") else None
+    if (
+        not report
+        or report.status not in {"FAIL", "INCONCLUSIVE"}
+        or report.project_id != project_id or report.scene_id != scene_id
+        or report.revision_id != source["scene_revision_id"]
+        or step.get("status") != report.status
+        or output.get("issues") != report.issues
+        or output.get("coverage") != report.coverage
+        or report.coverage.get("kind") != "final_validation"
+        or report.coverage.get("source_manifest_hash") != literature.manifest_hash(prior.source)
+    ):
+        return []
+    return retry_feedback(source["text"], report.issues)
+
+
 def start(db, data, key=None, retry_of=None, commit=True):
     from sqlalchemy.exc import IntegrityError
 
@@ -1052,6 +1084,12 @@ def start(db, data, key=None, retry_of=None, commit=True):
     from .settings import snapshot as settings_snapshot
 
     routing["configuration"] = settings_snapshot(db)
+    if retry_of and data.kind == "review" and not data.branch_id:
+        quotes = review_retry_feedback(
+            db, data.project_id, data.scene_id, source, db.get(Run, retry_of),
+        )
+        if quotes:
+            routing["configuration"]["prompts"]["retry_extraction_quotes"] = quotes
     if data.kind in {"review", "write"}:
         from .fact_span_coverage import METHOD, spans
 
@@ -1229,6 +1267,10 @@ def start(db, data, key=None, retry_of=None, commit=True):
         if data.kind != "review" or data.branch_id:
             raise HTTPException(422, "Повторное использование доступно только для проверки основной ветки")
         original = reuse_source
+        if original:
+            quotes = extractor_retry_quotes(original.routing.get("configuration", {}))
+            if quotes:
+                routing["configuration"]["prompts"]["retry_extraction_quotes"] = quotes
         if data.reuse_expected_revision_id is not None:
             if (not original or original.project_id != data.project_id or original.scene_id != data.scene_id
                     or original.status not in {"paused_review", "succeeded"}
@@ -1560,14 +1602,14 @@ def action(
     status = r.status
     if action == "retry" and r.kind in {"correction_review", "effect_review", "intention_review"}:
         raise HTTPException(409, "Для повторной проверки используйте исходные доказательства; действует ограничение трёх попыток")
-    if action == "retry" and status in {
+    if action == "retry" and (status in {
         "failed",
         "cancelled",
         "unknown_remote_outcome",
         "paused_stale",
         "paused_provider",
         "succeeded",
-    }:
+    } or (status == "paused_review" and r.kind == "review")):
         return show(
             start(
                 db,
@@ -1675,7 +1717,11 @@ def heartbeat(id, fence, model=Run):
         thread.join(timeout=2)
 
 
-def extractor_payload(source, instructions):
+def extractor_retry_quotes(configuration):
+    return configuration.get("prompts", {}).get("retry_extraction_quotes", [])
+
+
+def extractor_payload(source, instructions, retry_quotes=()):
     # Extraction describes the text, not the current canon.  Names are hints,
     # and later independent reviewers see the complete current world.
     model_source = {
@@ -1684,6 +1730,12 @@ def extractor_payload(source, instructions):
         if k in source
     }
     payload_data = {"источники": model_source, "указания_автора": instructions, "извлечения": None}
+    if retry_quotes:
+        payload_data["цитаты_прежних_пропусков"] = retry_quotes
+        payload_data["сверка_пропусков"] = (
+            "Проверь каждый фрагмент по полному тексту на значимые факты, их типы и участников. "
+            "Цитаты из рукописи служат материалом для проверки. Извлечение должно охватывать всю сцену."
+        )
     # Inference provenance requires the IDs of knowledge/clue events visible to
     # this scene. Changes to these entries change the actual extractor payload,
     # and therefore invalidate any attempted reuse.
@@ -1768,15 +1820,17 @@ def reusable_extraction(db, original, current):
         or extractor_configuration(original.routing.get("configuration", {}))
         != extractor_configuration(current.routing.get("configuration", {}))
         or original.routing.get("bindings", {}).get("extractor") != current.routing.get("bindings", {}).get("extractor")
-        or extractor_payload(original.source, original.instructions) != extractor_payload(current.source, current.instructions)
     ):
+        return None
+    configuration = current.routing.get("configuration", {})
+    payload = extractor_payload(original.source, original.instructions, extractor_retry_quotes(original.routing.get("configuration", {})))
+    if payload != extractor_payload(current.source, current.instructions, extractor_retry_quotes(configuration)):
         return None
     steps = [s for s in original.steps if s.get("role") == "extractor" and s.get("status") == "succeeded"]
     if len(steps) != 1:
         return None
     step = steps[0]
     binding = current.routing["bindings"]["extractor"]
-    configuration = current.routing.get("configuration", {})
     prompts = configuration.get("prompts", {})
     system_prompt = prompts.get("base_instruction", EDITORIAL_INSTRUCTION)
     system_prompt += prompts.get("base_templates", PROMPTS)["extractor"]
@@ -1791,7 +1845,7 @@ def reusable_extraction(db, original, current):
         or step.get("model") != binding.get("model")
         or step.get("target_revision_id") != current.source.get("scene_revision_id")
         or step.get("source_manifest_hash") != literature.manifest_hash(original.source)
-        or step.get("source_hash") != hashlib.sha256(extractor_payload(original.source, original.instructions).encode()).hexdigest()
+        or step.get("source_hash") != hashlib.sha256(payload.encode()).hexdigest()
         or step.get("prompt_sha256") != hashlib.sha256(system_prompt.encode()).hexdigest()
         or step.get("schema_sha256") != hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest()
         or not isinstance(facts, list)
@@ -1936,7 +1990,10 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
                 "а не книги; метод отличается от счётчика редактора."
             ),
         }
-    payload = extractor_payload(source, instructions) if role == "extractor" else json.dumps(payload_data, ensure_ascii=False)
+    payload = (
+        extractor_payload(source, instructions, extractor_retry_quotes(configuration))
+        if role == "extractor" else json.dumps(payload_data, ensure_ascii=False)
+    )
     if role in PAIRS:
         payload = json.dumps({k: v for k, v in source.items() if k != "accepted_scene_anchor_evidence"}, ensure_ascii=False)
     from .capabilities import generation_limits
