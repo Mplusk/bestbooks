@@ -14,8 +14,7 @@ def correction_marker(db, project_id, fact):
     This does not authorise accepting corrections; incomplete evidence fails closed.
     """
     import hashlib
-    from .branches import CanonCommit, main_branch
-    from .anchor_local_certificate import chain_to_scene
+    from .branches import CanonCommit, chain_to_scene, main_branch
     from .decision_canon import DecisionCanonProvenance
     from .extraction_decisions import ExtractionDecision, _evidence_snapshot
     from .assertion_anchors import extraction_fingerprint

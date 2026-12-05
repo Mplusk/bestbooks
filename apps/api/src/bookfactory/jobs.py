@@ -68,7 +68,7 @@ class IncompatibleExtraction(HTTPException):
 
 celery = Celery(
     "bookfactory",
-    include=["bookfactory.main", "bookfactory.audit_worker", "bookfactory.chapter_audits", "bookfactory.anchor_disclosure_worker"],
+    include=["bookfactory.main", "bookfactory.audit_worker", "bookfactory.chapter_audits"],
     broker=os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
 )
 celery.conf.update(
@@ -835,7 +835,7 @@ def accepted_scene_anchor_evidence(db, project_id, scene_id, revision_id):
     return sorted(evidence, key=lambda item: item["anchor_id"])
 
 
-def scene_context(db, project_id, scene_id, branch_id=None, *, include_disclosure=True):
+def scene_context(db, project_id, scene_id, branch_id=None):
     if scene_id is None:
         from .planning import outline_context
 
@@ -911,12 +911,7 @@ def scene_context(db, project_id, scene_id, branch_id=None, *, include_disclosur
             calendar=frame.get("calendar_id") or "story",
             layer=frame["layer"],
         )
-    snapshot = jsonable_encoder(snapshot)
-    if include_disclosure and branch_id is None and snapshot.get("accepted_scene_anchor_evidence"):
-        from .anchor_disclosure import apply_verified
-
-        snapshot = apply_verified(db, project_id, scene_id, snapshot)
-    return snapshot
+    return jsonable_encoder(snapshot)
 
 
 def start(db, data, key=None, retry_of=None, commit=True):

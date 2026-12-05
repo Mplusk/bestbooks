@@ -120,8 +120,7 @@ def historical_intention_marker(db, project_id, fact):
     must however still preserve the source commit, scene and fact.
     """
     from sqlalchemy import select
-    from .anchor_local_certificate import chain_to_scene
-    from .branches import CanonCommit, main_branch
+    from .branches import CanonCommit, chain_to_scene, main_branch
     from .intentions import validate_entities
     from .literature import Revision, Validation, manifest_hash
     from .omission_provenance import OmissionProvenance

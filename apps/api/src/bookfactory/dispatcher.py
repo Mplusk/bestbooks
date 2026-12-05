@@ -12,13 +12,10 @@ def dispatch():
     from .book_audits import BookAudit
     from .chapter_audits import ChapterAudit, audit_chapter
     from .independent_audits import preserve_primary
-    from .anchor_disclosure import DisclosureTask
-    from .anchor_disclosure_worker import review_anchor_disclosure
 
     jobs = []
     audits = []
     chapter_audits = []
-    disclosures = []
     with SessionLocal.begin() as db:
         for r in db.scalars(
             select(Run)
@@ -90,29 +87,10 @@ def dispatch():
         ):
             chapter_audits.append(audit.id)
             audit.due = now() + 30
-        for task in db.scalars(
-            select(DisclosureTask)
-            .where(DisclosureTask.status == "running", DisclosureTask.lease < now())
-            .with_for_update(skip_locked=True)
-        ):
-            task.status, task.error, task.fence, task.lease = (
-                "unknown_remote_outcome", "Потеряна связь с исполнителем", task.fence + 1, 0
-            )
-        for task in db.scalars(
-            select(DisclosureTask)
-            .where(DisclosureTask.status == "queued", DisclosureTask.due <= now())
-            .order_by(DisclosureTask.created_at)
-            .limit(4)
-            .with_for_update(skip_locked=True)
-        ):
-            disclosures.append(task.id)
-            task.due = now() + 30
     for id in audits:
         audit_book.apply_async(args=[id], retry=False)
     for id in chapter_audits:
         audit_chapter.apply_async(args=[id], retry=False)
-    for id in disclosures:
-        review_anchor_disclosure.apply_async(args=[id], retry=False)
     for id in jobs:
         execute.apply_async(args=[id], retry=False)
 

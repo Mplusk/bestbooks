@@ -262,3 +262,41 @@ def archive_branch(project_id: str, branch_id: str, db: Session = Depends(get_db
     branch.archived = True
     db.commit()
     return encode_branch(branch)
+
+
+def chain_to_scene(db, branch, scene_id, revision_id, fact_id, *, required_head=None):
+    """All commits since the original scene acceptance must preserve its fact."""
+    from . import literature
+
+    current, visited, source_seen = branch.canon_head_id, set(), required_head is None
+    source = None
+    while current and current not in visited:
+        visited.add(current)
+        node = db.get(CanonCommit, current)
+        if (
+            not node
+            or node.project_id != branch.project_id
+            or node.branch_id != branch.id
+            or not isinstance(node.snapshot, dict)
+            or not isinstance(node.fact_ids, list)
+            or node.snapshot.get(scene_id, {}).get("accepted_revision_id") != revision_id
+        ):
+            return None
+        if current == required_head:
+            source_seen, source = True, node
+        if node.scene_id == scene_id:
+            validation = db.get(literature.Validation, node.validation_id)
+            if (
+                node.revision_id != revision_id
+                or fact_id not in node.fact_ids
+                or not validation
+                or validation.project_id != branch.project_id
+                or validation.scene_id != scene_id
+                or validation.revision_id != revision_id
+                or validation.status != "PASS"
+            ):
+                return None
+            if source_seen:
+                return (source or node), node
+        current = node.parent_id
+    return None

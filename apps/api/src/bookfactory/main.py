@@ -40,9 +40,6 @@ from . import archived_decisions
 from . import decision_canon  # Register provenance table for migrations and fresh schemas.
 from . import text_suggestions
 from . import book_progress
-from . import anchor_disclosure
-from . import anchor_local_certificate
-from . import anchor_disclosure_continuation
 from . import candidate_resolutions
 from . import archived_candidate_resolutions  # Register restored history for migrations and fresh schemas.
 from . import archived_omission_proposals  # Register non-active restored omission history.
@@ -85,9 +82,6 @@ for module in (
     extraction_decisions,
     text_suggestions,
     book_progress,
-    anchor_disclosure,
-    anchor_local_certificate,
-    anchor_disclosure_continuation,
     candidate_resolutions,
     omission_proposals,
     correction_final_report,

@@ -1,15 +1,48 @@
 """MockTransport and synthetic records only: no external provider calls."""
 
 import copy
+import os
+import time
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from sqlalchemy.orm import Session
 
-from test_gigachat_header_disclosure_synthetic import (
-    HEADER, NORMALIZED, SyntheticGiga, adapter, response,
-)
+os.environ.setdefault("DATABASE_URL", "sqlite://")
 from bookfactory import jobs, literature
+from bookfactory.adapters import GigaChatAdapter
+
+HEADER = "A12B3C45-6789-4ABC-8DEF-0123456789AB"
+NORMALIZED = HEADER.lower()
+
+
+class SyntheticGiga(GigaChatAdapter):
+    """Subclass ensures worker labels even a realistic mock transport as test."""
+
+
+def adapter(cls, response_fn):
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        if request.url.path.endswith("/oauth"):
+            return httpx.Response(200, json={"access_token": "fixture-token",
+                                             "expires_at": (time.time() + 1800) * 1000})
+        return response_fn()
+
+    instance = cls("fixture-authorization")
+    instance.client.close()
+    instance.client = httpx.Client(transport=httpx.MockTransport(handle))
+    return instance, requests
+
+
+def response(header, content, *, body_id=None):
+    headers = {"x-request-id": header} if header is not None else {}
+    body = {"choices": [{"message": {"content": content}, "finish_reason": "stop"}], "model": "GigaChat-3-Ultra", "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+    if body_id is not None:
+        body["id"] = body_id
+    return httpx.Response(200, headers=headers, json=body)
 
 
 class WrongSourceGiga(SyntheticGiga):

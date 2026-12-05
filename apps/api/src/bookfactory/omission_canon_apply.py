@@ -75,7 +75,7 @@ def _stage_verified_intentions(db, project_id, scene_id, expected_revision_id, e
     Not called by the public application. Locks, verified evidence, canonical
     commit, links and reader checks share one rollback-capable savepoint.
     """
-    from .anchor_local_certificate import chain_to_scene
+    from .branches import chain_to_scene
     from .revalidation import enqueue_snapshot_change
 
     def reject():

@@ -9,7 +9,6 @@ import StarterKit from '@tiptap/starter-kit';
 import { api, json, ApiError, type Scene, type Revision, type Check } from './api';
 import { SceneReports } from './SceneReports';
 import { SceneScope } from './SceneScope';
-import { AnchorDisclosure } from './AnchorDisclosure';
 import { StyleMetrics } from './StyleMetrics';
 import { jobStatus } from './jobStatus';
 
@@ -563,8 +562,6 @@ export function RichScene({ projectId, initial }: { projectId: string; initial: 
               <p>Загрузка…</p>
             ))}
           <SceneScope projectId={projectId} sceneId={initial.id} />
-          {scene.accepted_revision_id === scene.revision_id && !dirty && !saving &&
-            <AnchorDisclosure key={scene.revision_id} project={projectId} scene={initial.id} />}
           <StyleMetrics projectId={projectId} sceneId={initial.id} revisionId={scene.revision_id} />
           <SceneReports
             projectId={projectId}
