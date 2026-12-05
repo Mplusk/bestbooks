@@ -28,8 +28,6 @@ def assess(anchors, selected, text, independent_review):
             elif row.get("status") == "FAIL":
                 issues.append({"category": "ANCHOR_REVIEW", "severity": "major", "quote": item["quote"],
                                "description": row["reason"], "anchor_id": item["anchor_id"], "role": role})
-            elif item.get("redacted_fields"):
-                incomplete.append(role + "_anchor_evidence")
             elif row.get("status") != "PASS":
                 incomplete.append(role + "_anchor_review")
     return incomplete, issues

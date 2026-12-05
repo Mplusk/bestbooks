@@ -215,9 +215,10 @@ for _reviewer in ("continuity_reviewer", "style_reviewer"):
         "ранее принятый факт и его время с точной цитатой текущей сцены и новым извлечением. "
         "Не меняй факт, время или канон ради совпадения. Эти сведения не доказывают "
         "полноту нового извлечения; redacted_fields означает, что эти поля не переданы, "
-        "и их нельзя угадывать. Для каждой привязки верни ровно одну anchor_assessments "
+        "и их нельзя угадывать; само наличие скрытых полей не является противоречием и "
+        "не повод для INCONCLUSIVE. Для каждой привязки верни ровно одну anchor_assessments "
         "с точными anchor_id, anchor_version, fingerprint, quote, статусом и объяснением. "
-        "При скрытых критичных полях, неясном участнике, состоянии или времени ставь "
+        "При неясном участнике, состоянии или времени ставь "
         "INCONCLUSIVE. При противоречии ставь FAIL. Если привязок нет, верни пустой список. "
         "Спорные различия опиши с цитатой. "
         " Для каждого scene_occurrence независимо проверь исходный текст, план и контекст. "
@@ -808,20 +809,29 @@ def accepted_scene_anchor_evidence(db, project_id, scene_id, revision_id):
         if (fact.id not in accepted or revision.scene_id != scene_id or not fact.quote
             or revision.text.count(fact.quote) != 1 or assertion_fingerprint(fact, revision) != anchor.fingerprint):
             raise HTTPException(409, "Не подтверждено доказательство принятой временной привязки")
+        # A recorded subject/value may be an inference from later material.
+        # Forward it only when its exact text occurs in this very scene.
         local_fields = {}
+        redacted = []
         for field in ("subject", "value", "holder"):
             value = getattr(fact, field)
-            if value is not None:
+            if value is None:
+                continue
+            if value and literature.normalized(value).casefold() in literature.normalized(revision.text).casefold():
                 local_fields[field] = value
+            else:
+                redacted.append(field)
         predicate = fact.predicate.strip().casefold()
-        if predicate:
+        if predicate in FORMAL_PREDICATES or predicate == "scene_occurrence":
             local_fields["predicate"] = predicate
+        else:
+            redacted.append("predicate")
         evidence.append({
             "anchor_id": anchor.id, "anchor_version": anchor.version,
             "fact_id": fact.id, "revision_id": revision_id,
             "fingerprint": anchor.fingerprint, "quote": fact.quote,
             "at": str(anchor.at), "calendar_id": anchor.calendar_id, "layer": anchor.layer,
-            "redacted_fields": [], **local_fields,
+            "redacted_fields": redacted, **local_fields,
         })
     return sorted(evidence, key=lambda item: item["anchor_id"])
 

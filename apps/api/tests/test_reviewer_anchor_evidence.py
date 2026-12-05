@@ -64,7 +64,11 @@ def test_reviewers_receive_only_current_scene_accepted_evidence(isolated_engine,
         evidence = before["accepted_scene_anchor_evidence"]
         assert len(evidence) == 1 and evidence[0]["quote"] == "Тим открыл окно."
         assert evidence[0]["revision_id"] == first["revision_id"] and evidence[0]["at"] == "1000"
-        assert evidence[0]["value"] == "Тайна будущей сцены" and evidence[0]["redacted_fields"] == []
+        # Значение «Тайна будущей сцены» отсутствует в тексте сцены и является
+        # выводом из будущих событий: оно не должно попадать в контекст модели.
+        assert "value" not in evidence[0] and "value" in evidence[0]["redacted_fields"]
+        assert evidence[0]["subject"] == "Тим" and evidence[0]["predicate"] == "scene_occurrence"
+        assert "Тайна будущей сцены" not in json.dumps(evidence, ensure_ascii=False)
         assert "тайну" not in json.dumps(evidence, ensure_ascii=False)
         assert "accepted_scene_anchor_evidence" not in jobs.extractor_payload(before, "")
         head = db.get(BranchHead, (branch.id, first["id"]))
@@ -121,6 +125,12 @@ def test_reviewers_receive_only_current_scene_accepted_evidence(isolated_engine,
                   SimpleNamespace(provider="openai"), role, before, "", [], {})
         sources = transport.payload["источники"]
         assert ("accepted_scene_anchor_evidence" in sources) == (role in {"continuity_reviewer", "style_reviewer"})
+        # Ни один провайдер не получает скрытое значение даже в составе доказательств.
+        assert "Тайна будущей сцены" not in payload_text(transport.payload)
+
+
+def payload_text(payload):
+    return json.dumps(payload, ensure_ascii=False)
 
 
 def test_prior_anchor_needs_two_complete_exact_independent_assessments():
@@ -137,7 +147,9 @@ def test_prior_anchor_needs_two_complete_exact_independent_assessments():
     for rows in ([], [review, review]):
         altered = {**selected, "style_reviewer": {"output": {"anchor_assessments": rows}}}
         assert "style_reviewer_anchor_coverage" in assess([anchor], altered, anchor["quote"], "PASS")[0]
-    assert assess([anchor | {"redacted_fields": ["value"]}], selected, anchor["quote"], "PASS")[0]
+    # Скрытые поля не передаются модели и не блокируют повторную проверку:
+    # рецензент сверяет только доступные доказательства (цитату и отпечаток).
+    assert assess([anchor | {"redacted_fields": ["value"]}], selected, anchor["quote"], "PASS") == ([], [])
     failed = {**selected, "style_reviewer": {"output": {"anchor_assessments": [review | {"status": "FAIL"}]}}}
     assert assess([anchor], failed, anchor["quote"], "PASS")[1][0]["severity"] == "major"
     # Existing historical reports without this new evidence are unaffected.
