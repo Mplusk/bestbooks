@@ -3064,7 +3064,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                 or manifest_hash(state_bundle.get('source'))!=report.coverage.get('source_manifest_hash')):
                 raise ValueError('Исходный запуск не связан с состояниями')
             verify_fact_states(state_bundle,revs[report.revision_id].text,state_markers,
-                               require_author=revs[report.revision_id].source == 'ai')
+                               require_author=revs[report.revision_id].source == 'ai',allow_legacy=True)
             finals=[s for s in state_bundle['steps'] if isinstance(s,dict) and s.get('role')=='final_validate']
             public_coverage={k:v for k,v in report.coverage.items()
                              if k not in {'archived_story_event_bundle','archived_fact_state_bundle'}}
