@@ -137,6 +137,65 @@ def test_batch_dispatch_concurrent_claim_and_late_receipt(postgres, monkeypatch)
         assert db.scalar(select(batch_disclosure.BatchDisclosureResult.id)) is None
 
 
+def test_batch_disclosure_rechecks_postgres_configuration_after_rotation_and_lock(postgres, monkeypatch):
+    """Use actual PostgreSQL rows and locks; no external model is contacted."""
+    import copy
+    from bookfactory import batch_disclosure, batch_draft_guard, jobs, literature, providers, scene_disclosure
+    from test_batch_disclosure import sample
+    with postgres() as db:
+        project = literature.create_project(literature.ProjectCreate(title='Тест конфигурации'),db)['id']
+        book = literature.create_book(project,literature.BookCreate(title='Книга'),db)['id']
+        previous = literature.create_scene(project,book,literature.SceneCreate(title='Один',text='Письмо лежало у окна.'),db)
+        target = literature.create_scene(project,book,literature.SceneCreate(title='Два',text=''),db)
+        branch = 'synthetic-branch'
+    snapshot,_ = sample()
+    snapshot.update(project_id=project,branch_id=branch)
+    old_source,new_source,pin,steps=(snapshot[k] for k in ('previous_source','target_source','previous_pin','previous_steps'))
+    old_source.update(project_id=project,branch_id=branch,scene_id=previous['id'],scene_revision_id=previous['revision_id'])
+    new_source.update(project_id=project,branch_id=branch,scene_id=target['id'],scene_revision_id=target['revision_id'])
+    steps[0]['result_revision_id']=previous['revision_id']
+    pin.update(project_id=project,branch_id=branch,scene_id=previous['id'],revision_id=previous['revision_id'],
+               source_sha256=literature.manifest_hash(old_source),steps_sha256=literature.manifest_hash(steps),run_id='previous')
+    with postgres.begin() as db:
+        for binding in snapshot['bindings']:
+            db.add(providers.Connection(id=binding['connection_id'],provider=binding['provider'],name='Synthetic',
+                                        secret='',enabled=True,generation=1))
+            db.flush()
+            db.add(providers.Catalog(connection_id=binding['connection_id'],model=binding['model'],name='Synthetic',
+                                     raw={},methods=[],input_limit=1000,output_limit=1000))
+        db.add(jobs.Run(id='previous',project_id=project,scene_id=previous['id'],kind='write',body_hash='a'*64,
+                        status='succeeded',source=copy.deepcopy(old_source),routing={},steps=copy.deepcopy(steps)))
+        db.add(jobs.Run(id='target',project_id=project,scene_id=target['id'],kind='write',body_hash='b'*64,
+                        status='queued',stage=0,source=copy.deepcopy(new_source),steps=[],routing={'batch_draft':{
+                            'cursor':1,'campaign_id':'c','pins':[copy.deepcopy(pin)]}}))
+        db.flush()
+        db.add(batch_disclosure.BatchDisclosureIntent(id='intent',project_id=project,run_id='target',source_run_id='previous',
+                     snapshot=copy.deepcopy(snapshot),snapshot_sha256=literature.manifest_hash(snapshot)))
+    monkeypatch.setattr(batch_draft_guard,'validate_campaign_pins',lambda *_: None)
+    monkeypatch.setattr(jobs,'current_run_source',lambda _db,run: run.source)
+    monkeypatch.setattr(literature,'scene_step_identity',lambda _run,_role,step: step)
+    # Route construction is isolated, while the actual PostgreSQL guard and
+    # connection/catalog row locks and refreshed generations are exercised.
+    monkeypatch.setattr(scene_disclosure,'freeze_routes',lambda db,*_: [
+        {**binding,'credential_generation':db.get(providers.Connection,binding['connection_id']).generation}
+        for binding in snapshot['bindings']])
+    with postgres.begin() as db:
+        assert batch_disclosure.assert_current(db,db.get(jobs.Run,'target'),db.get(batch_disclosure.BatchDisclosureIntent,'intent'))
+    with postgres() as stale:
+        cached=stale.get(providers.Connection,'c1')
+        assert cached.generation == 1
+        with postgres.begin() as rotating:
+            rotating.get(providers.Connection,'c1').generation=2
+        with pytest.raises(ValueError,match='Маршруты проверки изменились'):
+            batch_disclosure.assert_current(stale,stale.get(jobs.Run,'target'),stale.get(batch_disclosure.BatchDisclosureIntent,'intent'))
+        assert cached.generation == 2
+    with postgres.begin() as holder:
+        holder.execute(sa.text('SELECT pg_advisory_xact_lock(:key)'),{'key':18695673560544068})
+        with postgres() as competing:
+            with pytest.raises(ValueError,match='Настройки подключения заняты'):
+                batch_disclosure.assert_current(competing,competing.get(jobs.Run,'target'),competing.get(batch_disclosure.BatchDisclosureIntent,'intent'))
+
+
 def test_batch_dispatch_postgres_migration_is_immutable(monkeypatch):
     address=os.getenv('BOOKFACTORY_TEST_POSTGRES')
     if not address: pytest.skip('Требуется отдельная тестовая PostgreSQL')

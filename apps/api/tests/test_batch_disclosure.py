@@ -104,7 +104,7 @@ def test_snapshot_rejects_changed_inputs(field):
 
 def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypatch):
     from sqlalchemy import select
-    from bookfactory import batch_draft_guard, jobs
+    from bookfactory import batch_draft_guard, jobs, providers
     client, mailbox, factory = site
     login(client, mailbox)
     project = client.post(P+'/projects', json={'title':'Тест'}).json()['id']
@@ -134,6 +134,9 @@ def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypa
         assert batch_disclosure.record_intent(db,run,copy.deepcopy(snapshot)).id == intent.id
         monkeypatch.setattr(jobs,'current_run_source',lambda _db, current_run: current_run.source)
         monkeypatch.setattr(scene_disclosure,'freeze_routes',lambda *_: snapshot['bindings'])
+        # This unit fixture deliberately has no real catalog rows. PostgreSQL
+        # locking and rotated connections are exercised in the dedicated test.
+        monkeypatch.setattr(providers,'lock_model_catalogs',lambda *_: None)
         # Preserve test-labelled responses; this only tests the guard plumbing.
         monkeypatch.setattr(literature,'scene_step_identity',lambda _run,_role,step: step if step.get('transport') == 'test' else None)
         assert batch_disclosure.assert_current(db,run,intent)
