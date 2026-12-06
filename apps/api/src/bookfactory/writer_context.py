@@ -4,6 +4,7 @@ This never removes or replaces the authoritative canon in the ordinary scene
 snapshot. Unknown ordering, branches, POV and world states remain unknown.
 """
 
+import copy
 import re
 
 from sqlalchemy import select
@@ -12,6 +13,46 @@ from . import literature, semantic
 from .branches import BranchHead, CanonCommit, main_branch
 
 METHOD = "writer-context-v1"
+TRIM_METHOD = "writer-context-trim-v1"
+
+
+def trimmed_variants(context):
+    """Yield smaller optional contexts without changing the frozen source.
+
+    A disclosure-bearing context retains its original all-or-nothing contract:
+    its portable proof currently reconstructs only those two payloads.
+    """
+    if not isinstance(context, dict) or context.get("method") != METHOD:
+        return
+    known = {"method", "active_entities", "previous_scene", "prior_scene_summaries", "open_storylines",
+             "fact_reference_guidance", "limitations", "approved_voice_examples"}
+    if set(context) - known:
+        return
+    previous = context.get("previous_scene")
+    if isinstance(previous, dict) and "text" in previous:
+        return
+    pending = [context]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            if "disclosure_proof" in value:
+                return
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    working = copy.deepcopy(context)
+    removed = []
+    summaries = working.get("prior_scene_summaries")
+    if isinstance(summaries, list):
+        while summaries:
+            summaries.pop()  # Builder stores the most recent scene first.
+            removed.append("prior_scene_summaries:oldest")
+            yield copy.deepcopy(working), list(removed)
+    for key in ("approved_voice_examples", "open_storylines", "active_entities", "previous_scene"):
+        if key in working and working[key] not in (None, [], {}):
+            del working[key]
+            removed.append(key)
+            yield copy.deepcopy(working), list(removed)
 
 
 def _accepted_revision(db, project_id, branch, scene):

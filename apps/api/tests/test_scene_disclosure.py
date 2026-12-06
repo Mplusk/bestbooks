@@ -69,6 +69,58 @@ def test_synthetic_two_model_proof_replays():
     assert disclosure.verify_portable(snapshot, first, second)
 
 
+@pytest.mark.parametrize('text', ['е\u0308ж нашёл письмо.', 'Письмо упало.\r\nТим поднял его.'])
+def test_normalized_and_raw_hashes_replay_and_detect_byte_changes(text):
+    from bookfactory.literature import digest
+    snapshot, first, second = example()
+    snapshot['previous_text'] = text
+    snapshot['previous_sha256'] = digest(text)
+    snapshot['previous_hash_method'] = disclosure.PREVIOUS_HASH_METHOD
+    snapshot['previous_raw_sha256'] = hashlib.sha256(text.encode('utf-8')).hexdigest()
+    snapshot['sections'] = disclosure.sections(text)
+    provenance = snapshot['previous_frame_provenance']
+    provenance['source']['text'] = text
+    provenance['final_step']['output']['coverage']['source_manifest_hash'] = manifest_hash(provenance['source'])
+    for result in (first, second):
+        result['snapshot_hash'] = manifest_hash(snapshot)
+        result['output']['sections'] = [
+            {'id': section['id'], 'status': 'PASS', 'reason': 'Проверено'} for section in snapshot['sections']]
+    assert disclosure.verify_snapshot(snapshot)
+    assert disclosure.verify_portable(snapshot, first, second)
+    # Rehashing the outer snapshot and fabricated model metadata must not let
+    # a dual-hash proof masquerade as an older single-hash snapshot.
+    downgraded = copy.deepcopy(snapshot)
+    del downgraded['previous_hash_method']
+    del downgraded['previous_raw_sha256']
+    downgraded['previous_sha256'] = hashlib.sha256(text.encode('utf-8')).hexdigest()
+    forged_first, forged_second = copy.deepcopy(first), copy.deepcopy(second)
+    for result in (forged_first, forged_second):
+        result['snapshot_hash'] = manifest_hash(downgraded)
+    with pytest.raises(ValueError):
+        disclosure.verify_portable(downgraded, forged_first, forged_second)
+    for field in ('previous_sha256', 'previous_raw_sha256', 'previous_hash_method'):
+        changed = copy.deepcopy(snapshot)
+        changed[field] = '0' * 64
+        with pytest.raises(ValueError):
+            disclosure.verify_snapshot(changed)
+    # Canonically equivalent changes have the same normalized digest but must
+    # not pass a proof pinned to the original bytes or section offsets.
+    equivalent = text.replace('е\u0308', 'ё').replace('\r\n', '\n')
+    assert digest(equivalent) == digest(text) and equivalent != text
+    changed = copy.deepcopy(snapshot)
+    changed['previous_text'] = equivalent
+    changed['sections'] = disclosure.sections(equivalent)
+    with pytest.raises(ValueError, match='хеш'):
+        disclosure.verify_snapshot(changed)
+
+
+def test_legacy_snapshot_rejects_unversioned_raw_hash_field():
+    snapshot, _, _ = example()
+    snapshot['previous_raw_sha256'] = snapshot['previous_sha256']
+    with pytest.raises(ValueError):
+        disclosure.verify_snapshot(snapshot)
+
+
 def test_frozen_schema_matches_live_validator():
     from bookfactory.jobs import strict_schema
     assert disclosure.SCHEMA_V1 == strict_schema(disclosure.Review)
@@ -113,10 +165,17 @@ def test_bounded_sections_cover_every_character_once():
     with pytest.raises(ValueError): disclosure.sections('я' * (disclosure.MAX_TEXT + 1))
 
 
-def test_current_proof_rechecks_previous_acceptance_and_pov(prepared, monkeypatch):
+@pytest.mark.parametrize('previous_text', [None, 'е\u0308ж нашёл письмо.', 'Письмо упало.\r\nТим поднял его.'], ids=['legacy', 'nfd', 'crlf'])
+def test_current_proof_rechecks_previous_acceptance_and_pov(prepared, monkeypatch, previous_text):
     from types import SimpleNamespace
     from bookfactory import semantic
     db, project, old, target, _, _, source = prepared
+    if previous_text is not None:
+        from bookfactory import literature
+        revision = db.get(literature.Revision, old['revision_id'])
+        revision.text = previous_text
+        revision.sha256 = literature.digest(previous_text)
+        db.flush()
     seed_previous_frame(prepared)
     bindings = [{'provider': 'ollama', 'model': model, 'connection_id': 'conn',
                  'family': 'chatCompletions', 'credential_generation': 1} for model in ('first', 'second')]
@@ -236,8 +295,9 @@ def test_uncertain_model_result_is_recorded_but_never_disclosed(prepared, monkey
     assert task.first_result == first and task.second_result is None
 
 
+@pytest.mark.parametrize('previous_text', [None, 'е\u0308ж нашёл письмо.', 'Письмо упало.\r\nТим поднял его.'], ids=['legacy', 'nfd', 'crlf'])
 @pytest.mark.parametrize('complete', [True, False])
-def test_synthetic_disclosure_archive_roundtrip(prepared, tmp_path, complete):
+def test_synthetic_disclosure_archive_roundtrip(prepared, tmp_path, complete, previous_text):
     """Provider records are synthetic; restored proof is inert, not a new call."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -247,17 +307,22 @@ def test_synthetic_disclosure_archive_roundtrip(prepared, tmp_path, complete):
     from test_restore_original_ids import client_for, post_archive
     from test_disclosure_archive_portability import _edit_zip
 
-    db, project, _, target, _, _, _ = prepared
+    db, project, old, target, _, _, _ = prepared
     fact = db.query(literature.Fact).filter_by(project_id=project).one()
     from bookfactory.branches import CanonCommit
     commit = db.query(CanonCommit).filter_by(project_id=project).one()
     commit.fact_ids = []
     db.delete(fact)
+    if previous_text is not None:
+        revision = db.get(literature.Revision, old['revision_id'])
+        revision.text = previous_text
+        revision.sha256 = literature.digest(previous_text)
     db.commit()
     seed_previous_frame(prepared)
     bindings = [{'provider': 'ollama', 'model': model, 'connection_id': 'conn',
                  'family': 'chatCompletions', 'credential_generation': 1} for model in ('first', 'second')]
     snapshot = disclosure.build_snapshot(db, project, target['id'], bindings)
+    assert (snapshot.get('previous_hash_method') == disclosure.PREVIOUS_HASH_METHOD) == (previous_text is not None)
     def result(model):
         return {'provider': 'ollama', 'model': model, 'actual_model': model, 'transport': 'provider', 'response_id': 'fixture',
                 'snapshot_hash': manifest_hash(snapshot), 'output': {'status': 'PASS', 'sections': [
@@ -296,6 +361,15 @@ def test_synthetic_disclosure_archive_roundtrip(prepared, tmp_path, complete):
         assert source.get(path).status_code == 409
         exported = source.get(path + '?include_evidence=true')
         assert exported.status_code == 200, exported.text
+        if previous_text is not None:
+            def tamper_raw_hash(data):
+                bundle = next(x for x in data['history'] if x['kind'] == 'scene_disclosure')['data']['archived_scene_disclosure_bundle']
+                bundle['snapshot']['previous_raw_sha256'] = '0' * 64
+                bundle['snapshot_hash'] = manifest_hash(bundle['snapshot'])
+                for answer in (bundle['first_result'], bundle['second_result']):
+                    if answer:
+                        answer['snapshot_hash'] = bundle['snapshot_hash']
+            assert post_archive(target_client, _edit_zip(exported.content, tamper_raw_hash)).status_code == 422
         def tamper(data):
             proof = next(x for x in data['history'] if x['kind'] == 'scene_disclosure')['data']['archived_scene_disclosure_bundle']
             proof['second_result']['actual_model'] = 'first'

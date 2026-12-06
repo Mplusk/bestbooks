@@ -19,9 +19,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base, get_db
-from .literature import manifest_hash
+from .literature import digest, manifest_hash
 
 METHOD = "previous-scene-disclosure-v1"
+# Hash metadata has an independent version; the frozen model contract remains
+# v1 and already-recorded proof hashes/results are never rewritten.
+PREVIOUS_HASH_METHOD = "normalized-and-raw-v1"
 MAX_TEXT = 12000
 SECTION_SIZE = 600
 # Release gate: turn on only after archive import/export and live provenance
@@ -120,9 +123,18 @@ def verify_snapshot(snapshot):
         or source.get("scene_id") != snapshot.get("target_scene_id")
         or source.get("scene_revision_id") != snapshot.get("target_revision_id")
         or manifest_hash(source) != snapshot.get("target_source_hash")
-        or not isinstance(text, str) or hashlib.sha256(text.encode()).hexdigest() != snapshot.get("previous_sha256")
+        or not isinstance(text, str)
         or sections(text) != snapshot.get("sections")):
         raise ValueError("Снимок текста или контекста изменён")
+    raw_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    method = snapshot.get("previous_hash_method")
+    if method is None:
+        if ("previous_hash_method" in snapshot or "previous_raw_sha256" in snapshot
+            or raw_hash != snapshot.get("previous_sha256") or raw_hash != digest(text)):
+            raise ValueError("Не подтверждён хеш предыдущего текста")
+    elif (method != PREVIOUS_HASH_METHOD or snapshot.get("previous_raw_sha256") != raw_hash
+          or snapshot.get("previous_sha256") != digest(text) or raw_hash == digest(text)):
+        raise ValueError("Не подтверждены хеши предыдущего текста")
     for name in ("source_commit", "head_commit"):
         commit = snapshot.get(name)
         commit_fields = {"id", "project_id", "branch_id", "parent_id", "scene_id", "revision_id", "validation_id", "snapshot", "fact_ids"}
@@ -301,6 +313,10 @@ def build_snapshot(db, project_id, target_scene_id, bindings):
         "previous_frame": previous_frame, "previous_frame_provenance": previous_frame_provenance,
         "sections": sections(text), "bindings": copy.deepcopy(bindings),
     }
+    raw_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    if raw_hash != old_revision.sha256:
+        snapshot["previous_hash_method"] = PREVIOUS_HASH_METHOD
+        snapshot["previous_raw_sha256"] = raw_hash
     verify_snapshot(snapshot)
     return snapshot
 

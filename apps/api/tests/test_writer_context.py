@@ -182,3 +182,108 @@ def test_writer_overflow_drops_only_optional_context_and_records_it(monkeypatch,
     assert ('writer_context' in sent[0]['источники']) is expected
     if not expected:
         assert result['writer_context_reason'] == 'context_limit'
+
+
+def test_writer_trims_oldest_optional_entries_with_exact_payload_hash(monkeypatch):
+    import hashlib
+    payloads, counts = [], []
+    class Transport:
+        def count_tokens(self, model, text):
+            counts.append(text)
+            return len(text.encode())
+        def generate(self, model, family, system, payload, limit, schema, stream=False):
+            payloads.append(payload)
+            return Result('Текст.', 'fixture', 'id')
+        def close(self): pass
+    monkeypatch.setattr(jobs, 'adapter', lambda _: Transport())
+    context = {'method': writer_context.METHOD, 'active_entities': [{'id': 'e'}],
+               'previous_scene': {'scene_id': 'prior', 'text_unavailable': 'private'},
+               'prior_scene_summaries': [{'id': n, 'facts': 'x' * 650} for n in (1, 2, 3)],
+               'open_storylines': [{'id': 'thread'}], 'fact_reference_guidance': 'facts', 'limitations': []}
+    source = {'text': '', 'canon': [{'subject': 'Тим', 'value': 'важно'}],
+              'plan': {'content': 'План'}, 'world': {'frame': {'at': 3}}, 'style': {'content': 'Стиль'},
+              'writer_context': context}
+    original = copy.deepcopy(source)
+    result = jobs.call({'model': 'fixture', 'family': 'chatCompletions', 'input_limit': 2200},
+                       SimpleNamespace(provider='ollama'), 'writer', source, '', [])
+    assert source == original and len(counts) == 2 and len(payloads) == 1
+    payload = json.loads(payloads[0])['источники']
+    assert [row['id'] for row in payload['writer_context']['prior_scene_summaries']] == [1]
+    for key in ('canon', 'plan', 'world', 'style'):
+        assert payload[key] == source[key]
+    assert result['writer_context_removed'] == ['prior_scene_summaries:oldest'] * 2
+    assert result['writer_context_sha256'] == literature.manifest_hash(context)
+    assert result['writer_context_applied_sha256'] == literature.manifest_hash(payload['writer_context'])
+    assert result['source_hash'] == hashlib.sha256(payloads[0].encode()).hexdigest()
+    assert result['writer_context_count_method'] == 'provider_counter'
+    replayed = [candidate for candidate, removed in writer_context.trimmed_variants(context)
+                if removed == result['writer_context_removed']]
+    assert replayed == [payload['writer_context']]
+
+
+@pytest.mark.parametrize('kind', ['disclosure', 'nested_disclosure', 'previous_text', 'unknown_field'])
+def test_sensitive_or_unknown_context_is_all_or_nothing(monkeypatch, kind):
+    payloads = []
+    class Transport:
+        def count_tokens(self, model, text): return len(text.encode())
+        def generate(self, model, family, system, payload, limit, schema, stream=False):
+            payloads.append(json.loads(payload)); return Result('Текст.', 'fixture', 'id')
+        def close(self): pass
+    monkeypatch.setattr(jobs, 'adapter', lambda _: Transport())
+    context = {'method': writer_context.METHOD,
+               'prior_scene_summaries': [{'facts': 'x' * 2000}, {'facts': 'y' * 2000}]}
+    if kind == 'disclosure': context['previous_scene'] = {'disclosure_proof': {'id': 'proof'}}
+    elif kind == 'nested_disclosure': context['limitations'] = [{'inner': {'disclosure_proof': {'id': 'proof'}}}]
+    elif kind == 'previous_text': context['previous_scene'] = {'text': 'A disclosed scene'}
+    else: context['future_unknown_field'] = {'information': 'future'}
+    source = {'text': '', 'canon': [], 'writer_context': context}
+    result = jobs.call({'model': 'fixture', 'family': 'chatCompletions', 'input_limit': 2200},
+                       SimpleNamespace(provider='ollama'), 'writer', source, '', [])
+    assert 'writer_context' not in payloads[0]['источники']
+    assert result['writer_context_included'] is False
+    assert result['writer_context_removed'] == ['writer_context']
+
+
+def test_writer_fails_closed_when_required_context_exceeds_cap(monkeypatch):
+    from bookfactory.adapters import ProviderError
+    counts, generated = [], []
+    class Transport:
+        def count_tokens(self, model, text): counts.append(text); return len(text.encode())
+        def generate(self, *args, **kwargs): generated.append(True); return Result('Текст.', 'fixture', 'id')
+        def close(self): pass
+    monkeypatch.setattr(jobs, 'adapter', lambda _: Transport())
+    source = {'text': '', 'canon': [{'subject': 'Тим', 'value': 'x' * 5000}],
+              'writer_context': {'method': writer_context.METHOD, 'prior_scene_summaries': [{'facts': 'x' * 900}]}}
+    with pytest.raises(ProviderError, match='context_overflow_required'):
+        jobs.call({'model': 'fixture', 'family': 'chatCompletions', 'input_limit': 2200},
+                  SimpleNamespace(provider='ollama'), 'writer', source, '', [])
+    assert not generated and len(counts) <= 2
+
+
+@pytest.mark.parametrize('counter_failure', [True, False])
+def test_counter_unavailable_or_disagreeing_never_creates_call_storm(monkeypatch, counter_failure):
+    from bookfactory.adapters import ProviderError
+    counts, payloads = [], []
+    class Transport:
+        def count_tokens(self, model, text):
+            counts.append(text)
+            if counter_failure: raise RuntimeError('counter unavailable')
+            return 5000  # Provider disagrees even with the locally selected smaller payload.
+        def generate(self, model, family, system, payload, limit, schema, stream=False):
+            payloads.append(json.loads(payload)); return Result('Текст.', 'fixture', 'id')
+        def close(self): pass
+    monkeypatch.setattr(jobs, 'adapter', lambda _: Transport())
+    source = {'text': '', 'canon': [{'subject': 'Тим', 'value': 'важно'}],
+              'writer_context': {'method': writer_context.METHOD,
+                                 'prior_scene_summaries': [{'facts': 'x' * 700} for _ in range(3)]}}
+    if counter_failure:
+        result = jobs.call({'model': 'fixture', 'family': 'chatCompletions', 'input_limit': 2200},
+                           SimpleNamespace(provider='ollama'), 'writer', source, '', [])
+        assert len(payloads) == 1 and len(counts) == 1
+        assert payloads[0]['источники']['canon'] == source['canon']
+        assert result['writer_context_count_method'] == 'utf8_bytes_estimate'
+    else:
+        with pytest.raises(ProviderError, match='context_overflow_required'):
+            jobs.call({'model': 'fixture', 'family': 'chatCompletions', 'input_limit': 2200},
+                      SimpleNamespace(provider='ollama'), 'writer', source, '', [])
+        assert not payloads and len(counts) == 2

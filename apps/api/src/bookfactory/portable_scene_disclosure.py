@@ -34,7 +34,7 @@ def verify(bundle, data):
         or any(row.get("scene_id") not in scenes or scenes[row["scene_id"]].book_id != target.book_id
                for row in snapshot.get("scene_order_snapshot", []))
         or not prev_rev or prev_rev.scene_id != previous.id or prev_rev.text != snapshot["previous_text"]
-        or prev_rev.sha256 != snapshot["previous_sha256"]
+        or prev_rev.sha256 != snapshot["previous_sha256"] or literature.digest(prev_rev.text) != prev_rev.sha256
         or not target_rev or target_rev.scene_id != target.id
         or snapshot["target_source"].get("text") != target_rev.text
         or literature.digest(target_rev.text) != target_rev.sha256):

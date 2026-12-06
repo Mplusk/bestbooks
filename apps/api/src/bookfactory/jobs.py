@@ -2233,26 +2233,65 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     transport = "provider" if type(api) in {OpenAIAdapter, GeminiAdapter, GigaChatAdapter, DeepSeekAdapter, OllamaAdapter} else "test"
     response = {}
     token_material = sys_prompt + payload + json.dumps(schema or {})
+    counter_available = True
     try:
         count = api.count_tokens(model, token_material)
     except Exception:
         # UTF-8 byte length is a conservative upper-bound approximation for prose.
         count = len(token_material.encode())
+        counter_available = False
     writer_evidence = {}
     if role == "writer" and "writer_context" in source:
+        from .writer_context import TRIM_METHOD, trimmed_variants
         writer_evidence = {"writer_context_sha256": literature.manifest_hash(source["writer_context"]),
                            "writer_context_included": True}
         if count > cap * 0.9:
-            # Optional context only repeats confirmed facts from the complete
-            # canon/plan/world. Preserve those inputs and report the omission.
-            payload_data["источники"] = {k: v for k, v in model_source.items() if k != "writer_context"}
-            payload = json.dumps(payload_data, ensure_ascii=False, separators=(",", ":"))
-            token_material = sys_prompt + payload + json.dumps(schema or {})
-            try:
-                count = api.count_tokens(model, token_material)
-            except Exception:
-                count = len(token_material.encode())
-            writer_evidence.update(writer_context_included=False, writer_context_reason="context_limit")
+            # Only the optional, already-disclosed duplicate context may be
+            # reduced. Never cut the canonical source, plan or world state.
+            matched = False
+            counter_used = False
+            counter_disagreed = False
+            for candidate, removed in trimmed_variants(source["writer_context"]):
+                payload_data["источники"] = {**model_source, "writer_context": candidate}
+                payload = json.dumps(payload_data, ensure_ascii=False, separators=(",", ":"))
+                token_material = sys_prompt + payload + json.dumps(schema or {})
+                estimate = len(token_material.encode())
+                if estimate <= cap * 0.9:
+                    # Check exactly once with the provider's original counter;
+                    # candidate enumeration itself does not make network calls.
+                    counter_used = counter_available
+                    try:
+                        count = api.count_tokens(model, token_material) if counter_available else estimate
+                        method = "provider_counter" if counter_available else "utf8_bytes_estimate"
+                    except Exception:
+                        count, method = estimate, "utf8_bytes_estimate"
+                    if count > cap * 0.9:
+                        counter_disagreed = True
+                        break
+                    writer_evidence.update(writer_context_trim_method=TRIM_METHOD,
+                        writer_context_applied_sha256=literature.manifest_hash(candidate),
+                        writer_context_removed=removed, writer_context_reason="context_limit",
+                        writer_context_count_method=method)
+                    matched = True
+                    break
+            if not matched:
+                payload_data["источники"] = {k: v for k, v in model_source.items() if k != "writer_context"}
+                payload = json.dumps(payload_data, ensure_ascii=False, separators=(",", ":"))
+                token_material = sys_prompt + payload + json.dumps(schema or {})
+                try:
+                    count = api.count_tokens(model, token_material) if counter_available and not counter_used else len(token_material.encode())
+                    method = "provider_counter" if counter_available and not counter_used else "utf8_bytes_estimate"
+                except Exception:
+                    count, method = len(token_material.encode()), "utf8_bytes_estimate"
+                # The only remaining exact counter call was used and reported
+                # an overflow; do not generate on a byte estimate that the
+                # provider has just demonstrated is not reliable for this input.
+                if counter_disagreed:
+                    count = max(count, cap + 1)
+                writer_evidence.update(writer_context_included=False, writer_context_reason="context_limit",
+                                       writer_context_trim_method=TRIM_METHOD,
+                                       writer_context_applied_sha256=None, writer_context_removed=["writer_context"],
+                                       writer_context_count_method=method)
     try:
         if count > cap * 0.9:
             raise ProviderError("context_overflow_required")
