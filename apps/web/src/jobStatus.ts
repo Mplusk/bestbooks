@@ -33,7 +33,7 @@ export function availableJobActions(status: string, error?: string | null, kind?
   return [
     ...(['queued', 'running', 'waiting_retry'].includes(status) ? ['pause'] : []),
     ...(['paused_user', 'paused_provider'].includes(status) && !['attempt_budget_exhausted', 'retry_after_unrepresentable'].includes(error || '') ? ['resume'] : []),
-    ...(!['cancelled', 'succeeded', 'failed'].includes(status) ? ['cancel'] : []),
+    ...(!['cancelled', 'succeeded', 'failed', 'unknown_remote_outcome'].includes(status) ? ['cancel'] : []),
     ...(canRetry ? ['retry'] : []),
   ];
 }

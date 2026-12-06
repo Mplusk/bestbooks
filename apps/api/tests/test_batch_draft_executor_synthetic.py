@@ -16,7 +16,7 @@ from test_campaigns import client  # noqa: F401
 @pytest.mark.parametrize('scenario', ['clean', 'soft', 'hard', 'stale', 'tampered', 'quality_soft',
                                      'quality_unsafe', 'resume_review', 'resume_user', 'resume_process', 'resume_provider',
                                      'archive_cancel', 'archive_cancel_pending', 'archive_stale',
-                                     'archive_cancel_inflight', 'archive_cancel_unknown'])
+                                     'archive_cancel_inflight', 'archive_cancel_unknown', 'archive_cancel_lease'])
 def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkeypatch, tmp_path, scenario):
     monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', True)
     monkeypatch.setattr(jobs, 'SessionLocal', client.factory)
@@ -58,7 +58,7 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
         def generate(self, model, family, instructions, payload, limit, schema, stream=False):
             calls.append(model)
             if not schema:
-                if scenario in {'archive_cancel_inflight', 'archive_cancel_unknown'}:
+                if scenario in {'archive_cancel_inflight', 'archive_cancel_unknown', 'archive_cancel_lease'}:
                     started.set()
                     if not release.wait(20):
                         raise RuntimeError('Тест не освободил ответ')
@@ -150,13 +150,13 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
         assert bundle['status'] == expected_status and bundle['cursor'] == expected_cursor
         assert bool(bundle['unfinished_run']) == has_pending
         if has_pending:
-            assert bundle['unfinished_run']['status'] == ('unknown_remote_outcome' if scenario == 'archive_cancel_unknown' else 'cancelled')
+            assert bundle['unfinished_run']['status'] == ('unknown_remote_outcome' if scenario in {'archive_cancel_unknown','archive_cancel_lease'} else 'cancelled')
             assert bundle['unfinished_run']['evidence_status'] == 'not_verified'
             assert all(step.get('transport') in (None, 'test') for step in bundle['unfinished_run']['steps'])
             if scenario == 'archive_cancel_inflight':
                 assert bundle['unfinished_run']['steps'][0]['output'] == text
-            if scenario == 'archive_cancel_unknown':
-                assert bundle['unfinished_run']['error'] == 'unknown_remote_outcome'
+            if scenario in {'archive_cancel_unknown','archive_cancel_lease'}:
+                assert bundle['unfinished_run']['error'] == ('unknown_remote_outcome' if scenario == 'archive_cancel_unknown' else 'Прервана связь с исполнителем')
         from bookfactory.portable_batch_warnings import verify
         revisions = {r['id']: SimpleNamespace(**r) for r in data['revisions']}
         if expected_cursor:
@@ -203,21 +203,42 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
             campaigns.tick_campaigns(db)
         campaign = client.get('/api/v1/campaigns/' + response.json()['id']).json()
         assert campaign['status'] == 'running', campaign
-        if scenario in {'archive_cancel_inflight', 'archive_cancel_unknown'}:
+        if scenario in {'archive_cancel_inflight', 'archive_cancel_unknown', 'archive_cancel_lease'}:
             from concurrent.futures import ThreadPoolExecutor
             try:
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     worker = pool.submit(jobs.execute.run, campaign['job_id'])
                     assert started.wait(20)
+                    if scenario == 'archive_cancel_lease':
+                        from bookfactory import dispatcher
+                        monkeypatch.setattr(dispatcher, 'SessionLocal', client.factory)
+                        with client.factory.begin() as db:
+                            db.get(jobs.Run, campaign['job_id']).lease = 0
+                        dispatcher.dispatch()
+                        from fastapi import FastAPI
+                        from fastapi.testclient import TestClient
+                        from bookfactory.db import get_db
+                        app = FastAPI()
+                        app.include_router(jobs.router, prefix='/api/v1')
+                        def override():
+                            with client.factory() as db:
+                                yield db
+                        app.dependency_overrides[get_db] = override
+                        with TestClient(app) as job_client:
+                            denied = job_client.post('/api/v1/jobs/' + campaign['job_id'] + '/cancel')
+                            assert denied.status_code == 409 and 'неизвестен' in denied.text
+                        with client.factory() as db:
+                            assert db.get(jobs.Run, campaign['job_id']).status == 'unknown_remote_outcome'
                     assert client.post('/api/v1/campaigns/' + response.json()['id'] + '/cancel').status_code == 200
-                    for _ in range(2):
-                        with client.factory() as db:
-                            campaigns.tick_campaigns(db)
-                        with client.factory() as db:
-                            current = db.get(campaigns.Campaign, response.json()['id'])
-                            assert current.status == 'cancel_requested'
-                            assert db.get(jobs.Run, current.job_id).status == 'cancel_requested'
-                    assert client.get(base + '/archive-export?include_evidence=true').status_code == 409
+                    if scenario != 'archive_cancel_lease':
+                        for _ in range(2):
+                            with client.factory() as db:
+                                campaigns.tick_campaigns(db)
+                            with client.factory() as db:
+                                current = db.get(campaigns.Campaign, response.json()['id'])
+                                assert current.status == 'cancel_requested'
+                                assert db.get(jobs.Run, current.job_id).status == 'cancel_requested'
+                        assert client.get(base + '/archive-export?include_evidence=true').status_code == 409
                     release.set()
                     worker.result(timeout=20)
             finally:

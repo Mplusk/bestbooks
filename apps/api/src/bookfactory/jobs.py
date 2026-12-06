@@ -1903,6 +1903,8 @@ def action(
             raise HTTPException(409, "Повтор защищённого запуска запрещён; проверьте его историю")
         if not _lock_review_reuse_project(db, r):
             raise HTTPException(409, "Проект изменяется; повторите команду позже")
+    if action == "cancel" and status == "unknown_remote_outcome":
+        raise HTTPException(409, "Исход удалённого запроса неизвестен; его нельзя отметить отменённым")
     if action == "retry" and r.kind in {"correction_review", "effect_review", "intention_review"}:
         raise HTTPException(409, "Для повторной проверки используйте исходные доказательства; действует ограничение трёх попыток")
     if action == "retry" and (status in {

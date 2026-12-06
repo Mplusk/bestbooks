@@ -235,7 +235,7 @@ def test_cancel_waits_for_inflight_worker_response_postgres(postgres, monkeypatc
 
 
 @pytest.mark.parametrize('scenario', ['archive_cancel', 'archive_cancel_pending', 'archive_stale',
-                                     'archive_cancel_inflight', 'archive_cancel_unknown'])
+                                     'archive_cancel_inflight', 'archive_cancel_unknown', 'archive_cancel_lease'])
 def test_historical_batch_archive_export_from_postgres(postgres, monkeypatch, tmp_path, scenario):
     """Use a real PostgreSQL source; restored target and model transport are synthetic."""
     from bookfactory import chapter_audits
