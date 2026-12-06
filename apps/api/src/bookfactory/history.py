@@ -43,6 +43,10 @@ class ArchiveHistory(Base):
 
 def safe_data(kind, data, include_payload):
     """Keep an explicit field allowlist, including every nested object."""
+    if kind == 'batch_warning':
+        return {'archived_batch_warning':data['archived_batch_warning']} if (
+            include_payload and isinstance(data,dict) and set(data) == {'archived_batch_warning'}
+        ) else {}
     if kind == "stage_attempt":
         return {"archived_stage_attempt": data["archived_stage_attempt"]} if (
             include_payload and isinstance(data, dict) and set(data) == {"archived_stage_attempt"}

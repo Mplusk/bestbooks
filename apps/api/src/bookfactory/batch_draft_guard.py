@@ -1,9 +1,9 @@
 """Pin a completed draft's inputs and evidence for a future batch protocol.
 
-This module is deliberately not an authorisation gate and is not wired into
-the worker. Callers must lock the corresponding rows, verify provider and
-reviewer provenance independently, and re-check the pin before and after each
-network operation. A matching hash proves equality, not truth or authorship.
+The experimental worker is disabled by default. Callers must lock the
+corresponding rows, verify provider and reviewer provenance independently, and
+re-check the pin before and after each network operation. A matching hash
+proves equality, not truth or authorship.
 """
 
 import hashlib
@@ -158,12 +158,21 @@ def capture(project_id, branch_id, scene_id, head, revision, run, report, curren
         or checks[0]["output"].get("issues") != issues
         or any(not isinstance(issue, dict) or issue.get("severity") in {"major", "blocker"} for issue in issues)):
         bad()
+    # Only warnings reconstructed from triage-v1 may let a draft advance.
+    # Their exact source report remains pinned; no canonical fact is changed.
+    from .review_triage import verified_warnings
+    if issues and not coverage.get("triage"):
+        bad()
+    warnings = verified_warnings(coverage, issues, revision.text)
+    safe_warnings = [{key: warning.get(key) for key in ("severity", "category", "quote", "message", "suggestion")}
+                     for warning in warnings]
     return {"method": "batch-draft-pin-v1", "project_id": project_id, "branch_id": branch_id,
             "scene_id": scene_id, "run_id": run.id, "revision_id": revision.id, "report_id": report.id,
             "accepted_revision_id": head.accepted_revision_id, "revision_sha256": revision.sha256,
             "raw_text_sha256": hashlib.sha256(revision.text.encode("utf-8")).hexdigest(),
             "source_sha256": _hash(current_source), "routing_sha256": _hash(run.routing),
-            "steps_sha256": _hash(run.steps), "report_sha256": _hash({"coverage": coverage, "issues": issues})}
+            "steps_sha256": _hash(run.steps), "report_sha256": _hash({"coverage": coverage, "issues": issues}),
+            "soft_warnings": safe_warnings}
 
 
 def unchanged(expected, *args):
@@ -174,6 +183,38 @@ def unchanged(expected, *args):
         return expected == capture(*args)
     except (ValueError, AttributeError, TypeError):
         return False
+
+
+def warning_snapshot(db, campaign):
+    """Rebuild the historical warning queue from its pinned source records.
+
+    This read-only view does not prove that the current canon/context is still
+    fresh. A missing, changed or cross-project reference hides the whole queue.
+    """
+    from . import jobs, literature
+    from .branches import BranchHead
+    snapshot = campaign.config_snapshot
+    pins = snapshot.get('batch_pins') if isinstance(snapshot, dict) else None
+    if (not isinstance(pins, list) or type(campaign.cursor) is not int or campaign.cursor != len(pins)
+        or not isinstance(campaign.scene_ids, list) or len(pins) > len(campaign.scene_ids)):
+        return [], False
+    warnings = []
+    for index, pin in enumerate(pins):
+        if (not isinstance(pin, dict) or pin.get('scene_id') != campaign.scene_ids[index]
+            or any(not isinstance(pin.get(k), str) or not pin[k] for k in ('scene_id','run_id','revision_id','report_id'))):
+            return [], False
+        run = db.get(jobs.Run, pin['run_id'])
+        revision = db.get(literature.Revision, pin['revision_id'])
+        report = db.get(literature.Validation, pin['report_id'])
+        head = db.get(BranchHead, (campaign.branch_id, pin['scene_id'])) if campaign.branch_id else None
+        if (not run or not revision or not report or not head or not isinstance(run.source, dict)
+            or not unchanged(pin, campaign.project_id, campaign.branch_id, pin['scene_id'],
+                             head, revision, run, report, run.source)):
+            return [], False
+        for warning in pin['soft_warnings']:
+            warnings.append({'scene_id':pin['scene_id'],'revision_id':pin['revision_id'],
+                             'run_id':pin['run_id'],'report_id':pin['report_id'],**warning})
+    return warnings, True
 
 
 def validate_campaign_pins(db, run):

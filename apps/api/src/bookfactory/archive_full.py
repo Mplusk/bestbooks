@@ -433,7 +433,7 @@ def values(obj, names):
 def remap_refs(value, ids, field=""):
     # Text can itself look like a UUID; only fields that actually carry
     # references and snapshot dictionary keys are eligible for remapping.
-    if field in {"archived_story_event_bundle", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_review_reuse", "archived_review_reuse_intent"}:
+    if field in {"archived_story_event_bundle", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning"}:
         # Original run IDs and hashes are evidence, not local references.
         return value
     if isinstance(value, str):
@@ -774,9 +774,9 @@ def export_archive(
     from .omission_canon import OmissionCanonProvenance
     if not include_evidence and db.scalar(select(OmissionCanonProvenance.id).where(OmissionCanonProvenance.project_id == project_id).limit(1)):
         raise HTTPException(409, "Экспорт происхождения канонических пропусков пока не поддерживается")
-    from .batch_draft_archive import require_portable_batch_state
-    require_portable_batch_state(db, project_id)
     include_evidence = include_evidence or db.get(archive_evidence.RestoredEvidence, project_id) is not None
+    from .batch_draft_archive import require_portable_batch_state
+    portable_batches = require_portable_batch_state(db, project_id, include_evidence)
     from .scene_disclosure import SceneDisclosure
     from .jobs import Run
     from .history import ArchiveHistory
@@ -1141,11 +1141,28 @@ def export_archive(
     ).all()
     history = [
         {"id": x.id, "kind": x.kind, "data": safe_data(x.kind, x.data,
-            include_history_payload or (include_evidence and x.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent"}))}
+            include_history_payload or (include_evidence and x.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "batch_warning"}))}
         for x in db.scalars(
             select(ArchiveHistory).where(ArchiveHistory.project_id == project_id)
         ).all()
     ]
+    if portable_batches:
+        from .portable_batch_warnings import capture
+        try:
+            with db.begin_nested():
+                for campaign in portable_batches:
+                    pins = campaign.config_snapshot['batch_pins']
+                    for pin in pins:
+                        if not isinstance(pin,dict): raise ValueError('Некорректный снимок')
+                        run = db.scalar(select(Run).where(Run.id == pin.get('run_id')).with_for_update(nowait=True).execution_options(populate_existing=True))
+                        report = db.scalar(select(Validation).where(Validation.id == pin.get('report_id')).with_for_update(nowait=True).execution_options(populate_existing=True))
+                        head = db.scalar(select(BranchHead).where(BranchHead.branch_id == campaign.branch_id,
+                            BranchHead.scene_id == pin.get('scene_id')).with_for_update(nowait=True).execution_options(populate_existing=True))
+                        if not run or not report or not head: raise ValueError('Доказательства заняты или отсутствуют')
+                    bundle = capture(db, campaign)
+                    history.append({'id':campaign.id,'kind':'batch_warning','data':{'archived_batch_warning':bundle}})
+        except (OperationalError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise HTTPException(409, 'Нельзя перенести очередь предупреждений без подтверждённых доказательств') from exc
     from .semantic_pair_tasks import SemanticPairTask
     try:
         with db.begin_nested():
@@ -1568,7 +1585,7 @@ def export_archive(
             for x in historical_books
         ],
     )
-    if data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("approved_decision_ids") for r in data.validations):
+    if data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "batch_warning"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("approved_decision_ids") for r in data.validations):
         try:
             validate_archive(data, allow_original_canon=include_evidence)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -2185,10 +2202,44 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
         "semantic_pair": {"archived_semantic_pair"},
         "review_reuse": {"archived_review_reuse"},
         "review_reuse_intent": {"archived_review_reuse_intent"},
+        "batch_warning": {"archived_batch_warning"},
     }
     for history in data.history:
         if history.kind not in allowed_history or set(history.data) - allowed_history[history.kind]:
             raise ValueError("Некорректная историческая запись")
+        if history.kind == 'batch_warning':
+            from .portable_batch_warnings import verify as verify_batch_warnings
+            if not allow_original_canon or set(history.data) != {'archived_batch_warning'}:
+                raise ValueError('История предупреждений требует восстановления с исходными ID')
+            bundle = history.data['archived_batch_warning']
+            verify_batch_warnings(bundle, data.source_project_id, revs)
+            v = bundle['value']
+            if history.id != v['campaign_id'] or v['branch_id'] not in branches or v['chapter_id'] not in chapters:
+                raise ValueError('История предупреждений не соответствует проекту')
+            linked = {x.scene_id for x in data.chapter_scenes if x.chapter_id == v['chapter_id']}
+            if not set(v['scene_ids']).issubset(linked):
+                raise ValueError('Сцены предупреждений не принадлежат главе')
+            campaigns = [h.data for h in data.history if h.kind == 'campaign' and h.data.get('origin_ref') == v['campaign_id']]
+            if (len(campaigns) != 1 or campaigns[0].get('branch_id') != v['branch_id']
+                or campaigns[0].get('chapter_id') != v['chapter_id'] or campaigns[0].get('scene_ids') != v['scene_ids']
+                or campaigns[0].get('status') != v['status'] or campaigns[0].get('cursor') != v['cursor']):
+                raise ValueError('Не найдена история кампании')
+            for entry in v['entries']:
+                pin, embedded = entry['pin'], entry['report']
+                heads = [x for x in data.branch_heads if x.branch_id == v['branch_id'] and x.scene_id == pin['scene_id']]
+                if (len(heads) != 1 or heads[0].draft_revision_id != entry['head']['draft_revision_id']
+                    or heads[0].accepted_revision_id != entry['head']['accepted_revision_id']):
+                    raise ValueError('Черновик предупреждения не соответствует ветке')
+                report = reports.get(pin['report_id'])
+                if (not report or report.scene_id != pin['scene_id'] or report.revision_id != pin['revision_id']
+                    or report.status != embedded['status'] or report.coverage != embedded['coverage']
+                    or report.issues != embedded['issues']):
+                    raise ValueError('Не найден исходный отчёт предупреждения')
+                runs = [h.data for h in data.history if h.kind == 'run' and h.data.get('origin_ref') == pin['run_id']]
+                if (len(runs) != 1 or runs[0].get('scene_id') != pin['scene_id']
+                    or runs[0].get('branch_id') != v['branch_id'] or runs[0].get('operation') != 'write'
+                    or runs[0].get('status') != 'succeeded'):
+                    raise ValueError('Не найдена исходная проверка предупреждения')
         if history.kind == 'review_reuse_intent':
             from .portable_review_intent import verify as verify_intent
             if not allow_original_canon or set(history.data) != {'archived_review_reuse_intent'}:

@@ -114,6 +114,15 @@ def chapter_json(db, obj):
 
 
 def show(obj):
+    warnings = []
+    snapshot = obj.config_snapshot if isinstance(obj.config_snapshot, dict) else {}
+    warning_state = None
+    if snapshot.get("campaign_workflow_mode") == "batch_draft":
+        from sqlalchemy.orm import object_session
+        from .batch_draft_guard import warning_snapshot
+        db = object_session(obj)
+        warnings, valid = warning_snapshot(db, obj) if db is not None else ([], False)
+        warning_state = "recorded" if valid else "unavailable"
     return {
         "id": obj.id,
         "project_id": obj.project_id,
@@ -127,6 +136,8 @@ def show(obj):
         "status": obj.status,
         "config_snapshot": obj.config_snapshot,
         "workflow_mode": obj.config_snapshot.get("campaign_workflow_mode") if isinstance(obj.config_snapshot, dict) else None,
+        "soft_warnings": warnings,
+        "soft_warnings_state": warning_state,
         "reason": obj.reason,
         "created_at": obj.created_at,
     }

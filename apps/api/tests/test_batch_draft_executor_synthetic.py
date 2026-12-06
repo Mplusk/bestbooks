@@ -13,7 +13,8 @@ from bookfactory.lqe_metrics import KEYS
 from test_campaigns import client  # noqa: F401
 
 
-def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkeypatch):
+@pytest.mark.parametrize('scenario', ['clean', 'soft', 'hard', 'stale', 'tampered'])
+def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkeypatch, tmp_path, scenario):
     monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', True)
     monkeypatch.setattr(jobs, 'SessionLocal', client.factory)
     monkeypatch.setattr(jobs, 'heartbeat', lambda *_: nullcontext())
@@ -61,6 +62,9 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
                     'findings': []}, ensure_ascii=False)
             else:
                 value = {'findings': [], 'summary': 'Тест'}
+                if model == 'synthetic-style_reviewer' and scenario in {'soft', 'hard', 'stale', 'tampered'}:
+                    value['findings'] = [{'severity': 'minor', 'category': 'CONTINUITY' if scenario == 'hard' else 'STYLE',
+                                          'quote': text, 'message': 'Проверить ритм', 'suggestion': 'Рассмотреть формулировку'}]
                 if 'plan_compliance' in schema['properties']:
                     value.update(plan_compliance={'status': 'PASS', 'reason': 'Тест', 'quote': text},
                                  extraction_coverage={'status': 'PASS', 'reason': 'Тест'})
@@ -106,6 +110,7 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
             request_key=key, body_hash='synthetic', status='queued', source=source, instructions='', steps=[],
             routing={'qualification_hash': 'synthetic', 'sequence': roles[:], 'bindings': copy.deepcopy(bindings),
                      'writer_context': context, 'writer_context_sha256': literature.manifest_hash(context),
+                     'triage_method': 'triage-v1',
                      'quality_verifier_method': BLIND_REVIEW_METHOD, 'quality_verifier_role': 'quality_verifier',
                      'configuration': {'policies': {'values': {}}, 'limits': {'values': {}}}, 'preset': 'custom'})
         db.add(run)
@@ -126,6 +131,10 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
                     break
         with client.factory() as db:
             run = db.get(jobs.Run, campaign['job_id'])
+            if scenario == 'hard':
+                assert run.status == 'paused_review', (run.status, run.error)
+                assert all(s.get('transport') in (None, 'test') for s in run.steps)
+                break
             assert run.status == 'succeeded', (run.status, run.error, [(s.get('role'), s.get('status')) for s in run.steps])
             assert all(s.get('transport') in (None, 'test') for s in run.steps)
             from bookfactory.batch_draft_guard import completed_draft_pin
@@ -153,8 +162,244 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
             campaigns.tick_campaigns(db)
         campaign = client.get('/api/v1/campaigns/' + response.json()['id']).json()
         assert campaign['cursor'] == index + 1, campaign
-    assert campaign['status'] == 'needs_audit'
+        assert campaign['soft_warnings_state'] == 'recorded'
+        if index == 0 and scenario in {'stale', 'tampered'}:
+            assert len(campaign['soft_warnings']) == 1
+            old_warnings = campaign['soft_warnings']
+            if scenario == 'stale':
+                with client.factory() as db:
+                    head = db.get(branches.BranchHead, (branch['id'], scenes[0]['id']))
+                    previous_revision = head.draft_revision_id
+                changed = client.put(base + '/branches/' + branch['id'] + '/scenes/' + scenes[0]['id'],
+                                     json={'text': 'Изменённый черновик.', 'expected_revision_id': previous_revision})
+                assert changed.status_code == 200, changed.text
+            else:
+                with client.factory.begin() as db:
+                    obj = db.get(campaigns.Campaign, response.json()['id'])
+                    config = copy.deepcopy(obj.config_snapshot)
+                    config['batch_pins'][0]['soft_warnings'][0]['message'] = 'Подмена'
+                    obj.config_snapshot = config
+            changed_view = client.get('/api/v1/campaigns/' + response.json()['id']).json()
+            assert changed_view['soft_warnings_state'] == 'unavailable' and changed_view['soft_warnings'] == []
+            assert client.get(base + '/archive-export?include_evidence=true').status_code == 409
+            before_calls = len(calls)
+            with client.factory() as db:
+                campaigns.tick_campaigns(db)
+            blocked = client.get('/api/v1/campaigns/' + response.json()['id']).json()
+            assert blocked['status'] in {'paused_provider', 'paused_review'} and blocked['cursor'] == 1
+            assert len(calls) == before_calls and old_warnings[0]['message'] == 'Проверить ритм'
+            with client.factory() as db:
+                assert db.scalar(select(func.count()).select_from(branches.CanonCommit)) == before_commits
+                assert [db.get(branches.BranchHead, (branch['id'], s['id'])).accepted_revision_id for s in scenes] == before_accepted
+            return
+    if scenario == 'hard':
+        with client.factory() as db:
+            campaigns.tick_campaigns(db)
+        campaign = client.get('/api/v1/campaigns/' + response.json()['id']).json()
+        assert campaign['status'] == 'paused_review' and campaign['cursor'] == 0
+        assert not campaign['soft_warnings']
+    else:
+        assert campaign['status'] == 'needs_audit'
+        warnings = campaign['soft_warnings']
+        assert len(warnings) == (2 if scenario == 'soft' else 0)
+        if warnings:
+            assert [w['scene_id'] for w in warnings] == [s['id'] for s in scenes]
+            assert all(w['quote'] == text and w['message'] == 'Проверить ритм' for w in warnings)
     assert calls
     with client.factory() as db:
         assert db.scalar(select(func.count()).select_from(branches.CanonCommit)) == before_commits
         assert [db.get(branches.BranchHead, (branch['id'], s['id'])).accepted_revision_id for s in scenes] == before_accepted
+    if scenario == 'soft':
+        # Two restores preserve inert evidence; fake identities remain marked test.
+        import io, zipfile
+        from test_restore_original_ids import client_for, post_archive
+        from bookfactory.history import ArchiveHistory
+        from bookfactory.portable_batch_warnings import verify
+        assert client.get(base + '/archive-export').status_code == 409
+        original = client.get(base + '/archive-export?include_evidence=true')
+        assert original.status_code == 200, original.text
+        # A detached extra attempt is not silently discarded by export.
+        with client.factory.begin() as db:
+            template = db.get(jobs.Run, campaign['soft_warnings'][0]['run_id'])
+            orphan = jobs.Run(id=literature.uid(), project_id=project['id'], scene_id=template.scene_id,
+                kind='write', request_key='campaign:' + response.json()['id'] + ':99', body_hash='orphan',
+                status='unknown_remote_outcome', source=copy.deepcopy(template.source),
+                routing=copy.deepcopy(template.routing), steps=[])
+            db.add(orphan); db.flush(); orphan_id = orphan.id
+        assert client.get(base + '/archive-export?include_evidence=true').status_code == 409
+        with client.factory.begin() as db:
+            db.delete(db.get(jobs.Run, orphan_id))
+        other = client.post('/api/v1/projects', json={'title': 'Другой проект'}).json()['id']
+        with client.factory.begin() as db:
+            template = db.get(jobs.Run, campaign['soft_warnings'][0]['run_id'])
+            orphan = jobs.Run(id=literature.uid(), project_id=other, scene_id=template.scene_id,
+                kind='write', request_key='campaign:' + response.json()['id'] + ':cross', body_hash='orphan',
+                status='unknown_remote_outcome', source=copy.deepcopy(template.source),
+                routing=copy.deepcopy(template.routing), steps=[])
+            db.add(orphan); db.flush(); orphan_id = orphan.id
+        assert client.get(base + '/archive-export?include_evidence=true').status_code == 409
+        with client.factory.begin() as db:
+            db.delete(db.get(jobs.Run, orphan_id))
+        with zipfile.ZipFile(io.BytesIO(original.content)) as z:
+            data = json.loads(z.read('project.json'))
+        history = next(h for h in data['history'] if h['kind'] == 'batch_warning')
+        bundle = history['data']['archived_batch_warning']
+        assert bundle['value']['warnings'] == warnings
+        for entry in bundle['value']['entries']:
+            assert all(s.get('transport') in (None, 'test') for s in entry['run']['steps'])
+        revs = {r['id']: SimpleNamespace(**r) for r in data['revisions']}
+        for invalid in ({'unexpected': 'object'}, ['unexpected'], None, 42):
+            broken = copy.deepcopy(bundle)
+            broken['value']['scene_ids'][0] = invalid
+            broken['sha256'] = literature.manifest_hash(broken['value'])
+            with pytest.raises(ValueError): verify(broken, project['id'], revs)
+        broken = copy.deepcopy(bundle)
+        broken['value']['entries'][0]['pin']['revision_id'] = {'bad': 'id'}
+        broken['sha256'] = literature.manifest_hash(broken['value'])
+        with pytest.raises(ValueError): verify(broken, project['id'], revs)
+        broken = copy.deepcopy(bundle)
+        broken['value']['entries'][0]['run']['routing']['sequence'][0] = []
+        broken['sha256'] = literature.manifest_hash(broken['value'])
+        with pytest.raises(ValueError): verify(broken, project['id'], revs)
+        broken = copy.deepcopy(bundle)
+        broken['value']['entries'][0]['run']['steps'][0]['role'] = {}
+        broken['sha256'] = literature.manifest_hash(broken['value'])
+        with pytest.raises(ValueError): verify(broken, project['id'], revs)
+        broken = copy.deepcopy(bundle)
+        broken['value']['entries'][0]['run']['routing']['bindings']['writer']['resolved_model'] = []
+        broken['sha256'] = literature.manifest_hash(broken['value'])
+        with pytest.raises(ValueError): verify(broken, project['id'], revs)
+        broken = copy.deepcopy(bundle)
+        broken['value']['warnings'][0]['message'] = 'Подмена'
+        with pytest.raises(ValueError): verify(broken, project['id'], revs)
+        broken = copy.deepcopy(bundle)
+        broken['value']['entries'][0]['pin']['revision_id'] = 'wrong-version'
+        broken['sha256'] = literature.manifest_hash(broken['value'])
+        with pytest.raises(ValueError): verify(broken, project['id'], revs)
+        broken = copy.deepcopy(bundle)
+        broken['value']['project_id'] = 'other-project'
+        broken['sha256'] = literature.manifest_hash(broken['value'])
+        with pytest.raises(ValueError): verify(broken, project['id'], revs)
+        broken = copy.deepcopy(bundle)
+        broken['value']['entries'][0]['run']['source']['text'] = 'Подменённая версия'
+        broken['sha256'] = literature.manifest_hash(broken['value'])
+        with pytest.raises(ValueError): verify(broken, project['id'], revs)
+        broken = copy.deepcopy(bundle)
+        broken['value']['entries'][0]['report']['issues'][0]['quote'] = 'Несуществующая цитата'
+        broken['sha256'] = literature.manifest_hash(broken['value'])
+        with pytest.raises(ValueError): verify(broken, project['id'], revs)
+        from bookfactory.batch_draft_guard import _hash
+        broken = copy.deepcopy(bundle)
+        entry = broken['value']['entries'][0]
+        next(step for step in entry['run']['steps'] if step.get('role') == 'style_reviewer')['actual_model'] = 'different-model'
+        entry['pin']['steps_sha256'] = _hash(entry['run']['steps'])
+        broken['sha256'] = literature.manifest_hash(broken['value'])
+        with pytest.raises(ValueError, match='Фактическая модель'): verify(broken, project['id'], revs)
+        broken = copy.deepcopy(bundle)
+        entry = broken['value']['entries'][0]
+        next(step for step in entry['run']['steps'] if step.get('role') == 'quality_verifier')['output'] = {'forged': True}
+        entry['pin']['steps_sha256'] = _hash(entry['run']['steps'])
+        broken['sha256'] = literature.manifest_hash(broken['value'])
+        with pytest.raises(ValueError, match='литературная проверка'): verify(broken, project['id'], revs)
+        for field, value in (('target_revision_id', 'wrong-version'),
+                             ('source_manifest_hash', '0' * 64),
+                             ('verified_quality_hash', '0' * 64),
+                             ('verification_quality', {'blockers': []})):
+            broken = copy.deepcopy(bundle)
+            entry = broken['value']['entries'][0]
+            next(step for step in entry['run']['steps'] if step.get('role') == 'quality_verifier')[field] = value
+            entry['pin']['steps_sha256'] = _hash(entry['run']['steps'])
+            broken['sha256'] = literature.manifest_hash(broken['value'])
+            with pytest.raises(ValueError): verify(broken, project['id'], revs)
+        # With the production identity gate, synthetic transport is rejected.
+        with monkeypatch.context() as original_gate:
+            original_gate.setattr(literature, 'scene_step_identity', actual_identity)
+            original_gate.setattr(literature, 'distinct_scene_reviewers', actual_distinct)
+            with pytest.raises(ValueError): verify(bundle, project['id'], revs)
+        first, engine1 = client_for(tmp_path / 'batch-first.db')
+        second, engine2 = client_for(tmp_path / 'batch-second.db')
+        try:
+            import hashlib
+            from bookfactory.archive_full import Archive, content_hash
+            tampered = copy.deepcopy(data)
+            node = next(h for h in tampered['history'] if h['kind'] == 'batch_warning')
+            stored = node['data']['archived_batch_warning']
+            stored['value']['entries'][0]['report']['issues'][0]['quote'] = 'Подмена'
+            stored['sha256'] = literature.manifest_hash(stored['value'])
+            payload = Archive.model_validate(tampered).model_dump_json().encode()
+            with zipfile.ZipFile(io.BytesIO(original.content)) as z:
+                files = {name:z.read(name) for name in z.namelist()}
+            manifest = json.loads(files['manifest.json'])
+            manifest['sha256'] = hashlib.sha256(payload).hexdigest()
+            manifest['content_sha256'] = content_hash(Archive.model_validate(tampered))
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, 'w', zipfile.ZIP_DEFLATED) as z:
+                for name, value in files.items():
+                    z.writestr(name, payload if name == 'project.json' else json.dumps(manifest).encode() if name == 'manifest.json' else value)
+            assert post_archive(first, stream.getvalue()).status_code in {400,409,422}
+            forged_quality = copy.deepcopy(data)
+            node = next(h for h in forged_quality['history'] if h['kind'] == 'batch_warning')
+            stored = node['data']['archived_batch_warning']
+            entry = stored['value']['entries'][0]
+            next(step for step in entry['run']['steps'] if step.get('role') == 'quality_verifier')['output'] = {'forged': True}
+            entry['pin']['steps_sha256'] = _hash(entry['run']['steps'])
+            stored['sha256'] = literature.manifest_hash(stored['value'])
+            payload = Archive.model_validate(forged_quality).model_dump_json().encode()
+            manifest = json.loads(files['manifest.json'])
+            manifest['sha256'] = hashlib.sha256(payload).hexdigest()
+            manifest['content_sha256'] = content_hash(Archive.model_validate(forged_quality))
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, 'w', zipfile.ZIP_DEFLATED) as z:
+                for name, value in files.items():
+                    z.writestr(name, payload if name == 'project.json' else json.dumps(manifest).encode() if name == 'manifest.json' else value)
+            assert post_archive(first, stream.getvalue()).status_code in {400,409,422}
+            # Recompute every outer checksum; malformed nested scene IDs must
+            # still return an ordinary validation error, never a server 500.
+            malformed = copy.deepcopy(data)
+            node = next(h for h in malformed['history'] if h['kind'] == 'batch_warning')
+            stored = node['data']['archived_batch_warning']
+            stored['value']['scene_ids'][0] = {'bad': 'id'}
+            stored['sha256'] = literature.manifest_hash(stored['value'])
+            payload = Archive.model_validate(malformed).model_dump_json().encode()
+            manifest = json.loads(files['manifest.json'])
+            manifest['sha256'] = hashlib.sha256(payload).hexdigest()
+            manifest['content_sha256'] = content_hash(Archive.model_validate(malformed))
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, 'w', zipfile.ZIP_DEFLATED) as z:
+                for name, value in files.items():
+                    z.writestr(name, payload if name == 'project.json' else json.dumps(manifest).encode() if name == 'manifest.json' else value)
+            assert post_archive(first, stream.getvalue()).status_code in {400,409,422}
+            restored1 = post_archive(first, original.content)
+            assert restored1.status_code == 201, restored1.text
+            from sqlalchemy.orm import Session
+            with Session(engine1) as db:
+                assert db.scalar(select(campaigns.Campaign.id)) is None
+                assert db.scalar(select(jobs.Run.id)) is None
+                assert db.scalar(select(ArchiveHistory.id).where(ArchiveHistory.kind == 'batch_warning'))
+                from bookfactory.history import list_history
+                visible = next(item for item in list_history(project['id'], db) if item['kind'] == 'batch_warning')
+                assert visible['read_only'] and visible['data']['archived_batch_warning']['value']['warnings'] == warnings
+                assert [db.get(branches.BranchHead, (branch['id'], s['id'])).accepted_revision_id for s in scenes] == before_accepted
+                assert db.scalar(select(func.count()).select_from(branches.CanonCommit)) == before_commits
+            again = first.get(base + '/archive-export?include_evidence=true')
+            assert again.status_code == 200, again.text
+            restored2 = post_archive(second, again.content)
+            assert restored2.status_code == 201, restored2.text
+            repeated = second.get(base + '/archive-export?include_evidence=true')
+            assert repeated.status_code == 200, repeated.text
+            with zipfile.ZipFile(io.BytesIO(repeated.content)) as z:
+                final = json.loads(z.read('project.json'))
+            assert next(h for h in final['history'] if h['kind'] == 'batch_warning') == history
+        finally:
+            first.close(); second.close(); engine1.dispose(); engine2.dispose()
+        import os, subprocess, sys
+        database = client.factory.kw['bind'].url.database
+        script = ('import json,sys; from sqlalchemy import create_engine; from sqlalchemy.orm import Session; '
+                  'from bookfactory.campaigns import Campaign,show; '
+                  's=Session(create_engine("sqlite:///"+sys.argv[1])); '
+                  'print(json.dumps(show(s.get(Campaign,sys.argv[2])),ensure_ascii=True,default=str))')
+        result = subprocess.run([sys.executable, '-c', script, database, response.json()['id']],
+                                check=True, capture_output=True, text=True, encoding='utf-8', env=os.environ.copy())
+        restored = json.loads(result.stdout)
+        assert restored['soft_warnings_state'] == 'recorded'
+        assert restored['soft_warnings'] == campaign['soft_warnings']
