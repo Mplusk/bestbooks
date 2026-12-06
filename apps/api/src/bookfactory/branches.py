@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, String, select, update
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, String, event, inspect, select, update
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .db import Base, get_db
@@ -46,7 +46,15 @@ class CanonCommit(Base):
     validation_id: Mapped[str] = mapped_column(ForeignKey("literature_validations.id"))
     snapshot: Mapped[dict] = mapped_column(JSON)
     fact_ids: Mapped[list] = mapped_column(JSON, default=list)
+    # None denotes an older/manual commit, never evidence of automatic origin.
+    auto_state_fact_ids: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+@event.listens_for(CanonCommit, 'before_update')
+def _immutable_auto_state_marker(_mapper, _connection, target):
+    if inspect(target).attrs.auto_state_fact_ids.history.has_changes():
+        raise ValueError('Automatic state commit marker is immutable')
 
 
 class CreateBranch(BaseModel):

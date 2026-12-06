@@ -1716,6 +1716,35 @@ def final_validate(
             blocked(fact, "story_event_review_failed")
         if verified:
             story_events.append(verified)
+    fact_states = []
+    state_method = run.routing.get('fact_state_review_method') if run else None
+    if state_method:
+        from .fact_state_review import METHOD as STATE_METHOD, STATE_PREDICATES, assess as assess_state, item as state_item
+        state_facts = [f for f in proposals.values() if f.modality == 'narrated_observation'
+                       and f.predicate.strip().casefold() in STATE_PREDICATES]
+        if state_method != STATE_METHOD:
+            incomplete.append('fact_state_method')
+        else:
+            try:
+                expected_states=[state_item({k:getattr(f,k,None) for k in
+                    ('subject','predicate','value','quote','modality','holder','basis_event_id')})['item_hash']
+                    for f in state_facts]
+                if len(set(expected_states)) != len(expected_states):
+                    raise ValueError('Повторяющееся предложение состояния')
+                for role in ('continuity_reviewer','style_reviewer'):
+                    assessments=(selected.get(role,{}).get('output') or {}).get('fact_state_assessments')
+                    if (not isinstance(assessments,list) or any(not isinstance(x,dict) for x in assessments)
+                        or sorted(x.get('item_hash','') for x in assessments) != sorted(expected_states)):
+                        raise ValueError('Не все состояния проверены обеими моделями')
+                for fact in state_facts:
+                    try:
+                        fact_states.append(assess_state(fact,source,selected,run,
+                            run.routing.get('story_event_world_snapshot')))
+                    except (ValueError,TypeError,KeyError,AttributeError) as exc:
+                        incomplete.append('fact_state_review')
+                        blocked(fact, 'fact_state_review: ' + str(exc)[:240])
+            except (ValueError,TypeError,KeyError,AttributeError):
+                incomplete.append('fact_state_coverage')
     span_summary = None
     if run is not None and run.routing.get("extraction_span_method"):
         from .fact_span_coverage import METHOD, assess, manifest
@@ -1805,6 +1834,11 @@ def final_validate(
             blocked(fact, "ambiguous_or_unknown_entity")
             continue
         predicate = fact.predicate.strip().casefold()
+        if state_method:
+            from .fact_state_review import STATE_PREDICATES
+            if predicate in STATE_PREDICATES and not any(state['fact_id']==fact.id for state in fact_states):
+                blocked(fact, 'fact_state_review_unverified')
+                continue
         if predicate == story_event:
             if any(event["fact_id"] == fact.id for event in story_events):
                 accepted_candidates.append(fact.id)
@@ -2028,6 +2062,12 @@ def final_validate(
             if declared_values == {normalized(fact.value).casefold().strip()}:
                 accepted_candidates.append(fact.id)
                 continue
+            # Only a fully reviewed state without a conflicting declaration may
+            # enter the candidate set.  Previous and future world events were
+            # checked above; conflicting known states follow the normal path.
+            if not declared_values and any(item['fact_id'] == fact.id for item in fact_states):
+                accepted_candidates.append(fact.id)
+                continue
             # Open-world default: an unclassified fact is a proposal, not automatically true.
             incomplete.append("new_fact_requires_review")
             blocked(fact, "new_fact_requires_review")
@@ -2198,6 +2238,9 @@ def final_validate(
     if story_events:
         coverage["story_events"] = story_events
         coverage["story_event_run_id"] = run.id
+    if fact_states:
+        coverage['fact_states'] = fact_states
+        coverage['fact_state_run_id'] = run.id
     db.add(report)
     db.flush()
     return validation_json(report)

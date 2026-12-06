@@ -15,6 +15,9 @@ _ALLOWED = {"openai", "deepseek", "gigachat", "ollama"}
 # Disabled by default. Opt-in is process-wide and must be applied to every
 # relevant worker; only PostgreSQL provides the required transactional locks.
 AUTO_CONSENSUS_PROMOTION_AVAILABLE = os.environ.get('BOOKFACTORY_ENABLE_AUTO_CONSENSUS') == '1'
+# Historical archives do not yet retain an immutable auto-acceptance origin
+# for state facts. Keep promotion closed until that link can be replayed.
+AUTO_FACT_STATE_AVAILABLE = False
 
 
 def enabled(db):
@@ -171,8 +174,10 @@ def require_consensus(db, project_id, branch_id, audit, scene_ids, revisions, re
             from .review_triage import verified_warnings
             if report.issues or verified_warnings(report.coverage, report.issues, revision.text):
                 _stop("предупреждения сцены требуют рассмотрения")
-            if any(f.predicate.strip().casefold() != "story_event" or f.modality != "narrated_observation"
-                   or f.holder is not None or f.basis_event_id is not None for f in facts):
+            from .fact_state_review import STATE_PREDICATES
+            if any(f.predicate.strip().casefold() not in STATE_PREDICATES | {'story_event'}
+                   or f.modality != "narrated_observation" or f.holder is not None
+                   or f.basis_event_id is not None for f in facts):
                 _stop("намерения, знания и другие типы фактов требуют отдельного рассмотрения")
             keys = [dedup_key(f) for f in facts]
             if len(set(keys)) != len(keys) or any(key in known for key in keys):
@@ -180,14 +185,54 @@ def require_consensus(db, project_id, branch_id, audit, scene_ids, revisions, re
             known.update(keys)
             if not facts:
                 continue
+            story_facts=[f for f in facts if f.predicate.strip().casefold()=='story_event']
+            state_facts=[f for f in facts if f.predicate.strip().casefold() in STATE_PREDICATES]
+            if state_facts and not AUTO_FACT_STATE_AVAILABLE:
+                _stop('автопринятие состояний отключено до проверки переносимости происхождения')
             # Imported evidence is historical and cannot authorise new writes.
-            if report.coverage.get("archived_story_event_bundle"):
-                _stop("архивное доказательство требует новой проверки")
-            bundle = portable_story_event.capture(db, report, revision.text)
-            if (bundle.get("report_id") != report.id
-                or bundle.get("run_id") != report.coverage.get("story_event_run_id")):
-                _stop("исходный запуск не связан с отчётом")
-            _check_bundle(bundle, report, revision, facts, project_id, branch_id)
+            if report.coverage.get('archived_story_event_bundle') or report.coverage.get('archived_fact_state_bundle'):
+                _stop('архивное доказательство требует новой проверки')
+            if story_facts:
+                bundle = portable_story_event.capture(db, report, revision.text)
+                if (bundle.get("report_id") != report.id
+                    or bundle.get("run_id") != report.coverage.get("story_event_run_id")):
+                    _stop("исходный запуск не связан с отчётом")
+                _check_bundle(bundle, report, revision, story_facts, project_id, branch_id)
+            if state_facts:
+                from .portable_fact_state import capture as capture_states
+                markers=report.coverage.get('fact_states')
+                if (not isinstance(markers,list) or len(markers)!=len(state_facts)
+                    or any(not isinstance(m,dict) for m in markers)
+                    or {m.get('fact_id') for m in markers}!={f.id for f in state_facts}):
+                    _stop('не все состояния независимо подтверждены')
+                bundle=capture_states(db,report,revision.text)
+                # Previously accepted model facts are canon too, even when
+                # there is no corresponding WorldEvent. A new state for the
+                # same entity/relation requires explicit temporal review.
+                from .semantic import entity_name_key
+                entities=(bundle.get('world_snapshot') or {}).get('entities') or []
+                for fact in state_facts:
+                    marker=next(m for m in markers if m.get('fact_id')==fact.id)
+                    matches=[e for e in entities if isinstance(e,dict) and e.get('id')==marker.get('subject_entity_id')]
+                    if len(matches)!=1: _stop('не найдена исходная сущность состояния')
+                    entity=matches[0]; names={entity_name_key(n) for n in [entity.get('name'),*(entity.get('aliases') or [])] if isinstance(n,str)}
+                    predicate=fact.predicate.strip().casefold()
+                    related={'holder','lost'} if predicate in {'holder','lost'} else {predicate}
+                    if any(entity_name_key(old.subject) in names and old.predicate.strip().casefold() in related
+                           for old in accepted):
+                        _stop('ранее принятое состояние той же сущности требует проверки времени')
+                state_source=bundle.get('source') or {}
+                finals=[step for step in bundle.get('steps',[]) if isinstance(step,dict)
+                        and step.get('role')=='final_validate']
+                final=finals[0] if len(finals)==1 else {}
+                output=final.get('output') if isinstance(final.get('output'),dict) else {}
+                if (bundle.get('run_id')!=run.id or bundle.get('report_id')!=report.id
+                    or state_source.get('project_id')!=project_id or state_source.get('scene_id')!=sid
+                    or state_source.get('branch_id')!=branch_id or state_source.get('scene_revision_id')!=revision.id
+                    or state_source.get('text')!=revision.text or final.get('status')!='PASS'
+                    or output.get('status')!='PASS' or output.get('coverage')!=report.coverage
+                    or output.get('issues')!=report.issues):
+                    _stop('исходная проверка состояний не подтверждена')
         except HTTPException:
             raise
         except (ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:

@@ -19,6 +19,7 @@ erDiagram
     archived_decision_events
     archived_extraction_decisions
     archived_omission_proposals
+    auto_fact_state_origins
     canon_change_requests
     canon_revalidations
     capability_revisions
@@ -136,6 +137,11 @@ erDiagram
     literature_revisions ||--o{ archived_omission_proposals : "revision_id"
     literature_scenes ||--o{ archived_omission_proposals : "scene_id"
     literature_validations ||--o{ archived_omission_proposals : "validation_id"
+    literature_chapter_audits ||--o{ auto_fact_state_origins : "audit_id"
+    literature_canon_commits ||--o{ auto_fact_state_origins : "commit_id"
+    literature_facts ||--o{ auto_fact_state_origins : "fact_id"
+    literature_projects ||--o{ auto_fact_state_origins : "project_id"
+    literature_validations ||--o{ auto_fact_state_origins : "validation_id"
     literature_facts |o--o{ canon_change_requests : "old_id"
     literature_projects ||--o{ canon_change_requests : "project_id"
     literature_facts |o--o{ canon_change_requests : "proposed_id"
@@ -453,6 +459,19 @@ erDiagram
 | `recipient_entity_id` | VARCHAR(36) | да | world_entities.id |
 | `canonical_refs` | JSON | нет | — |
 | `original` | JSON | нет | — |
+
+## auto_fact_state_origins
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `fact_id` | VARCHAR(36) | нет | literature_facts.id |
+| `commit_id` | VARCHAR(36) | нет | literature_canon_commits.id |
+| `validation_id` | VARCHAR(36) | нет | literature_validations.id |
+| `audit_id` | VARCHAR(36) | нет | literature_chapter_audits.id |
+| `snapshot` | JSON | нет | — |
+| `snapshot_sha256` | VARCHAR(64) | нет | — |
 
 ## canon_change_requests
 
@@ -815,6 +834,7 @@ erDiagram
 | `validation_id` | VARCHAR(36) | нет | literature_validations.id |
 | `snapshot` | JSON | нет | — |
 | `fact_ids` | JSON | нет | — |
+| `auto_state_fact_ids` | JSON | да | — |
 | `created_at` | TIMESTAMP WITH TIME ZONE | нет | — |
 
 ## literature_chapter_audits

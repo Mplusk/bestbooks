@@ -72,6 +72,10 @@ class ArchiveHistory(Base):
 
 def safe_data(kind, data, include_payload):
     """Keep an explicit field allowlist, including every nested object."""
+    if kind == 'auto_fact_state_origin':
+        return {'archived_auto_fact_state_origin': data['archived_auto_fact_state_origin']} if (
+            include_payload and isinstance(data, dict) and set(data) == {'archived_auto_fact_state_origin'}
+        ) else {}
     if kind == 'chapter_audit_evidence':
         return {'archived_chapter_audit_evidence': data['archived_chapter_audit_evidence']} if (
             include_payload and isinstance(data, dict) and set(data) == {'archived_chapter_audit_evidence'}
