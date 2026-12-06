@@ -14,7 +14,7 @@ from test_campaigns import client  # noqa: F401
 
 
 @pytest.mark.parametrize('scenario', ['clean', 'soft', 'hard', 'stale', 'tampered', 'quality_soft',
-                                     'quality_unsafe', 'resume_review', 'resume_user', 'resume_process'])
+                                     'quality_unsafe', 'resume_review', 'resume_user', 'resume_process', 'resume_provider'])
 def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkeypatch, tmp_path, scenario):
     monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', True)
     monkeypatch.setattr(jobs, 'SessionLocal', client.factory)
@@ -168,10 +168,11 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
                     with pytest.raises(ValueError):
                         completed_draft_pin(db, db.get(campaigns.Campaign, response.json()['id']), run)
                 db.rollback()
-        if index == 0 and scenario in {'resume_review', 'resume_user', 'resume_process'}:
+        if index == 0 and scenario in {'resume_review', 'resume_user', 'resume_process', 'resume_provider'}:
             with client.factory.begin() as db:
                 obj = db.get(campaigns.Campaign, response.json()['id'])
-                obj.status = 'paused_user' if scenario == 'resume_user' else 'paused_review'
+                obj.status = ('paused_user' if scenario == 'resume_user' else
+                              'paused_provider' if scenario == 'resume_provider' else 'paused_review')
                 obj.reason = 'Тест остановки после завершения проверки'
                 original = copy.deepcopy(db.get(jobs.Run, obj.job_id).steps)
                 modified = copy.deepcopy(original)
@@ -268,6 +269,9 @@ with Session(create_engine("sqlite:///" + sys.argv[1])) as db:
         campaign = client.get('/api/v1/campaigns/' + response.json()['id']).json()
         assert campaign['status'] == 'paused_review' and campaign['cursor'] == 0
         assert not campaign['soft_warnings']
+        before_calls = len(calls)
+        assert client.post('/api/v1/campaigns/' + response.json()['id'] + '/resume').status_code == 409
+        assert len(calls) == before_calls
     else:
         assert campaign['status'] == 'needs_audit'
         warnings = campaign['soft_warnings']
