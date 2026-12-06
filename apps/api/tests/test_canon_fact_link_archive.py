@@ -154,8 +154,8 @@ def test_link_preserves_fact_and_archive_restores_inert_evidence(site, monkeypat
             assert db.scalars(select(CanonFactLink)).all() == []
             assert db.get(literature.Scene,scene['id']).accepted_revision_id == scene['revision_id']
             assert db.get(literature.Fact,old_ids[0]).status == 'accepted'
+    from bookfactory.canon_fact_link import acceptance_facts
     if not automatic:
-        from bookfactory.canon_fact_link import acceptance_facts
         with factory() as db:
             pair, facts = acceptance_facts(db, project, scene['id'], db.get(literature.Revision,scene['revision_id']),
                 db.get(literature.Revision,updated['revision_id']), db.get(literature.Validation,new_report_id),
