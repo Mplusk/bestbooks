@@ -238,6 +238,12 @@ def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypa
         assert task.status == 'checked'  # historical evidence, not a disclosure permit
         assert len(db.scalars(select(batch_disclosure.BatchDisclosureWire)).all()) == 4
         db.flush()
+        assert batch_disclosure.inspect_live_evidence(db,run)['can_disclose'] is False
+        # Without the explicit test-only identity replacement, test-labelled
+        # responses must never be treated as real model evidence.
+        with monkeypatch.context() as check:
+            check.setattr(scene_disclosure,'validate_result',validate)
+            with pytest.raises(ValueError): batch_disclosure.inspect_live_evidence(db,run)
         from bookfactory import semantic
         secret=semantic.Entity(id=literature.uid(),project_id=project,kind='secret',name='Письмо',aliases=[])
         db.add(secret); db.flush()

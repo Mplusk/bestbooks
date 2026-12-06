@@ -578,3 +578,37 @@ def finish(db, task_id, fence, *, result=None, raw_response=None, error=False):
     except (ValueError,TypeError,KeyError,AttributeError):
         task.status,task.error,task.lease = 'paused_review','Ответ или его доказательства не подтверждены',0
     return task
+
+
+def inspect_live_evidence(db, run):
+    """Recheck both provider receipts against the current pinned target.
+
+    This inspection returns no manuscript, creates no writer permit and must
+    not bypass the release gate. Caller owns the project/run locks.
+    """
+    from .portable_batch_dispatch import capture, verify
+    if not WORKER_AVAILABLE:
+        raise ValueError('Проверка раскрытия пока недоступна')
+    intent = db.scalar(select(BatchDisclosureIntent).where(BatchDisclosureIntent.run_id == run.id)
+                       .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if not intent or intent.project_id != run.project_id:
+        raise ValueError('Нет текущего намерения раскрытия')
+    task = db.scalar(select(BatchDisclosureTask).where(BatchDisclosureTask.intent_id == intent.id)
+                     .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if not task or task.project_id != run.project_id or task.status != 'checked':
+        raise ValueError('Две проверки раскрытия не завершены')
+    results = list(db.scalars(select(BatchDisclosureResult).where(BatchDisclosureResult.intent_id == intent.id)
+        .order_by(BatchDisclosureResult.ordinal).with_for_update(skip_locked=True).execution_options(populate_existing=True)))
+    wires = list(db.scalars(select(BatchDisclosureWire).where(BatchDisclosureWire.task_id == task.id)
+        .with_for_update(skip_locked=True).execution_options(populate_existing=True)))
+    if len(results) != 2 or len(wires) != 4 or any(row.project_id != run.project_id for row in [*results,*wires]):
+        raise ValueError('Не найдены оба ответа и подтверждения отправки')
+    assert_current(db,run,intent)
+    for row in results:
+        if row.intent_id != intent.id or row.result_sha256 != literature.manifest_hash(row.result):
+            raise ValueError('Результат проверки изменён')
+    verify_history(intent.snapshot,results[0].result,results[1].result)
+    value={'id':intent.id,'project_id':intent.project_id,'snapshot':intent.snapshot,'snapshot_sha256':intent.snapshot_sha256}
+    verify(capture(task,wires),value,[{'ordinal':r.ordinal,'result':r.result} for r in results])
+    return {'status':'checked','intent_id':intent.id,'task_id':task.id,
+            'snapshot_sha256':intent.snapshot_sha256,'can_disclose':False}
