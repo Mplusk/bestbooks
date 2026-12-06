@@ -1,0 +1,122 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router-dom';
+import { TaskStageGraph } from './TaskStageGraph';
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+const stage = (index: number, role: string, state: string, result: unknown = null) => ({ index, role, state,
+  sequence_predecessor: index ? index - 1 : null, record_count: result ? 1 : 0, result });
+const response = (runId: string, changes: Record<string, unknown> = {}) => ({ run_id: runId, run_status: 'running',
+  sequence_source: 'recorded', current_index: 1, stage_count: 2, unindexed_record_count: 0, limitations: [],
+  stages: [stage(0, 'writer', 'recorded', {source:'recorded',origin_run_id:null,transport:'provider',provider:'ollama',actual_model:'actual'}),
+    stage(1, 'editor', 'unknown_outcome')], ...changes });
+const show = (runId = 'one') => {
+  const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  return render(<QueryClientProvider client={client}><MemoryRouter><TaskStageGraph runId={runId} /></MemoryRouter></QueryClientProvider>);
+};
+const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), {status, headers:{'Content-Type':'application/json'}});
+
+it('shows ordered saved stages without claiming success or safe repeat', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => json(response('one'))));
+  show();
+  expect(await screen.findByText('Написание сцены')).toBeTruthy();
+  const list = screen.getByRole('list');
+  const entries = within(list).getAllByRole('listitem');
+  expect(entries[0].textContent).toContain('Результат записан');
+  expect(entries[1].textContent).toContain('Исход неизвестен');
+  expect(screen.getByText(/не полный граф зависимостей/)).toBeTruthy();
+  expect(screen.getByText(/не являются независимым подтверждением/)).toBeTruthy();
+  expect(screen.queryByRole('button', {name:/продолжить/i})).toBeNull();
+});
+
+it('distinguishes reused, test, unknown and hypothetical legacy information', async () => {
+  const reused = {source:'reused',origin_run_id:'old/1',transport:'test',provider:null,actual_model:null};
+  const unknown = {source:'unrecognized',origin_run_id:null,transport:'new',provider:null,actual_model:null};
+  vi.stubGlobal('fetch', vi.fn(async () => json(response('one', {sequence_source:'current_code_default',
+    unindexed_record_count:2, limitations:['История неполная'], stages:[stage(0,'editor','recorded',reused),
+      stage(1,'editor','new_state',unknown)]}))));
+  show();
+  expect(await screen.findByText(/исторический порядок этого запуска не сохранён/)).toBeTruthy();
+  expect(screen.getByText(/Использован прежний ответ; это не новый вызов/)).toBeTruthy();
+  expect(screen.getByText(/тестовый транспорт/)).toBeTruthy();
+  expect(screen.getByText(/Транспорт неизвестен/)).toBeTruthy();
+  expect(screen.getByText(/Состояние неизвестно/)).toBeTruthy();
+  expect(screen.getByText(/Записей без позиции в последовательности: 2/)).toBeTruthy();
+  expect(screen.getByRole('link',{name:'Открыть исходную задачу'}).getAttribute('href')).toBe('/runs?run=old%2F1#task-details');
+});
+
+it('fails closed on malformed or mismatched run data', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => json(response('other'))));
+  show();
+  expect((await screen.findByRole('alert')).textContent).toContain('неполные или неподдерживаемые');
+  expect(screen.queryByText('Написание сцены')).toBeNull();
+});
+
+it('offers retry on failure without showing previous data as current', async () => {
+  const fetcher = vi.fn().mockResolvedValueOnce(json({detail:'error'}, 403)).mockResolvedValueOnce(json(response('one')));
+  vi.stubGlobal('fetch', fetcher);
+  show();
+  expect((await screen.findByRole('alert')).textContent).toContain('Состояние этапов неизвестно');
+  fireEvent.click(screen.getByRole('button',{name:'Повторить загрузку этапов'}));
+  expect(await screen.findByText('Написание сцены')).toBeTruthy();
+});
+
+it('does not show results from a previous run after navigation', async () => {
+  const fetcher = vi.fn(async (url: RequestInfo | URL) => {
+    const path = String(url);
+    if (path.includes('/old/')) return new Promise<Response>(resolve => setTimeout(() => resolve(json(response('old'))), 40));
+    return json(response('new', {stages:[stage(0,'extractor','running')],stage_count:1,current_index:0}));
+  });
+  vi.stubGlobal('fetch', fetcher);
+  const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  const tree = (id: string) => <QueryClientProvider client={client}><MemoryRouter><TaskStageGraph key={id} runId={id}/></MemoryRouter></QueryClientProvider>;
+  const view = render(tree('old'));
+  view.rerender(tree('new'));
+  expect(await screen.findByText('Извлечение фактов')).toBeTruthy();
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+  expect(screen.queryByText('Написание сцены')).toBeNull();
+});
+
+it('does not load an empty selection and encodes a selected identifier', async () => {
+  const fetcher = vi.fn(async (_url: RequestInfo | URL) => json(response('a/b ?')));
+  vi.stubGlobal('fetch', fetcher);
+  const view = show('');
+  expect(fetcher).not.toHaveBeenCalled();
+  view.unmount();
+  show('a/b ?');
+  expect(await screen.findByText('Написание сцены')).toBeTruthy();
+  expect(String(fetcher.mock.calls[0][0])).toContain('/jobs/a%2Fb%20%3F/stage-graph');
+});
+
+it('handles an empty saved sequence without declaring completion', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => json(response('one', {stages:[],stage_count:0,current_index:null}))));
+  show();
+  expect(await screen.findByText('Последовательность не сохранена или не распознана.')).toBeTruthy();
+  expect(screen.queryByText('Результат записан')).toBeNull();
+});
+
+it('hides an earlier snapshot after an update failure', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json(response('one'))).mockResolvedValueOnce(json({detail:'failed'}, 500)));
+  const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  render(<QueryClientProvider client={client}><MemoryRouter><TaskStageGraph runId="one"/></MemoryRouter></QueryClientProvider>);
+  expect(await screen.findByText('Написание сцены')).toBeTruthy();
+  await client.refetchQueries({queryKey:['job-stage-graph','one']});
+  expect(await screen.findByRole('alert')).toBeTruthy();
+  expect(screen.queryByText('Написание сцены')).toBeNull();
+});
+
+it('marks cached data while a refresh is in progress', async () => {
+  let finish: ((response: Response) => void) | undefined;
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json(response('one')))
+    .mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; })));
+  const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  render(<QueryClientProvider client={client}><MemoryRouter><TaskStageGraph runId="one"/></MemoryRouter></QueryClientProvider>);
+  expect(await screen.findByText('Написание сцены')).toBeTruthy();
+  const refreshing = client.refetchQueries({queryKey:['job-stage-graph','one']});
+  expect((await screen.findByRole('status')).textContent).toContain('показаны последние полученные данные');
+  finish!(json(response('one')));
+  await refreshing;
+  await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
+});

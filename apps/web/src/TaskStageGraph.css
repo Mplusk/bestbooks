@@ -1,0 +1,5 @@
+.task-stage-graph { margin-block: 1.25rem; padding: 1rem; border: 1px solid var(--line); border-radius: .55rem; background: var(--surface); }
+.task-stage-graph h2 { margin: 0 0 .5rem; }
+.task-stage-graph > ol { display: grid; gap: .5rem; padding-left: 1.6rem; }
+.task-stage-graph > ol > li { padding: .6rem .75rem; background: var(--canvas); border: 1px solid var(--line); border-radius: .4rem; overflow-wrap: anywhere; }
+.task-stage-graph > ol > li p { margin: .35rem 0 0; }

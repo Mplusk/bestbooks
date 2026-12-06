@@ -1,0 +1,105 @@
+"""Synthetic, read-only view tests; no model transport is used."""
+from types import SimpleNamespace
+import pytest
+from sqlalchemy.orm import Session
+from bookfactory import jobs, literature
+from bookfactory.stage_graph import describe
+from test_private_workspace import site, login, P  # noqa: F401
+
+
+def run():
+    return SimpleNamespace(id='run', project_id='p', scene_id='s', kind='review', status='paused_review', error=None,
+                           stage=1, routing={'sequence':['extractor','continuity_reviewer','style_reviewer']},
+                           steps=[{'stage_index':0,'role':'extractor','status':'reused','transport':'test',
+                                   'origin_run_id':'origin','provider':'ollama','actual_model':'fixture',
+                                   'output': {'secret': 'private manuscript'}}])
+
+
+def test_recorded_sequence_and_reused_origin_are_not_resume_authority():
+    data = describe(run())
+    assert data['sequence_source'] == 'recorded' and data['current_index'] == 1
+    assert [s['state'] for s in data['stages']] == ['recorded','paused','waiting']
+    assert data['stages'][0]['result']['source'] == 'reused'
+    assert data['stages'][0]['result']['transport'] == 'test'
+    assert data['stages'][0]['result']['origin_run_id'] == 'origin'
+    assert data['stages'][1]['sequence_predecessor'] == 0
+    assert 'private manuscript' not in str(data)
+    assert any('не подтверждают' in x for x in data['limitations'])
+
+
+def test_dynamic_sequence_and_unindexed_final_validation_are_shown_honestly():
+    value = run(); value.routing['sequence'].append('editor')
+    value.stage, value.status = 3, 'queued'
+    value.steps += [{'stage_index':1,'role':'continuity_reviewer','status':'succeeded'},
+                    {'stage_index':2,'role':'style_reviewer','status':'succeeded'},
+                    {'role':'final_validate','status':'PASS'}]
+    data = describe(value)
+    assert data['stage_count'] == 4 and data['current_index'] == 3
+    assert data['stages'][3]['role'] == 'editor' and data['stages'][3]['state'] == 'queued'
+    assert data['unindexed_record_count'] == 1
+    assert data['stages'][1]['result']['transport'] == 'unknown'
+
+
+def test_all_configured_specialist_roles_are_recognized():
+    from bookfactory.lqe_specialists import ROLES
+    value = run(); value.routing['sequence'] = list(ROLES)
+    value.stage, value.status, value.steps = 0, 'queued', []
+    data = describe(value)
+    assert [stage['role'] for stage in data['stages']] == list(ROLES)
+    assert data['stages'][0]['state'] == 'queued'
+    assert all(stage['state'] == 'waiting' for stage in data['stages'][1:])
+
+
+def test_unknown_outcome_and_record_mismatches_fail_closed():
+    value = run(); value.status = 'unknown_remote_outcome'; value.steps[0]['role'] = 'writer'
+    data = describe(value)
+    assert data['stages'][0]['state'] == 'unknown'
+    assert data['stages'][1]['state'] == 'unknown_outcome'
+    value.routing['sequence'][2] = 'invented-role'
+    assert describe(value)['stages'][2]['state'] == 'unknown'
+    assert describe(value)['stages'][2]['role'] is None
+
+
+@pytest.mark.parametrize('bad_stage', [-1, 4, True])
+def test_invalid_stage_returns_no_graph(bad_stage):
+    value = run(); value.stage = bad_stage
+    with pytest.raises(ValueError): describe(value)
+
+
+def test_legacy_sequence_is_explicitly_a_current_code_default():
+    value = run(); value.routing = {}
+    result = describe(value)
+    assert result['sequence_source'] == 'current_code_default'
+    assert result['stage_count'] == len(jobs.PIPELINES['review'])
+
+
+def test_corrupt_routing_and_history_are_not_treated_as_legacy():
+    value = run(); value.routing = None
+    with pytest.raises(ValueError): describe(value)
+    value = run(); value.steps = None
+    with pytest.raises(ValueError): describe(value)
+
+
+def test_attempt_history_does_not_hide_later_failure():
+    value = run()
+    value.steps.append({'stage_index':0,'role':'extractor','status':'failed'})
+    assert describe(value)['stages'][0]['state'] == 'unknown'
+
+
+def test_http_owner_only_and_no_new_calls(site):
+    client, mailbox, factory = site
+    assert client.get(P + '/jobs/missing/stage-graph').status_code == 401
+    login(client, mailbox)
+    project = client.post(P + '/projects', json={'title':'Тест'}).json()['id']
+    with factory.begin() as s:
+        item = jobs.Run(id=literature.uid(),project_id=project,scene_id=None,kind='review', body_hash='a'*64,
+                        status='paused_review',stage=1,source={'secret':'never reveal'},
+                        routing={'sequence':['extractor','continuity_reviewer']},
+                        steps=[{'stage_index':0,'role':'extractor','status':'succeeded','output':{'secret':'never reveal'}}])
+        s.add(item); run_id=item.id
+    response = client.get(P + '/jobs/' + run_id + '/stage-graph')
+    assert response.status_code == 200 and response.json()['stages'][0]['state'] == 'recorded'
+    assert 'never reveal' not in response.text
+    with factory() as s:
+        assert s.get(jobs.Run,run_id).stage == 1
+    assert client.get(P + '/jobs/not-found/stage-graph').status_code == 404

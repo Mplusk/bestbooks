@@ -1,0 +1,78 @@
+import { useQuery } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
+import { api } from './api';
+import { specialistRoles } from './specialistRoles';
+import './TaskStageGraph.css';
+
+type SavedResult = { source: string; origin_run_id: string | null; transport: string;
+  provider: string | null; actual_model: string | null };
+type Stage = { index: number; role: string | null; sequence_predecessor: number | null;
+  state: string; record_count: number; result: SavedResult | null };
+type StageGraph = { run_id: string; run_status: string; sequence_source: string; current_index: number | null;
+  stage_count: number; stages: Stage[]; unindexed_record_count: number; limitations: string[] };
+const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const nullableString = (v: unknown) => v === null || typeof v === 'string';
+const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+const isGraph = (v: unknown, runId: string): v is StageGraph => {
+  if (!object(v) || v.run_id !== runId || typeof v.run_status !== 'string' || typeof v.sequence_source !== 'string'
+    || !(v.current_index === null || count(v.current_index)) || !count(v.stage_count)
+    || !count(v.unindexed_record_count) || !Array.isArray(v.limitations)
+    || !v.limitations.every((x: unknown) => typeof x === 'string') || !Array.isArray(v.stages)
+    || v.stage_count !== v.stages.length) return false;
+  return v.stages.every((s: unknown, i: number) => object(s) && s.index === i && nullableString(s.role)
+    && (s.sequence_predecessor === null || count(s.sequence_predecessor)) && typeof s.state === 'string'
+    && count(s.record_count) && (s.result === null || (object(s.result) && typeof s.result.source === 'string'
+      && nullableString(s.result.origin_run_id) && typeof s.result.transport === 'string'
+      && nullableString(s.result.provider) && nullableString(s.result.actual_model))));
+};
+const roles: Record<string, string> = {
+  ...specialistRoles, writer: 'Написание сцены', editor: 'Точечная редактура', extractor: 'Извлечение фактов',
+  continuity_reviewer: 'Проверка канона', style_reviewer: 'Проверка стиля', quality: 'Литературная оценка',
+  quality_verifier: 'Независимая литературная проверка', regression_previous: 'Сравнение с предыдущей версией',
+  regression_original: 'Сравнение с исходной версией', final_validate: 'Итоговая проверка',
+  architect: 'Концепция', planner: 'План', summarizer: 'Краткое содержание', proposal_reviewer: 'Проверка предложения',
+};
+const states: Record<string, string> = {
+  recorded: 'Результат записан', running: 'Выполняется', waiting_retry: 'Ожидает повтора', paused: 'Приостановлен',
+  queued: 'В очереди', stopped: 'Остановлен', unknown_outcome: 'Исход неизвестен', unknown: 'Состояние неизвестно',
+  waiting: 'Ожидает',
+};
+
+export function TaskStageGraph({ runId }: { runId: string }) {
+  const q = useQuery({ queryKey: ['job-stage-graph', runId], enabled: !!runId, retry: false,
+    queryFn: () => api<unknown>('/jobs/' + encodeURIComponent(runId) + '/stage-graph'), refetchInterval: 5000 });
+  const graph = isGraph(q.data, runId) ? q.data : null;
+  return <section aria-label="Последовательность этапов задачи" className="task-stage-graph">
+    <h2>Последовательность этапов</h2>
+    <p>Показан сохранённый порядок, не полный граф зависимостей. Произвольное возобновление и актуальность результатов здесь не подтверждаются.</p>
+    {q.isLoading && <p role="status">Загружаем этапы…</p>}
+    {q.isFetching && !q.isLoading && graph && <p role="status">Обновляем последовательность; пока показаны последние полученные данные.</p>}
+    {q.error ? <div role="alert"><p>Не удалось загрузить последовательность. Состояние этапов неизвестно.</p>
+      <button type="button" className="button" onClick={() => void q.refetch()}>Повторить загрузку этапов</button></div>
+      : !q.isLoading && !graph ? <p role="alert">Получены неполные или неподдерживаемые данные этапов.</p>
+      : graph && <>
+        {graph.sequence_source === 'current_code_default' ? <p>Показан предполагаемый порядок текущей версии сервиса; исторический порядок этого запуска не сохранён.</p>
+          : graph.sequence_source === 'recorded' ? <p>Порядок взят из сохранённых данных запуска.</p>
+          : <p>Происхождение порядка не распознано.</p>}
+        {!!graph.unindexed_record_count && <p>Записей без позиции в последовательности: {graph.unindexed_record_count}. Их расположение неизвестно.</p>}
+        {graph.limitations.length > 0 && <ul>{graph.limitations.map((item, index) => <li key={index}>{item}</li>)}</ul>}
+        {!graph.stages.length ? <p>Последовательность не сохранена или не распознана.</p> : <ol>
+          {graph.stages.map(stage => <li key={stage.index}>
+            <strong>{stage.role ? roles[stage.role] || 'Нераспознанный этап' : 'Нераспознанный этап'}</strong>
+            {' · '}{states[stage.state] || 'Состояние неизвестно'}
+            {stage.record_count > 0 && <p>Сохранено записей: {stage.record_count}.</p>}
+            {stage.result && <>
+              <p>{stage.result.source === 'reused' ? 'Использован прежний ответ; это не новый вызов.'
+                : stage.result.source === 'recorded' ? 'Сведения взяты из записи этапа.' : 'Происхождение ответа неизвестно.'}</p>
+              {stage.result.source === 'reused' && stage.result.origin_run_id &&
+                <Link to={'/runs?run=' + encodeURIComponent(stage.result.origin_run_id) + '#task-details'}>Открыть исходную задачу</Link>}
+              <p>{stage.result.transport === 'provider' ? 'В записи указан ответ провайдера.'
+                : stage.result.transport === 'test' ? 'В записи указан тестовый транспорт.' : 'Транспорт неизвестен.'}
+                {' '}Модель в записи: {stage.result.actual_model || 'неизвестна'}{stage.result.provider ? ` · ${stage.result.provider}` : ''}.</p>
+            </>}
+          </li>)}
+        </ol>}
+        <p>Идентификаторы моделей и транспорт показаны по сохранённым метаданным и не являются независимым подтверждением вызова.</p>
+      </>}
+  </section>;
+}

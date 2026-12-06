@@ -15,6 +15,7 @@ import { TextSuggestions } from './TextSuggestions';
 import { availableJobActions, jobStatus } from './jobStatus';
 import { TaskGuidance } from './TaskGuidance';
 import { TaskModelTrace } from './TaskModelTrace';
+import { TaskStageGraph } from './TaskStageGraph';
 import { TaskUsageSummary } from './TaskUsageSummary';
 import { CorrectionIssueHistory } from './CorrectionIssueHistory';
 import { ProjectDescription } from './ProjectDescription';
@@ -1132,6 +1133,7 @@ export function RunsPage() {
               </p>
               <TaskModelTrace job={details.data} />
               <TaskUsageSummary job={details.data} />
+              <TaskStageGraph key={selected} runId={selected} />
               {details.data.kind === 'correction_review' && <CorrectionIssueHistory key={selected} jobId={selected} />}
               <TaskGuidance job={details.data} bookId={taskBook} currentRevisionId={taskScene.data?.revision_id} onDecision={taskScene.data ? (id, mode) => {
                 setDecisionFocus(old => ({ run: selected, id, mode, serial: (old?.serial || 0) + 1 }));
