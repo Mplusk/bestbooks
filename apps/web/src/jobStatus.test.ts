@@ -18,6 +18,7 @@ describe('jobStatus', () => {
     expect(availableJobActions('paused_review', null, 'review')).toEqual(['cancel', 'retry']);
     expect(availableJobActions('running')).toEqual(['pause', 'cancel']);
     expect(availableJobActions('unknown_remote_outcome')).toEqual(['retry']);
+    expect(availableJobActions('cancel_requested')).toEqual([]);
     expect(availableJobActions('paused_provider', 'attempt_budget_exhausted')).toEqual(['cancel', 'retry']);
     expect(availableJobActions('succeeded')).toEqual(['retry']);
   });

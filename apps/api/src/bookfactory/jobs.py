@@ -1830,6 +1830,8 @@ def action(
     status = r.status
     if action == "cancel" and status == "unknown_remote_outcome":
         raise HTTPException(409, "Исход удалённого запроса неизвестен; его нельзя отметить отменённым")
+    if action == "cancel" and status == "cancel_requested":
+        return show(r, True)
     if action == "retry" and r.kind in {"correction_review", "effect_review", "intention_review"}:
         raise HTTPException(409, "Для повторной проверки используйте исходные доказательства; действует ограничение трёх попыток")
     if action == "retry" and (status in {
