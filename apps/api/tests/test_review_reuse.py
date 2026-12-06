@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+from types import SimpleNamespace
 from sqlalchemy import select
 from bookfactory import jobs, literature, review_reuse
 from bookfactory.stage_checkpoints import StageAttemptPlan, StageAttemptDispatch, prepare_review_attempt, confirm_review_dispatch, finish_review_attempt
@@ -9,6 +10,14 @@ from test_stage_checkpoints import setup_run
 from test_private_workspace import site  # noqa: F401
 from semantic_test_identity import permit_test_identities
 from bookfactory.stage_checkpoints import review_content_key
+
+
+def test_origin_identity_checks_actual_model_against_frozen_route(monkeypatch):
+    run = SimpleNamespace(routing={'bindings':{'continuity_reviewer':{'model':'expected'}}})
+    monkeypatch.setattr(literature, 'scene_step_identity', lambda *_: {'actual_model':'other'})
+    assert review_reuse.origin_identity(run, 'continuity_reviewer', {}) is None
+    monkeypatch.setattr(literature, 'scene_step_identity', lambda *_: {'actual_model':'expected'})
+    assert review_reuse.origin_identity(run, 'continuity_reviewer', {})['actual_model'] == 'expected'
 
 
 def test_review_content_key_tracks_inputs_without_attempt_identity():
