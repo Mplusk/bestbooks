@@ -82,6 +82,9 @@ def test_http_resume_reuses_review_without_provider_delivery(trace_job, monkeypa
                 'findings':[], 'summary':'ok', 'extraction_coverage':{'status':'PASS','reason':'ok'},
                 'plan_compliance':{'status':'PASS','reason':'ok','quote':'Рассвет.'},
                 'extraction_span_assessments':[]}
+            if model == 'reviewer':
+                output['findings'] = [{'severity':'major', 'category':'continuity', 'quote':'Рассвет.',
+                                       'message':'Тестовое существенное замечание', 'suggestion':'Проверить переход'}]
             return Result(json.dumps(output), 'version-' + model, 'test-response', {})
         def close(self): pass
     monkeypatch.setattr(jobs, 'adapter', lambda _connection: TestAdapter())
@@ -248,5 +251,7 @@ def test_http_resume_reuses_review_without_provider_delivery(trace_job, monkeypa
         assert [x.get('role') for x in current.steps].count('continuity_reviewer') == 1
         assert next(x for x in current.steps if x.get('role') == 'continuity_reviewer')['status'] == 'reused'
         assert next(x for x in current.steps if x.get('role') == 'style_reviewer')['transport'] == 'test'
-        assert next(x for x in current.steps if x.get('role') == 'final_validate')['status'] in {'PASS','FAIL','INCONCLUSIVE'}
+        final = next(x for x in current.steps if x.get('role') == 'final_validate')
+        assert current.status == 'paused_review' and final['status'] != 'PASS'
+        assert any(issue.get('message') == 'Тестовое существенное замечание' for issue in final['output']['issues'])
     assert deliveries == ['count', 'generate']
