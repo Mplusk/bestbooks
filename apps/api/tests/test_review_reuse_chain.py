@@ -23,7 +23,7 @@ def test_chain_migration_prevents_mutation_and_nonempty_downgrade(trace_job,monk
     from alembic.operations import Operations
     _,factory,project,_,old_id,_=trace_job
     engine=factory.kw['bind']
-    path=Path(__file__).parents[1]/'alembic'/'versions'/'0063_review_reuse_chain.py'
+    path=Path(__file__).parents[1]/'alembic'/'versions'/'0064_review_reuse_chain.py'
     spec=importlib.util.spec_from_file_location('reuse_chain_migration_test',path)
     module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     with engine.begin() as connection:
