@@ -174,6 +174,10 @@ def test_http_resume_reuses_review_without_provider_delivery(trace_job, monkeypa
                   .values(commitment_hash='0'*64))
     repeated = client.post(P + f'/jobs/{old_id}/resume-review-from/1', headers={'Idempotency-Key':'review-resume'})
     assert repeated.status_code == 202 and repeated.json()['id'] == new_id and not deliveries
+    monkeypatch.setattr(review_reuse, 'REVIEW_REUSE_ENABLED', True)
+    repeated = client.post(P + f'/jobs/{old_id}/resume-review-from/1', headers={'Idempotency-Key':'review-resume'})
+    assert repeated.status_code == 202 and repeated.json()['id'] == new_id and not deliveries
+    monkeypatch.setattr(review_reuse, 'REVIEW_REUSE_ENABLED', False)
     jobs.execute.run(new_id)
     with factory() as s:
         assert s.get(jobs.Run,new_id).status == 'paused_review' and s.get(jobs.Run,new_id).fence == 0
@@ -188,6 +192,12 @@ def test_http_resume_reuses_review_without_provider_delivery(trace_job, monkeypa
     assert client.post(P + f'/jobs/{new_id}/resume').status_code == 409
     with factory.begin() as s:
         s.get(jobs.Run,new_id).fence = 0
+        run = s.get(jobs.Run,new_id)
+        original_source = run.source
+        run.source = {**original_source, 'text':'Подменённый исходный текст'}
+    assert client.post(P + f'/jobs/{new_id}/resume').status_code == 409
+    with factory.begin() as s:
+        s.get(jobs.Run,new_id).source = original_source
     continued = client.post(P + f'/jobs/{new_id}/resume')
     assert continued.status_code == 200 and continued.json()['status'] == 'queued' and not deliveries
     duplicate = client.post(P + f'/jobs/{old_id}/resume-review-from/1', headers={'Idempotency-Key':'another-key'})
