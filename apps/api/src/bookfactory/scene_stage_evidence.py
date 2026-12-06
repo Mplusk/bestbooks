@@ -158,6 +158,8 @@ def _checked_origin(db, plan, delivery):
             role=='extractor' and scene_writer_provenance.valid_extractor_after_writer(
                 db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)
             or role=='continuity_reviewer' and scene_review_provenance.valid_extractor_predecessor(
+                db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)
+            or role=='style_reviewer' and scene_review_provenance.valid_continuity_predecessor(
                 db,run,source,p.get('stage_index'),p.get('fence'),require_current=False))):
             raise ValueError('Scene stage source transition is not authorized')
     expected_start={'method':'scene-stage-start-v1','project_id':run.project_id,'run_id':run.id,'scene_id':run.scene_id,
@@ -200,6 +202,8 @@ def start_attempt(db,run,fence,role,binding):
             role=='extractor' and scene_writer_provenance.valid_extractor_after_writer(
                 db,run,run.source,run.stage,fence,require_current=True)
             or role=='continuity_reviewer' and scene_review_provenance.valid_extractor_predecessor(
+                db,run,run.source,run.stage,fence,require_current=True)
+            or role=='style_reviewer' and scene_review_provenance.valid_continuity_predecessor(
                 db,run,run.source,run.stage,fence,require_current=True))):
             raise ValueError('Scene source transition is not authorized')
     scene=db.get(literature.Scene,run.scene_id); head=_main_head(db,run.project_id,run.scene_id)
@@ -242,7 +246,9 @@ def prepare(run_id, fence, role, binding, payload, prompt, schema):
                 role=='extractor' and scene_writer_provenance.valid_extractor_after_writer(
                     db,run,run.source,run.stage,fence,require_current=True)
                 or role=='continuity_reviewer' and scene_review_provenance.valid_extractor_predecessor(
-                    db,run,run.source,run.stage,fence,require_current=True))):
+                    db,run,run.source,run.stage,fence,require_current=True)
+            or role=='style_reviewer' and scene_review_provenance.valid_continuity_predecessor(
+                db,run,run.source,run.stage,fence,require_current=True))):
                 raise ValueError('Scene source transition is not authorized')
         start=_checked_row(db,run_id,fence,'start')
         if (start.project_id!=project_id or start.data.get('role')!=role or start.data.get('binding')!=binding
@@ -485,6 +491,64 @@ def capture_continuity_result(db,run,fence,record):
                              db.get(literature.Revision,run.source.get('scene_revision_id')))
     return _append(db,run.project_id,run.id,fence,'review_result',{
         'method':'scene-continuity-result-v1','plan_id':plan.id,'plan_hash':plan.data_hash,
+        'receipt_id':receipt.id,'receipt_hash':receipt.data_hash,
+        'record':copy.deepcopy(record),'validation':snapshot})
+
+
+def verify_style_result(plan,raw,record,validation,revision):
+    from . import jobs
+    try:
+        source=plan['source']
+        cls=jobs.SpanStyleReport if plan['routing'].get('extraction_span_method') else jobs.Report
+        output=cls.model_validate_json(raw['raw_response']).model_dump()
+        issues=[{**finding,'evidence_status':'verified_quote' if finding.get('quote') and finding['quote'] in revision.text
+                 else 'INVALID_EVIDENCE'} for finding in output['findings']]
+        coverage={'role':'style_reviewer','branch_id':source.get('branch_id'),'summary':str(output.get('summary','')),
+                  'reason':'Обязательные стадии и проверка evidence не завершены'}
+        if (plan['role']!='style_reviewer' or not matching_actual_model(plan,raw)
+            or record.get('role')!='style_reviewer' or record.get('status')!='succeeded'
+            or record.get('output')!=output or any(record.get(k)!=raw.get(k)
+                for k in ('provider','model','actual_model','transport','response_id'))
+            or record.get('source_hash')!=plan['request_hash'] or record.get('prompt_sha256')!=plan['prompt_hash']
+            or record.get('schema_sha256')!=plan['schema_hash']
+            or record.get('target_revision_id')!=source['scene_revision_id']
+            or record.get('source_manifest_hash')!=literature.manifest_hash(source)
+            or not revision or revision.id!=source['scene_revision_id'] or revision.scene_id!=source['scene_id']
+            or revision.text!=source['text'] or revision.sha256!=literature.digest(revision.text)
+            or not isinstance(validation,dict) or set(validation)!={'id','project_id','scene_id','revision_id','status','coverage','issues'}
+            or validation['id']!=record.get('validation_id') or validation['project_id']!=source['project_id']
+            or validation['scene_id']!=source['scene_id'] or validation['revision_id']!=revision.id
+            or validation['status']!='INCONCLUSIVE' or validation['coverage']!=coverage or validation['issues']!=issues):
+            raise ValueError('Invalid continuity review result')
+    except Exception as exc:
+        raise ValueError('Style review does not match its receipt') from exc
+    return True
+
+
+def capture_style_result(db,run,fence,record):
+    from . import scene_review_provenance
+    plan=_checked_row(db,run.id,fence,'plan')
+    dispatch=_checked_row(db,run.id,fence,'dispatch')
+    receipt=_checked_row(db,run.id,fence,'receipt')
+    _checked_origin(db,plan,dispatch)
+    if (receipt.project_id!=run.project_id or receipt.data.get('plan_id')!=plan.id
+        or receipt.data.get('plan_hash')!=plan.data_hash or receipt.data.get('dispatch_id')!=dispatch.id
+        or receipt.data.get('dispatch_hash')!=dispatch.data_hash):
+        raise ValueError('Review receipt does not match the recorded request')
+    if run.source!=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+        scene_pipeline_intent.ScenePipelineIntent.run_id==run.id)).intent.get('initial_source'):
+        if not scene_review_provenance.valid_continuity_predecessor(
+            db,run,run.source,run.stage,fence,require_current=True):
+            raise ValueError('Review extractor predecessor changed after dispatch')
+        if not scene_review_provenance.different_writer_model(db,run,{'model':record.get('actual_model')}):
+            raise ValueError('Review model is not independent from writer')
+    validation=db.get(literature.Validation,record.get('validation_id'))
+    if not validation: raise ValueError('Missing review validation')
+    snapshot={key:getattr(validation,key) for key in ('id','project_id','scene_id','revision_id','status','coverage','issues')}
+    verify_style_result(plan.data,receipt.data.get('response'),record,snapshot,
+                             db.get(literature.Revision,run.source.get('scene_revision_id')))
+    return _append(db,run.project_id,run.id,fence,'review_result',{
+        'method':'scene-style-result-v1','plan_id':plan.id,'plan_hash':plan.data_hash,
         'receipt_id':receipt.id,'receipt_hash':receipt.data_hash,
         'record':copy.deepcopy(record),'validation':snapshot})
 

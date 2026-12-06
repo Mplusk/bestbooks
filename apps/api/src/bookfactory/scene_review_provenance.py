@@ -74,3 +74,44 @@ def valid_extractor_predecessor(db,run,source,stage_index,fence,*,require_curren
         return True
     except (ValueError,TypeError,KeyError,AttributeError):
         return False
+
+
+def valid_continuity_predecessor(db,run,source,stage_index,fence,*,require_current):
+    """Verify the complete writer, extraction and continuity evidence chain."""
+    from .portable_scene_pipeline_intent import capture as capture_intent
+    from .portable_scene_stage import (capture as capture_stage, capture_extractor_after_writer,
+                                       capture_continuity_after_writer)
+    try:
+        if not valid_extractor_predecessor(db,run,source,stage_index,fence,require_current=require_current):
+            return False
+        intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+            scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
+        rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+            scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
+        writers=[x for x in rows if x.kind=='transition']
+        extracts=[x for x in rows if x.kind=='extract_result']
+        reviews=[x for x in rows if x.kind=='review_result' and x.data.get('method')=='scene-continuity-result-v1']
+        if len(writers)!=1 or len(extracts)!=1 or len(reviews)!=1: return False
+        writer,extract,review=writers[0],extracts[0],reviews[0]
+        if not writer.fence<extract.fence<review.fence<fence: return False
+        record=review.data.get('record'); saved=review.data.get('validation')
+        if not isinstance(record,dict) or not isinstance(saved,dict): return False
+        if require_current:
+            validation=db.get(literature.Validation,saved.get('id'))
+            if (not validation or sum(step==record for step in (run.steps or []))!=1
+                or any(getattr(validation,k)!=saved[k] for k in ('id','project_id','scene_id','revision_id','status','coverage','issues'))):
+                return False
+        groups=lambda f:[x for x in rows if x.fence==f]
+        starts=[x for x in groups(review.fence) if x.kind=='start']
+        if len(starts)!=1 or starts[0].data.get('stage_index',stage_index)>=stage_index: return False
+        original=db.get(literature.Revision,intent.intent['initial_source']['scene_revision_id'])
+        revision=db.get(literature.Revision,source['scene_revision_id'])
+        accepted_id=starts[0].data.get('accepted_revision_id')
+        accepted=db.get(literature.Revision,accepted_id) if accepted_id else None
+        portable=capture_intent(db,intent,run,original)
+        w=capture_stage(groups(writer.fence),portable,original,revision,accepted_revision=accepted)
+        e=capture_extractor_after_writer(groups(extract.fence),portable,revision,w,original,accepted)
+        capture_continuity_after_writer(groups(review.fence),portable,revision,e,w,original,accepted)
+        return True
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return False
