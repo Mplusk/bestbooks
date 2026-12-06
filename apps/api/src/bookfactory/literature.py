@@ -861,12 +861,41 @@ def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Dep
                 "Изменённые или удалённые факты принятой сцены требуют отдельного изменения канона",
             )
         if previous:
-            from .canon_fact_link import acceptance_facts
+            from .canon_fact_link import CanonFactLink, acceptance_facts
             try:
+                # Create the narrow correspondence in the same transaction;
+                # an acceptance failure must never leave a partial link.
+                existing = db.scalar(select(CanonFactLink.id).where(
+                    CanonFactLink.project_id == project_id, CanonFactLink.scene_id == scene_id,
+                    CanonFactLink.before_revision_id == obj.accepted_revision_id,
+                    CanonFactLink.after_revision_id == obj.revision_id,
+                    CanonFactLink.after_report_id == report.id).limit(1))
+                if not existing:
+                    cursor, visited, source_commit = main.canon_head_id, set(), None
+                    while cursor:
+                        if cursor in visited:
+                            raise ValueError('Повреждена история канона')
+                        visited.add(cursor)
+                        node = db.get(CanonCommit, cursor)
+                        if not node or node.project_id != project_id or node.branch_id != main.id:
+                            raise ValueError('Повреждена история канона')
+                        if node.scene_id == scene_id:
+                            source_commit = node
+                            break
+                        cursor = node.parent_id
+                    if not source_commit or source_commit.revision_id != obj.accepted_revision_id:
+                        raise ValueError('Не найдена исходная принятая ревизия')
+                    from .semantic_diff_guard import record_checked_correspondence
+                    record_checked_correspondence(db, project_id, scene_id, obj.accepted_revision_id,
+                        obj.revision_id, source_commit.validation_id, report.id, commit=False)
                 carried = acceptance_facts(db, project_id, scene_id,
                     db.get(Revision, obj.accepted_revision_id), revision, report, main,
                     [fact.id for fact in previous])
             except (ValueError, KeyError, TypeError, AttributeError, HTTPException) as exc:
+                # The automatic link may already have been flushed; no caller
+                # may observe it after a failed acceptance, even if it catches
+                # this exception and keeps the session alive.
+                db.rollback()
                 raise HTTPException(409, "Принятые факты сохранены: перенос доказательств на новую ревизию пока не подтверждён") from exc
     unique = {}
     if carried is None:

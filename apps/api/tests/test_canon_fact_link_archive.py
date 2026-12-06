@@ -59,7 +59,8 @@ def test_link_migration_protects_rows_at_database_level(tmp_path, monkeypatch):
         engine.dispose()
 
 
-def test_link_preserves_fact_and_archive_restores_inert_evidence(site, monkeypatch, tmp_path):
+@pytest.mark.parametrize('automatic', [False, True])
+def test_link_preserves_fact_and_archive_restores_inert_evidence(site, monkeypatch, tmp_path, automatic):
     client, mailbox, factory = site
     login(client, mailbox)
     project = client.post(P+'/projects', json={'title':'Мир'}).json()['id']
@@ -125,29 +126,51 @@ def test_link_preserves_fact_and_archive_restores_inert_evidence(site, monkeypat
         assert db.get(literature.Fact,old_ids[0]).status == 'accepted'
         assert db.get(literature.Fact,new_ids[0]).status == 'proposal'
         assert db.get(literature.Scene,scene['id']).accepted_revision_id == scene['revision_id']
-    saved = client.post(url, params=params)
-    assert saved.status_code == 201, saved.text
-    assert saved.json()['can_reuse_checks'] is False
-    with factory() as db:
-        link = db.get(CanonFactLink, saved.json()['id'])
-        assert link.evidence['before_review']['transport'] == 'test'
-        assert link.evidence['after_review']['transport'] == 'test'
-        assert db.get(literature.Fact,old_ids[0]).status == 'accepted'
-        assert db.get(literature.Fact,new_ids[0]).status == 'proposal'
-        assert db.get(literature.Scene,scene['id']).accepted_revision_id == scene['revision_id']
+    saved_id = None
+    if not automatic:
+        saved = client.post(url, params=params)
+        assert saved.status_code == 201, saved.text
+        assert saved.json()['can_reuse_checks'] is False
+        saved_id = saved.json()['id']
     monkeypatch.setattr(literature,'require_current_scene_review_method',lambda *_:None)
     monkeypatch.setattr(lqe_independent,'require_latest_for_acceptance',lambda *_:None)
-    from bookfactory.canon_fact_link import acceptance_facts
-    with factory() as db:
-        pair, facts = acceptance_facts(db, project, scene['id'], db.get(literature.Revision,scene['revision_id']),
-            db.get(literature.Revision,updated['revision_id']), db.get(literature.Validation,new_report_id),
-            branches.main_branch(db,project), old_ids)
-        assert pair.id == saved.json()['id'] and [fact.id for fact in facts] == old_ids
+    if automatic:
+        from bookfactory import canon_fact_link
+        def fail_after_automatic_link(*_args):
+            raise ValueError('synthetic acceptance failure')
+        with monkeypatch.context() as fault:
+            fault.setattr(canon_fact_link,'acceptance_facts',fail_after_automatic_link)
+            with factory() as db:
+                with pytest.raises(HTTPException):
+                    literature.accept_scene(project,scene['id'],literature.Accept(
+                        expected_revision_id=updated['revision_id'],check_id=new_report_id,
+                        expected_canon_head_id=commit_id),db)
+                assert db.scalars(select(CanonFactLink)).all() == []
+            aborted = client.post(P+f'/projects/{project}/scenes/{scene["id"]}/accept', json={
+                'expected_revision_id':updated['revision_id'],'check_id':new_report_id,
+                'expected_canon_head_id':commit_id})
+        assert aborted.status_code == 409
+        with factory() as db:
+            assert db.scalars(select(CanonFactLink)).all() == []
+            assert db.get(literature.Scene,scene['id']).accepted_revision_id == scene['revision_id']
+            assert db.get(literature.Fact,old_ids[0]).status == 'accepted'
+    if not automatic:
+        from bookfactory.canon_fact_link import acceptance_facts
+        with factory() as db:
+            pair, facts = acceptance_facts(db, project, scene['id'], db.get(literature.Revision,scene['revision_id']),
+                db.get(literature.Revision,updated['revision_id']), db.get(literature.Validation,new_report_id),
+                branches.main_branch(db,project), old_ids)
+            assert pair.id == saved_id and [fact.id for fact in facts] == old_ids
     result = client.post(P+f'/projects/{project}/scenes/{scene["id"]}/accept', json={
         'expected_revision_id':updated['revision_id'],'check_id':new_report_id,
         'expected_canon_head_id':commit_id})
     assert result.status_code == 200, result.text
     with factory() as db:
+        links = db.scalars(select(CanonFactLink)).all()
+        assert len(links) == 1
+        saved_id = links[0].id
+        assert links[0].evidence['before_review']['transport'] == 'test'
+        assert links[0].evidence['after_review']['transport'] == 'test'
         branch = branches.main_branch(db,project)
         assert db.get(branches.CanonCommit,branch.canon_head_id).fact_ids == old_ids
         assert db.get(literature.Fact,old_ids[0]).status == 'accepted'
@@ -165,14 +188,14 @@ def test_link_preserves_fact_and_archive_restores_inert_evidence(site, monkeypat
             jobs.scene_context(db,project,following['id'],work_branch['id'])
     with factory() as db:
         nested = db.begin_nested()
-        db.execute(update(CanonFactLink).where(CanonFactLink.id == saved.json()['id']).values(evidence_sha256='0'*64))
+        db.execute(update(CanonFactLink).where(CanonFactLink.id == saved_id).values(evidence_sha256='0'*64))
         db.expire_all()
         with pytest.raises(HTTPException, match='Не подтверждены перенесённые факты'):
             jobs.scene_context(db,project,following['id'])
         nested.rollback()
     with factory() as db:
         nested = db.begin_nested()
-        db.execute(delete(CanonFactLink).where(CanonFactLink.id == saved.json()['id']))
+        db.execute(delete(CanonFactLink).where(CanonFactLink.id == saved_id))
         db.expire_all()
         with pytest.raises(HTTPException, match='Нет единственной связи'):
             jobs.scene_context(db,project,scene['id'])
@@ -218,7 +241,7 @@ def test_link_preserves_fact_and_archive_restores_inert_evidence(site, monkeypat
         assert response.status_code == 201, response.text
         with Session(engine) as db:
             assert db.get(literature.Project,project).restored_unverified is True
-            link = db.get(CanonFactLink,saved.json()['id'])
+            link = db.get(CanonFactLink,saved_id)
             assert link.evidence['pairs'][0]['fact_id'] == old_ids[0]
             assert link.evidence['pairs'][0]['proposal_id'] == new_ids[0]
             assert db.scalars(select(jobs.Run.id)).all() == []
@@ -229,7 +252,7 @@ def test_link_preserves_fact_and_archive_restores_inert_evidence(site, monkeypat
             assert [f['id'] for f in jobs.scene_context(db,project,following['id'])['canon']] == old_ids
         with pytest.raises(ValueError,match='immutable'):
             with Session(engine) as db, db.begin():
-                db.get(CanonFactLink,saved.json()['id']).evidence_sha256 = '0'*64
+                db.get(CanonFactLink,saved_id).evidence_sha256 = '0'*64
         repeated = restored.get(export+'?include_evidence=true')
         assert repeated.status_code == 200, repeated.text
     finally:
