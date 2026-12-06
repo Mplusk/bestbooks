@@ -223,3 +223,79 @@ def verify_history(snapshot, first, second):
         or not literature.distinct_scene_reviewers(second, author)):
         raise ValueError('Не подтверждены две разные модели')
     return {'status': 'historical_unverified', 'can_disclose': False}
+
+
+def assert_current(db, run, intent):
+    """Recheck live inputs while caller owns a short database transaction.
+
+    This performs no network call and does not by itself authorize a dispatch.
+    The calling worker must add a durable dispatch fence and stop on unknown
+    outcomes before any network transport can be connected.
+    """
+    import re
+    from fastapi import HTTPException
+    from sqlalchemy import text as sql_text
+    from . import batch_draft_guard, jobs, providers, semantic
+    snapshot = intent.snapshot
+    verify_snapshot(snapshot)
+    if (intent.snapshot_sha256 != literature.manifest_hash(snapshot)
+        or intent.project_id != run.project_id or intent.run_id != run.id
+        or snapshot['target_source'] != run.source or run.stage != 0):
+        raise ValueError('Исходные данные раскрытия изменились')
+    batch_draft_guard.validate_campaign_pins(db, run)
+    marker = run.routing.get('batch_draft') or {}
+    if (marker.get('campaign_id') != snapshot['campaign_id'] or marker.get('cursor') != snapshot['cursor']
+        or not marker.get('pins') or marker['pins'][-1] != snapshot['previous_pin']):
+        raise ValueError('Снимок пакетной кампании изменился')
+    prior = db.scalar(select(jobs.Run).where(jobs.Run.id == intent.source_run_id)
+                      .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if (not prior or prior.source != snapshot['previous_source'] or prior.steps != snapshot['previous_steps']
+        or jobs.current_run_source(db,run) != snapshot['target_source']):
+        raise ValueError('Ревизия или история черновика изменились')
+    # Literal matches against registered secrets or hidden character state
+    # are blocked before any text could reach an external reviewer. This is
+    # intentionally conservative and is not proof of complete confidentiality.
+    hidden = []
+    for entity in db.scalars(select(semantic.Entity).where(
+        semantic.Entity.project_id == run.project_id, semantic.Entity.kind == 'secret')):
+        hidden.extend([entity.name, *(entity.aliases or [])])
+    canon = snapshot['target_source'].get('canon')
+    if not isinstance(canon, list) or any(not isinstance(fact,dict) or not fact.get('id') for fact in canon):
+        raise ValueError('Не подтверждён видимый канон')
+    visible = {fact['id'] for fact in canon}
+    for fact in db.scalars(select(literature.Fact).where(
+        literature.Fact.project_id == run.project_id, literature.Fact.status == 'accepted')):
+        if not isinstance(fact.predicate,str):
+            raise ValueError('Повреждены сведения канона')
+        if fact.id not in visible and fact.predicate.casefold() in {'knows','belief','inferred','holds_clue','intention','revealed'}:
+            hidden.append(fact.value)
+    text = literature.normalized(snapshot['previous_text']).casefold()
+    for value in hidden:
+        term = literature.normalized(value).casefold().strip() if isinstance(value,str) else ''
+        if term and re.search(r'(?<!\w)' + re.escape(term) + r'(?!\w)', text):
+            raise ValueError('В предыдущем черновике есть недоступные сведения')
+    # Configuration writers acquire the advisory lock before the project.
+    # Here the project is already held, so only try-lock is safe: never wait
+    # while holding the project lock and never overwrite unsaved objects.
+    if any(isinstance(obj,(providers.Connection,providers.Catalog))
+           for collection in (db.new,db.dirty,db.deleted) for obj in collection):
+        raise ValueError('Настройки подключения содержат несохранённые изменения')
+    if db.get_bind().dialect.name == 'postgresql':
+        if not db.scalar(sql_text('SELECT pg_try_advisory_xact_lock(:key)'), {'key':18695673560544068}):
+            raise ValueError('Настройки подключения заняты')
+    try:
+        providers.lock_model_catalogs(db,snapshot['bindings'])
+        scene = db.get(literature.Scene,run.scene_id)
+        if not scene or scene.project_id != run.project_id:
+            raise ValueError('Целевая сцена отсутствует')
+        current_routes = scene_disclosure.freeze_routes(db,run.project_id,scene.book_id)
+        author = next(step for step in snapshot['previous_steps'] if step.get('role') == 'writer'
+                      and step.get('status') == 'succeeded' and step.get('result_revision_id') == snapshot['previous_pin']['revision_id'])
+        author_identity = literature.scene_step_identity(prior,'writer',author)
+        if (not author_identity or author_identity.get('provider') not in PROVIDERS
+            or not author_identity.get('actual_model') or current_routes != snapshot['bindings'] or any(jobs.quality_identity_overlap(
+            {'model':author.get('actual_model')}, binding) for binding in current_routes)):
+            raise ValueError('Маршруты проверки изменились или совпадают с автором')
+    except (HTTPException,KeyError,TypeError,AttributeError,StopIteration) as exc:
+        raise ValueError('Настройки проверки не подтверждены') from exc
+    return True

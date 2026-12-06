@@ -13,7 +13,7 @@ def sample():
     text = 'Письмо лежало у окна.'
     previous = {'project_id':'p','branch_id':'b','scene_id':'s1','scene_revision_id':'r1','text':text,
                 'world':{'frame':{'pov_id':'tim','at':1,'reading_order':1,'layer':'reality'}}}
-    target = {'project_id':'p','branch_id':'b','scene_id':'s2','scene_revision_id':'r2','text':'',
+    target = {'project_id':'p','branch_id':'b','scene_id':'s2','scene_revision_id':'r2','text':'','canon':[],
               'world':{'frame':{'pov_id':'tim','at':2,'reading_order':2,'layer':'reality'}}}
     steps = [{'role':'writer','status':'succeeded','result_revision_id':'r1','output':text,
               'provider':'openai','model':'writer','actual_model':'writer','transport':'test'}]
@@ -95,6 +95,16 @@ def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypa
         monkeypatch.setattr(batch_draft_guard, 'validate_campaign_pins', lambda *_: None)
         intent = batch_disclosure.record_intent(db,run,snapshot)
         assert batch_disclosure.record_intent(db,run,copy.deepcopy(snapshot)).id == intent.id
+        monkeypatch.setattr(jobs,'current_run_source',lambda _db, current_run: current_run.source)
+        monkeypatch.setattr(scene_disclosure,'freeze_routes',lambda *_: snapshot['bindings'])
+        # Preserve test-labelled responses; this only tests the guard plumbing.
+        monkeypatch.setattr(literature,'scene_step_identity',lambda _run,_role,step: step if step.get('transport') == 'test' else None)
+        assert batch_disclosure.assert_current(db,run,intent)
+        from bookfactory import semantic
+        secret=semantic.Entity(id=literature.uid(),project_id=project,kind='secret',name='Письмо',aliases=[])
+        db.add(secret); db.flush()
+        with pytest.raises(ValueError,match='недоступные сведения'):
+            batch_disclosure.assert_current(db,run,intent)
         changed = copy.deepcopy(snapshot); changed['target_source']['text'] = 'изменено'
         with pytest.raises(ValueError): batch_disclosure.record_intent(db,run,changed)
         assert len(db.scalars(select(batch_disclosure.BatchDisclosureIntent)).all()) == 1
