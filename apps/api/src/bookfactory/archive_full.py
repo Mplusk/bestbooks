@@ -3076,18 +3076,10 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                         raise ValueError('Нет исходного снимка канона состояния')
                     origin=origins[0]; branch=branches.get(origin.branch_id)
                     if not branch or not branch.is_main: raise ValueError('Состояние не в основной ветке')
-                    cursor,visited,found=branch.canon_head_id,set(),False
-                    while cursor and cursor not in visited:
-                        visited.add(cursor); node=commits.get(cursor)
-                        if (not node or node.branch_id!=origin.branch_id
-                            or node.snapshot.get(report.scene_id,{}).get('accepted_revision_id')!=report.revision_id
-                            or (node.scene_id==report.scene_id and fact.id not in node.fact_ids)):
-                            raise ValueError('Цепочка канона состояния повреждена')
-                        if node.id==origin.id:
-                            found=True
-                            break
-                        cursor=node.parent_id
-                    if not found or fact.id in verified_canonical_fact_states:
+                    from .canon_fact_link import verify_archived_canon_chain
+                    verify_archived_canon_chain(commits, data.canon_fact_revision_links,
+                        branch, report.scene_id, origin, fact.id)
+                    if fact.id in verified_canonical_fact_states:
                         raise ValueError('Цепочка состояния не подтверждена')
                     verified_canonical_fact_states.add(fact.id)
         elif state_bundle:
