@@ -69,6 +69,7 @@ erDiagram
     retrieval_vectors
     routing_revisions
     scene_disclosure_tasks
+    scene_pipeline_intents
     semantic_pair_tasks
     stage_attempt_dispatches
     stage_attempt_plans
@@ -250,6 +251,8 @@ erDiagram
     retrieval_chunks ||--o{ retrieval_vectors : "chunk_id"
     literature_projects ||--o{ scene_disclosure_tasks : "project_id"
     literature_scenes ||--o{ scene_disclosure_tasks : "target_scene_id"
+    literature_projects ||--o{ scene_pipeline_intents : "project_id"
+    editorial_runs ||--o{ scene_pipeline_intents : "run_id"
     literature_projects ||--o{ semantic_pair_tasks : "project_id"
     literature_scenes ||--o{ semantic_pair_tasks : "scene_id"
     stage_attempt_plans ||--o{ stage_attempt_dispatches : "plan_id"
@@ -1148,6 +1151,16 @@ erDiagram
 | `fence` | INTEGER | нет | — |
 | `due` | INTEGER | нет | — |
 | `created_at` | INTEGER | нет | — |
+
+## scene_pipeline_intents
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `intent` | JSON | нет | — |
+| `intent_hash` | VARCHAR(64) | нет | — |
 
 ## semantic_pair_tasks
 

@@ -53,7 +53,7 @@ class StageManifest(BaseModel):
     provider: str | None
     requested_model: str | None
     actual_model: str | None
-    transport: Literal['provider','test','unknown']
+    transport: Literal['provider','test','local','unknown']
     source_manifest_hash: str | None
     request_hash: str | None
     prompt_hash: str | None
@@ -179,7 +179,7 @@ def build(run, described):
                   'provider':record.get('provider') if record and record.get('provider') in {'openai','deepseek','gigachat','ollama','gemini'} else None,
                   'requested_model':_id(record.get('model')) if record else None,
                   'actual_model':_id(record.get('actual_model')) if record else None,
-                  'transport':record.get('transport') if record and record.get('transport') in {'provider','test'} else 'unknown',
+                  'transport':record.get('transport') if record and record.get('transport') in {'provider','test','local'} else 'unknown',
                   'source_manifest_hash':_digest(record.get('source_manifest_hash')) if record else None,
                   'request_hash':_digest(record.get('source_hash')) if record else None,
                   'prompt_hash':_digest(record.get('prompt_sha256')) if record else None,

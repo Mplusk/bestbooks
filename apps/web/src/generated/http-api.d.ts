@@ -3799,6 +3799,8 @@ export interface components {
             } | null;
             /** Scene Id */
             scene_id?: string | null;
+            /** Scene Pipeline */
+            scene_pipeline?: "local-preflight-v1" | null;
         };
         /** TaskView */
         TaskView: {

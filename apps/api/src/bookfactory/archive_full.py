@@ -433,7 +433,7 @@ def values(obj, names):
 def remap_refs(value, ids, field=""):
     # Text can itself look like a UUID; only fields that actually carry
     # references and snapshot dictionary keys are eligible for remapping.
-    if field in {"archived_story_event_bundle", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning"}:
+    if field in {"archived_story_event_bundle", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_scene_preflight", "archived_scene_pipeline_intent"}:
         # Original run IDs and hashes are evidence, not local references.
         return value
     if isinstance(value, str):
@@ -1141,7 +1141,7 @@ def export_archive(
     ).all()
     history = [
         {"id": x.id, "kind": x.kind, "data": safe_data(x.kind, x.data,
-            include_history_payload or (include_evidence and x.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning"}))}
+            include_history_payload or (include_evidence and x.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "scene_preflight", "scene_pipeline_intent"}))}
         for x in db.scalars(
             select(ArchiveHistory).where(ArchiveHistory.project_id == project_id)
         ).all()
@@ -1272,6 +1272,47 @@ def export_archive(
                                     'data':{'archived_review_reuse_intent':build_reuse_intent(db,row)}})
         except (OperationalError, ValueError, TypeError, KeyError, AttributeError) as exc:
             raise HTTPException(409, 'Нельзя перенести историю намерений повторной проверки без потерь') from exc
+    # Capture local preflight evidence only as inert history, under no-wait
+    # Run locks while the project lock is held.
+    from .scene_pipeline_preflight import ROLE as PREFLIGHT_ROLE
+    potential = db.scalars(select(Run).where(Run.project_id == project_id)).all()
+    from .scene_pipeline_intent import ScenePipelineIntent
+    all_project_run_ids = {run.id for run in potential}
+    pipeline_intents = db.scalars(select(ScenePipelineIntent).where(or_(ScenePipelineIntent.project_id == project_id,
+        ScenePipelineIntent.run_id.in_(all_project_run_ids))).order_by(ScenePipelineIntent.id)).all()
+    local_ids = {row.run_id for row in pipeline_intents}
+    # A missing immutable intent must never silently discard a recorded local node.
+    marked_ids = {run.id for run in potential if isinstance(run.routing,dict)
+                  and (run.routing.get('scene_pipeline') == 'local-preflight-v1'
+                       or any(isinstance(step,dict) and step.get('role') == PREFLIGHT_ROLE for step in (run.steps or [])))}
+    if marked_ids != local_ids:
+        raise HTTPException(409,'Неполная история сценового конвейера')
+    if (local_ids or any(h['kind'] in {'scene_preflight','scene_pipeline_intent'} for h in history)) and not include_evidence:
+        raise HTTPException(409, 'Для истории локальных проверок необходим архив с доказательствами')
+    if local_ids:
+        from .portable_scene_preflight import capture as capture_preflight
+        from .portable_scene_pipeline_intent import capture as capture_pipeline_intent
+        try:
+            with db.begin_nested():
+                local_runs = db.scalars(select(Run).where(Run.project_id == project_id,Run.id.in_(local_ids))
+                    .order_by(Run.id).with_for_update(nowait=True).execution_options(populate_existing=True)).all()
+                if {run.id for run in local_runs} != local_ids:
+                    raise ValueError('Не найдены запуски локальной проверки')
+                for run in local_runs:
+                    matches = [row for row in pipeline_intents if row.run_id == run.id and row.project_id == project_id]
+                    if len(matches) != 1:
+                        raise ValueError('Не найдено намерение сценового конвейера')
+                    intent = matches[0]
+                    initial_revision = db.get(Revision,intent.intent.get('initial_source',{}).get('scene_revision_id')) if isinstance(intent.intent,dict) else None
+                    history.append({'id':intent.id,'kind':'scene_pipeline_intent',
+                        'data':{'archived_scene_pipeline_intent':capture_pipeline_intent(db,intent,run,initial_revision)}})
+                    for step in run.steps:
+                        if isinstance(step,dict) and step.get('role') == PREFLIGHT_ROLE:
+                            revision = db.get(Revision,step.get('revision_id'))
+                            history.append({'id':uid(),'kind':'scene_preflight',
+                                            'data':{'archived_scene_preflight':capture_preflight(run,step,revision,intent)}})
+        except (OperationalError,ValueError,TypeError,KeyError,AttributeError) as exc:
+            raise HTTPException(409, 'Нельзя перенести историю локальных проверок без потерь') from exc
     # Read run summaries after acquiring the evidence-related Run locks, so
     # summaries and captured provenance cannot describe different versions.
     history += history_from_live(db, project_id, include_history_payload)
@@ -1587,7 +1628,7 @@ def export_archive(
             for x in historical_books
         ],
     )
-    if data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("approved_decision_ids") for r in data.validations):
+    if data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "scene_preflight", "scene_pipeline_intent"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("approved_decision_ids") for r in data.validations):
         try:
             validate_archive(data, allow_original_canon=include_evidence)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -2206,6 +2247,8 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
         "review_reuse": {"archived_review_reuse"},
         "review_reuse_intent": {"archived_review_reuse_intent"},
         "batch_warning": {"archived_batch_warning"},
+        "scene_preflight": {"archived_scene_preflight"},
+        "scene_pipeline_intent": {"archived_scene_pipeline_intent"},
     }
     for history in data.history:
         if history.kind not in allowed_history or set(history.data) - allowed_history[history.kind]:
@@ -2262,6 +2305,40 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                 if (not fact or proposal['project_id'] != data.source_project_id
                     or any(getattr(fact,key,None) != proposal[key] for key in FACT_FIELDS if key != 'project_id')):
                     raise ValueError('История извлечения не соответствует предложениям')
+        if history.kind == 'scene_pipeline_intent':
+            from .portable_scene_pipeline_intent import verify as verify_pipeline_intent
+            if not allow_original_canon or set(history.data) != {'archived_scene_pipeline_intent'}:
+                raise ValueError('История конвейера требует восстановления с исходными ID')
+            bundle = history.data['archived_scene_pipeline_intent']
+            if not isinstance(bundle,dict) or bundle.get('id') != history.id:
+                raise ValueError('Не совпадает идентификатор конвейера')
+            snapshot = bundle.get('intent',{}).get('initial_source',{})
+            revision = revs.get(snapshot.get('scene_revision_id')) if isinstance(snapshot,dict) else None
+            if not revision: raise ValueError('Не найдена исходная ревизия конвейера')
+            verify_pipeline_intent(bundle,data.source_project_id,revision)
+            parents = [h.data for h in data.history if h.kind == 'run' and h.data.get('origin_ref') == bundle['run_id']]
+            if len(parents) != 1 or parents[0].get('scene_id') != snapshot.get('scene_id') or parents[0].get('status') != bundle['run_status']:
+                raise ValueError('Не найден запуск конвейера')
+        if history.kind == 'scene_preflight':
+            from .portable_scene_preflight import verify as verify_preflight
+            if not allow_original_canon or set(history.data) != {'archived_scene_preflight'}:
+                raise ValueError('Локальные проверки требуют восстановления с исходными ID')
+            bundle = history.data['archived_scene_preflight']
+            record = bundle.get('record') if isinstance(bundle,dict) else None
+            revision = revs.get(record.get('revision_id')) if isinstance(record,dict) else None
+            if not revision:
+                raise ValueError('Не найдена ревизия локальной проверки')
+            verify_preflight(bundle,data.source_project_id,revision)
+            intents = [h.data.get('archived_scene_pipeline_intent') for h in data.history
+                       if h.kind == 'scene_pipeline_intent' and h.id == bundle['intent_id']]
+            if len(intents) != 1 or intents[0].get('run_id') != bundle['run_id']:
+                raise ValueError('Не найдено намерение локальной проверки')
+            branch_id = record['source_snapshot'].get('branch_id')
+            if branch_id is not None and branch_id not in branches:
+                raise ValueError('Не найдена ветка локальной проверки')
+            parents = [h.data for h in data.history if h.kind == 'run' and h.data.get('origin_ref') == bundle['run_id']]
+            if len(parents) != 1 or parents[0].get('scene_id') != bundle['scene_id'] or parents[0].get('operation') not in {'review','write'}:
+                raise ValueError('Не найден запуск локальной проверки')
         if history.kind == 'review_reuse_intent':
             from .portable_review_intent import verify as verify_intent
             if not allow_original_canon or set(history.data) != {'archived_review_reuse_intent'}:

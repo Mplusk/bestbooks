@@ -29,6 +29,7 @@ const isGraph = (v: unknown, runId: string): v is StageGraph => {
 };
 const roles: Record<string, string> = {
   ...specialistRoles, writer: 'Написание сцены', editor: 'Точечная редактура', extractor: 'Извлечение фактов',
+  scene_local_preflight: 'Локальная проверка текста',
   continuity_reviewer: 'Проверка канона', style_reviewer: 'Проверка стиля', quality: 'Литературная оценка',
   quality_verifier: 'Независимая литературная проверка', regression_previous: 'Сравнение с предыдущей версией',
   regression_original: 'Сравнение с исходной версией', final_validate: 'Итоговая проверка',
@@ -76,7 +77,8 @@ export function TaskStageGraph({ runId }: { runId: string }) {
               {stage.result.source === 'reused' && stage.result.origin_run_id &&
                 <Link to={'/runs?run=' + encodeURIComponent(stage.result.origin_run_id) + '#task-details'}>Открыть исходную задачу</Link>}
               <p>{stage.result.transport === 'provider' ? 'В записи указан ответ провайдера.'
-                : stage.result.transport === 'test' ? 'В записи указан тестовый транспорт.' : 'Транспорт неизвестен.'}
+                : stage.result.transport === 'test' ? 'В записи указан тестовый транспорт.'
+                : stage.result.transport === 'local' ? 'Проверка выполнена локально без вызова модели.' : 'Транспорт неизвестен.'}
                 {' '}Модель в записи: {stage.result.actual_model || 'неизвестна'}{stage.result.provider ? ` · ${stage.result.provider}` : ''}.</p>
             </>}
           </li>)}
