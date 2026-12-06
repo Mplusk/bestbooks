@@ -843,7 +843,10 @@ def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Dep
 
     # Revision replacement cannot silently retain an effect which disappeared
     # from the scene. Require a reviewed canon change for removed/altered effects.
+    carried = None
     if obj.accepted_revision_id and obj.accepted_revision_id != obj.revision_id:
+        from .canon_fact_link import require_no_active_carry
+        require_no_active_carry(db, project_id, obj.accepted_revision_id)
         previous = db.scalars(
             select(Fact).where(
                 Fact.project_id == project_id,
@@ -858,22 +861,22 @@ def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Dep
                 "Изменённые или удалённые факты принятой сцены требуют отдельного изменения канона",
             )
         if previous:
-            # A matching proposal is not a transferable proof for the old
-            # accepted assertion.  Its original citation and downstream canon
-            # dependencies must survive unchanged.  Until an immutable,
-            # archive-verifiable link exists, refuse the replacement atomically.
-            raise HTTPException(
-                409,
-                "Принятые факты сохранены: перенос доказательств на новую ревизию пока не подтверждён",
-            )
+            from .canon_fact_link import acceptance_facts
+            try:
+                carried = acceptance_facts(db, project_id, scene_id,
+                    db.get(Revision, obj.accepted_revision_id), revision, report, main,
+                    [fact.id for fact in previous])
+            except (ValueError, KeyError, TypeError, AttributeError, HTTPException) as exc:
+                raise HTTPException(409, "Принятые факты сохранены: перенос доказательств на новую ревизию пока не подтверждён") from exc
     unique = {}
-    for fact in sorted(proposed, key=lambda f: f.id):
-        if dedup_key(fact) in unique:
-            fact.status = "superseded"
-        else:
-            unique[dedup_key(fact)] = fact
-            fact.status = "accepted"
-    proposed = list(unique.values())
+    if carried is None:
+        for fact in sorted(proposed, key=lambda f: f.id):
+            if dedup_key(fact) in unique:
+                fact.status = "superseded"
+            else:
+                unique[dedup_key(fact)] = fact
+                fact.status = "accepted"
+        proposed = list(unique.values())
     require_links(db, project_id, decisions, report.coverage, proposed)
     head = db.get(BranchHead, (main.id, scene_id))
     if head is None or head.draft_revision_id != obj.revision_id:
@@ -900,7 +903,7 @@ def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Dep
         revision_id=obj.revision_id,
         validation_id=report.id,
         snapshot=snapshot,
-        fact_ids=[f.id for f in proposed],
+        fact_ids=[f.id for f in (carried[1] if carried is not None else proposed)],
     )
     db.add(commit)
     main.canon_head_id = commit.id

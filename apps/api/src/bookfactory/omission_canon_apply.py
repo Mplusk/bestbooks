@@ -83,6 +83,8 @@ def _stage_verified_intentions(db, project_id, scene_id, expected_revision_id, e
 
     with db.begin_nested():
         project(db, project_id, True)
+        from .canon_fact_link import require_no_active_carry
+        require_no_active_carry(db, project_id, expected_revision_id)
         branch = db.scalar(select(Branch).where(Branch.project_id == project_id, Branch.is_main.is_(True)).with_for_update())
         scene = db.scalar(select(Scene).where(Scene.project_id == project_id, Scene.id == scene_id).with_for_update())
         report = db.get(Validation, report_id)
