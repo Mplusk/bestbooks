@@ -198,6 +198,20 @@ def test_link_preserves_fact_and_archive_restores_inert_evidence(site, monkeypat
     work_branch = client.post(P+f'/projects/{project}/branches',json={'title':'Рабочая'}).json()
     with factory() as db:
         assert [f['id'] for f in jobs.scene_context(db,project,following['id'],work_branch['id'])['canon']] == old_ids
+    # Batch-Draft may use a carried fact only through the same verified lineage
+    # as the scene-context builder. No provider calls occur in this fixture.
+    from bookfactory.batch_draft_guard import validate_independent_source
+    with factory() as db:
+        source = jobs.scene_context(db, project, following['id'], work_branch['id'])
+        batch = SimpleNamespace(project_id=project, source=source, routing={'writer_context': {
+            'method':'writer-context-v1','previous_scene':None,'prior_scene_summaries':[]}})
+        validate_independent_source(db, batch)
+        nested = db.begin_nested()
+        db.execute(update(CanonFactLink).where(CanonFactLink.id == saved_id).values(evidence_sha256='0'*64))
+        db.expire_all()
+        with pytest.raises(ValueError, match='Контекст пакетного черновика не подтверждён'):
+            validate_independent_source(db, batch)
+        nested.rollback()
     with factory() as db:
         nested = db.begin_nested()
         db.get(branches.Branch,work_branch['id']).canon_head_id = None
