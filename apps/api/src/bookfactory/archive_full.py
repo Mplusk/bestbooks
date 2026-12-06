@@ -433,7 +433,7 @@ def values(obj, names):
 def remap_refs(value, ids, field=""):
     # Text can itself look like a UUID; only fields that actually carry
     # references and snapshot dictionary keys are eligible for remapping.
-    if field in {"archived_story_event_bundle", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning"}:
+    if field in {"archived_story_event_bundle", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning"}:
         # Original run IDs and hashes are evidence, not local references.
         return value
     if isinstance(value, str):
@@ -1141,7 +1141,7 @@ def export_archive(
     ).all()
     history = [
         {"id": x.id, "kind": x.kind, "data": safe_data(x.kind, x.data,
-            include_history_payload or (include_evidence and x.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "batch_warning"}))}
+            include_history_payload or (include_evidence and x.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning"}))}
         for x in db.scalars(
             select(ArchiveHistory).where(ArchiveHistory.project_id == project_id)
         ).all()
@@ -1163,6 +1163,8 @@ def export_archive(
                     history.append({'id':campaign.id,'kind':'batch_warning','data':{'archived_batch_warning':bundle}})
         except (OperationalError, ValueError, TypeError, KeyError, AttributeError) as exc:
             raise HTTPException(409, 'Нельзя перенести очередь предупреждений без подтверждённых доказательств') from exc
+    if any(h['kind'] == 'semantic_guard' for h in history) and not include_evidence:
+        raise HTTPException(409, 'Для истории извлечений необходим архив с доказательствами')
     from .semantic_pair_tasks import SemanticPairTask
     try:
         with db.begin_nested():
@@ -1585,7 +1587,7 @@ def export_archive(
             for x in historical_books
         ],
     )
-    if data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "batch_warning"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("approved_decision_ids") for r in data.validations):
+    if data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("approved_decision_ids") for r in data.validations):
         try:
             validate_archive(data, allow_original_canon=include_evidence)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -2200,6 +2202,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
         "scene_triage": {"archived_scene_triage_bundle"},
         "stage_attempt": {"archived_stage_attempt"},
         "semantic_pair": {"archived_semantic_pair"},
+        "semantic_guard": {"archived_semantic_guard"},
         "review_reuse": {"archived_review_reuse"},
         "review_reuse_intent": {"archived_review_reuse_intent"},
         "batch_warning": {"archived_batch_warning"},
@@ -2240,6 +2243,25 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     or runs[0].get('branch_id') != v['branch_id'] or runs[0].get('operation') != 'write'
                     or runs[0].get('status') != 'succeeded'):
                     raise ValueError('Не найдена исходная проверка предупреждения')
+        if history.kind == 'semantic_guard':
+            from .semantic_guard_bundle import verify as verify_guard
+            if not allow_original_canon or set(history.data) != {'archived_semantic_guard'}:
+                raise ValueError('История извлечения требует восстановления с исходными ID')
+            bundle=history.data['archived_semantic_guard']
+            if not isinstance(bundle,dict) or bundle.get('project_id') != data.source_project_id:
+                raise ValueError('История извлечения принадлежит другому проекту')
+            revision=revs.get(bundle.get('revision_id'))
+            saved=bundle.get('report')
+            report=reports.get(saved.get('id')) if isinstance(saved,dict) else None
+            if not revision or not report:
+                raise ValueError('Отсутствует ревизия или отчёт извлечения')
+            verify_guard(bundle,data.source_project_id,revision,report)
+            from .semantic_guard_bundle import FACT_FIELDS
+            for proposal in bundle['proposals']:
+                fact=facts_by_id.get(proposal['id'])
+                if (not fact or proposal['project_id'] != data.source_project_id
+                    or any(getattr(fact,key,None) != proposal[key] for key in FACT_FIELDS if key != 'project_id')):
+                    raise ValueError('История извлечения не соответствует предложениям')
         if history.kind == 'review_reuse_intent':
             from .portable_review_intent import verify as verify_intent
             if not allow_original_canon or set(history.data) != {'archived_review_reuse_intent'}:

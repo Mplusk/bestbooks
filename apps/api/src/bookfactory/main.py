@@ -58,6 +58,7 @@ from . import ollama_literary
 from . import chapter_finding_adjudication
 from . import scene_disclosure
 from . import revision_impact
+from . import semantic_diff_guard
 from . import semantic_pair_tasks
 from . import review_reuse
 from . import stage_graph
@@ -107,6 +108,7 @@ for module in (
     chapter_finding_adjudication,
     scene_disclosure,
     revision_impact,
+    semantic_diff_guard,
     semantic_pair_tasks,
     review_reuse,
     stage_graph,

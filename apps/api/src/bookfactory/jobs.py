@@ -3256,6 +3256,18 @@ def execute(id):
                                 "output": jsonable_encoder(report),
                             },
                         ]
+                        if report["status"] == "PASS" and r.status == "succeeded":
+                            # Capture only at this original validation. Older
+                            # jobs are never backfilled from mutable context.
+                            from .semantic_guard_bundle import record_current
+                            from sqlalchemy.exc import SQLAlchemyError as EvidenceDBError
+                            try:
+                                with db.begin_nested():
+                                    record_current(db, r, report["id"])
+                            except (ValueError, TypeError, KeyError, AttributeError, HTTPException, EvidenceDBError):
+                                # Unsupported or nonportable evidence simply
+                                # leaves the semantic guard stale.
+                                pass
                         if report["status"] != "PASS":
                             r.status, r.error = (
                                 "paused_review",

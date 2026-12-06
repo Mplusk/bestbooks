@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Depends
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import JSON, ForeignKey, String, select
+from sqlalchemy import JSON, ForeignKey, String, event, inspect, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 from .db import Base, get_db
 from .literature import project, uid
@@ -41,11 +41,24 @@ class ArchiveHistory(Base):
     data: Mapped[dict] = mapped_column(JSON)
 
 
+@event.listens_for(ArchiveHistory, 'before_update')
+@event.listens_for(ArchiveHistory, 'before_delete')
+def _immutable_semantic_guard(_mapper, _connection, row):
+    state=inspect(row)
+    old_kind=state.attrs.kind.history.deleted
+    if row.kind == 'semantic_guard' or 'semantic_guard' in old_kind:
+        raise ValueError('Semantic guard evidence is immutable')
+
+
 def safe_data(kind, data, include_payload):
     """Keep an explicit field allowlist, including every nested object."""
     if kind == 'batch_warning':
         return {'archived_batch_warning':data['archived_batch_warning']} if (
             include_payload and isinstance(data,dict) and set(data) == {'archived_batch_warning'}
+        ) else {}
+    if kind == "semantic_guard":
+        return {"archived_semantic_guard": data["archived_semantic_guard"]} if (
+            include_payload and isinstance(data, dict) and set(data) == {"archived_semantic_guard"}
         ) else {}
     if kind == "stage_attempt":
         return {"archived_stage_attempt": data["archived_stage_attempt"]} if (

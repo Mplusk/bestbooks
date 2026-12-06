@@ -1,0 +1,225 @@
+"""Read-only evidence assessment for adjacent revisions.
+
+This is deliberately not an invalidation exemption: a checked extraction is
+not proof that no fact was omitted, and historical context has no portable
+attestation yet. It never writes canon or carries over a validation.
+"""
+
+from collections import Counter
+import json
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from . import jobs, literature
+from .db import get_db
+from .lqe_independent import model_name
+from .revision_impact import analyze
+
+router = APIRouter(tags=["semantic-diff-guard"])
+METHOD = "semantic-diff-guard-preview-v1"
+NON_GOOGLE = {"openai", "deepseek", "gigachat", "ollama"}
+ROLES = ("extractor", "continuity_reviewer", "style_reviewer")
+FACT_FIELDS = ("subject", "predicate", "value", "modality", "holder", "basis_event_id")
+
+
+def _reason(code):
+    return {"method": METHOD, "status": "stale", "reason": code,
+            "can_reuse_checks": False, "canon_changed": False}
+
+
+def _facts(extractor):
+    facts = extractor.get("output", {}).get("facts")
+    if not isinstance(facts, list):
+        raise ValueError("missing_facts")
+    result = []
+    for fact in facts:
+        if not isinstance(fact, dict):
+            raise ValueError("invalid_fact")
+        if any(not isinstance(fact.get(key), str) or not fact[key].strip()
+               for key in ("subject", "predicate", "value", "modality")):
+            raise ValueError("unclassified_fact")
+        if fact["predicate"].strip().casefold() in {"unclassified", "scene_occurrence"}:
+            raise ValueError("unclassified_fact")
+        if any(fact.get(key) is not None and not isinstance(fact[key], str)
+               for key in ("holder", "basis_event_id")):
+            raise ValueError("invalid_fact")
+        result.append(json.dumps([fact.get(key) for key in FACT_FIELDS], ensure_ascii=False,
+                                 separators=(",", ":")))
+    if len(set(result)) != len(result):
+        raise ValueError("duplicate_facts")
+    return Counter(result)
+
+
+def _selected(run, revision_id):
+    if not isinstance(run.steps, list) or not isinstance(run.source, dict):
+        raise ValueError("invalid_run")
+    source_hash = literature.manifest_hash(run.source)
+    result = {}
+    for role in ROLES:
+        candidates = [s for s in run.steps if isinstance(s, dict) and s.get("role") == role
+                      and s.get("status") in {"succeeded", "reused"}
+                      and s.get("target_revision_id") == revision_id]
+        if not candidates:
+            raise ValueError("fresh_review_missing")
+        step = candidates[-1]
+        if step.get("status") != "succeeded" or step.get("source_manifest_hash") != source_hash:
+            raise ValueError("fresh_review_missing")
+        identity = literature.scene_step_identity(run, role, step)
+        if not identity or identity.get("provider") not in NON_GOOGLE:
+            raise ValueError("unverified_model")
+        # A requested alias alone does not establish which model answered.
+        expected = identity.get("resolved_model") or identity.get("model")
+        if not model_name(expected) or model_name(expected) != model_name(identity.get("actual_model")):
+            raise ValueError("unverified_model")
+        result[role] = step
+    return result
+
+
+def _review(db, project_id, scene_id, revision, report_id):
+    report = db.get(literature.Validation, report_id)
+    if (not report or report.project_id != project_id or report.scene_id != scene_id
+        or report.revision_id != revision.id or report.status != "PASS"
+        or not isinstance(report.coverage, dict) or not isinstance(report.issues, list)
+        or report.coverage.get("branch_id") is not None or report.issues):
+        raise ValueError("review_missing_or_not_passed")
+    runs = db.scalars(select(jobs.Run).where(jobs.Run.project_id == project_id,
+                                              jobs.Run.scene_id == scene_id)).all()
+    matches = [run for run in runs if isinstance(run.steps, list)
+               and any(isinstance(s, dict) and s.get("role") == "final_validate"
+                       and isinstance(s.get("output"), dict) and s["output"].get("id") == report.id
+                       for s in run.steps)]
+    if len(matches) != 1:
+        raise ValueError("review_run_missing_or_ambiguous")
+    run = matches[0]
+    if (run.status != "succeeded" or run.error is not None or run.kind not in {"review", "write"}
+        or not isinstance(run.source, dict) or run.source.get("project_id") != project_id
+        or run.source.get("scene_id") != scene_id or run.source.get("scene_revision_id") != revision.id
+        or run.source.get("text") != revision.text or run.source.get("branch_id") is not None):
+        raise ValueError("review_source_mismatch")
+    selected = _selected(run, revision.id)
+    from .fact_span_coverage import METHOD as SPAN_METHOD
+    if (not isinstance(run.routing, dict) or run.routing.get("extraction_span_method") != SPAN_METHOD
+        or not isinstance(report.coverage.get("extraction_span_coverage"), dict)):
+        raise ValueError("unverified_extraction_or_review")
+    # Also reconstructs each database proposal and verifies exact unique quotes,
+    # independent reviewers, input commitments and reviewed scene coverage.
+    try:
+        literature.require_current_scene_review_method(db, project_id, scene_id, report)
+    except HTTPException as exc:
+        raise ValueError("unverified_extraction_or_review") from exc
+    # require_span=True also requires nonempty author decisions, which ordinary
+    # scenes need not have. Verify them only when present while still requiring
+    # and checking span coverage above for every scene.
+    decisions = run.source.get("extraction_decisions", [])
+    if not isinstance(decisions, list):
+        raise ValueError("unverified_extraction_or_review")
+    if decisions:
+        from .decision_review import decision_review_provenance
+        if not decision_review_provenance(run.source, run.steps, selected, run.id, report.coverage):
+            raise ValueError("unverified_extraction_or_review")
+    return run, selected["extractor"]
+
+
+def assess(db, project_id, scene_id, before, after, before_report_id, after_report_id):
+    """Assess existing evidence; never contacts a model and never mutates state."""
+    try:
+        project = literature.project(db, project_id)
+        scene = literature.scene(db, project_id, scene_id)
+        if project.status != "active" or scene.revision_id != after.id:
+            return _reason("project_or_revision_not_current")
+        impact = analyze(before, after)
+        if before.id == after.id or before.scene_id != scene_id or after.scene_id != scene_id:
+            return _reason("revision_scope_mismatch")
+        change = impact["change"]
+        changed = 0 if change is None else change["enclosing_changed_characters"]
+        # Integer arithmetic prevents floating-point rounding at the strict 5% boundary.
+        if not before.text or changed * 20 >= len(before.text):
+            return _reason("change_at_least_five_percent")
+        old_run, old_extractor = _review(db, project_id, scene_id, before, before_report_id)
+        new_run, new_extractor = _review(db, project_id, scene_id, after, after_report_id)
+        if old_run.id == new_run.id:
+            return _reason("fresh_extraction_required")
+        if jobs.current_run_source(db, new_run) != new_run.source:
+            return _reason("current_context_changed")
+        old_context = {k: v for k, v in old_run.source.items() if k not in {"text", "scene_revision_id"}}
+        new_context = {k: v for k, v in new_run.source.items() if k not in {"text", "scene_revision_id"}}
+        if old_context != new_context:
+            return _reason("context_changed")
+        if _facts(old_extractor) != _facts(new_extractor):
+            return _reason("facts_changed")
+        # A checked extraction can still miss a fact, and historical review
+        # runs/proposals cannot yet be fully revalidated after archive import.
+        # Keep the actual invalidation decision stale, while exposing a bounded
+        # fingerprint of the compared evidence for diagnosis only.
+        return {"method": METHOD, "status": "stale", "reason": "portable_complete_evidence_unavailable",
+                "observation": "matching_reviewed_extractions",
+                "before_revision_id": before.id, "after_revision_id": after.id,
+                "before_report_id": before_report_id, "after_report_id": after_report_id,
+                "before_run_id": old_run.id, "after_run_id": new_run.id,
+                "before_revision_hash": before.sha256, "after_revision_hash": after.sha256,
+                "before_raw_sha256": impact["before_raw_sha256"], "after_raw_sha256": impact["after_raw_sha256"],
+                "before_source_hash": literature.manifest_hash(old_run.source),
+                "after_source_hash": literature.manifest_hash(new_run.source),
+                "before_extraction_hash": literature.manifest_hash(old_extractor),
+                "after_extraction_hash": literature.manifest_hash(new_extractor),
+                "shared_context_hash": literature.manifest_hash(old_context),
+                "changed_characters": changed, "before_characters": len(before.text),
+                "can_reuse_checks": False, "canon_changed": False,
+                "missing_evidence": ["portable_original_runs_and_frozen_routes", "portable_original_proposals_and_quotes",
+                                     "portable_independent_review_outputs", "provable_complete_extraction"],
+                "limitations": ["Совпадение извлечений не доказывает отсутствие пропущенных фактов.",
+                                "Отпечатки не заменяют исходные доказательства и не сохраняются в архиве.",
+                                "Проверки остаются неактуальными до повторного подтверждения."]}
+    except (ValueError, UnicodeEncodeError, TypeError, KeyError, AttributeError, HTTPException) as exc:
+        known = {"missing_facts", "invalid_fact", "unclassified_fact", "duplicate_facts", "invalid_run",
+                 "fresh_review_missing", "unverified_model", "review_missing_or_not_passed",
+                 "review_run_missing_or_ambiguous", "review_source_mismatch", "unverified_extraction_or_review"}
+        code = str(exc) if isinstance(exc, ValueError) else ""
+        return _reason(code if code in known else "invalid_evidence")
+
+
+@router.get("/projects/{project_id}/scenes/{scene_id}/semantic-diff-guard")
+def preview(project_id: str, scene_id: str,
+            before_revision_id: str = Query(min_length=1, max_length=36),
+            after_revision_id: str = Query(min_length=1, max_length=36),
+            before_report_id: str = Query(min_length=1, max_length=36),
+            after_report_id: str = Query(min_length=1, max_length=36),
+            db: Session = Depends(get_db)):
+    literature.project(db, project_id)
+    literature.scene(db, project_id, scene_id)
+    before = db.get(literature.Revision, before_revision_id)
+    after = db.get(literature.Revision, after_revision_id)
+    if not before or not after or before.scene_id != scene_id or after.scene_id != scene_id:
+        raise HTTPException(404, "Ревизия этой сцены не найдена")
+    return assess(db, project_id, scene_id, before, after, before_report_id, after_report_id)
+
+
+@router.get('/projects/{project_id}/scenes/{scene_id}/semantic-guard-evidence-compare')
+def compare_recorded(project_id: str, scene_id: str,
+                     before_evidence_id: str = Query(min_length=1,max_length=36),
+                     after_evidence_id: str = Query(min_length=1,max_length=36),
+                     db: Session = Depends(get_db)):
+    """Recheck inert recorded inputs, never the current validity of a scene."""
+    from .history import ArchiveHistory
+    from .semantic_guard_bundle import compare, verify
+    literature.project(db,project_id)
+    literature.scene(db,project_id,scene_id)
+    try:
+        rows=[db.get(ArchiveHistory,identifier) for identifier in (before_evidence_id,after_evidence_id)]
+        if (before_evidence_id == after_evidence_id or any(not row or row.project_id != project_id
+            or row.kind != 'semantic_guard' or not isinstance(row.data,dict)
+            or set(row.data) != {'archived_semantic_guard'} for row in rows)):
+            raise ValueError('История недоступна')
+        bundles=[row.data['archived_semantic_guard'] for row in rows]
+        if any(not isinstance(bundle,dict) or bundle.get('scene_id') != scene_id for bundle in bundles):
+            raise ValueError('История другой сцены')
+        revisions=[db.get(literature.Revision,bundle.get('revision_id')) for bundle in bundles]
+        reports=[db.get(literature.Validation,bundle.get('report',{}).get('id')) for bundle in bundles]
+        if any(item is None for item in [*revisions,*reports]): raise ValueError('История неполная')
+        for bundle,revision,report in zip(bundles,revisions,reports):
+            verify(bundle,project_id,revision,report)
+        return compare(bundles[0],bundles[1],project_id,revisions[0],revisions[1])
+    except (ValueError,TypeError,KeyError,AttributeError,HTTPException) as exc:
+        raise HTTPException(409,'Не подтверждена история сравнения ревизий') from exc
