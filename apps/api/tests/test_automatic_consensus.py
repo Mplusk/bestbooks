@@ -195,7 +195,9 @@ def test_old_queued_automatic_audit_does_not_dispatch(monkeypatch):
     row = NS(id='audit', project_id='p', status='queued', audit_phase='primary')
     class ClaimDB:
         def get_bind(self): return NS(dialect=NS(name='sqlite'))
-        def scalar(self, query): return row
+        def scalar(self, query):
+            col=query.column_descriptions[0]
+            return row.project_id if col['name']=='project_id' else NS(status='active') if col['entity'] is literature.Project else row
         def get(self, cls, key): return NS(status='active', restored_unverified=False)
         def scalars(self, query):
             return Result([NS(id='campaign', config_snapshot={'campaign_workflow_mode': 'semi_auto',
@@ -224,7 +226,9 @@ def test_restored_unverified_project_blocks_claim(monkeypatch):
     row = NS(id='audit', project_id='p', status='queued', audit_phase='primary')
     class ClaimDB:
         def get_bind(self): return NS(dialect=NS(name='sqlite'))
-        def scalar(self, query): return row
+        def scalar(self, query):
+            col=query.column_descriptions[0]
+            return row.project_id if col['name']=='project_id' else NS(status='active') if col['entity'] is literature.Project else row
         def get(self, cls, key): return NS(status='active', restored_unverified=True)
         def scalars(self, query):
             return Result([NS(id='campaign', config_snapshot={'campaign_workflow_mode': 'semi_auto',
@@ -283,7 +287,9 @@ def test_linked_guided_audit_still_claims_without_network(monkeypatch):
              verification_binding={'provider': 'deepseek', 'model': 'b'}, fence=0, report=None)
     class ClaimDB:
         def get_bind(self): return NS(dialect=NS(name='sqlite'))
-        def scalar(self, query): return row
+        def scalar(self, query):
+            col=query.column_descriptions[0]
+            return row.project_id if col['name']=='project_id' else NS(status='active') if col['entity'] is literature.Project else row
         def scalars(self, query):
             return Result([NS(id='campaign', config_snapshot={'campaign_workflow_mode': 'guided'})])
         def flush(self): pass
