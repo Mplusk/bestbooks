@@ -85,6 +85,13 @@ def retry_delay(exc, attempt):
     return 2 ** (attempt + 1)
 
 
+def _before_network(adapter):
+    """Optional per-request guard; normal/manual adapters have no callback."""
+    callback=getattr(adapter,'on_before_network',None)
+    if callback is not None:
+        callback()
+
+
 def request_hop(adapter, operation, label):
     attempts = min(3, max(1, getattr(adapter, "network_attempts", 3)))
     # A persisted delay can only occur before the first hop completes. Carry
@@ -98,6 +105,8 @@ def request_hop(adapter, operation, label):
     if used >= attempts:
         raise ProviderError("attempt_budget_exhausted")
     for attempt in range(attempts - used):
+        # Check each attempt, not merely the enclosing generate call.
+        _before_network(adapter)
         if hasattr(adapter, "attempt_log"):
             adapter.attempt_log.append({"operation": label, "attempt": used + attempt + 1})
         try:
@@ -193,6 +202,7 @@ class GigaChatAdapter:
     def auth(self):
         if self.token and time.time() + 30 < self.expires:
             return self.token
+        _before_network(self)
         r = self.check(self.client.post(
             "https://ngw.devices.sberbank.ru:9443/api/v2/oauth",
             headers={"Authorization": "Basic " + self.key, "RqUID": str(uuid4()), "Accept": "application/json"},
@@ -208,7 +218,9 @@ class GigaChatAdapter:
         return {"Authorization": "Bearer " + self.auth(), "Accept": "application/json"}
 
     def list_models(self):
-        result = self.check(self.client.get("https://api.giga.chat/v1/models", headers=self.headers())).json()
+        headers=self.headers()
+        _before_network(self)
+        result = self.check(self.client.get("https://api.giga.chat/v1/models", headers=headers)).json()
         for item in result.get("data", []):
             name = item.get("id")
             if isinstance(name, str) and name:
@@ -218,9 +230,11 @@ class GigaChatAdapter:
         # Count the entire prompt and schema with the same model tokenizer.
         # Callers retain a safety margin for message framing. If the endpoint
         # fails or returns an unexpected result, they use a byte upper bound.
+        headers=self.headers()
+        _before_network(self)
         response = self.check(self.client.post(
             "https://api.giga.chat/v1/tokens/count",
-            headers=self.headers(),
+            headers=headers,
             json={"model": model, "input": [text]},
         )).json()
         if not isinstance(response, list) or len(response) != 1 or not isinstance(response[0], dict):
@@ -231,8 +245,10 @@ class GigaChatAdapter:
         return value
 
     def embed(self, model, text):
+        headers=self.headers()
+        _before_network(self)
         result = self.check(self.client.post("https://api.giga.chat/v1/embeddings",
-                    headers=self.headers(), json={"model": model, "input": [text]})).json()
+                    headers=headers, json={"model": model, "input": [text]})).json()
         data = result.get("data", [])
         if len(data) != 1 or not data[0].get("embedding"):
             raise ProviderError("embedding_cardinality")
@@ -258,6 +274,7 @@ class GigaChatAdapter:
             return None
         if stream:
             chunks, usage, actual, ident, finish = [], {}, None, None, None
+            _before_network(self)
             with self.client.stream("POST", "https://api.giga.chat/v1/chat/completions",
                                     headers=headers, json=body) as response:
                 self.check(response)

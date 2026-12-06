@@ -1,0 +1,97 @@
+"""Disposable PostgreSQL concurrency and migration tests; no network to models."""
+import importlib.util
+import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from pathlib import Path
+
+import pytest
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import event, select, text
+from sqlalchemy.exc import DBAPIError
+
+from bookfactory import literature, branches, campaigns, chapter_audits, chapter_audit_ledger as ledger, automatic_consensus
+from bookfactory.adapters import ProviderError
+from bookfactory.db import get_db
+from test_postgres_integration import postgres  # noqa:F401
+
+
+def build(postgres):
+    app=FastAPI()
+    for router in (literature.router,branches.router,campaigns.router): app.include_router(router,prefix='/api/v1')
+    def override():
+        with postgres() as db: yield db
+    app.dependency_overrides[get_db]=override
+    client=TestClient(app)
+    project=client.post('/api/v1/projects',json={'title':'Synthetic'}).json()['id']
+    book=client.post(f'/api/v1/projects/{project}/books',json={'title':'B'}).json()['id']
+    chapter=client.post(f'/api/v1/projects/{project}/books/{book}/chapters',json={'title':'C'}).json()['id']
+    branch=client.post(f'/api/v1/projects/{project}/branches',json={'title':'D'}).json()['id']
+    manifest={'project_id':project,'chapter_id':chapter,'branch_id':branch,'scenes':[]}
+    binding={'model':'synthetic'}; audit_id=literature.uid(); campaign_id=literature.uid()
+    with postgres.begin() as db:
+        db.add(chapter_audits.ChapterAudit(id=audit_id,project_id=project,chapter_id=chapter,
+            branch_id=branch,status='running',fence=1,lease=int(time.time())+600,audit_phase='primary',
+            binding=binding,manifest=manifest,manifest_sha256=literature.manifest_hash(manifest)))
+        db.add(campaigns.Campaign(id=campaign_id,project_id=project,chapter_id=chapter,branch_id=branch,
+            audit_id=audit_id,status='auditing',request_key='synthetic',body_hash='x'*64,scene_ids=[],kind='review',
+            config_snapshot={'campaign_workflow_mode':'semi_auto','policies':{'values':{'mode':'autopilot'}}}))
+    return client,project,{'id':audit_id,'fence':1,'manifest':manifest,'binding':binding,
+                            'automatic_campaign_id':campaign_id}
+
+
+def test_busy_project_stops_before_plan_insert(postgres,monkeypatch):
+    engine=postgres.kw['bind']
+    def timeouts(connection,*_):
+        old=connection.autocommit
+        try:
+            connection.autocommit=True
+            with connection.cursor() as cursor:
+                cursor.execute("SET lock_timeout = '2s'")
+                cursor.execute("SET statement_timeout = '4s'")
+        finally: connection.autocommit=old
+    event.listen(engine,'checkout',timeouts)
+    client,project,work=build(postgres)
+    monkeypatch.setattr(ledger,'SessionLocal',postgres)
+    monkeypatch.setattr(automatic_consensus,'AUTO_CONSENSUS_PROMOTION_AVAILABLE',True)
+    pool=ThreadPoolExecutor(1); holder=postgres()
+    try:
+        holder.scalar(select(literature.Project).where(literature.Project.id==project).with_for_update())
+        future=pool.submit(ledger.reserve,work,'synthetic','synthetic',{},100,'test')
+        try:
+            with pytest.raises(ProviderError,match='остановлен'): future.result(timeout=5)
+        except FutureTimeout as exc:
+            raise AssertionError('Ledger waited for a locked project') from exc
+    finally:
+        holder.rollback(); holder.close(); pool.shutdown(wait=True); client.close()
+        event.remove(engine,'checkout',timeouts)
+    with postgres() as db: assert db.scalars(select(ledger.ChapterAuditEvidence)).all()==[]
+
+
+def test_postgres_migration_immutable_and_downgrade_refuses_data(postgres,monkeypatch):
+    client,project,work=build(postgres); engine=postgres.kw['bind']
+    try:
+        path=Path(__file__).parents[1]/'alembic'/'versions'/'0063_chapter_audit_evidence.py'
+        spec=importlib.util.spec_from_file_location('audit_ledger_pg_migration',path)
+        migration=importlib.util.module_from_spec(spec); spec.loader.exec_module(migration)
+        with engine.begin() as conn:
+            schema=conn.exec_driver_sql('SELECT current_schema()').scalar_one()
+            quoted=conn.dialect.identifier_preparer.quote_schema(schema)
+            conn.execute(text(f'DROP TABLE {quoted}.chapter_audit_evidence'))
+            monkeypatch.setattr(migration,'op',Operations(MigrationContext.configure(conn)))
+            migration.upgrade()
+            conn.execute(text(f"INSERT INTO {quoted}.chapter_audit_evidence "
+                "(id,project_id,audit_id,fence,kind,evidence,evidence_sha256) "
+                "VALUES (:id,:project,:audit,1,'plan','{}','hash')"),
+                {'id':'e','project':project,'audit':work['id']})
+        for action in ('UPDATE chapter_audit_evidence SET kind=\'receipt\' WHERE id=\'e\'',
+                       "DELETE FROM chapter_audit_evidence WHERE id='e'"):
+            with pytest.raises(DBAPIError):
+                with engine.begin() as conn: conn.execute(text(action))
+        with pytest.raises(RuntimeError,match='Cannot discard'):
+            with engine.begin() as conn:
+                monkeypatch.setattr(migration,'op',Operations(MigrationContext.configure(conn)))
+                migration.downgrade()
+    finally: client.close()

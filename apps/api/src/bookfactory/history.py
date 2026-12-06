@@ -18,8 +18,37 @@ _AUDIT_KEYS = frozenset({
     "total", "level", "text_sha256", "start", "end", "scene_start", "scene_end",
     "transitions", "left_revision_id", "right_revision_id", "left_quote", "right_quote",
     "_actual_model", "_response_id", "actual_model", "response_id", "provider", "model",
+    "transport", "actual_provider", "requested_model", "binding_sha256", "source_manifest_sha256",
     "continuity", "repetition", "pace", "reveals", "final_states", "plan_compliance",
 })
+
+_AUDIT_CALL_FIELDS = ('transport','actual_provider','requested_model','actual_model','response_id',
+                      'binding_sha256','source_manifest_sha256')
+AUDIT_CALL_HISTORY_FIELDS = frozenset(f'{phase}_{field}' for phase in ('primary','verification')
+                                      for field in _AUDIT_CALL_FIELDS)
+
+
+def validate_audit_call_metadata(data):
+    """Historical call labels are bounded and never treated as proof."""
+    from .archive_evidence import check_sensitive
+    keys=set(data) & AUDIT_CALL_HISTORY_FIELDS
+    if not keys:
+        if 'call_provenance_status' in data: raise ValueError('Некорректная история аудитора')
+        return
+    if data.get('call_provenance_status')!='historical_unverified':
+        raise ValueError('Историческое происхождение не подтверждено')
+    for key in keys:
+        value=data[key]
+        if not isinstance(value,str) or not value or len(value)>512:
+            raise ValueError('Некорректная история аудитора')
+        if key.endswith('_transport') and value not in {'provider','test','unknown'}:
+            raise ValueError('Некорректный транспорт аудитора')
+        if key.endswith('_actual_provider') and value not in {'openai','gemini','gigachat','deepseek','ollama'}:
+            raise ValueError('Некорректный провайдер аудитора')
+        if key.endswith(('_binding_sha256','_source_manifest_sha256')):
+            import re
+            if not re.fullmatch('[0-9a-f]{64}',value): raise ValueError('Некорректный хеш аудитора')
+        check_sensitive(value)
 
 def safe_audit_evidence(value, depth=0):
     if depth > 16:
@@ -71,6 +100,10 @@ def safe_data(kind, data, include_payload):
     if kind == 'scene_stage_evidence':
         return {'archived_scene_stage_evidence':data['archived_scene_stage_evidence']} if (
             include_payload and isinstance(data,dict) and set(data) == {'archived_scene_stage_evidence'}
+        ) else {}
+    if kind == 'chapter_audit_evidence':
+        return {'archived_chapter_audit_evidence': data['archived_chapter_audit_evidence']} if (
+            include_payload and isinstance(data, dict) and set(data) == {'archived_chapter_audit_evidence'}
         ) else {}
     if kind == "stage_attempt":
         return {"archived_stage_attempt": data["archived_stage_attempt"]} if (
@@ -134,7 +167,7 @@ def safe_data(kind, data, include_payload):
             "verification_provider", "verification_model",
             "reasoning_effort", "verification_reasoning_effort",
             "quote_protocol", "verification_quote_protocol",
-        },
+        } | AUDIT_CALL_HISTORY_FIELDS | {'call_provenance_status'},
     }
     if kind not in fields or not isinstance(data, dict):
         return {}
@@ -142,6 +175,13 @@ def safe_data(kind, data, include_payload):
         value if value is None or isinstance(value, (str, int, float, bool)) else None
     )
     result = {k: scalar(data[k]) for k in fields[kind] if k in data and k != "scene_ids"}
+    if kind == 'chapter_audit':
+        # These are inert historical labels, not provider attestations.
+        if any(key in result for key in AUDIT_CALL_HISTORY_FIELDS):
+            result['call_provenance_status']='historical_unverified'
+            validate_audit_call_metadata(result)
+        else:
+            result.pop('call_provenance_status',None)
     for key in ("reasoning_effort", "verification_reasoning_effort"):
         if key in result and result[key] != "high":
             del result[key]
@@ -292,6 +332,16 @@ def history_from_live(db, project_id, include_payload=False):
             "verification_reasoning_effort": (a.verification_binding or {}).get("reasoning_effort"),
             "verification_quote_protocol": (a.verification_binding or {}).get("quote_protocol"),
         }
+        for phase, raw in (('primary', a.primary_report or (a.report if a.audit_phase == 'primary' else None)),
+                           ('verification', a.verification_report or (a.report if a.audit_phase == 'verification' else None))):
+            if isinstance(raw,dict):
+                for field in _AUDIT_CALL_FIELDS:
+                    value=raw.get(field)
+                    if value is not None:
+                        data[f'{phase}_{field}']=value
+        if any(key in data for key in AUDIT_CALL_HISTORY_FIELDS):
+            data['call_provenance_status']='historical_unverified'
+            validate_audit_call_metadata(data)
         if include_payload:
             # Report metadata is structured; pick the known content fields only.
             report = a.primary_report or a.report or {}

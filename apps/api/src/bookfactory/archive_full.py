@@ -433,7 +433,7 @@ def values(obj, names):
 def remap_refs(value, ids, field=""):
     # Text can itself look like a UUID; only fields that actually carry
     # references and snapshot dictionary keys are eligible for remapping.
-    if field in {"archived_story_event_bundle", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_scene_preflight", "archived_scene_pipeline_intent", "archived_scene_stage_evidence"}:
+    if field in {"archived_story_event_bundle", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_scene_preflight", "archived_scene_pipeline_intent", "archived_scene_stage_evidence", "archived_chapter_audit_evidence"}:
         # Original run IDs and hashes are evidence, not local references.
         return value
     if isinstance(value, str):
@@ -1139,13 +1139,16 @@ def export_archive(
     revalidations = db.scalars(
         select(Revalidation).where(Revalidation.project_id == project_id)
     ).all()
-    history = [
-        {"id": x.id, "kind": x.kind, "data": safe_data(x.kind, x.data,
-            include_history_payload or (include_evidence and x.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence"}))}
-        for x in db.scalars(
-            select(ArchiveHistory).where(ArchiveHistory.project_id == project_id)
-        ).all()
-    ]
+    try:
+        history = [
+            {"id": x.id, "kind": x.kind, "data": safe_data(x.kind, x.data,
+                include_history_payload or (include_evidence and x.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "chapter_audit_evidence", "semantic_guard", "batch_warning", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence"}))}
+            for x in db.scalars(
+                select(ArchiveHistory).where(ArchiveHistory.project_id == project_id)
+            ).all()
+        ]
+    except ValueError as exc:
+        raise HTTPException(409, 'Нельзя сохранить историю аудиторов без потери данных') from exc
     if portable_batches:
         from .portable_batch_warnings import capture
         try:
@@ -1168,6 +1171,37 @@ def export_archive(
             raise HTTPException(409, 'Нельзя перенести очередь предупреждений без подтверждённых доказательств') from exc
     if any(h['kind'] == 'semantic_guard' for h in history) and not include_evidence:
         raise HTTPException(409, 'Для истории извлечений необходим архив с доказательствами')
+    from .chapter_audit_ledger import ChapterAuditEvidence
+    from .chapter_audits import ChapterAudit
+    from .portable_chapter_audit import build as build_audit_evidence
+    audit_ids = set(db.scalars(select(ChapterAudit.id).where(ChapterAudit.project_id == project_id)).all())
+    audit_evidence = db.scalars(select(ChapterAuditEvidence).where(or_(
+        ChapterAuditEvidence.project_id == project_id, ChapterAuditEvidence.audit_id.in_(audit_ids)
+    )).order_by(ChapterAuditEvidence.id)).all()
+    previous_audit_evidence = [h for h in history if h['kind'] == 'chapter_audit_evidence']
+    if (audit_evidence or previous_audit_evidence) and not include_evidence:
+        raise HTTPException(409, 'Для истории аудита главы нужен архив с доказательствами')
+    if audit_evidence:
+        try:
+            with db.begin_nested():
+                audit_map = {a.id:a for a in db.scalars(select(ChapterAudit).where(
+                    ChapterAudit.id.in_({x.audit_id for x in audit_evidence})).with_for_update(nowait=True)).all()}
+                plans = [row for row in audit_evidence if row.kind == 'plan']
+                receipts = [row for row in audit_evidence if row.kind == 'receipt']
+                consumed=set()
+                for plan in plans:
+                    matches=[r for r in receipts if r.audit_id==plan.audit_id and r.fence==plan.fence]
+                    if plan.project_id != project_id or len(matches)>1 or plan.audit_id not in audit_map:
+                        raise ValueError('Несогласованный журнал аудита')
+                    found=matches[0] if matches else None
+                    if found: consumed.add(found.id)
+                    bundle=build_audit_evidence(audit_map[plan.audit_id],plan,found)
+                    history.append({'id':plan.id,'kind':'chapter_audit_evidence',
+                                    'data':{'archived_chapter_audit_evidence':bundle}})
+                if len(plans)+len(receipts)!=len(audit_evidence) or consumed!={r.id for r in receipts}:
+                    raise ValueError('Неполная история аудита')
+        except (OperationalError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise HTTPException(409, 'Нельзя перенести историю аудита главы без потерь') from exc
     from .semantic_pair_tasks import SemanticPairTask
     try:
         with db.begin_nested():
@@ -1350,7 +1384,10 @@ def export_archive(
         raise HTTPException(409,'История вызовов сценового конвейера не связана с запуском')
     # Read run summaries after acquiring the evidence-related Run locks, so
     # summaries and captured provenance cannot describe different versions.
-    history += history_from_live(db, project_id, include_history_payload)
+    try:
+        history += history_from_live(db, project_id, include_history_payload)
+    except ValueError as exc:
+        raise HTTPException(409, 'Нельзя сохранить историю аудиторов без потери данных') from exc
     triage_reports = {c.validation_id for c in commits if isinstance((db.get(Validation, c.validation_id).coverage or {}).get("triage"), dict)}
     if triage_reports and not include_evidence:
         raise HTTPException(409, "Для переноса разбора замечаний нужен архив с доказательствами")
@@ -1663,7 +1700,7 @@ def export_archive(
             for x in historical_books
         ],
     )
-    if data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("approved_decision_ids") for r in data.validations):
+    if data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "chapter_audit_evidence"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("approved_decision_ids") for r in data.validations):
         try:
             validate_archive(data, allow_original_canon=include_evidence)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -2272,7 +2309,9 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             "quote_protocol",
             "verification_quote_protocol",
             "content",
-        },
+        } | {f'{phase}_{field}' for phase in ('primary','verification') for field in (
+            'transport','actual_provider','requested_model','actual_model','response_id',
+            'binding_sha256','source_manifest_sha256')} | {'call_provenance_status'},
         "chapter_finding_review": {"archived_chapter_finding_bundle"},
         "scene_disclosure": {"archived_scene_disclosure_bundle"},
         "scene_triage": {"archived_scene_triage_bundle"},
@@ -2285,6 +2324,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
         "scene_preflight": {"archived_scene_preflight"},
         "scene_pipeline_intent": {"archived_scene_pipeline_intent"},
         "scene_stage_evidence": {"archived_scene_stage_evidence"},
+        "chapter_audit_evidence": {"archived_chapter_audit_evidence"},
     }
     scene_stage_ids=set()
     scene_stage_attempts=set()
@@ -2424,6 +2464,40 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             parents = [h.data for h in data.history if h.kind == 'run' and h.data.get('origin_ref') == bundle['run_id']]
             if len(parents) != 1 or parents[0].get('scene_id') != bundle['scene_id'] or parents[0].get('operation') not in {'review','write'}:
                 raise ValueError('Не найден запуск локальной проверки')
+        if history.kind == 'chapter_audit':
+            from .history import validate_audit_call_metadata
+            validate_audit_call_metadata(history.data)
+        if history.kind == 'chapter_audit_evidence':
+            from .portable_chapter_audit import verify as verify_audit_evidence
+            if not allow_original_canon or set(history.data) != {'archived_chapter_audit_evidence'}:
+                raise ValueError('История аудита требует исходных ID')
+            bundle=history.data['archived_chapter_audit_evidence']
+            verify_audit_evidence(bundle,data.source_project_id)
+            if bundle['plan_id']!=history.id: raise ValueError('Не совпадает ID попытки аудита')
+            summary=[h.data for h in data.history if h.kind=='chapter_audit'
+                     and h.data.get('origin_ref')==bundle['audit_id']]
+            if len(summary)!=1: raise ValueError('Не найдена история аудита главы')
+            manifest=bundle['plan']['manifest']
+            if (manifest.get('chapter_id') not in chapters or manifest.get('branch_id') not in branches
+                or summary[0].get('chapter_id')!=manifest.get('chapter_id')
+                or summary[0].get('branch_id')!=manifest.get('branch_id')):
+                raise ValueError('Снимок аудита не относится к главе и ветке')
+            if not isinstance(manifest.get('scenes'),list): raise ValueError('Нет сцен снимка аудита')
+            for entry in manifest['scenes']:
+                if not isinstance(entry,dict): raise ValueError('Повреждена сцена аудита')
+                revision=revs.get(entry.get('revision_id'))
+                if (not revision or revision.scene_id!=entry.get('scene_id')
+                    or revision.text!=entry.get('text') or revision.sha256!=entry.get('sha256')):
+                    raise ValueError('Снимок аудита не соответствует ревизии')
+            siblings=[h.data.get('archived_chapter_audit_evidence',{}) for h in data.history
+                      if h.kind=='chapter_audit_evidence']
+            if sum(1 for b in siblings if b.get('audit_id')==bundle['audit_id'] and b.get('fence')==bundle['fence'])!=1:
+                raise ValueError('Дублируется попытка аудита')
+            if bundle['receipt'] and sum(1 for b in siblings if isinstance(b.get('receipt'),dict)
+                    and b['receipt'].get('id')==bundle['receipt']['id'])!=1:
+                raise ValueError('Дублируется ответ аудитора')
+            if bundle['receipt'] and bundle['receipt']['id'] in ids:
+                raise ValueError('ID ответа совпадает с ID объекта')
         if history.kind == 'review_reuse_intent':
             from .portable_review_intent import verify as verify_intent
             if not allow_original_canon or set(history.data) != {'archived_review_reuse_intent'}:

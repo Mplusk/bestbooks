@@ -261,7 +261,7 @@ def accept_chapter(
     return result
 
 
-def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptInput, db: Session):
+def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptInput, db: Session, *, automatic_consensus=False):
     """Validate the frozen chapter and promote all scene heads in one transaction."""
     from .branches import Branch, BranchHead, CanonCommit, get_branch
     from .chapter_audits import ChapterAudit, build_manifest
@@ -410,6 +410,15 @@ def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptI
     for sid in ids:
         block_anchored_acceptance(db, project_id, sid, actual[sid])
         block_decision_acceptance(db, project_id, sid, actual[sid])
+    if automatic_consensus:
+        # All checks run while the project, branches and heads are locked and
+        # before the first change to accepted facts or scene heads.
+        from .automatic_consensus import require_consensus
+        try:
+            require_consensus(db, project_id, branch.id, audit, ids, actual, reports,
+                              facts_by_scene, previous_by_scene, dedup_key)
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
+            raise HTTPException(409, "Автопринятие остановлено: повреждены доказательства фактов") from exc
     for sid in ids:
         source = db.get(Scene, sid)
         ph = parent_by_id.get(sid)
@@ -978,6 +987,19 @@ def begin_branch_audit(db: Session, obj: Campaign):
         obj.status = "needs_audit"
         obj.reason = "Проверьте главу и подтвердите перенос в основную ветку."
         return
+    try:
+        owner_project = project(db, obj.project_id, True)
+        if owner_project.restored_unverified is not False:
+            raise HTTPException(409, "Восстановленный проект требует проверки")
+    except HTTPException as exc:
+        obj.status = "needs_audit"
+        obj.reason = "Автопринятие остановлено: " + str(exc.detail)
+        return
+    from .automatic_consensus import AUTO_CONSENSUS_PROMOTION_AVAILABLE, require_audit_routes
+    if not AUTO_CONSENSUS_PROMOTION_AVAILABLE:
+        obj.status = "needs_audit"
+        obj.reason = "Автопринятие остановлено: происхождение и перенос доказательств аудиторов главы ещё не подтверждены."
+        return
     if not qualified_runs(db, obj):
         obj.status = "needs_audit"
         obj.reason = "Автопринятие недоступно: требуется подтверждённая квалификация всех запусков и полный состав главы."
@@ -987,6 +1009,7 @@ def begin_branch_audit(db: Session, obj: Campaign):
     try:
         with db.begin_nested():
             audit = create_audit(db, obj.project_id, obj.chapter_id, obj.branch_id)
+            require_audit_routes(audit)
             obj.audit_id = audit.id
             obj.status = "auditing"
             obj.reason = "Выполняется аудит главы перед автопринятием."
@@ -1055,7 +1078,7 @@ def finish_autopilot(db: Session, obj: Campaign):
     )
     try:
         with db.begin_nested():
-            accept_chapter_atomic(obj.project_id, obj.chapter_id, body, db)
+            accept_chapter_atomic(obj.project_id, obj.chapter_id, body, db, automatic_consensus=True)
     except HTTPException as exc:
         obj.status = "needs_audit"
         obj.reason = "Автопринятие остановлено: " + str(exc.detail)
