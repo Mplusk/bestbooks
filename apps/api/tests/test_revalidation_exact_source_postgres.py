@@ -57,3 +57,8 @@ def test_stale_identity_map_does_not_hide_credential_rotation(postgres, monkeypa
         cached.generation=3
         assert revalidation._routing_is_current(candidate,'project',scene,run,{}) is False
         assert cached.generation==3 and cached in candidate.dirty  # No unsaved change was discarded.
+        candidate.rollback()
+        dirty_catalog=candidate.get(providers.Catalog,(conn_id,roles[0]))
+        dirty_catalog.output_limit=201
+        assert revalidation._routing_is_current(candidate,'project',scene,run,{}) is False
+        assert dirty_catalog.output_limit==201 and dirty_catalog in candidate.dirty
