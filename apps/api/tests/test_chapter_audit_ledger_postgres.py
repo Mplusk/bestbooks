@@ -1,6 +1,7 @@
 """Disposable PostgreSQL concurrency and migration tests; no network to models."""
 import importlib.util
 import time
+from contextlib import contextmanager, nullcontext
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from pathlib import Path
 from threading import Event, get_ident
@@ -31,7 +32,7 @@ def build(postgres):
     chapter=client.post(f'/api/v1/projects/{project}/books/{book}/chapters',json={'title':'C'}).json()['id']
     branch=client.post(f'/api/v1/projects/{project}/branches',json={'title':'D'}).json()['id']
     manifest={'project_id':project,'chapter_id':chapter,'branch_id':branch,'scenes':[]}
-    binding={'model':'synthetic'}; audit_id=literature.uid(); campaign_id=literature.uid()
+    binding={'provider':'ollama','model':'synthetic','family':'chatCompletions'}; audit_id=literature.uid(); campaign_id=literature.uid()
     with postgres.begin() as db:
         db.add(chapter_audits.ChapterAudit(id=audit_id,project_id=project,chapter_id=chapter,
             branch_id=branch,status='running',fence=1,lease=int(time.time())+600,audit_phase='primary',
@@ -98,9 +99,9 @@ def test_postgres_migration_immutable_and_downgrade_refuses_data(postgres,monkey
     finally: client.close()
 
 
-@pytest.mark.parametrize('operation',['claim','complete','manual_complete','heartbeat','dispatcher_expired','dispatcher_queued','local_capacity_lock'])
+@pytest.mark.parametrize('operation',['claim','complete','manual_complete','heartbeat','dispatcher_expired','dispatcher_queued','local_capacity'])
 def test_finding_start_holding_project_does_not_deadlock_audit_worker(postgres,monkeypatch,operation):
-    from bookfactory import chapter_finding_adjudication as finding, dispatcher, jobs
+    from bookfactory import chapter_finding_adjudication as finding, dispatcher, jobs, permits, independent_audits
     client,project,work=build(postgres); engine=postgres.kw['bind']
     expected_status='queued' if operation in {'claim','dispatcher_queued'} else 'running'
     with postgres.begin() as db:
@@ -111,6 +112,20 @@ def test_finding_start_holding_project_does_not_deadlock_audit_worker(postgres,m
     monkeypatch.setattr(dispatcher,'SessionLocal',postgres)
     scheduled=[]
     monkeypatch.setattr(chapter_audits.audit_chapter,'apply_async',lambda **kwargs:scheduled.append(kwargs))
+    if operation=='manual_complete':
+        monkeypatch.setattr(chapter_audits.lqe_chapters,'current_manifest',lambda *_:work['manifest'])
+        monkeypatch.setattr(chapter_audits,'checked_intentions',lambda *_:True)
+        monkeypatch.setattr(independent_audits,'finish_phase',lambda *_:None)
+    if operation=='local_capacity':
+        @contextmanager
+        def denied():
+            raise ProviderError('local_capacity')
+            yield
+        monkeypatch.setattr(chapter_audits,'SessionLocal',postgres)
+        monkeypatch.setattr(chapter_audits,'claim',lambda *_:work)
+        monkeypatch.setattr(chapter_audits,'get_binding',lambda *_:(object(),object(),None))
+        monkeypatch.setattr(chapter_audits,'heartbeat',lambda *_:nullcontext())
+        monkeypatch.setattr(permits,'permit',denied)
     before_audit=Event(); release=Event(); owner={'thread':None}
     def observe(_conn,_cursor,statement,_params,_context,_many):
         if (get_ident()==owner['thread'] and 'literature_chapter_audits' in statement
@@ -128,22 +143,36 @@ def test_finding_start_holding_project_does_not_deadlock_audit_worker(postgres,m
         def claim():
             if operation=='heartbeat': return jobs._heartbeat_once(work['id'],work['fence'],chapter_audits.ChapterAudit)
             if operation.startswith('dispatcher'): return dispatcher.dispatch()
+            if operation=='local_capacity': return chapter_audits.audit_chapter.run(work['id'])
             with postgres.begin() as db:
                 if operation=='claim': return chapter_audits.claim(db,work['id'])
-                if operation=='local_capacity_lock': return chapter_audits.lock_project_and_audit(db,work['id'])
-                if operation=='manual_complete': return chapter_audits.complete(db,work['id'],work['fence'],{},None)
+                if operation=='manual_complete':
+                    report={'summary':'synthetic preserved','findings':[],**{
+                        name:{'status':'PASS','reason':'synthetic'} for name in chapter_audits.DIMENSIONS}}
+                    return chapter_audits.complete(db,work['id'],work['fence'],report,None)
                 return chapter_audits.complete(db,work['id'],work['fence'],{},None,automatic_work=work)
         finding_future=pool.submit(start_finding)
         assert before_audit.wait(5), 'finding review never reached audit lock'
         claim_future=pool.submit(claim)
-        try:
-            assert claim_future.result(timeout=5) is None
-        except FutureTimeout as exc:
-            raise AssertionError('claim waited on the project held by finding review') from exc
-        release.set()
-        assert finding_future.result(timeout=5)=={'status':'synthetic'}
+        if operation in {'manual_complete','local_capacity'}:
+            with pytest.raises(FutureTimeout): claim_future.result(timeout=0.5)
+            release.set()
+            assert finding_future.result(timeout=5)=={'status':'synthetic'}
+            result=claim_future.result(timeout=5)
+            if operation=='manual_complete': assert result['report']['summary']=='synthetic preserved'
+        else:
+            try:
+                assert claim_future.result(timeout=5) is None
+            except FutureTimeout as exc:
+                raise AssertionError('worker waited on the project held by finding review') from exc
+            release.set()
+            assert finding_future.result(timeout=5)=={'status':'synthetic'}
         with postgres() as db:
-            assert db.get(chapter_audits.ChapterAudit,work['id']).status==expected_status
+            audit=db.get(chapter_audits.ChapterAudit,work['id'])
+            if operation=='manual_complete':
+                assert audit.status=='PASS' and audit.report['summary']=='synthetic preserved'
+            elif operation=='local_capacity': assert audit.status=='queued'
+            else: assert audit.status==expected_status
         assert scheduled==[]
     finally:
         release.set(); pool.shutdown(wait=True); event.remove(engine,'before_cursor_execute',observe); client.close()

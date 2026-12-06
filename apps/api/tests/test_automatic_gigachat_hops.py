@@ -42,6 +42,32 @@ def test_automatic_result_not_committed_when_live_source_becomes_stale(monkeypat
     assert row.lease==0
 
 
+def test_adapter_local_capacity_error_after_network_is_not_retried(monkeypatch):
+    completed=[]
+    class DB:
+        def __enter__(self): return self
+        def __exit__(self,*_): return False
+    class Factory:
+        def begin(self): return DB()
+    class SyntheticAdapter:
+        def count_tokens(self,*_): return 1
+        def generate(self,*_): raise adapters.ProviderError('local_capacity')
+        def close(self): pass
+    work={'id':'synthetic','fence':1,'automatic_campaign_id':None,
+          'binding':{'provider':'ollama','model':'synthetic','family':'chatCompletions'},
+          'manifest':{'kind':'branch'},'segments':None,'retry_instruction':''}
+    monkeypatch.setattr(chapter_audits,'SessionLocal',Factory())
+    monkeypatch.setattr(chapter_audits,'claim',lambda *_:work)
+    monkeypatch.setattr(chapter_audits,'get_binding',lambda *_:(SimpleNamespace(provider='ollama'),
+        SimpleNamespace(input_limit=64000,output_limit=8000),'chatCompletions'))
+    monkeypatch.setattr(chapter_audits,'adapter',lambda *_:SyntheticAdapter())
+    monkeypatch.setattr(chapter_audits,'heartbeat',lambda *_:nullcontext())
+    monkeypatch.setattr(permits,'permit',lambda:nullcontext())
+    monkeypatch.setattr(chapter_audits,'complete',lambda *args,**kwargs:completed.append(args))
+    chapter_audits.audit_chapter.run('synthetic')
+    assert completed and completed[0][-1]=='unknown_remote_outcome'
+
+
 @pytest.mark.parametrize('operation',['count','generate','stream'])
 @pytest.mark.parametrize('automatic',[True,False])
 def test_oauth_gate_change_before_next_http_request(monkeypatch,operation,automatic):
