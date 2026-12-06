@@ -88,3 +88,11 @@ it('resumes the style checkpoint with its own stage and idempotency key',async()
   expect(fetcher.mock.calls[1][0]).toContain('/resume-review-from/2');
   expect(sessionStorage.getItem('bookfactory.review-resume.v1:old:style')).toContain('style-new');
 });
+it('rejects style availability without the base review checkpoint mode',async()=>{
+  const value={...available(),resume_enabled:false,style_resume_enabled:true,checkpoints:[{...available().checkpoints[0],stage_index:2,role:'style_reviewer'}]};
+  vi.stubGlobal('fetch',vi.fn(async ()=>Response.json(value)));
+  render(<MemoryRouter><ReviewCheckpointResume runId="old" stage={2}/></MemoryRouter>);
+  fireEvent.click(screen.getByText('Контрольная точка стиля'));
+  expect((await screen.findByRole('alert')).textContent).toContain('Не удалось загрузить');
+  expect(screen.queryByRole('button',{name:'Продолжить после проверки стиля'})).toBeNull();
+});

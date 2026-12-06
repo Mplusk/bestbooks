@@ -9,6 +9,7 @@ function parse(value:unknown,runId:string,stage:1|2):Availability|null {
     || typeof value.resume_enabled!=='boolean' || !Array.isArray(value.checkpoints)) return null;
   if(stage===2 && typeof value.style_resume_enabled!=='boolean') return null;
   const enabled=stage===1 ? value.resume_enabled : value.style_resume_enabled as boolean;
+  if(stage===2 && enabled && !value.resume_enabled) return null;
   const found=value.checkpoints.filter(x=>object(x) && x.stage_index===stage && x.role===(stage===1?'continuity_reviewer':'style_reviewer'));
   if (found.length>1) return null;
   if (!found.length) return {enabled,candidate:false,reason:stage===1?'Сохранённая контрольная точка проверки связности не найдена.':'Сохранённая контрольная точка проверки стиля не найдена.'};
