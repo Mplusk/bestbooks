@@ -831,7 +831,15 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
     jobs.execute.run(run_id)
     with factory() as s:
         run=s.get(jobs.Run,run_id)
-        assert run.stage==5 and run.status=='paused_stale'
+        assert run.stage==6 and run.status=='queued',(run.stage,run.status,run.error)
+        results=s.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                        proof.SceneStageEvidence.kind=='review_result')).all()
+        assert {r.data['method'] for r in results}=={'scene-continuity-result-v1','scene-style-result-v1'}
+        assert all(r.data['record']['transport']=='test' and r.data['validation']['status']=='INCONCLUSIVE' for r in results)
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.stage==6 and run.status=='paused_stale'
     exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert exported.status_code==200,exported.text
     with zipfile.ZipFile(io.BytesIO(exported.content)) as z:
@@ -877,7 +885,7 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
         assert again.status_code==200,again.text
         with zipfile.ZipFile(io.BytesIO(again.content)) as z: data=json.loads(z.read('project.json'))
         bundles=[h['data']['archived_scene_stage_evidence'] for h in data['history'] if h['kind']=='scene_stage_evidence']
-        assert len(bundles)==4
+        assert len(bundles)==5
         assert any(row['kind']=='regression' for b in bundles for row in b['entries'])
         assert any(row['kind']=='extract_result' for b in bundles for row in b['entries'])
         from sqlalchemy.orm import Session
