@@ -62,3 +62,31 @@ def match(project_id, before, after, accepted, proposed):
         result.append({"fact_id": original.id, "proposal_id": proposal.id,
                        "before": old_evidence, "after": new_evidence})
     return result
+
+
+def match_carried(project_id, before, after, accepted, previous_proposals, proposed, previous_pairs):
+    """Match through one already-verified predecessor without modifying facts."""
+    from types import SimpleNamespace
+    canonical = {item.id:item for item in accepted}
+    previous = {item.id:item for item in previous_proposals}
+    if (len(canonical) != len(accepted) or len(previous) != len(previous_proposals)
+        or not isinstance(previous_pairs, list) or len(previous_pairs) != len(canonical)):
+        raise ValueError('ambiguous_predecessor')
+    views = []
+    for pair in previous_pairs:
+        if not isinstance(pair, dict):
+            raise ValueError('invalid_predecessor')
+        fact, prior = canonical.get(pair.get('fact_id')), previous.get(pair.get('proposal_id'))
+        if (not fact or not prior or fact.project_id != project_id or fact.status != 'accepted'
+            or fact.source_type != 'model_extraction' or prior.project_id != project_id
+            or prior.source_revision_id != before.id or prior.status != 'proposal'
+            or prior.source_type != 'model_extraction' or _key(fact) != _key(prior)
+            or pair.get('after') != _evidence(prior, before)):
+            raise ValueError('invalid_predecessor')
+        views.append(SimpleNamespace(id=fact.id, project_id=project_id, status='accepted',
+            source_type='model_extraction', source_revision_id=before.id,
+            **{key:getattr(fact,key) for key in FIELDS}, quote=prior.quote,
+            quote_sha256=prior.quote_sha256, start_offset=prior.start_offset, end_offset=prior.end_offset))
+    if len({item.id for item in views}) != len(canonical):
+        raise ValueError('ambiguous_predecessor')
+    return match(project_id, before, after, views, proposed)

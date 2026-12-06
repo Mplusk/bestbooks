@@ -1901,8 +1901,9 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
         raise ValueError('Связи фактов требуют восстановления с исходными ID и доказательствами')
     if data.canon_fact_revision_links:
         from .canon_fact_link import verify_archive_record
+        links = {item.id:item for item in data.canon_fact_revision_links}
         for link in data.canon_fact_revision_links:
-            verify_archive_record(link, data, revs, reports, commits, facts_by_id)
+            verify_archive_record(link, data, revs, reports, commits, facts_by_id, links)
     from .omission_proposals import validate_portable_evidence
     omission_groups, canonical_counts = {}, {}
     for archived in data.archived_omission_proposals:

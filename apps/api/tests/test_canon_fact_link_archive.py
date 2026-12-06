@@ -3,6 +3,7 @@
 from copy import deepcopy
 import io
 import importlib.util
+import os
 from pathlib import Path
 from types import SimpleNamespace
 import zipfile
@@ -213,16 +214,69 @@ def test_link_preserves_fact_and_archive_restores_inert_evidence(site, monkeypat
     repeat = client.put(P+f'/projects/{project}/scenes/{scene["id"]}', json={
         'text':text[:-2]+'zz', 'expected_revision_id':updated['revision_id']}).json()
     with factory.begin() as db:
+        third_ids = literature.save_ai_extractions(db,project,scene['id'],repeat['revision_id'],[item])['ids']
         source = jobs.scene_context(db,project,scene['id'])
         repeat_report = literature.Validation(id=literature.uid(),project_id=project,scene_id=scene['id'],
             revision_id=repeat['revision_id'],status='PASS',issues=[],coverage={
                 'kind':'final_validation','branch_id':None,'not_run':[],'base_canon_head_id':latest_head,
-                'source_manifest_hash':literature.manifest_hash(source),'canon_fact_ids':[]})
+                'source_manifest_hash':literature.manifest_hash(source),'canon_fact_ids':third_ids})
         db.add(repeat_report); db.flush(); repeat_report_id=repeat_report.id
-    repeat_accept = client.post(P+f'/projects/{project}/scenes/{scene["id"]}/accept', json={
-        'expected_revision_id':repeat['revision_id'],'check_id':repeat_report_id,
-        'expected_canon_head_id':latest_head})
-    assert repeat_accept.status_code == 409 and 'отдельное сохранение связей' in repeat_accept.json()['detail']
+    accept_url = P+f'/projects/{project}/scenes/{scene["id"]}/accept'
+    accept_body = {'expected_revision_id':repeat['revision_id'],'check_id':repeat_report_id,
+                   'expected_canon_head_id':latest_head}
+    if os.getenv('BOOKFACTORY_TEST_POSTGRES'):
+        from concurrent.futures import ThreadPoolExecutor, TimeoutError
+        from threading import Event
+        locked, started, release = Event(), Event(), Event()
+        def wait_inside_review(*_args):
+            locked.set()
+            assert release.wait(10)
+        def second_request():
+            started.set()
+            return client.post(accept_url,json=accept_body)
+        with monkeypatch.context() as race:
+            race.setattr(literature,'require_current_scene_review_method',wait_inside_review)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                first = pool.submit(client.post,accept_url,json=accept_body)
+                assert locked.wait(10)
+                second = pool.submit(second_request)
+                assert started.wait(10)
+                try:
+                    second.result(timeout=0.3)
+                    raise AssertionError('second acceptance did not wait for the project lock')
+                except TimeoutError:
+                    pass
+                finally:
+                    release.set()
+                results = [first.result(timeout=15), second.result(timeout=15)]
+            assert sorted(result.status_code for result in results) == [200,409]
+    else:
+        repeat_accept = client.post(accept_url,json=accept_body)
+        assert repeat_accept.status_code == 200, repeat_accept.text
+    with factory() as db:
+        link_chain = db.scalars(select(CanonFactLink)).all()
+        assert len(link_chain) == 2
+        second = next(link for link in link_chain if link.after_revision_id == repeat['revision_id'])
+        assert second.evidence['version'] == 'canon-fact-correspondence-v2'
+        assert second.evidence['predecessor_link_id'] == saved_id
+        assert db.get(literature.Fact,old_ids[0]).status == 'accepted'
+        assert db.get(literature.Fact,new_ids[0]).status == 'proposal'
+        assert db.get(literature.Fact,third_ids[0]).status == 'proposal'
+        assert db.get(branches.CanonCommit,branches.main_branch(db,project).canon_head_id).fact_ids == old_ids
+        assert [f['id'] for f in jobs.scene_context(db,project,following['id'])['canon']] == old_ids
+        for identifier in (old_ids[0], new_ids[0], third_ids[0]):
+            with pytest.raises(HTTPException, match='Изменение перенесённого факта'):
+                require_fact_not_carried(db,project,identifier)
+    with factory() as db:
+        nested = db.begin_nested()
+        db.execute(delete(CanonFactLink).where(CanonFactLink.id == saved_id))
+        db.expire_all()
+        with pytest.raises(HTTPException, match='Не подтверждены перенесённые факты'):
+            jobs.scene_context(db,project,following['id'])
+        nested.rollback()
+    with factory() as db:
+        with pytest.raises(HTTPException, match='Снимок рабочей ветки отличается'):
+            jobs.scene_context(db,project,following['id'],work_branch['id'])
     export = P+f'/projects/{project}/archive-export'
     assert client.get(export).status_code == 409
     archive = client.get(export+'?include_evidence=true')
@@ -239,6 +293,18 @@ def test_link_preserves_fact_and_archive_restores_inert_evidence(site, monkeypat
     removed.canon_fact_revision_links = []
     with pytest.raises(ValueError,match='нет подтверждённой связи'):
         archive_full.validate_archive(removed, allow_original_canon=True)
+    without_predecessor = imported.model_copy(deep=True)
+    without_predecessor.canon_fact_revision_links = [link for link in without_predecessor.canon_fact_revision_links
+        if link.evidence.get('version') == 'canon-fact-correspondence-v2']
+    with pytest.raises(ValueError,match='предшествующая связь'):
+        archive_full.validate_archive(without_predecessor,allow_original_canon=True)
+    cycled = imported.model_copy(deep=True)
+    v2 = next(link for link in cycled.canon_fact_revision_links
+              if link.evidence.get('version') == 'canon-fact-correspondence-v2')
+    v2.evidence['predecessor_link_id'] = v2.id
+    v2.evidence_sha256 = literature.manifest_hash(v2.evidence)
+    with pytest.raises(ValueError,match='предшествующая связь|Циклическая'):
+        archive_full.validate_archive(cycled,allow_original_canon=True)
     with pytest.raises(ValueError,match='исходными ID'):
         archive_full.validate_archive(imported, allow_original_canon=False)
     restored, engine = client_for(tmp_path/'link-restored.db')
@@ -251,7 +317,7 @@ def test_link_preserves_fact_and_archive_restores_inert_evidence(site, monkeypat
             assert link.evidence['pairs'][0]['fact_id'] == old_ids[0]
             assert link.evidence['pairs'][0]['proposal_id'] == new_ids[0]
             assert db.scalars(select(jobs.Run.id)).all() == []
-            assert db.get(literature.Scene,scene['id']).accepted_revision_id == updated['revision_id']
+            assert db.get(literature.Scene,scene['id']).accepted_revision_id == repeat['revision_id']
         with Session(engine) as db, db.begin():
             db.get(literature.Project,project).restored_unverified = False
         with Session(engine) as db:
