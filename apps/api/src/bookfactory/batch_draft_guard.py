@@ -68,15 +68,28 @@ def validate_independent_source(db, run):
     if not isinstance(canon, list):
         reject()
     accepted_revisions = {head.accepted_revision_id for head in main_heads.values() if head.accepted_revision_id}
+    carried_ids = None
     for item in canon:
         if not isinstance(item, dict) or not isinstance(item.get("id"), str):
             reject()
         fact = db.scalar(select(Fact).where(Fact.id == item["id"], Fact.project_id == run.project_id)
                          .with_for_update(skip_locked=True).execution_options(populate_existing=True))
         if (not fact or fact.status != "accepted" or fact.source_revision_id != item.get("source_revision_id")
-            or (fact.source_revision_id is not None and fact.source_revision_id not in accepted_revisions)
             or any(getattr(fact, field) != item.get(field) for field in ("subject", "predicate", "value"))):
             reject()
+        if fact.source_revision_id is not None and fact.source_revision_id not in accepted_revisions:
+            if carried_ids is None:
+                # The project, main branch and all branch heads are locked above.
+                # Reuse the same verified lineage as the context builder; a
+                # matching ID or text alone is never sufficient.
+                from fastapi import HTTPException
+                from .canon_fact_link import visible_carry_facts
+                try:
+                    carried_ids = {row.id for row in visible_carry_facts(db, run.project_id, branch, accepted_revisions)}
+                except (HTTPException, ValueError, KeyError, TypeError, AttributeError):
+                    reject()
+            if fact.id not in carried_ids:
+                reject()
 
 
 def _hash(value):
