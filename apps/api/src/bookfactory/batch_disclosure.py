@@ -6,12 +6,81 @@ the project and branch locks and independently rebuild those inputs before it
 can disclose prose. No batch worker is connected to this contract yet.
 """
 
+import copy
 import hashlib
 
+from sqlalchemy import JSON, ForeignKey, String, UniqueConstraint, event, select
+from sqlalchemy.orm import Mapped, mapped_column
+
+from .db import Base
 from . import literature, scene_disclosure
 
 METHOD = 'batch-draft-disclosure-v1'
 PROVIDERS = {'ollama', 'openai', 'deepseek', 'gigachat'}
+
+
+class BatchDisclosureIntent(Base):
+    """Immutable input only; a row is never permission to disclose text."""
+    __tablename__ = 'batch_disclosure_intents'
+    __table_args__ = (UniqueConstraint('run_id', name='uq_batch_disclosure_run'),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey('literature_projects.id'), index=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey('editorial_runs.id'))
+    source_run_id: Mapped[str] = mapped_column(ForeignKey('editorial_runs.id'))
+    snapshot: Mapped[dict] = mapped_column(JSON)
+    snapshot_sha256: Mapped[str] = mapped_column(String(64))
+
+
+@event.listens_for(BatchDisclosureIntent, 'before_update')
+@event.listens_for(BatchDisclosureIntent, 'before_delete')
+def _immutable(*_args):
+    raise ValueError('Batch disclosure intent is immutable')
+
+
+def record_intent(db, run, snapshot):
+    """Bind an inert intent to locked current campaign pins, without a call.
+
+    The caller owns the transaction. This is intentionally not an endpoint
+    and cannot be used to release or transmit text.
+    """
+    from . import batch_draft_guard, jobs
+    verify_snapshot(snapshot)
+    if run in db.new or run in db.dirty or run in db.deleted:
+        raise ValueError('Несохранённое пакетное задание нельзя подтвердить')
+    marker = run.routing.get('batch_draft') if isinstance(run.routing, dict) else None
+    if (run.status != 'queued' or run.stage != 0 or not isinstance(marker, dict)
+        or marker.get('cursor') != snapshot['cursor'] or marker.get('campaign_id') != snapshot['campaign_id']
+        or not isinstance(marker.get('pins'), list) or not marker['pins']
+        or marker['pins'][-1] != snapshot['previous_pin'] or run.project_id != snapshot['project_id']
+        or run.scene_id != snapshot['target_source'].get('scene_id') or run.source != snapshot['target_source']):
+        raise ValueError('Снимок пакетного задания изменился')
+    batch_draft_guard.validate_campaign_pins(db, run)
+    # The supplied ORM object may have been cached before another transaction
+    # changed its routing or source. Lock it only after the project/campaign
+    # guards, refresh and reject changes instead of accepting stale inputs.
+    before = literature.manifest_hash({'status':run.status,'stage':run.stage,
+                                       'source':run.source,'routing':run.routing})
+    locked = db.scalar(select(jobs.Run).where(jobs.Run.id == run.id)
+                       .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if (locked is not run or before != literature.manifest_hash({'status':run.status,'stage':run.stage,
+                                                                  'source':run.source,'routing':run.routing})):
+        raise ValueError('Снимок пакетного задания изменился')
+    prior = db.scalar(select(jobs.Run).where(jobs.Run.id == marker['pins'][-1].get('run_id'))
+                      .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if (not prior or prior.source != snapshot['previous_source'] or prior.steps != snapshot['previous_steps']):
+        raise ValueError('Предыдущий черновик изменился')
+    existing = db.scalar(select(BatchDisclosureIntent).where(BatchDisclosureIntent.run_id == run.id))
+    fingerprint = literature.manifest_hash(snapshot)
+    if existing:
+        if (existing.project_id != run.project_id or existing.source_run_id != prior.id
+            or existing.snapshot != snapshot or existing.snapshot_sha256 != fingerprint):
+            raise ValueError('Намерение раскрытия уже закреплено за другим снимком')
+        return existing
+    row = BatchDisclosureIntent(id=literature.uid(), project_id=run.project_id,
+        run_id=run.id, source_run_id=prior.id, snapshot=copy.deepcopy(snapshot), snapshot_sha256=fingerprint)
+    db.add(row)
+    db.flush()
+    return row
 
 
 def verify_snapshot(snapshot):
@@ -62,8 +131,12 @@ def verify_snapshot(snapshot):
         or prior['at'] > future['at'] or prior['reading_order'] >= future['reading_order']):
         raise ValueError('Не подтверждены время и точка зрения')
     bindings = snapshot['bindings']
+    binding_keys = {'connection_id', 'provider', 'model', 'family', 'credential_generation',
+                    'resolved_model', 'input_limit', 'catalog_output_limit', 'shared_window',
+                    'output_limit', 'capability_revision', 'routing_version'}
     if (not isinstance(bindings, list) or len(bindings) != 2 or any(
         not isinstance(b, dict) or b.get('provider') not in PROVIDERS
+        or bool(set(b) - binding_keys)
         or not isinstance(b.get('model'), str) or not b['model'].strip()
         or not isinstance(b.get('connection_id'), str) or not b['connection_id']
         or not isinstance(b.get('family'), str) or not b['family']
