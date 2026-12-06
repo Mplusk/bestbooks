@@ -2709,9 +2709,17 @@ def execute(id):
             # Until an immutable, portable transition chain is available, a
             # changed snapshot has no authority to make another model call.
             if r.source != pipeline_intent.intent.get('initial_source'):
-                r.status,r.error,r.lease = 'paused_stale','Нет подтверждённой цепочки смены снимка сцены',0
-                log(db,r)
-                return
+                from . import scene_writer_provenance
+                from .scene_pipeline_preflight import ROLE as PREFLIGHT_ROLE
+                sequence=r.routing.get('sequence',[])
+                permitted=(scene_stage_evidence.ENABLED and scene_writer_provenance.ENABLED
+                    and isinstance(sequence,list) and type(r.stage) is int and 0<=r.stage<len(sequence)
+                    and sequence[r.stage]==PREFLIGHT_ROLE
+                    and scene_writer_provenance.valid_single_writer_transition(db,r))
+                if not permitted:
+                    r.status,r.error,r.lease = 'paused_stale','Нет подтверждённой цепочки смены снимка сцены',0
+                    log(db,r)
+                    return
         reuse_intent = db.scalar(select(stage_checkpoints.StageReuseIntent).where(stage_checkpoints.StageReuseIntent.run_id == r.id))
         if reuse_intent is not None or (isinstance(r.routing,dict) and 'review_reuse' in r.routing):
             from . import review_reuse

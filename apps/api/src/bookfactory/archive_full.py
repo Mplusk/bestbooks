@@ -2517,6 +2517,27 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                        if h.kind == 'scene_pipeline_intent' and h.id == bundle['intent_id']]
             if len(intents) != 1 or intents[0].get('run_id') != bundle['run_id']:
                 raise ValueError('Не найдено намерение локальной проверки')
+            initial=intents[0].get('intent',{}).get('initial_source')
+            if record.get('source_snapshot') != initial:
+                # A preflight for a generated revision must be tied to the
+                # same Run's independently verifiable writer transition.
+                groups=[h.data.get('archived_scene_stage_evidence') for h in data.history
+                        if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
+                        and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']]
+                matching=[]
+                for group in groups:
+                    entries=group.get('entries',[])
+                    starts=[e.get('data',{}) for e in entries if isinstance(e,dict) and e.get('kind')=='start']
+                    transitions=[e.get('data',{}) for e in entries if isinstance(e,dict) and e.get('kind')=='transition']
+                    if (len(starts)==1 and len(transitions)==1
+                        and transitions[0].get('method')=='scene-writer-transition-candidate-v1'
+                        and transitions[0].get('before_source')==initial
+                        and transitions[0].get('after_source')==record['source_snapshot']
+                        and type(starts[0].get('stage_index')) is int
+                        and starts[0]['stage_index']<record['stage_index']):
+                        matching.append(group)
+                if len(matching)!=1:
+                    raise ValueError('Не подтверждён переход к источнику локальной проверки')
             branch_id = record['source_snapshot'].get('branch_id')
             if branch_id is not None and branch_id not in branches:
                 raise ValueError('Не найдена ветка локальной проверки')

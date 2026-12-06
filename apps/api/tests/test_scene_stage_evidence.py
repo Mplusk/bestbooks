@@ -361,6 +361,17 @@ def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monk
         assert candidate['status']=='unverified_candidate'
         assert candidate['before_revision_id']==source['scene_revision_id']
         assert candidate['after_revision_id']==run.source['scene_revision_id']
+        from bookfactory import scene_writer_provenance
+        # A fake transport never grants production authority. The isolated test
+        # identity shim exercises the verifier without pretending it was a provider.
+        assert not scene_writer_provenance.valid_single_writer_transition(s,run)
+        with monkeypatch.context() as guards:
+            guards.setattr(scene_writer_provenance,'provider_receipt',lambda receipt: receipt.get('transport')=='test')
+            assert scene_writer_provenance.valid_single_writer_transition(s,run)
+            original_source=run.source
+            run.source={**run.source,'text':'Подменённый черновик.'}
+            assert not scene_writer_provenance.valid_single_writer_transition(s,run)
+            run.source=original_source
         assert s.get(literature.Scene,scene_id).accepted_revision_id==accepted
         assert s.get(BranchHead,(main.id,scene_id)).accepted_revision_id==before_head_accepted
         assert set(s.scalars(select(literature.Fact.id).where(literature.Fact.project_id==project,
@@ -369,6 +380,21 @@ def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monk
     with factory() as s:
         run=s.get(jobs.Run,run_id)
         assert run.status=='paused_stale' and run.stage==1
+    # Opt in only within this test. The next local node runs on the proven
+    # draft, while the subsequent network stage remains fail-closed.
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id); run.status='queued'; run.error=None
+    monkeypatch.setattr(scene_writer_provenance,'ENABLED',True)
+    monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda receipt: receipt.get('transport')=='test')
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status=='queued' and run.stage==2,(run.status,run.error)
+        assert run.steps[-1]['role']=='scene_local_preflight' and run.steps[-1]['transport']=='local'
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status=='paused_stale' and run.stage==2
     exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert exported.status_code==200,exported.text
     with zipfile.ZipFile(io.BytesIO(exported.content)) as z:
@@ -407,12 +433,21 @@ def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monk
     bad_epoch=io.BytesIO()
     with zipfile.ZipFile(bad_epoch,'w',zipfile.ZIP_DEFLATED) as z:
         for name,value in files.items(): z.writestr(name,epoch_payload if name=='project.json' else json.dumps(epoch_manifest).encode() if name=='manifest.json' else value)
+    no_transition=json.loads(files['project.json'])
+    no_transition['history']=[h for h in no_transition['history'] if h['kind']!='scene_stage_evidence']
+    missing_payload=Archive.model_validate(no_transition).model_dump_json().encode()
+    missing_manifest=json.loads(files['manifest.json']); missing_manifest['sha256']=hashlib.sha256(missing_payload).hexdigest()
+    missing_manifest['content_sha256']=content_hash(Archive.model_validate(no_transition))
+    missing=io.BytesIO()
+    with zipfile.ZipFile(missing,'w',zipfile.ZIP_DEFLATED) as z:
+        for name,value in files.items(): z.writestr(name,missing_payload if name=='project.json' else json.dumps(missing_manifest).encode() if name=='manifest.json' else value)
     restored,engine=client_for(tmp_path/'writer-transition.db')
     second,engine2=client_for(tmp_path/'writer-transition-second.db')
     try:
         assert post_archive(restored,corrupt.getvalue()).status_code in {400,409,422}
         assert post_archive(restored,bad_head.getvalue()).status_code in {400,409,422}
         assert post_archive(restored,bad_epoch.getvalue()).status_code in {400,409,422}
+        assert post_archive(restored,missing.getvalue()).status_code in {400,409,422}
         result=post_archive(restored,exported.content)
         assert result.status_code==201,result.text
         repeat=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')

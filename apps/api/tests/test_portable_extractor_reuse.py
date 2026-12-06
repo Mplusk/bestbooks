@@ -146,7 +146,7 @@ def test_story_event_with_reused_extractor_archives_inertly(trace_job,monkeypatc
         assert restored_entry['coverage']['archived_story_event_bundle']==proof
         # Recomputing the ZIP checksum cannot sever the fact or the source-run
         # status link. Every restored history remains inert.
-        from bookfactory.archive_full import Archive
+        from bookfactory.archive_full import Archive, content_hash
         with zipfile.ZipFile(io.BytesIO(exported.content)) as source_zip:
             entries={name:source_zip.read(name) for name in source_zip.namelist()}
         for index,kind in enumerate(('fact','history')):
@@ -161,6 +161,7 @@ def test_story_event_with_reused_extractor_archives_inertly(trace_job,monkeypatc
             payload=Archive.model_validate(damaged).model_dump_json().encode()
             changed=dict(entries); changed['project.json']=payload
             manifest=json.loads(changed['manifest.json']); manifest['sha256']=hashlib.sha256(payload).hexdigest()
+            manifest['content_sha256']=content_hash(Archive.model_validate(damaged))
             changed['manifest.json']=json.dumps(manifest).encode()
             stream=io.BytesIO()
             with zipfile.ZipFile(stream,'w',zipfile.ZIP_DEFLATED) as z:
