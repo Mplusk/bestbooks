@@ -2,6 +2,7 @@
 import copy
 import io
 import json
+import time
 import zipfile
 
 import pytest
@@ -106,7 +107,7 @@ def test_four_histories_share_one_inert_archive(trace_job, monkeypatch, tmp_path
     audit_binding = {'model':'synthetic'}
     with factory.begin() as db:
         audit = chapter_audits.ChapterAudit(id=literature.uid(),project_id=project,chapter_id=chapter['id'],
-            branch_id=branch['id'],status='running',fence=1,lease=9999999999,audit_phase='primary',
+            branch_id=branch['id'],status='running',fence=1,lease=int(time.time())+600,audit_phase='primary',
             binding=audit_binding,manifest=manifest,manifest_sha256=literature.manifest_hash(manifest))
         db.add(audit); db.flush(); audit_id=audit.id
     work = {'id':audit_id,'fence':1,'manifest':manifest,'binding':audit_binding,'automatic_campaign_id':'synthetic'}
