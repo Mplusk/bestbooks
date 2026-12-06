@@ -23,6 +23,7 @@ def test_snapshot_revalidation_skips_only_exact_current_verified_source(site, mo
             raise ValueError('unverified_model')
         return SimpleNamespace(source=deepcopy(source)), {}
     monkeypatch.setattr(semantic_diff_guard, '_review', verified)
+    monkeypatch.setattr(revalidation, '_routing_is_current', lambda *_: True)
     with factory.begin() as db:
         scene = db.get(literature.Scene, created['id'])
         scene.accepted_revision_id = scene.revision_id
@@ -94,6 +95,7 @@ def test_real_source_unchanged_after_other_scene_accepted_without_facts(site, mo
             assert report_id == old_report.id
             return run, {}
         monkeypatch.setattr(semantic_diff_guard, '_review', verify)
+        monkeypatch.setattr(revalidation, '_routing_is_current', lambda *_: True)
         revalidation.enqueue_snapshot_change(db, project, 'commit:synthetic-empty', 'canon_commit')
         pending = db.scalars(select(revalidation.Revalidation)).all()
         assert [row.scene_id for row in pending] == [other.id]
@@ -131,3 +133,51 @@ def test_production_identity_rejects_synthetic_and_google_routes():
     for provider in ('ollama', 'gemini'):
         with raises(ValueError, match='unverified_model'):
             semantic_diff_guard._selected(deepcopy(run(provider)), 'r')
+
+
+def test_frozen_routing_and_settings_must_match_current(monkeypatch):
+    """All values are synthetic: no provider or network is contacted."""
+    from bookfactory import capabilities, providers, settings, voice_signals
+    roles = jobs.PIPELINES['review']
+    configured = {role:{'connection_id':role, 'model':role, 'family':'f', 'fallbacks':[]} for role in roles}
+    profile = {'version': 1, 'preset':'custom', 'sources':{role:'workspace' for role in roles}, 'bindings':configured}
+    configuration = {'prompts':{'writer':'one'}, 'policies':{}, 'limits':{}}
+    frozen = {role:{**data, 'provider':'ollama', 'credential_generation':1, 'input_limit':100,
+        'shared_window':None, 'capability_revision':None, 'catalog_output_limit':100,
+        'resolved_model':role} for role,data in configured.items()}
+    run = SimpleNamespace(kind='review', instructions='', routing={'version':1, 'preset':'custom',
+        'sources':profile['sources'], 'bindings':frozen, 'sequence':roles, 'configuration':deepcopy(configuration),
+        'software_version':'development'})
+    scene = SimpleNamespace(id='s',book_id='b')
+    monkeypatch.setenv('APP_VERSION','development')
+    monkeypatch.setattr(providers,'effective',lambda *_:profile)
+    monkeypatch.setattr(settings,'snapshot',lambda *_:configuration)
+    connection=SimpleNamespace(provider='ollama',generation=1,id='c')
+    monkeypatch.setattr(providers,'get_binding',lambda _db,target:(connection,SimpleNamespace(model=target['model'],input_limit=100,output_limit=100,probes={'resolved/f':target['model']}),'f'))
+    monkeypatch.setattr(providers,'require_operation',lambda *_:None)
+    monkeypatch.setattr(capabilities,'manual',lambda *_:None)
+    monkeypatch.setattr(voice_signals,'accepted_reference',lambda *_:None)
+    monkeypatch.setattr(voice_signals,'build_review_voice_context',lambda *_:None)
+    from contextlib import nullcontext
+    class DB:
+        no_autoflush = nullcontext()
+        def get_bind(self): return SimpleNamespace(dialect=SimpleNamespace(name='sqlite'))
+        def scalar(self, *_): return object()
+    db=DB()
+    assert revalidation._routing_is_current(db,'p',scene,run,{})
+    configuration['prompts']['writer']='changed'
+    assert not revalidation._routing_is_current(db,'p',scene,run,{})
+    configuration['prompts']['writer']='one'
+    profile['bindings']['extractor']['model']='different'
+    assert not revalidation._routing_is_current(db,'p',scene,run,{})
+    profile['bindings']['extractor']['model']='extractor'
+    connection.generation=2
+    assert not revalidation._routing_is_current(db,'p',scene,run,{})
+    connection.generation=1
+    class BusyConfig(DB):
+        def get_bind(self): return SimpleNamespace(dialect=SimpleNamespace(name='postgresql'))
+        def scalar(self, *_): return False
+    assert not revalidation._routing_is_current(BusyConfig(),'p',scene,run,{})
+    class BusyCatalog(DB):
+        def scalar(self, *_): return None
+    assert not revalidation._routing_is_current(BusyCatalog(),'p',scene,run,{})
