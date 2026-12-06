@@ -2765,6 +2765,9 @@ def execute(id):
                     and isinstance(sequence,list) and type(r.stage) is int and 0<=r.stage<len(sequence)
                     and ((sequence[r.stage]==PREFLIGHT_ROLE and scene_edit_provenance.ENABLED
                           and scene_edit_provenance.valid_single_edit_transition(db,r))
+                         or (sequence[r.stage]=='extractor' and scene_edit_provenance.ENABLED
+                             and scene_edit_provenance.valid_extractor_after_edit(
+                                 db,r,r.source,r.stage,r.fence+1,require_current=True))
                          or (sequence[r.stage] in {PREFLIGHT_ROLE,'extractor'}
                           and scene_writer_provenance.valid_single_writer_transition(db,r))
                          or (sequence[r.stage]=='continuity_reviewer'
