@@ -25,6 +25,25 @@ function isPage(value: unknown, projectId: string, bookId: string): value is Tri
       && typeof item.quote_truncated === 'boolean'));
 }
 
+function Findings({ items }: { items: TriageItem[] }) {
+  const groups = [
+    { key: 'hard', title: 'Требуется проверка', items: items.filter(item => item.level === 'hard') },
+    { key: 'soft', title: 'Предупреждения', items: items.filter(item => item.level === 'soft') },
+    { key: 'unknown', title: 'Уровень не распознан', items: items.filter(item => item.level !== 'hard' && item.level !== 'soft') },
+  ];
+  return <>{groups.filter(group => group.items.length > 0).map(group => <section key={group.key}>
+    <h5>{group.title} · показано: {group.items.length}</h5>
+    <ul>{group.items.map((item, index) => <li key={index}>
+      <p>{item.description || 'В сохранённом отчёте нет пояснения. Откройте задачу для разбора.'}</p>
+      {item.source && <p>Источник в отчёте: {item.source}</p>}
+      {item.code && <p>Код причины: {item.code}</p>}
+      {typeof item.quote === 'string' && item.quote && <><blockquote style={{whiteSpace:'pre-wrap', overflowWrap:'anywhere'}}>{item.quote}</blockquote>
+        <p>{item.quote_state === 'exact_unique' ? 'Полная цитата найдена в сохранённой версии текста один раз.' : 'Точное совпадение цитаты не подтверждено.'}
+          {item.quote_truncated && ' Показана только часть цитаты.'}</p></>}
+    </li>)}</ul>
+  </section>)}</>;
+}
+
 export function BookTriage({ projectId, bookId }: { projectId: string; bookId: string }) {
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -54,19 +73,11 @@ export function BookTriage({ projectId, bookId }: { projectId: string; bookId: s
             : scene.report_state !== 'saved_snapshot_consistent' ? <p>Отчёт для сохранённой версии не найден или его связь не подтверждена.</p>
             : <>
               <p>Снимок текста и сохранённый отчёт согласованы. Текущий контекст и канон отдельно не проверены.</p>
-              {Array.isArray(scene.items) && scene.items.length ? <ul>{scene.items.map((item, index) => <li key={index}>
-                <p><strong>{item.level === 'hard' ? 'Требуется проверка' : item.level === 'soft' ? 'Предупреждение' : 'Замечание'}</strong></p>
-                <p>{item.description || 'В сохранённом отчёте нет пояснения. Откройте задачу для разбора.'}</p>
-                {item.source && <p>Источник в отчёте: {item.source}</p>}
-                {item.code && <p>Код причины: {item.code}</p>}
-                {typeof item.quote === 'string' && item.quote && <><blockquote style={{whiteSpace:'pre-wrap', overflowWrap:'anywhere'}}>{item.quote}</blockquote>
-                  <p>{item.quote_state === 'exact_unique' ? 'Полная цитата найдена в сохранённой версии текста один раз.' : 'Точное совпадение цитаты не подтверждено.'}
-                    {item.quote_truncated && ' Показана только часть цитаты.'}</p></>}
-              </li>)}</ul> : <p>В этом отчёте нет показанных замечаний. Это не подтверждает готовность сцены.</p>}
+              {scene.items.length ? <Findings items={scene.items} /> : <p>В этом отчёте нет показанных замечаний. Это не подтверждает готовность сцены.</p>}
               {scene.items_truncated && <p>Показана только часть замечаний этой сцены; полный отчёт доступен в задаче.</p>}
-              {scene.run_id && <Link to={`/runs?${scoped}&run=${encodeURIComponent(scene.run_id)}#task-details`}>Открыть задачу с отчётом</Link>}
+              {scene.run_id && <Link aria-label={`Открыть задачу с отчётом: ${scene.title}`} to={`/runs?${scoped}&run=${encodeURIComponent(scene.run_id)}#task-details`}>Открыть задачу с отчётом</Link>}
             </>}
-          <p><Link to={`${base}/scenes/${encodeURIComponent(scene.scene_id)}`}>Открыть сцену</Link></p>
+          <p><Link aria-label={`Открыть сцену: ${scene.title}`} to={`${base}/scenes/${encodeURIComponent(scene.scene_id)}`}>Открыть сцену</Link></p>
         </article>)}
       </>}
     <div className="board-card-actions">

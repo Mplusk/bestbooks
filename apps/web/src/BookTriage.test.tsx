@@ -12,10 +12,10 @@ const report = {project_id:'p', book_id:'b', context_freshness:'not_checked', co
       items:[{level:'hard', source:'missing_check', code:'story_event_scope', description:'Не хватает проверки', quote:'Цитата', quote_state:'exact_unique', quote_truncated:true}]},
     {scene_id:'s2', title:'Дорога', revision_id:'r2', run_id:null, report_state:'scene_changed_during_read', items:[], items_truncated:false},
   ]};
-function show(fetcher: ReturnType<typeof vi.fn>) {
+function show(fetcher: ReturnType<typeof vi.fn>, projectId = 'p', bookId = 'b') {
   vi.stubGlobal('fetch', fetcher);
   render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false}}})}>
-    <MemoryRouter><BookTriage projectId="p" bookId="b" /></MemoryRouter>
+    <MemoryRouter><BookTriage projectId={projectId} bookId={bookId} /></MemoryRouter>
   </QueryClientProvider>);
 }
 it('shows bounded saved findings with scope and quotation limitations', async () => {
@@ -28,7 +28,7 @@ it('shows bounded saved findings with scope and quotation limitations', async ()
   expect(screen.getByText(/Полная цитата найдена.*Показана только часть цитаты/)).toBeTruthy();
   expect(screen.getByText(/Показана только часть замечаний этой сцены/)).toBeTruthy();
   expect(screen.getByText(/Сцена изменилась во время загрузки/)).toBeTruthy();
-  expect(screen.getByRole('link', {name:'Открыть задачу с отчётом'}).getAttribute('href')).toBe('/runs?project=p&book=b&run=j1#task-details');
+  expect(screen.getByRole('link', {name:'Открыть задачу с отчётом: Письмо'}).getAttribute('href')).toBe('/runs?project=p&book=b&run=j1#task-details');
   expect(screen.queryByRole('button', {name:/Принять|Исправить/})).toBeNull();
 });
 it('navigates pages using returned cursor and shows unverified reports safely', async () => {
@@ -103,4 +103,42 @@ it('refreshes current page only after an explicit request', async () => {
   expect(document.activeElement).toBe(screen.getByRole('heading', {name:'Сохранённые замечания'}));
   expect(await screen.findByText('Не хватает проверки')).toBeTruthy();
   expect(fetcher).toHaveBeenCalledTimes(2);
+});
+it('groups only explicitly classified saved findings and preserves unknown levels', async () => {
+  const template = report.scenes[0].items[0];
+  show(vi.fn(async () => Response.json({...report, scenes:[{...report.scenes[0], items_truncated:true,
+    items:[{...template, level:'soft', description:'Ритм'}, {...template, level:'hard', description:'Проверить время'},
+      {...template, level:'future', description:'Новый вид'}]}]})));
+  const hard = (await screen.findByRole('heading', {name:'Требуется проверка · показано: 1'})).parentElement!;
+  const soft = screen.getByRole('heading', {name:'Предупреждения · показано: 1'}).parentElement!;
+  const unknown = screen.getByRole('heading', {name:'Уровень не распознан · показано: 1'}).parentElement!;
+  expect(within(hard).getByText('Проверить время')).toBeTruthy();
+  expect(within(soft).getByText('Ритм')).toBeTruthy();
+  expect(within(unknown).getByText('Новый вид')).toBeTruthy();
+  expect(screen.getByText(/Показана только часть замечаний этой сцены/)).toBeTruthy();
+  expect(screen.queryByText(/Всего замечаний|Ошибок нет|Сцена готова/)).toBeNull();
+});
+it.each([
+  ['missing_or_unverified', /Отчёт для сохранённой версии не найден/],
+  ['scene_changed_during_read', /Сцена изменилась во время загрузки/],
+])('does not expose findings from %s even if the response contains items', async (reportState, message) => {
+  show(vi.fn(async () => Response.json({...report, scenes:[{...report.scenes[0], report_state:reportState}]})));
+  expect(await screen.findByText(message)).toBeTruthy();
+  expect(screen.queryByText('Не хватает проверки')).toBeNull();
+  expect(screen.queryByRole('heading', {name:/Требуется проверка · показано/})).toBeNull();
+  expect(screen.queryByRole('link', {name:/Открыть задачу с отчётом/})).toBeNull();
+});
+it('keeps an empty report separate from scene or book readiness', async () => {
+  show(vi.fn(async () => Response.json({...report, scenes:[{...report.scenes[0], items:[], items_truncated:false}]})));
+  expect(await screen.findByText(/Это не подтверждает готовность сцены/)).toBeTruthy();
+  expect(screen.queryByRole('heading', {name:/показано:/})).toBeNull();
+});
+it('provides contextual accessible links and escapes all identifiers', async () => {
+  const p = 'проект &1', b = 'книга/2', run = 'задача &3', sceneId = 'сцена/4';
+  show(vi.fn(async () => Response.json({...report, project_id:p, book_id:b, next_after:null,
+    scenes:[{...report.scenes[0], scene_id:sceneId, run_id:run}, {...report.scenes[1], title:'Второй путь'}]})), p, b);
+  const task = await screen.findByRole('link', {name:'Открыть задачу с отчётом: Письмо'});
+  expect(task.getAttribute('href')).toBe(`/runs?${new URLSearchParams({project:p, book:b})}&run=${encodeURIComponent(run)}#task-details`);
+  expect(screen.getByRole('link', {name:'Открыть сцену: Письмо'}).getAttribute('href')).toBe(`/projects/${encodeURIComponent(p)}/scenes/${encodeURIComponent(sceneId)}`);
+  expect(screen.getByRole('link', {name:'Открыть сцену: Второй путь'})).toBeTruthy();
 });

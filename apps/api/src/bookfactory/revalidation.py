@@ -8,6 +8,7 @@ from .literature import Scene, project, uid
 from .providers import now
 
 router = APIRouter(tags=["revalidation"])
+MAX_REUSE_CANDIDATES = 20
 
 
 class Revalidation(Base):
@@ -95,6 +96,17 @@ def refresh(db, row):
         if not run:
             row.status = "paused_review"
             row.reason = "Запуск не найден"
+        elif (run.project_id != row.project_id or run.scene_id != row.scene_id or run.kind != "review"
+              or not isinstance(run.source, dict) or not isinstance(run.steps, list)
+              or run.source.get("scene_revision_id") != row.revision_id
+              or any(not isinstance(step, dict) for step in run.steps)):
+            row.status = "paused_review"
+            row.reason = "Не подтверждён предыдущий запуск перепроверки"
+        elif (run.status == "unknown_remote_outcome" or run.error == "unknown_remote_outcome"
+              or any(step.get("status") == "unknown_remote_outcome" or step.get("error") == "unknown_remote_outcome"
+                     for step in run.steps)):
+            row.status = "paused_review"
+            row.reason = "Исход предыдущего запроса неизвестен; автоматический повтор остановлен"
         elif run.status == "succeeded":
             reports = [x for x in run.steps if x.get("role") == "final_validate"]
             from .jobs import scene_context
@@ -112,6 +124,9 @@ def refresh(db, row):
                 and report.scene_id == row.scene_id
                 and report.revision_id == row.revision_id
                 and report.status == "PASS"
+                and isinstance(report.coverage, dict)
+                and isinstance(report.issues, list)
+                and all(isinstance(issue, dict) for issue in report.issues)
                 and report.coverage.get("kind") == "final_validation"
                 and not report.coverage.get("branch_id")
                 and not report.coverage.get("not_run")
@@ -174,7 +189,7 @@ def list_tasks(project_id: str, db: Session = Depends(get_db)):
 
 @router.post("/projects/{project_id}/revalidations/{id}/run")
 def run_task(project_id: str, id: str, db: Session = Depends(get_db)):
-    from .jobs import IncompatibleExtraction, Run, TaskInput, start
+    from .jobs import IncompatibleExtraction, Run, TaskInput, reusable_source_status, start
     from .assertion_anchors import AssertionTimeAnchor
 
     project(db, project_id, True)
@@ -195,6 +210,30 @@ def run_task(project_id: str, id: str, db: Session = Depends(get_db)):
         row.reason = "Редакция изменилась; создайте новый анализ влияния"
         db.commit()
         return encode(row)
+    if row.run_id:
+        # A retry cannot paper over an unknown paid result, a corrupt link,
+        # or a running worker. Avoid waiting on a worker that may need the
+        # project lock held by this request.
+        prior = db.scalar(select(Run).where(Run.id == row.run_id).with_for_update(skip_locked=True)
+                          .execution_options(populate_existing=True))
+        if (not prior or prior.project_id != project_id or prior.scene_id != row.scene_id
+            or prior.kind != "review" or not isinstance(prior.source, dict)
+            or prior.source.get("scene_revision_id") != row.revision_id
+            or not isinstance(prior.steps, list) or any(not isinstance(s, dict) for s in prior.steps)):
+            row.status, row.reason = "paused_review", "Не подтверждён предыдущий запуск перепроверки"
+            db.commit()
+            return encode(row)
+        if (prior.status == "unknown_remote_outcome" or prior.error == "unknown_remote_outcome"
+            or any(s.get("error") == "unknown_remote_outcome" or s.get("status") == "unknown_remote_outcome"
+                   for s in prior.steps)):
+            row.status, row.reason = "paused_review", "Исход предыдущего запроса неизвестен; автоматический повтор остановлен"
+            db.commit()
+            return encode(row)
+        if prior.status in {"queued", "running", "waiting_retry", "pause_requested", "cancel_requested"}:
+            row.status = "running" if prior.status == "running" else "queued"
+            row.reason = "Предыдущий запуск ещё не завершён"
+            db.commit()
+            return encode(row)
     concurrent = db.scalars(select(Revalidation).where(
         Revalidation.project_id == project_id, Revalidation.scene_id == row.scene_id,
         Revalidation.id != row.id, Revalidation.status.in_(["queued", "running"]),
@@ -211,12 +250,54 @@ def run_task(project_id: str, id: str, db: Session = Depends(get_db)):
             AssertionTimeAnchor.scene_id == row.scene_id,
             AssertionTimeAnchor.revision_id == row.revision_id,
         ).limit(1))
-        candidates = db.scalars(select(Run).where(
+        candidate_query = select(Run).where(
             Run.project_id == project_id, Run.scene_id == row.scene_id, Run.kind == "review"
-        ).order_by(Run.created_at.desc(), Run.id.desc())).all() if anchored else []
+        ).order_by(Run.created_at.desc(), Run.id.desc())
+        if not anchored:
+            candidate_query = candidate_query.where(
+                Run.status.in_(["paused_review", "succeeded"]),
+                Run.source["scene_revision_id"].as_string() == row.revision_id,
+            ).limit(MAX_REUSE_CANDIDATES)
+        candidates = db.scalars(candidate_query).all()
         job = None
         for original in candidates:
-            if original.source.get("scene_revision_id") != row.revision_id:
+            if not anchored:
+                import copy
+                # Already-known unrelated uncertain history is not reused;
+                # keep the pre-existing full-review fallback semantics.
+                if not reusable_source_status(original) or original.error == "unknown_remote_outcome":
+                    continue
+                # populate_existing mutates the ORM instance, so keep an
+                # independent copy of every input that influences reuse.
+                fields = ("id", "project_id", "scene_id", "kind", "status", "error",
+                          "stage", "source", "routing", "steps", "instructions")
+                before = copy.deepcopy(tuple(getattr(original, field) for field in fields))
+                # The candidate can change after the initial search. Do not
+                # confuse an in-flight lock or newly unknown result with an
+                # ordinary input mismatch and start a fresh paid extraction.
+                original = db.scalar(select(Run).where(Run.id == original.id).with_for_update(skip_locked=True)
+                                     .execution_options(populate_existing=True))
+                if not original:
+                    row.status, row.reason = "paused_review", "Исходное извлечение сейчас изменяется; повтор остановлен"
+                    db.commit()
+                    return encode(row)
+                steps = original.steps
+                if (tuple(getattr(original, field) for field in fields) != before
+                    or original.project_id != project_id or original.scene_id != row.scene_id
+                    or original.kind != "review" or not isinstance(original.source, dict)
+                    or original.source.get("scene_revision_id") != row.revision_id
+                    or original.status in {"queued", "running", "waiting_retry", "pause_requested",
+                                        "cancel_requested", "paused_user", "paused_provider",
+                                        "unknown_remote_outcome"}
+                    or original.error == "unknown_remote_outcome"
+                    or not isinstance(steps, list) or any(not isinstance(step, dict) for step in steps)
+                    or any(step.get("status") == "unknown_remote_outcome" or step.get("error") == "unknown_remote_outcome"
+                           for step in steps)):
+                    row.status, row.reason = "paused_review", "Исходное извлечение изменилось или его результат неизвестен"
+                    db.commit()
+                    return encode(row)
+            if (not isinstance(original.source, dict) or original.source.get("scene_revision_id") != row.revision_id
+                or original.error == "unknown_remote_outcome"):
                 continue
             try:
                 job = start(
@@ -231,7 +312,6 @@ def run_task(project_id: str, id: str, db: Session = Depends(get_db)):
         if anchored and job is None:
             row.status = "paused_review"
             row.reason = "Нет совместимого проверенного извлечения для временных привязок; требуется новое рассмотрение"
-            row.run_id = None
             db.commit()
             return encode(row)
         if job is None:
@@ -243,7 +323,6 @@ def run_task(project_id: str, id: str, db: Session = Depends(get_db)):
     except HTTPException as exc:
         row.status = "paused_provider"
         row.reason = str(exc.detail)
-        row.run_id = None
         db.commit()
         return encode(row)
     row.run_id = job.id
