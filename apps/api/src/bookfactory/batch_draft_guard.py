@@ -1,0 +1,289 @@
+"""Pin a completed draft's inputs and evidence for a future batch protocol.
+
+This module is deliberately not an authorisation gate and is not wired into
+the worker. Callers must lock the corresponding rows, verify provider and
+reviewer provenance independently, and re-check the pin before and after each
+network operation. A matching hash proves equality, not truth or authorship.
+"""
+
+import hashlib
+import json
+
+from .literature import digest, manifest_hash
+
+
+def validate_independent_source(db, run):
+    """Lock and verify the clean branch and canonical input for one call.
+
+    Missing/locked rows fail closed. Keep this transaction open until the
+    caller finishes the associated preflight or writes the result. Earlier
+    drafts are deliberately excluded; this does not prove chapter coherence.
+    """
+    from sqlalchemy import select
+    from .branches import Branch, BranchHead
+    from .literature import Fact, Project
+
+    def reject():
+        raise ValueError("Контекст пакетного черновика не подтверждён")
+
+    source = run.source if isinstance(run.source, dict) else {}
+    branch_id = source.get("branch_id")
+    if not isinstance(branch_id, str) or not branch_id or not isinstance(run.routing, dict):
+        reject()
+    project = db.scalar(select(Project).where(Project.id == run.project_id)
+                        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if not project or project.status != "active" or project.restored_unverified:
+        reject()
+    branch = db.scalar(select(Branch).where(Branch.id == branch_id, Branch.project_id == run.project_id)
+                       .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if not branch or branch.is_main or branch.archived or not branch.parent_id:
+        reject()
+    parent = db.scalar(select(Branch).where(Branch.id == branch.parent_id, Branch.project_id == run.project_id)
+                       .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if not parent or not parent.is_main or parent.archived or parent.canon_head_id != branch.canon_head_id:
+        reject()
+
+    def heads_for(bid):
+        # A skipped lock must never look like an absent head.
+        ids = set(db.scalars(select(BranchHead.scene_id).where(BranchHead.branch_id == bid)))
+        heads = list(db.scalars(select(BranchHead).where(BranchHead.branch_id == bid)
+                                .with_for_update(skip_locked=True).execution_options(populate_existing=True)))
+        if ids != {head.scene_id for head in heads}:
+            reject()
+        return {head.scene_id: head for head in heads}
+
+    main_heads, local_heads = heads_for(parent.id), heads_for(branch.id)
+    baseline = {sid: {"draft_revision_id": h.draft_revision_id, "accepted_revision_id": h.accepted_revision_id}
+                for sid, h in main_heads.items()}
+    if (branch.parent_snapshot != baseline or set(main_heads) != set(local_heads)
+        or any(local_heads[sid].accepted_revision_id != head.accepted_revision_id
+               for sid, head in main_heads.items())):
+        reject()
+    context = run.routing.get("writer_context")
+    if (not isinstance(context, dict) or context.get("method") != "writer-context-v1"
+        or context.get("previous_scene") is not None or context.get("prior_scene_summaries") != []
+        or context.get("approved_voice_examples")):
+        reject()
+    canon = source.get("canon")
+    if not isinstance(canon, list):
+        reject()
+    accepted_revisions = {head.accepted_revision_id for head in main_heads.values() if head.accepted_revision_id}
+    for item in canon:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            reject()
+        fact = db.scalar(select(Fact).where(Fact.id == item["id"], Fact.project_id == run.project_id)
+                         .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        if (not fact or fact.status != "accepted" or fact.source_revision_id != item.get("source_revision_id")
+            or (fact.source_revision_id is not None and fact.source_revision_id not in accepted_revisions)
+            or any(getattr(fact, field) != item.get(field) for field in ("subject", "predicate", "value"))):
+            reject()
+
+
+def _hash(value):
+    try:
+        raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Повреждён снимок черновика") from exc
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def validate_routes(run):
+    """Reject nonqualified or Google paths before any paid call."""
+    from .planning import different_models
+
+    routing = run.routing if isinstance(run.routing, dict) else {}
+    sequence, bindings = routing.get("sequence"), routing.get("bindings")
+    if not isinstance(sequence, list) or not sequence or sequence[0] != "writer" or not isinstance(bindings, dict):
+        raise ValueError("Маршрут пакета не подтверждён")
+    for role in sequence:
+        binding = bindings.get(role)
+        if (not isinstance(binding, dict) or binding.get("provider") not in {"openai", "deepseek", "gigachat", "ollama"}
+            or not isinstance(binding.get("model"), str) or not binding["model"] or binding.get("fallbacks")):
+            raise ValueError("Маршрут пакета не подтверждён")
+    writers = [bindings.get(role) for role in ("writer", "continuity_reviewer", "style_reviewer")]
+    if any(not isinstance(item, dict) for item in writers):
+        raise ValueError("Независимые проверяющие не назначены")
+    names = [(item.get("resolved_model") or item["model"]).casefold().removeprefix("models/") for item in writers]
+    identities = [{"provider": item["provider"], "actual_model": item.get("resolved_model") or item["model"]}
+                  for item in writers]
+    if len(set(names)) != len(names) or not all(different_models(identities[i], identities[j]) for i in range(3) for j in range(i)):
+        raise ValueError("Независимые проверяющие не назначены")
+
+
+def capture(project_id, branch_id, scene_id, head, revision, run, report, current_source):
+    """Return a bounded fingerprint; never mutate objects or accept a scene.
+
+    Database rows and all upstream state used to construct current_source must
+    remain locked for the whole surrounding transaction. Independent model
+    checks are intentionally separate and cannot be inferred from this pin.
+    """
+    def bad():
+        raise ValueError("Черновик или его доказательства изменились")
+
+    ids = (project_id, branch_id, scene_id, getattr(run, "id", None),
+           getattr(revision, "id", None), getattr(report, "id", None))
+    if any(not isinstance(value, str) or not value or len(value) > 128 for value in ids):
+        bad()
+    if (getattr(head, "branch_id", None) != branch_id or getattr(head, "scene_id", None) != scene_id
+        or getattr(head, "draft_revision_id", None) != revision.id
+        or getattr(head, "accepted_revision_id", None) == revision.id
+        or getattr(revision, "scene_id", None) != scene_id
+        or not isinstance(getattr(revision, "text", None), str)
+        or revision.sha256 != digest(revision.text)):
+        bad()
+    if (getattr(run, "project_id", None) != project_id or getattr(run, "scene_id", None) != scene_id
+        or getattr(run, "status", None) != "succeeded" or getattr(run, "error", None) is not None
+        or not isinstance(getattr(run, "source", None), dict)
+        or not isinstance(getattr(run, "routing", None), dict)
+        or not isinstance(getattr(run, "steps", None), list)
+        or run.source.get("branch_id") != branch_id or run.source.get("scene_revision_id") != revision.id
+        or run.source != current_source):
+        bad()
+    checks = [step for step in run.steps if isinstance(step, dict) and step.get("role") == "final_validate"]
+    if (len(checks) != 1 or checks[0].get("status") != "PASS"
+        or not isinstance(checks[0].get("output"), dict) or checks[0]["output"].get("id") != report.id):
+        bad()
+    coverage = getattr(report, "coverage", None)
+    issues = getattr(report, "issues", None)
+    if (getattr(report, "project_id", None) != project_id or getattr(report, "scene_id", None) != scene_id
+        or getattr(report, "revision_id", None) != revision.id or getattr(report, "status", None) != "PASS"
+        or not isinstance(coverage, dict) or not isinstance(issues, list)
+        or coverage.get("kind") != "final_validation" or coverage.get("not_run") != []
+        or coverage.get("branch_id") != branch_id
+        or coverage.get("source_manifest_hash") != manifest_hash(current_source)
+        or checks[0]["output"].get("status") != "PASS"
+        or checks[0]["output"].get("scene_id") != scene_id
+        or checks[0]["output"].get("revision_id") != revision.id
+        or checks[0]["output"].get("coverage") != coverage
+        or checks[0]["output"].get("issues") != issues
+        or any(not isinstance(issue, dict) or issue.get("severity") in {"major", "blocker"} for issue in issues)):
+        bad()
+    return {"method": "batch-draft-pin-v1", "project_id": project_id, "branch_id": branch_id,
+            "scene_id": scene_id, "run_id": run.id, "revision_id": revision.id, "report_id": report.id,
+            "accepted_revision_id": head.accepted_revision_id, "revision_sha256": revision.sha256,
+            "raw_text_sha256": hashlib.sha256(revision.text.encode("utf-8")).hexdigest(),
+            "source_sha256": _hash(current_source), "routing_sha256": _hash(run.routing),
+            "steps_sha256": _hash(run.steps), "report_sha256": _hash({"coverage": coverage, "issues": issues})}
+
+
+def unchanged(expected, *args):
+    """Reject corrupt, obsolete or extra pin data without exposing a manuscript."""
+    if not isinstance(expected, dict):
+        return False
+    try:
+        return expected == capture(*args)
+    except (ValueError, AttributeError, TypeError):
+        return False
+
+
+def validate_campaign_pins(db, run):
+    """Re-read every frozen prior draft while holding nonblocking row locks."""
+    from sqlalchemy import select
+    from . import jobs, literature
+    from .branches import BranchHead
+    from .campaigns import Campaign, BATCH_DRAFT_AVAILABLE
+
+    def reject():
+        raise ValueError("Доказательства пакетного черновика изменились или заняты")
+
+    if not BATCH_DRAFT_AVAILABLE:
+        reject()
+    marker = run.routing.get("batch_draft") if isinstance(run.routing, dict) else None
+    if not isinstance(run.source, dict) or not isinstance(marker, dict) or set(marker) != {"campaign_id", "cursor", "pins", "initial_revision_id"}:
+        reject()
+    cursor, pins = marker["cursor"], marker["pins"]
+    if (type(cursor) is not int or cursor < 0 or not isinstance(pins, list) or len(pins) != cursor
+        or not isinstance(marker["campaign_id"], str) or not isinstance(marker["initial_revision_id"], str)):
+        reject()
+    campaign = db.scalar(select(Campaign).where(Campaign.id == marker["campaign_id"])
+                         .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if (not campaign or campaign.project_id != run.project_id or campaign.job_id != run.id
+        or campaign.branch_id != run.source.get("branch_id") or campaign.cursor != cursor
+        or not isinstance(campaign.config_snapshot, dict)
+        or campaign.config_snapshot.get("campaign_workflow_mode") != "batch_draft"
+        or campaign.config_snapshot.get("batch_pins") != pins
+        or not isinstance(campaign.scene_ids, list) or cursor >= len(campaign.scene_ids)
+        or campaign.scene_ids[cursor] != run.scene_id):
+        reject()
+    validate_independent_source(db, run)
+    initial = db.get(literature.Revision, marker["initial_revision_id"])
+    current_head = db.scalar(select(BranchHead).where(BranchHead.branch_id == campaign.branch_id,
+                            BranchHead.scene_id == run.scene_id)
+                         .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    sequence = run.routing.get("sequence")
+    if (not initial or initial.scene_id != run.scene_id or not isinstance(initial.text, str) or initial.text.strip()
+        or initial.sha256 != literature.digest(initial.text) or not current_head
+        or current_head.accepted_revision_id == initial.id
+        or not isinstance(sequence, list) or not sequence or sequence[0] != "writer"):
+        reject()
+    if run.stage == 0 and (run.source.get("scene_revision_id") != initial.id
+                           or current_head.draft_revision_id != initial.id):
+        reject()
+    for index, pin in enumerate(pins):
+        if not isinstance(pin, dict) or pin.get("scene_id") != campaign.scene_ids[index]:
+            reject()
+        prior = db.scalar(select(jobs.Run).where(jobs.Run.id == pin.get("run_id"))
+                          .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        head = db.scalar(select(BranchHead).where(BranchHead.branch_id == campaign.branch_id,
+                            BranchHead.scene_id == pin.get("scene_id"))
+                         .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        revision = db.get(literature.Revision, pin.get("revision_id"))
+        report = db.scalar(select(literature.Validation).where(literature.Validation.id == pin.get("report_id"))
+                           .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        if not prior or not head or not revision or not report:
+            reject()
+        source = jobs.current_run_source(db, prior)
+        if not unchanged(pin, run.project_id, campaign.branch_id, pin["scene_id"], head, revision, prior, report, source):
+            reject()
+
+
+def completed_draft_pin(db, campaign, run):
+    """Produce a pin only after independent, real-transport checks pass."""
+    from sqlalchemy import select
+    from . import jobs, literature, lqe_independent
+    from .branches import BranchHead
+    from .campaigns import provider_steps_verified, uncertain_campaign_run
+    from .qualification import independent_review_evidence, qualifies_for_automatic_acceptance
+    from .campaigns import chapter
+
+    def reject():
+        raise ValueError("Независимая проверка черновика не подтверждена")
+
+    if (uncertain_campaign_run(run) or not provider_steps_verified(run)
+        or not independent_review_evidence(run.steps)
+        or not qualifies_for_automatic_acceptance(db, run, chapter(db, campaign.project_id, campaign.chapter_id).book_id)):
+        reject()
+    validate_campaign_pins(db, run)
+    steps = [step for step in run.steps if isinstance(step, dict) and step.get("role") == "final_validate"]
+    if len(steps) != 1 or not isinstance(steps[0].get("output"), dict):
+        reject()
+    report = db.scalar(select(literature.Validation).where(literature.Validation.id == steps[0]["output"].get("id"))
+                       .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    head = db.scalar(select(BranchHead).where(BranchHead.branch_id == campaign.branch_id,
+                        BranchHead.scene_id == run.scene_id)
+                     .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    revision = db.get(literature.Revision, head.draft_revision_id) if head else None
+    if not head or not revision or not report:
+        reject()
+    literature.require_current_scene_review_method(db, campaign.project_id, run.scene_id, report)
+    from .review_triage import verified_warnings
+    if report.issues and not report.coverage.get("triage"):
+        reject()
+    verified_warnings(report.coverage, report.issues, revision.text)
+    checkers = [step for step in run.steps if isinstance(step, dict) and step.get("role") == "quality_verifier"]
+    if len(checkers) != 1:
+        reject()
+    # The worker assesses the literary verifier while it is the last stage.
+    # Later final_validate is appended, so replay only the exact prefix up to
+    # that verifier; never rewrite the persisted run history.
+    verifier_index = run.steps.index(checkers[0])
+    if any(not isinstance(step, dict) or step.get("role") != "final_validate"
+           for step in run.steps[verifier_index + 1:]):
+        reject()
+    from types import SimpleNamespace
+    reviewed = SimpleNamespace(steps=run.steps[:verifier_index + 1], source=run.source, routing=run.routing)
+    _, _, quality = lqe_independent.assess(reviewed, checkers[0])
+    if quality.get("blockers") or checkers[0].get("verification_quality") != quality:
+        reject()
+    return capture(campaign.project_id, campaign.branch_id, run.scene_id, head, revision, run, report,
+                   jobs.current_run_source(db, run))

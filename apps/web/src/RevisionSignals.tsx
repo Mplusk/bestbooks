@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
+import { SemanticPairCheck } from './SemanticPairCheck';
 
 type Quote = { start:number; end:number; quote:string };
 type Signal = {kind:string; observation:'changed'|'not_observed'; before_count:number; after_count:number; before_evidence:Quote[]; after_evidence:Quote[]};
@@ -32,12 +33,13 @@ function parse(value:unknown, sceneId:string, before:string, after:string, oldTe
 }
 export function RevisionSignals({projectId, sceneId, revisionId, savedText, disabled}:{projectId:string; sceneId:string; revisionId:string; savedText:string; disabled:boolean}) {
   const [result,setResult]=useState<Signals|null>(null), [error,setError]=useState(''), [busy,setBusy]=useState(false), [noParent,setNoParent]=useState(false);
+  const [comparison,setComparison]=useState<{beforeId:string;beforeText:string}|null>(null);
   const generation=useRef(0);
-  useEffect(() => { generation.current++; setResult(null); setError(''); setBusy(false); setNoParent(false); }, [projectId,sceneId,revisionId,savedText,disabled]);
+  useEffect(() => { generation.current++; setResult(null); setComparison(null); setError(''); setBusy(false); setNoParent(false); }, [projectId,sceneId,revisionId,savedText,disabled]);
   useEffect(() => () => { generation.current++; }, []);
   async function check() {
     const token=++generation.current;
-    setResult(null); setError(''); setNoParent(false); setBusy(true);
+    setResult(null); setComparison(null); setError(''); setNoParent(false); setBusy(true);
     const path=`/projects/${encodeURIComponent(projectId)}/scenes/${encodeURIComponent(sceneId)}`;
     try {
       const history=await api<unknown>(path+'/revisions');
@@ -61,7 +63,7 @@ export function RevisionSignals({projectId, sceneId, revisionId, savedText, disa
       const latest=await api<unknown>(path);
       if (!object(latest) || latest.id!==sceneId || latest.revision_id!==revisionId || latest.text!==savedText)
         throw new Error('Версия сцены изменилась. Обновите редактор и повторите сравнение.');
-      if (token===generation.current) setResult(parsed);
+      if (token===generation.current) { setResult(parsed); setComparison({beforeId:parent,beforeText:parents[0].text}); }
     } catch (e) { if (token===generation.current) setError(e instanceof Error ? e.message : 'Не удалось сравнить версии.'); }
     finally { if (token===generation.current) setBusy(false); }
   }
@@ -82,5 +84,6 @@ export function RevisionSignals({projectId, sceneId, revisionId, savedText, disa
         {x.after_evidence.length>0 && <p>После: {x.after_evidence.map((q,i)=><q key={i}>{q.quote} </q>)}</p>}
       </li>)}</ul>}
     </div>}
+    {comparison && !disabled && <SemanticPairCheck projectId={projectId} sceneId={sceneId} beforeId={comparison.beforeId} afterId={revisionId} beforeText={comparison.beforeText} afterText={savedText} disabled={disabled}/>}
   </section>;
 }

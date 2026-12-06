@@ -43,6 +43,14 @@ class ArchiveHistory(Base):
 
 def safe_data(kind, data, include_payload):
     """Keep an explicit field allowlist, including every nested object."""
+    if kind == "stage_attempt":
+        return {"archived_stage_attempt": data["archived_stage_attempt"]} if (
+            include_payload and isinstance(data, dict) and set(data) == {"archived_stage_attempt"}
+        ) else {}
+    if kind == "semantic_pair":
+        return {"archived_semantic_pair": data["archived_semantic_pair"]} if (
+            include_payload and isinstance(data, dict) and set(data) == {"archived_semantic_pair"}
+        ) else {}
     if kind in {"scene_disclosure", "scene_triage"}:
         key = "archived_scene_disclosure_bundle" if kind == "scene_disclosure" else "archived_scene_triage_bundle"
         return {key: data[key]} if (

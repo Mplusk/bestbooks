@@ -74,6 +74,11 @@ class ChapterAcceptInput(BaseModel):
     validation_ids: dict[str, str]
 
 
+# Keep the experimental worker protocol unavailable until PostgreSQL and full
+# end-to-end provenance checks have passed. Tests may enable it explicitly.
+BATCH_DRAFT_AVAILABLE = False
+
+
 class CampaignInput(BaseModel):
     project_id: str
     chapter_id: str
@@ -477,8 +482,10 @@ def create_campaign(
         if old.body_hash != digest:
             raise HTTPException(409, "Ключ запроса уже использован для другой кампании")
         return show(old)
-    if body.workflow_mode == "batch_draft":
-        raise HTTPException(409, "Пакетный черновик пока недоступен: контекст непринятых сцен не проверен")
+    if body.workflow_mode == "batch_draft" and not BATCH_DRAFT_AVAILABLE:
+        raise HTTPException(409, "Пакетный черновик пока недоступен: не завершена проверка безопасности")
+    if body.workflow_mode == "batch_draft" and (not body.branch_id or body.kind != "write"):
+        raise HTTPException(409, "Пакетный черновик доступен только для написания в рабочей ветке")
     if body.workflow_mode == "semi_auto" and not body.branch_id:
         raise HTTPException(409, "Полуавтоматический режим доступен только в рабочей ветке")
     if len(set(body.scene_ids)) != len(body.scene_ids):
@@ -509,6 +516,13 @@ def create_campaign(
             raise HTTPException(409, "Сцены кампании должны находиться в одном слое мира")
         if any(db.get(BranchHead, (branch.id, sid)) is None for sid in body.scene_ids):
             raise HTTPException(409, "Сцена отсутствует в снимке ветки")
+        if body.workflow_mode == "batch_draft":
+            from .literature import Revision
+            for sid in body.scene_ids:
+                head = db.get(BranchHead, (branch.id, sid))
+                revision = db.get(Revision, head.draft_revision_id) if head.draft_revision_id else None
+                if not revision or revision.text.strip() or head.accepted_revision_id == revision.id:
+                    raise HTTPException(409, "Для пакетного черновика выберите пустые непринятые сцены")
     from .settings import snapshot
     from .providers import effective
 
@@ -516,6 +530,8 @@ def create_campaign(
     config["routing"] = effective(db, body.project_id)
     if body.workflow_mode is not None:
         config["campaign_workflow_mode"] = body.workflow_mode
+    if body.workflow_mode == "batch_draft":
+        config["batch_pins"] = []
     policy = config["policies"]["values"]
     limits = config["limits"]["values"]
     if len(body.scene_ids) > limits["max_scenes"]:
@@ -574,12 +590,14 @@ def campaign_action(
     obj = db.scalar(select(Campaign).where(Campaign.id == campaign_id).with_for_update())
     if not obj:
         raise HTTPException(404, "Кампания не найдена")
-    if not isinstance(obj.config_snapshot, dict) or obj.config_snapshot.get("campaign_workflow_mode") not in (None, "guided", "semi_auto"):
+    if not isinstance(obj.config_snapshot, dict) or obj.config_snapshot.get("campaign_workflow_mode") not in (None, "guided", "semi_auto", "batch_draft"):
         raise HTTPException(409, "Режим кампании не подтверждён")
     if action == "pause" and obj.status in ("queued", "running"):
         obj.status = "pause_requested" if obj.job_id else "paused_user"
     elif action == "resume" and obj.status in ("paused_user", "paused_provider", "paused_review"):
         if obj.status == "paused_review":
+            if obj.config_snapshot.get("campaign_workflow_mode") == "batch_draft":
+                raise HTTPException(409, "Пакет остановлен для проверки; автоматическое принятие черновиков недоступно")
             if obj.branch_id:
                 run = db.get(jobs.Run, obj.job_id) if obj.job_id else None
                 if not run or run.status != "succeeded":
@@ -588,6 +606,11 @@ def campaign_action(
                     raise HTTPException(409, "История проверки содержит неизвестный исход или исчерпанный лимит попыток")
                 accept_local_step(db, obj, run)
             else:
+                if (obj.config_snapshot.get("campaign_workflow_mode") == "guided"
+                    and (not isinstance(obj.scene_ids, list) or type(obj.cursor) is not int
+                         or obj.cursor < 0 or obj.cursor >= len(obj.scene_ids)
+                         or not isinstance(obj.scene_ids[obj.cursor], str))):
+                    raise HTTPException(409, "Не подтверждён текущий шаг кампании")
                 scene = db.get(Scene, obj.scene_ids[obj.cursor])
                 if (
                     not scene
@@ -597,6 +620,8 @@ def campaign_action(
                     raise HTTPException(
                         409, "Следующая сцена недоступна: текущая версия ещё не принята"
                     )
+                if obj.config_snapshot.get("campaign_workflow_mode") == "guided":
+                    verify_guided_main_acceptance(db, obj)
             obj.cursor += 1
             obj.job_id = None
         elif obj.job_id:
@@ -644,6 +669,86 @@ def campaign_action(
         raise HTTPException(409, "Команда недоступна в текущем состоянии")
     db.commit()
     return show(obj)
+
+
+def verify_guided_main_acceptance(db: Session, obj: Campaign):
+    """Verify the campaign's exact result was accepted; never mutate canon."""
+    from . import literature
+    from .branches import Branch, BranchHead, CanonCommit
+
+    def reject():
+        raise HTTPException(409, "Не подтверждено принятие результата текущей задачи кампании")
+
+    # Campaign is already locked by the endpoint. Other paths can hold project
+    # or branch locks first, so do not wait and create a lock-order cycle.
+    project_row = db.scalar(select(literature.Project).where(literature.Project.id == obj.project_id)
+                            .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if not project_row or project_row.status != "active":
+        reject()
+    if (obj.branch_id or not isinstance(obj.scene_ids, list) or type(obj.cursor) is not int
+        or obj.cursor < 0 or obj.cursor >= len(obj.scene_ids) or not obj.job_id):
+        reject()
+    sid = obj.scene_ids[obj.cursor]
+    if not isinstance(sid, str):
+        reject()
+    run = db.scalar(select(jobs.Run).where(jobs.Run.id == obj.job_id).with_for_update(skip_locked=True)
+                    .execution_options(populate_existing=True))
+    if (not run or run.project_id != obj.project_id or run.scene_id != sid or run.kind not in {"write", "review"}
+        or run.request_key != f"campaign:{obj.id}:{obj.cursor}" or run.status != "succeeded"
+        or run.error is not None or not isinstance(run.source, dict) or run.source.get("branch_id")
+        or uncertain_campaign_run(run)):
+        reject()
+    # Refresh the scene after the project lock: the preflight read in the
+    # endpoint may have preceded a concurrent acceptance or edit.
+    scene = db.scalar(select(Scene).where(Scene.id == sid, Scene.project_id == obj.project_id)
+                      .execution_options(populate_existing=True))
+    if not scene:
+        reject()
+    revision = db.get(literature.Revision, scene.revision_id) if scene.revision_id else None
+    if (not revision or revision.scene_id != sid or not isinstance(revision.text, str)
+        or revision.sha256 != literature.digest(revision.text)
+        or scene.accepted_revision_id != revision.id or run.source.get("scene_revision_id") != revision.id):
+        reject()
+    steps = [step for step in run.steps if isinstance(step, dict) and step.get("role") == "final_validate"]
+    if len(steps) != 1 or steps[0].get("status") != "PASS" or not isinstance(steps[0].get("output"), dict):
+        reject()
+    output = steps[0]["output"]
+    report = db.get(literature.Validation, output.get("id")) if isinstance(output.get("id"), str) else None
+    if (not report or report.project_id != obj.project_id or report.scene_id != sid
+        or report.revision_id != revision.id or report.status != "PASS"
+        or not isinstance(report.coverage, dict) or not isinstance(report.issues, list)
+        or output.get("status") != "PASS" or output.get("scene_id") != sid
+        or output.get("revision_id") != revision.id or output.get("coverage") != report.coverage
+        or output.get("issues") != report.issues or report.coverage.get("branch_id")
+        or report.coverage.get("kind") != "final_validation" or report.coverage.get("not_run")):
+        reject()
+    main = db.scalar(select(Branch).where(Branch.project_id == obj.project_id, Branch.is_main.is_(True))
+                     .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    head = db.get(BranchHead, (main.id, sid)) if main else None
+    if (not main or main.archived or not head or head.draft_revision_id != revision.id
+        or head.accepted_revision_id != revision.id or not main.canon_head_id):
+        reject()
+    # Follow the real chain, not an arbitrary unlinked historical commit.
+    commit_id, visited = main.canon_head_id, set()
+    while commit_id and len(visited) < 2000:
+        if commit_id in visited:
+            reject()
+        visited.add(commit_id)
+        commit = db.get(CanonCommit, commit_id)
+        if (not commit or commit.project_id != obj.project_id or commit.branch_id != main.id
+            or not isinstance(commit.snapshot, dict)):
+            reject()
+        scene_snapshot = commit.snapshot.get(sid)
+        if not isinstance(scene_snapshot, dict) or scene_snapshot.get("accepted_revision_id") != revision.id:
+            reject()
+        if commit.scene_id == sid:
+            if commit.revision_id != revision.id or commit.validation_id != report.id:
+                reject()
+            break
+        commit_id = commit.parent_id
+    else:
+        reject()
+    literature.require_current_scene_review_method(db, obj.project_id, sid, report)
 
 
 def accept_local_step(db: Session, obj: Campaign, run: jobs.Run):
@@ -934,7 +1039,13 @@ def tick_campaigns(db: Session):
         )
         if obj is None:
             continue
-        if not isinstance(obj.config_snapshot, dict) or obj.config_snapshot.get("campaign_workflow_mode") not in (None, "guided", "semi_auto"):
+        if (isinstance(obj.config_snapshot, dict) and obj.config_snapshot.get("campaign_workflow_mode") == "batch_draft"
+            and not BATCH_DRAFT_AVAILABLE):
+            obj.status = "paused_review"
+            obj.reason = "Пакетный режим отключён до проверки безопасности."
+            db.commit()
+            continue
+        if not isinstance(obj.config_snapshot, dict) or obj.config_snapshot.get("campaign_workflow_mode") not in (None, "guided", "semi_auto", "batch_draft"):
             obj.status = "paused_review"
             obj.reason = "Режим кампании не подтверждён; выполнение остановлено."
             db.commit()
@@ -959,7 +1070,7 @@ def tick_campaigns(db: Session):
                 obj.reason = "Настройки изменились после создания кампании. Создайте новый запуск."
                 db.commit()
                 continue
-            if obj.branch_id:
+            if obj.branch_id and obj.config_snapshot.get("campaign_workflow_mode") != "batch_draft":
                 try:
                     valid_branch = branch_is_current(db, obj)
                 except HTTPException:
@@ -969,7 +1080,9 @@ def tick_campaigns(db: Session):
                     obj.reason = "Родительская ветка изменилась. Создайте новый рабочий снимок."
                     db.commit()
                     continue
-            if obj.branch_id:
+            if obj.branch_id and obj.config_snapshot.get("campaign_workflow_mode") == "batch_draft":
+                invalid = None
+            elif obj.branch_id:
                 from .branches import BranchHead
                 from .literature import Validation, manifest_hash
 
@@ -1026,21 +1139,61 @@ def tick_campaigns(db: Session):
                 db.commit()
                 continue
             try:
-                run = jobs.start(
-                    db,
-                    jobs.TaskInput(
-                        project_id=obj.project_id,
-                        scene_id=obj.scene_ids[obj.cursor],
-                        kind=obj.kind,
-                        instructions=obj.instructions,
-                        branch_id=obj.branch_id,
-                    ),
-                    key=f"campaign:{obj.id}:{obj.cursor}",
-                    commit=False,
-                )
-                obj.job_id = run.id
-                obj.status = "running"
-                obj.reason = None
+                with db.begin_nested():
+                    if obj.config_snapshot.get("campaign_workflow_mode") == "batch_draft":
+                        from .literature import Project, Revision
+                        from .branches import BranchHead
+                        from .qualification import current as current_qualification
+                        locked_project = db.scalar(select(Project).where(Project.id == obj.project_id)
+                                                   .with_for_update(skip_locked=True))
+                        if not locked_project:
+                            raise HTTPException(409, "Проект занят; повторите позже")
+                        if obj.config_snapshot.get("policies", {}).get("values", {}).get("mode") != "autopilot":
+                            raise HTTPException(409, "Для пакета требуется квалифицированный автоматический профиль")
+                        assessment = current_qualification(db, obj.project_id, chapter(db, obj.project_id, obj.chapter_id).book_id)
+                        if assessment.get("status") != "qualified" or not assessment.get("configuration_hash"):
+                            raise HTTPException(409, "Квалификация моделей не подтверждена; вызов не выполнен")
+                        head = db.scalar(select(BranchHead).where(BranchHead.branch_id == obj.branch_id,
+                                         BranchHead.scene_id == obj.scene_ids[obj.cursor]).with_for_update(skip_locked=True))
+                        initial = db.get(Revision, head.draft_revision_id) if head and head.draft_revision_id else None
+                        if not initial or initial.scene_id != obj.scene_ids[obj.cursor] or initial.text.strip() or head.accepted_revision_id == initial.id:
+                            raise HTTPException(409, "Следующая сцена изменилась или уже принята; вызов не выполнен")
+                    run = jobs.start(
+                        db,
+                        jobs.TaskInput(
+                            project_id=obj.project_id,
+                            scene_id=obj.scene_ids[obj.cursor],
+                            kind=obj.kind,
+                            instructions=obj.instructions,
+                            branch_id=obj.branch_id,
+                        ),
+                        key=f"campaign:{obj.id}:{obj.cursor}",
+                        commit=False,
+                    )
+                    if obj.config_snapshot.get("campaign_workflow_mode") == "batch_draft":
+                        pins = obj.config_snapshot.get("batch_pins")
+                        if not isinstance(pins, list) or len(pins) != obj.cursor:
+                            raise HTTPException(409, "Доказательства пакетного черновика повреждены")
+                        if (run.source.get("scene_revision_id") != initial.id
+                            or run.routing.get("qualification_hash") != assessment["configuration_hash"]):
+                            raise HTTPException(409, "Ревизия или квалификация изменились; вызов не выполнен")
+                        from .batch_draft_guard import validate_routes
+                        try:
+                            validate_routes(run)
+                        except ValueError as exc:
+                            raise HTTPException(409, "Маршруты моделей не подтверждены; вызов не выполнен") from exc
+                        run.routing = {**run.routing, "batch_draft": {"campaign_id": obj.id,
+                                       "cursor": obj.cursor, "pins": pins, "initial_revision_id": initial.id}}
+                    obj.job_id = run.id
+                    obj.status = "running"
+                    obj.reason = None
+                    if obj.config_snapshot.get("campaign_workflow_mode") == "batch_draft":
+                        from .batch_draft_guard import validate_campaign_pins
+                        db.flush()
+                        try:
+                            validate_campaign_pins(db, run)
+                        except ValueError as exc:
+                            raise HTTPException(409, "Контекст пакетного черновика не подтверждён") from exc
             except HTTPException as exc:
                 obj.status = "paused_provider"
                 obj.reason = str(exc.detail)
@@ -1100,6 +1253,24 @@ def tick_campaigns(db: Session):
             elif run.status == "succeeded":
                 if obj.branch_id:
                     workflow_mode = obj.config_snapshot.get("campaign_workflow_mode")
+                    if workflow_mode == "batch_draft":
+                        from .batch_draft_guard import completed_draft_pin
+                        try:
+                            pin = completed_draft_pin(db, obj, run)
+                            obj.config_snapshot = {**obj.config_snapshot,
+                                                   "batch_pins": [*obj.config_snapshot["batch_pins"], pin]}
+                            obj.cursor += 1
+                            obj.job_id = None
+                            if obj.cursor < len(obj.scene_ids):
+                                obj.status, obj.reason = "queued", None
+                            else:
+                                obj.status = "needs_audit"
+                                obj.reason = "Независимые черновики готовы к рассмотрению. Проверьте связность и примите сцены перед аудитом главы."
+                        except (HTTPException, ValueError, KeyError, TypeError, AttributeError, IndexError):
+                            obj.status = "paused_review"
+                            obj.reason = "Пакет остановлен: независимая проверка и её доказательства не подтверждены."
+                        db.commit()
+                        continue
                     if workflow_mode == "guided":
                         obj.status = "paused_review"
                         obj.reason = "Проверьте сцену и подтвердите переход к следующей."

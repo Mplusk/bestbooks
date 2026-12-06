@@ -58,6 +58,7 @@ from . import ollama_literary
 from . import chapter_finding_adjudication
 from . import scene_disclosure
 from . import revision_impact
+from . import semantic_pair_tasks
 from . import stage_graph
 
 app = FastAPI(title="BookFactory", docs_url=None, redoc_url=None, openapi_url=None)
@@ -105,6 +106,7 @@ for module in (
     chapter_finding_adjudication,
     scene_disclosure,
     revision_impact,
+    semantic_pair_tasks,
     stage_graph,
 ):
     app.include_router(module.router, prefix="/api/v1", dependencies=[Depends(auth.owner)])

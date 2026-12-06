@@ -7,10 +7,32 @@ import os
 import re
 import time
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from threading import Event as ThreadEvent, Thread
 from typing import Literal
+
+_review_request_prepared = ContextVar("review_request_prepared", default=None)
+
+
+@contextmanager
+def _review_checkpoint_scope(run, fence, role, binding):
+    callbacks = None
+    # Historical runs without an explicit frozen sequence retain their old
+    # pipeline behaviour and are not represented as checkpoint evidence.
+    if (stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE and run.kind == "review" and isinstance(run.routing.get("sequence"), list)
+        and role in {"continuity_reviewer", "style_reviewer"}):
+        from .stage_checkpoints import prepare_review_attempt, confirm_review_dispatch
+        callbacks = (
+            lambda payload, prompt, schema: prepare_review_attempt(run.id, fence, role, binding, payload, prompt, schema),
+            lambda payload, prompt, schema: confirm_review_dispatch(run.id, fence, payload, prompt, schema),
+        )
+    token = _review_request_prepared.set(callbacks)
+    try:
+        yield
+    finally:
+        _review_request_prepared.reset(token)
 
 from celery import Celery
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -30,7 +52,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import literature, semantic, lqe_edits, lqe_regression, lqe_quality
+from . import literature, semantic, lqe_edits, lqe_regression, lqe_quality, stage_checkpoints
 from . import lqe_specialists as specialists
 from .adapters import (
     DeepSeekAdapter,
@@ -2232,6 +2254,15 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
             schema = specialist["schema"]
     transport = "provider" if type(api) in {OpenAIAdapter, GeminiAdapter, GigaChatAdapter, DeepSeekAdapter, OllamaAdapter} else "test"
     response = {}
+    # Review payloads are frozen at this point; record them before even a
+    # provider-side token count can transmit the text over the network.
+    prepared = _review_request_prepared.get()
+    if prepared is not None:
+        try:
+            prepared[0](payload, sys_prompt, schema)
+        except Exception:
+            api.close()
+            raise
     token_material = sys_prompt + payload + json.dumps(schema or {})
     counter_available = True
     try:
@@ -2295,6 +2326,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     try:
         if count > cap * 0.9:
             raise ProviderError("context_overflow_required")
+        if prepared is not None:
+            prepared[1](payload, sys_prompt, schema)
         result = api.generate(
             model,
             binding["family"],
@@ -2463,6 +2496,14 @@ def execute(id):
         )
         try:
             c, available, family = get_binding(db, binding)
+            if r.routing.get("batch_draft") is not None:
+                from .batch_draft_guard import validate_campaign_pins
+                if c.provider == "gemini":
+                    raise HTTPException(409, "Google недоступен для пакетного черновика")
+                try:
+                    validate_campaign_pins(db, r)
+                except ValueError as exc:
+                    raise HTTPException(409, "Контекст пакетного черновика изменился") from exc
             from .providers import require_operation
 
             if any(binding.get(key) is not None and binding[key] != value for key, value in (
@@ -2576,22 +2617,23 @@ def execute(id):
                     for step in r.steps
                 ):
                     instructions += "\n" + lqe_quality.QUOTE_RETRY
-                record = call(
-                    binding,
-                    c,
-                    role,
-                    call_source,
-                    instructions,
-                    previous,
-                    {**r.routing.get("configuration", {}), "retry_attempts_used": attempts_used,
-                     "voice_precheck_method": r.routing.get("voice_precheck_method"),
-                     "voice_reference": r.routing.get("voice_reference"),
-                     "voice_reference_origin": voice_reference_origin,
-                     "approved_previous_voice": (r.routing.get("review_voice_context") or r.routing.get("writer_context") or {}).get("approved_voice_examples"),
-                     "specialists": r.routing.get("specialists"),
-                     "extraction_span_method": r.routing.get("extraction_span_method")},
-                    preview.add,
-                )
+                with _review_checkpoint_scope(r, fence, role, binding):
+                    record = call(
+                        binding,
+                        c,
+                        role,
+                        call_source,
+                        instructions,
+                        previous,
+                        {**r.routing.get("configuration", {}), "retry_attempts_used": attempts_used,
+                         "voice_precheck_method": r.routing.get("voice_precheck_method"),
+                         "voice_reference": r.routing.get("voice_reference"),
+                         "voice_reference_origin": voice_reference_origin,
+                         "approved_previous_voice": (r.routing.get("review_voice_context") or r.routing.get("writer_context") or {}).get("approved_voice_examples"),
+                         "specialists": r.routing.get("specialists"),
+                         "extraction_span_method": r.routing.get("extraction_span_method")},
+                        preview.add,
+                    )
                 preview.flush()
         error = None
     except Exception as exc:
@@ -2632,6 +2674,9 @@ def execute(id):
             record["status"] = "model_version_changed"
             record["reason"] = "Провайдер сообщил другую версию модели. Результат не применён."
         record["stage_index"] = r.stage
+        if (stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE and r.kind == "review"
+            and role in {"continuity_reviewer", "style_reviewer"} and isinstance(r.routing.get("sequence"), list)):
+            record["attempt_fence"] = fence
         record["fallback_index"] = next_index
         record["revision_id"] = r.source["scene_revision_id"]
         record["target_revision_id"] = r.source["scene_revision_id"]
@@ -2681,6 +2726,12 @@ def execute(id):
                 if r.routing.get("provisional_base") or (role in PAIRS and r.kind != "compare"):
                     scope.enter_context(lqe_edits.provisional(db, r))
                 with db.begin_nested():
+                    if r.routing.get("batch_draft") is not None:
+                        from .batch_draft_guard import validate_campaign_pins
+                        try:
+                            validate_campaign_pins(db, r)
+                        except ValueError as exc:
+                            raise HTTPException(409, "Контекст пакетного черновика изменился") from exc
                     if current_run_source(db, r) != r.source:
                         raise HTTPException(409, "STALE_SOURCE")
                     from .voice_signals import frozen_reference_current, previous_examples_current
@@ -2815,6 +2866,13 @@ def execute(id):
                             db, r.project_id, r.scene_id, rev, role, record["output"], branch_id
                         )
                         r.steps = [*r.steps[:-1], dict(record)]
+                        if r.kind == "review" and stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE:
+                            from .stage_checkpoints import finish_review_attempt
+                            from sqlalchemy.exc import SQLAlchemyError
+                            try:
+                                finish_review_attempt(db, r, fence, record)
+                            except (ValueError, SQLAlchemyError) as exc:
+                                raise HTTPException(409, "CHECKPOINT_INTEGRITY") from exc
                     elif role in {"architect", "planner", "summarizer"} and "proposal_reviewer" not in r.routing.get("sequence", []):
                         r.status, r.error, r.lease = "paused_review", "Старый запуск без независимой проверки. Запустите предложение заново.", 0
                         log(db, r)
@@ -2994,8 +3052,14 @@ def execute(id):
                             )
                 else:
                     r.status = "paused_user" if pending == "pause_requested" else "queued"
-            except HTTPException:
-                r.status, r.error = "paused_stale", "Ревизия изменилась во время вызова"
+            except HTTPException as exc:
+                if exc.detail == "CHECKPOINT_INTEGRITY":
+                    r.status, r.error = "paused_review", "Не подтверждён снимок запроса; повтор остановлен"
+                    record.pop("validation_id", None)
+                    record["status"] = "checkpoint_invalid"
+                    r.steps = [*r.steps[:-1], dict(record)]
+                else:
+                    r.status, r.error = "paused_stale", "Ревизия изменилась во время вызова"
                 if role == "writer" and record.get("output"):
                     try:
                         with db.begin_nested():

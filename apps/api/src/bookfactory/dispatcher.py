@@ -16,6 +16,7 @@ def dispatch():
     from .anchor_disclosure import DisclosureTask
     from .anchor_disclosure_worker import review_anchor_disclosure
     from .scene_disclosure import SceneDisclosure, enabled as scene_disclosure_enabled, run_review as run_scene_disclosure
+    from .semantic_pair_tasks import SemanticPairTask, execute as execute_semantic_pair
 
     jobs = []
     audits = []
@@ -23,7 +24,16 @@ def dispatch():
     finding_reviews = []
     disclosures = []
     scene_disclosures = []
+    semantic_pairs = []
     with SessionLocal.begin() as db:
+        for task in db.scalars(select(SemanticPairTask).where(
+            SemanticPairTask.status == 'running', SemanticPairTask.lease < now()).with_for_update(skip_locked=True)):
+            task.status, task.error, task.fence, task.lease = (
+                'unknown_remote_outcome', 'Потеряна связь с исполнителем', task.fence + 1, 0)
+        for task in db.scalars(select(SemanticPairTask).where(
+            SemanticPairTask.status == 'queued', SemanticPairTask.due <= now()).limit(4).with_for_update(skip_locked=True)):
+            semantic_pairs.append(task.id)
+            task.due = now() + 30
         for r in db.scalars(
             select(Run)
             .where(Run.status == "waiting_retry", Run.due <= now())
@@ -138,6 +148,8 @@ def dispatch():
         review_anchor_disclosure.apply_async(args=[id], retry=False)
     for id in scene_disclosures:
         run_scene_disclosure.apply_async(args=[id], retry=False)
+    for id in semantic_pairs:
+        execute_semantic_pair.apply_async(args=[id], retry=False)
     for id in jobs:
         execute.apply_async(args=[id], retry=False)
 

@@ -433,7 +433,7 @@ def values(obj, names):
 def remap_refs(value, ids, field=""):
     # Text can itself look like a UUID; only fields that actually carry
     # references and snapshot dictionary keys are eligible for remapping.
-    if field in {"archived_story_event_bundle", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle"}:
+    if field in {"archived_story_event_bundle", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair"}:
         # Original run IDs and hashes are evidence, not local references.
         return value
     if isinstance(value, str):
@@ -771,6 +771,9 @@ def export_archive(
 ):
     # Serialize the complete snapshot with project-scoped author writes.
     p = project(db, project_id, lock=True)
+    from .batch_draft_archive import require_portable_batch_state, require_portable_stage_reuse_state
+    require_portable_batch_state(db, project_id)
+    require_portable_stage_reuse_state(db, project_id)
     from .omission_canon import OmissionCanonProvenance
     if not include_evidence and db.scalar(select(OmissionCanonProvenance.id).where(OmissionCanonProvenance.project_id == project_id).limit(1)):
         raise HTTPException(409, "Экспорт происхождения канонических пропусков пока не поддерживается")
@@ -1139,12 +1142,56 @@ def export_archive(
     ).all()
     history = [
         {"id": x.id, "kind": x.kind, "data": safe_data(x.kind, x.data,
-            include_history_payload or (include_evidence and x.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage"}))}
+            include_history_payload or (include_evidence and x.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair"}))}
         for x in db.scalars(
             select(ArchiveHistory).where(ArchiveHistory.project_id == project_id)
         ).all()
     ]
     history += history_from_live(db, project_id, include_history_payload)
+    from .semantic_pair_tasks import SemanticPairTask
+    try:
+        with db.begin_nested():
+            semantic_tasks = db.scalars(select(SemanticPairTask).where(
+                SemanticPairTask.project_id == project_id).order_by(SemanticPairTask.id).with_for_update(nowait=True)).all()
+            if (semantic_tasks or any(h["kind"] == "semantic_pair" for h in history)) and not include_evidence:
+                raise HTTPException(409, "Для истории семантических сравнений необходим архив с доказательствами")
+            if semantic_tasks:
+                from .semantic_pair_archive import capture
+                for task in semantic_tasks:
+                    bundle = capture(task)
+                    archive_evidence.check_sensitive(bundle)
+                    history.append({"id": task.id, "kind": "semantic_pair", "data": {"archived_semantic_pair": bundle}})
+    except (OperationalError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise HTTPException(409, "Нельзя перенести историю семантических сравнений без потерь") from exc
+    # Snapshot all attempts, including preflight-only and unknown outcomes.
+    # Lock runs without waiting while the project lock is held to avoid a
+    # project/run lock cycle with an executing worker.
+    from .stage_checkpoints import StageAttemptPlan, StageAttemptDispatch, StageCheckpoint
+    plans = db.scalars(select(StageAttemptPlan).where(StageAttemptPlan.project_id == project_id).order_by(StageAttemptPlan.id)).all()
+    stage_history = [h for h in history if h["kind"] == "stage_attempt"]
+    if (plans or stage_history) and not include_evidence:
+        raise HTTPException(409, "Для истории этапов необходим архив с доказательствами")
+    if plans:
+        from .portable_stage_checkpoint import build_attempt
+        try:
+            with db.begin_nested():
+                attempt_runs = {r.id: r for r in db.scalars(select(Run).where(
+                    Run.project_id == project_id, Run.id.in_({x.run_id for x in plans})).with_for_update(nowait=True)).all()}
+                for plan in plans:
+                    run = attempt_runs.get(plan.run_id)
+                    dispatch = db.scalar(select(StageAttemptDispatch).where(StageAttemptDispatch.run_id == plan.run_id,
+                                                                          StageAttemptDispatch.fence == plan.fence))
+                    cp = db.scalar(select(StageCheckpoint).where(StageCheckpoint.run_id == plan.run_id,
+                                                               StageCheckpoint.stage_index == plan.stage_index))
+                    if cp and (cp.commitment or {}).get("plan_id") != plan.id:
+                        cp = None  # Another attempt on the same stage completed.
+                    validation = db.get(Validation, (cp.commitment or {}).get("validation_id")) if cp else None
+                    if not run:
+                        raise ValueError("Нет исходного запуска этапа")
+                    bundle = build_attempt(run, plan, dispatch, cp, validation)
+                    history.append({"id": plan.id, "kind": "stage_attempt", "data": {"archived_stage_attempt": bundle}})
+        except (OperationalError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise HTTPException(409, "Нельзя перенести историю попыток этапов без потерь") from exc
     triage_reports = {c.validation_id for c in commits if isinstance((db.get(Validation, c.validation_id).coverage or {}).get("triage"), dict)}
     if triage_reports and not include_evidence:
         raise HTTPException(409, "Для переноса разбора замечаний нужен архив с доказательствами")
@@ -1457,7 +1504,7 @@ def export_archive(
             for x in historical_books
         ],
     )
-    if data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("approved_decision_ids") for r in data.validations):
+    if data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("approved_decision_ids") for r in data.validations):
         try:
             validate_archive(data, allow_original_canon=include_evidence)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -2070,10 +2117,55 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
         "chapter_finding_review": {"archived_chapter_finding_bundle"},
         "scene_disclosure": {"archived_scene_disclosure_bundle"},
         "scene_triage": {"archived_scene_triage_bundle"},
+        "stage_attempt": {"archived_stage_attempt"},
+        "semantic_pair": {"archived_semantic_pair"},
     }
     for history in data.history:
         if history.kind not in allowed_history or set(history.data) - allowed_history[history.kind]:
             raise ValueError("Некорректная историческая запись")
+        if history.kind == "semantic_pair":
+            from .semantic_pair_archive import verify_package
+            if not allow_original_canon or set(history.data) != {"archived_semantic_pair"}:
+                raise ValueError("История сравнения требует восстановления с исходными ID")
+            bundle = history.data["archived_semantic_pair"]
+            archive_evidence.check_sensitive(bundle)
+            verify_package(bundle)
+            if bundle["id"] != history.id or bundle["project_id"] != data.source_project_id:
+                raise ValueError("Сравнение не принадлежит исходному проекту")
+            snapshot = bundle["snapshot"]
+            if snapshot.get("branch_id") is not None and snapshot["branch_id"] not in branches:
+                raise ValueError("История сравнения ссылается на отсутствующую ветку")
+            old, new = revs.get(snapshot.get("before_revision_id")), revs.get(snapshot.get("after_revision_id"))
+            if (not old or not new or old.scene_id != bundle["scene_id"] or new.scene_id != bundle["scene_id"]
+                or old.text != snapshot.get("before_text") or new.text != snapshot.get("after_text")
+                or old.sha256 != snapshot.get("before_sha256") or new.sha256 != snapshot.get("after_sha256")
+                or hashlib.sha256(old.text.encode()).hexdigest() != snapshot.get("before_raw_sha256")
+                or hashlib.sha256(new.text.encode()).hexdigest() != snapshot.get("after_raw_sha256")
+                or (old.id != new.id and new.parent_id != old.id)):
+                raise ValueError("История сравнения не соответствует ревизиям")
+        if history.kind == "stage_attempt":
+            from .portable_stage_checkpoint import verify_attempt
+            if not allow_original_canon or set(history.data) != {"archived_stage_attempt"}:
+                raise ValueError("История этапов требует восстановления с исходными ID")
+            bundle = history.data["archived_stage_attempt"]
+            if not isinstance(bundle, dict) or bundle.get("plan_id") != history.id:
+                raise ValueError("Не совпадает идентификатор попытки")
+            plan = bundle.get("plan")
+            revision = revs.get(plan.get("revision_id")) if isinstance(plan, dict) else None
+            if not revision:
+                raise ValueError("Не найдена ревизия попытки")
+            verify_attempt(bundle, data.source_project_id, revision)
+            branch_id = plan["source_snapshot"].get("branch_id")
+            if branch_id is not None and branch_id not in branches:
+                raise ValueError("История этапа ссылается на отсутствующую ветку")
+            if bundle.get("completed") is not None:
+                embedded = bundle["completed"].get("validation", {})
+                report = reports.get(embedded.get("id"))
+                if (not report or data.source_project_id != embedded.get("project_id")
+                    or report.scene_id != embedded.get("scene_id") or report.revision_id != embedded.get("revision_id")
+                    or report.status != embedded.get("status") or report.coverage != embedded.get("coverage")
+                    or report.issues != embedded.get("issues")):
+                    raise ValueError("История этапа не соответствует сохранённому отчёту")
         if history.kind == "scene_triage":
             from .portable_triage import verify
             if not allow_original_canon or set(history.data) != {"archived_scene_triage_bundle"}:

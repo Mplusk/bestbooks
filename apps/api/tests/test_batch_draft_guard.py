@@ -1,0 +1,262 @@
+"""Synthetic fingerprints, without provider calls or model authority."""
+
+import copy
+from types import SimpleNamespace as Row
+
+import pytest
+
+from bookfactory.batch_draft_guard import capture, unchanged, validate_independent_source, validate_campaign_pins, validate_routes
+from bookfactory import branches, campaigns, jobs, literature, semantic
+from bookfactory.literature import digest, manifest_hash
+from test_campaigns import client  # noqa: F401
+
+
+def rows():
+    source = {"branch_id": "branch", "scene_revision_id": "rev", "canon": ["fact"]}
+    head = Row(branch_id="branch", scene_id="scene", draft_revision_id="rev", accepted_revision_id="old")
+    revision = Row(id="rev", scene_id="scene", text="Текст\r\nСцена", sha256=digest("Текст\r\nСцена"))
+    report = Row(id="report", project_id="project", scene_id="scene", revision_id="rev", status="PASS",
+                 coverage={"kind": "final_validation", "branch_id": "branch", "not_run": [],
+                           "source_manifest_hash": manifest_hash(source)}, issues=[])
+    output = {"id": report.id, "status": "PASS", "scene_id": "scene", "revision_id": "rev",
+              "coverage": copy.deepcopy(report.coverage), "issues": []}
+    run = Row(id="run", project_id="project", scene_id="scene", status="succeeded", error=None,
+              source=copy.deepcopy(source), routing={"sequence": ["writer"]},
+              steps=[{"role": "final_validate", "status": "PASS", "output": output}])
+    return ["project", "branch", "scene", head, revision, run, report, source]
+
+
+def test_pin_records_no_prose_and_does_not_accept():
+    args = rows()
+    pin = capture(*args)
+    assert unchanged(pin, *args)
+    assert "Текст" not in repr(pin)
+    assert args[3].accepted_revision_id == "old"
+
+
+@pytest.mark.parametrize("change", ["draft", "accepted", "text", "scope", "source", "route", "step", "coverage", "issue", "outcome"])
+def test_pin_detects_changes(change):
+    args = rows()
+    pin = capture(*args)
+    head, revision, run, report, source = args[3:]
+    if change == "draft": head.draft_revision_id = "other"
+    if change == "accepted": head.accepted_revision_id = "rev"
+    if change == "text": revision.text = revision.text.replace("\r\n", "\n")
+    if change == "scope": run.project_id = "other"
+    if change == "source": source["canon"].append("other")
+    if change == "route": run.routing["sequence"].append("other")
+    if change == "step": run.steps[0]["output"]["id"] = "other"
+    if change == "coverage": report.coverage["not_run"] = ["style"]
+    if change == "issue": report.issues.append({"severity": "major"})
+    if change == "outcome": run.error = "unknown_remote_outcome"
+    assert not unchanged(pin, *args)
+
+
+def test_duplicate_final_checks_and_corrupt_pins_fail_closed():
+    args = rows()
+    pin = capture(*args)
+    assert not unchanged({**pin, "extra": True}, *args)
+    args[5].steps.append(copy.deepcopy(args[5].steps[0]))
+    assert not unchanged(pin, *args)
+
+
+@pytest.mark.parametrize('bad', ['google', 'fallback', 'same_model', 'unresolved'])
+def test_batch_rejects_bad_routes_before_network(bad):
+    bindings = {'writer': {'provider': 'openai', 'model': 'author'},
+                'continuity_reviewer': {'provider': 'deepseek', 'model': 'critic-one'},
+                'style_reviewer': {'provider': 'ollama', 'model': 'critic-two'}}
+    run = Row(routing={'sequence': list(bindings), 'bindings': bindings})
+    validate_routes(run)
+    if bad == 'google': bindings['style_reviewer']['provider'] = 'gemini'
+    if bad == 'fallback': bindings['style_reviewer']['fallbacks'] = [{'provider': 'gemini', 'model': 'x'}]
+    if bad == 'same_model': bindings['style_reviewer']['model'] = 'critic-one'
+    if bad == 'unresolved': bindings['writer']['model'] = ''
+    with pytest.raises(ValueError): validate_routes(run)
+
+
+def test_working_branch_only_uses_confirmed_main_facts(client):
+    project = client.post('/api/v1/projects', json={'title': 'Мир'}).json()
+    base = '/api/v1/projects/' + project['id']
+    book = client.post(base + '/books', json={'title': 'Книга'}).json()
+    scene = client.post(base + '/books/' + book['id'] + '/scenes', json={'title': 'Сцена', 'text': ''}).json()
+    branch = client.post(base + '/branches', json={'title': 'Черновики'}).json()
+    run = Row(project_id=project['id'], source={'branch_id': branch['id'], 'canon': []},
+              routing={'writer_context': {'method': 'writer-context-v1', 'previous_scene': None,
+                                           'prior_scene_summaries': []}})
+    with client.factory.begin() as db:
+        validate_independent_source(db, run)
+        run.routing['writer_context']['previous_scene'] = {'text': 'Чужой черновик'}
+        with pytest.raises(ValueError): validate_independent_source(db, run)
+
+
+def test_batch_is_disabled_in_production_by_default(client):
+    project = client.post('/api/v1/projects', json={'title': 'Мир'}).json()
+    base = '/api/v1/projects/' + project['id']
+    book = client.post(base + '/books', json={'title': 'Книга'}).json()
+    scene = client.post(base + '/books/' + book['id'] + '/scenes', json={'title': 'Сцена', 'text': ''}).json()
+    chapter = client.post(base + '/books/' + book['id'] + '/chapters', json={'title': 'Глава'}).json()
+    branch = client.post(base + '/branches', json={'title': 'Черновики'}).json()
+    response = client.post('/api/v1/campaigns', headers={'Idempotency-Key': 'disabled'}, json={
+        'project_id': project['id'], 'chapter_id': chapter['id'], 'branch_id': branch['id'],
+        'scene_ids': [scene['id']], 'kind': 'write', 'workflow_mode': 'batch_draft'})
+    assert response.status_code == 409 and 'недоступен' in response.text
+
+
+def test_batch_campaign_pins_context_before_any_model_call(client, monkeypatch):
+    monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', True)
+    project = client.post('/api/v1/projects', json={'title': 'Мир'}).json()
+    base = '/api/v1/projects/' + project['id']
+    book = client.post(base + '/books', json={'title': 'Книга'}).json()
+    scene = client.post(base + '/books/' + book['id'] + '/scenes', json={'title': 'Сцена', 'text': ''}).json()
+    chapter = client.post(base + '/books/' + book['id'] + '/chapters', json={'title': 'Глава'}).json()
+    assert client.post(base + '/chapters/' + chapter['id'] + '/scenes', json={'scene_id': scene['id'], 'order': 0}).status_code == 201
+    branch = client.post(base + '/branches', json={'title': 'Черновики'}).json()
+    with client.factory.begin() as db:
+        db.add(semantic.SceneScope(scene_id=scene['id'], project_id=project['id'], at=0, reading_order=0, layer='reality'))
+    response = client.post('/api/v1/campaigns', headers={'Idempotency-Key': 'batch'}, json={
+        'project_id': project['id'], 'chapter_id': chapter['id'], 'branch_id': branch['id'],
+        'scene_ids': [scene['id']], 'kind': 'write', 'workflow_mode': 'batch_draft'})
+    assert response.status_code == 202, response.text
+    from bookfactory import qualification
+    monkeypatch.setattr(qualification, 'current', lambda *args: {'status': 'qualified', 'configuration_hash': 'synthetic'})
+    with client.factory.begin() as db:
+        obj = db.get(campaigns.Campaign, response.json()['id'])
+        config = copy.deepcopy(obj.config_snapshot)
+        config['policies']['values']['mode'] = 'autopilot'
+        obj.config_snapshot = config
+
+    def fake_start(db, data, key, commit):
+        run = jobs.Run(id=literature.uid(), project_id=data.project_id, scene_id=data.scene_id, kind=data.kind,
+            request_key=key, body_hash='synthetic', status='queued', source={'branch_id': data.branch_id, 'canon': [],
+                    'scene_revision_id': scene['revision_id']},
+            routing={'writer_context': {'method': 'writer-context-v1', 'previous_scene': None,
+                                        'prior_scene_summaries': []}, 'qualification_hash': 'synthetic',
+                     'sequence': ['writer', 'continuity_reviewer', 'style_reviewer'], 'bindings': {
+                        'writer': {'provider': 'openai', 'model': 'author'},
+                        'continuity_reviewer': {'provider': 'deepseek', 'model': 'critic-one'},
+                        'style_reviewer': {'provider': 'ollama', 'model': 'critic-two'}}}, steps=[], instructions='')
+        db.add(run)
+        db.flush()
+        return run
+
+    monkeypatch.setattr(jobs, 'start', fake_start)
+    with client.factory() as db:
+        campaigns.tick_campaigns(db)
+    campaign = client.get('/api/v1/campaigns/' + response.json()['id']).json()
+    assert campaign['status'] == 'running'
+    with client.factory.begin() as db:
+        run = db.get(jobs.Run, campaign['job_id'])
+        validate_campaign_pins(db, run)
+        head = db.get(branches.BranchHead, (branch['id'], scene['id']))
+        head.accepted_revision_id = scene['revision_id']
+        db.flush()
+        with pytest.raises(ValueError): validate_campaign_pins(db, run)
+        head.accepted_revision_id = None
+        db.flush()
+        run.routing['writer_context']['previous_scene'] = None
+        fact = literature.Fact(id=literature.uid(), project_id=project['id'], subject='Кот',
+                               predicate='нашёл', value='ключ', status='proposal', source_revision_id=scene['revision_id'])
+        db.add(fact)
+        db.flush()
+        run.source['canon'] = [{'id': fact.id, 'source_revision_id': fact.source_revision_id,
+                                'subject': fact.subject, 'predicate': fact.predicate, 'value': fact.value}]
+        with pytest.raises(ValueError): validate_independent_source(db, run)
+
+
+@pytest.mark.parametrize('blocker', ['unqualified', 'edited_second_scene'])
+def test_batch_preflight_never_calls_model_for_unqualified_or_edited_scene(client, monkeypatch, blocker):
+    monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', True)
+    from bookfactory import qualification, settings
+    original_snapshot = settings.snapshot
+    def autopilot_snapshot(db):
+        value = original_snapshot(db)
+        value['policies']['values']['mode'] = 'autopilot'
+        return value
+    monkeypatch.setattr(settings, 'snapshot', autopilot_snapshot)
+    monkeypatch.setattr(qualification, 'current', lambda *args: {
+        'status': 'unverified' if blocker == 'unqualified' else 'qualified', 'configuration_hash': 'synthetic'})
+    project = client.post('/api/v1/projects', json={'title': 'Мир'}).json()
+    base = '/api/v1/projects/' + project['id']
+    book = client.post(base + '/books', json={'title': 'Книга'}).json()
+    scenes = [client.post(base + '/books/' + book['id'] + '/scenes', json={'title': str(i), 'text': ''}).json() for i in range(2)]
+    chapter = client.post(base + '/books/' + book['id'] + '/chapters', json={'title': 'Глава'}).json()
+    for i, scene in enumerate(scenes):
+        client.post(base + '/chapters/' + chapter['id'] + '/scenes', json={'scene_id': scene['id'], 'order': i})
+    branch = client.post(base + '/branches', json={'title': 'Черновики'}).json()
+    with client.factory.begin() as db:
+        for i, scene in enumerate(scenes):
+            db.add(semantic.SceneScope(scene_id=scene['id'], project_id=project['id'], at=i, reading_order=i, layer='reality'))
+    response = client.post('/api/v1/campaigns', headers={'Idempotency-Key': 'batch'}, json={
+        'project_id': project['id'], 'chapter_id': chapter['id'], 'branch_id': branch['id'],
+        'scene_ids': [s['id'] for s in scenes], 'kind': 'write', 'workflow_mode': 'batch_draft'})
+    assert response.status_code == 202, response.text
+    if blocker == 'edited_second_scene':
+        edit = client.put(base + '/branches/' + branch['id'] + '/scenes/' + scenes[1]['id'],
+                          json={'text': 'Уже написано', 'expected_revision_id': scenes[1]['revision_id']})
+        assert edit.status_code == 200
+        with client.factory.begin() as db:
+            obj = db.get(campaigns.Campaign, response.json()['id'])
+            obj.cursor = 1
+            obj.config_snapshot = {**obj.config_snapshot, 'batch_pins': [{}]}
+    calls = []
+    monkeypatch.setattr(jobs, 'start', lambda *args, **kwargs: calls.append(True))
+    with client.factory() as db:
+        campaigns.tick_campaigns(db)
+    campaign = client.get('/api/v1/campaigns/' + response.json()['id']).json()
+    assert campaign['status'] == 'paused_provider' and not calls
+
+
+def test_real_executor_discards_stale_writer_result_on_test_transport(client, monkeypatch):
+    monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', True)
+    from contextlib import nullcontext
+    from bookfactory import capabilities, permits, providers, voice_signals, writer_context
+
+    project = client.post('/api/v1/projects', json={'title': 'Мир'}).json()
+    base = '/api/v1/projects/' + project['id']
+    book = client.post(base + '/books', json={'title': 'Книга'}).json()
+    scene = client.post(base + '/books/' + book['id'] + '/scenes', json={'title': 'Сцена', 'text': ''}).json()
+    chapter = client.post(base + '/books/' + book['id'] + '/chapters', json={'title': 'Глава'}).json()
+    branch = client.post(base + '/branches', json={'title': 'Черновики'}).json()
+    context = {'method': 'writer-context-v1', 'previous_scene': None, 'prior_scene_summaries': []}
+    source = {'project_id': project['id'], 'scene_id': scene['id'], 'scene_revision_id': scene['revision_id'],
+              'branch_id': branch['id'], 'canon': [], 'text': ''}
+    campaign_id, run_id = literature.uid(), literature.uid()
+    marker = {'campaign_id': campaign_id, 'cursor': 0, 'pins': [], 'initial_revision_id': scene['revision_id']}
+    with client.factory.begin() as db:
+        db.add(campaigns.Campaign(id=campaign_id, project_id=project['id'], chapter_id=chapter['id'],
+            branch_id=branch['id'], request_key='test', body_hash='test', scene_ids=[scene['id']], kind='write',
+            config_snapshot={'campaign_workflow_mode': 'batch_draft', 'batch_pins': []}, cursor=0,
+            job_id=run_id, status='running'))
+        db.add(jobs.Run(id=run_id, project_id=project['id'], scene_id=scene['id'], kind='write',
+            body_hash='test', status='queued', stage=0, source=source, instructions='', steps=[],
+            routing={'batch_draft': marker, 'sequence': ['writer', 'extractor'],
+                     'bindings': {'writer': {'provider': 'openai', 'model': 'author', 'family': 'test'}},
+                     'writer_context': context, 'writer_context_sha256': literature.manifest_hash(context)}))
+    monkeypatch.setattr(jobs, 'SessionLocal', client.factory)
+    monkeypatch.setattr(jobs, 'get_binding', lambda *_: (Row(id='test', provider='openai', generation=None), Row(), 'test'))
+    monkeypatch.setattr(providers, 'require_operation', lambda *args, **kwargs: None)
+    monkeypatch.setattr(voice_signals, 'frozen_reference_current', lambda *_: True)
+    monkeypatch.setattr(voice_signals, 'previous_examples_current', lambda *_: True)
+    monkeypatch.setattr(writer_context, 'build', lambda *_args, **_kwargs: context)
+    monkeypatch.setattr(jobs, 'current_run_source', lambda _db, run: run.source)
+    monkeypatch.setattr(jobs, 'heartbeat', lambda *_args: nullcontext())
+    monkeypatch.setattr(permits, 'permit', lambda *_args: nullcontext())
+    monkeypatch.setattr(capabilities, 'observe', lambda *_args: None)
+    changed = {}
+    def fake_call(*_args, **_kwargs):
+        with client.factory.begin() as db:
+            revision = literature.Revision(id=literature.uid(), scene_id=scene['id'], parent_id=scene['revision_id'],
+                text='Авторская правка', sha256=literature.digest('Авторская правка'), source='manual')
+            db.add(revision)
+            db.flush()
+            db.get(branches.BranchHead, (branch['id'], scene['id'])).draft_revision_id = revision.id
+            changed['revision'] = revision.id
+        return {'role': 'writer', 'status': 'succeeded', 'output': 'Синтетический текст',
+                'provider': 'openai', 'model': 'author', 'actual_model': 'author', 'transport': 'test'}
+    monkeypatch.setattr(jobs, 'call', fake_call)
+    jobs.execute.run(run_id)
+    with client.factory() as db:
+        run = db.get(jobs.Run, run_id)
+        assert run.status == 'paused_stale'
+        assert db.get(branches.BranchHead, (branch['id'], scene['id'])).draft_revision_id == changed['revision']
+        assert all(step.get('transport') != 'provider' for step in run.steps)

@@ -1,0 +1,85 @@
+"""Synthetic local evidence, no provider calls and no executable reuse path."""
+import copy
+import hashlib
+import json
+from sqlalchemy import select
+from bookfactory import jobs, literature, review_reuse
+from bookfactory.stage_checkpoints import StageAttemptPlan, StageAttemptDispatch, prepare_review_attempt, confirm_review_dispatch, finish_review_attempt
+from test_stage_checkpoints import setup_run
+from test_private_workspace import site  # noqa: F401
+
+
+def test_candidate_requires_exact_request_and_live_origin(site, monkeypatch):
+    factory, old_id, source = setup_run(site, monkeypatch)
+    binding = {'provider':'ollama', 'model':'model-a', 'family':'test', 'credential_generation':1}
+    extractor = {'role':'extractor', 'status':'succeeded', 'output':{'facts':[]}, 'extraction':{'ids':[], 'rejected':[]}}
+    with factory.begin() as s:
+        old = s.get(jobs.Run, old_id)
+        old.routing = {**old.routing, 'bindings':{'continuity_reviewer':binding}}
+        old.steps = [extractor]
+    payload, prompt, schema = '{}', 'system', {'type':'object'}
+    prepare_review_attempt(old_id, 4, 'continuity_reviewer', binding, payload, prompt, schema)
+    confirm_review_dispatch(old_id, 4, payload, prompt, schema)
+    with factory.begin() as s:
+        old = s.get(jobs.Run, old_id)
+        record = {'role':'continuity_reviewer', 'stage_index':1, 'attempt_fence':4, 'status':'succeeded',
+                  'output':{'findings':[], 'summary':'ok'}, 'provider':'ollama', 'model':'model-a',
+                  'actual_model':'model-a', 'transport':'provider',
+                  'source_hash':hashlib.sha256(payload.encode()).hexdigest(),
+                  'prompt_sha256':hashlib.sha256(prompt.encode()).hexdigest(),
+                  'schema_sha256':hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest()}
+        record['validation_id'] = literature.save_ai_review(s, old.project_id, old.scene_id, source['scene_revision_id'], record['role'], record['output'])
+        old.steps = [extractor, dict(record)]
+        assert finish_review_attempt(s, old, 4, record)
+        old.status = 'succeeded'
+        current = jobs.Run(id=literature.uid(),project_id=old.project_id,scene_id=old.scene_id,kind='review',
+                           body_hash='y'*64,status='running',stage=1,source=copy.deepcopy(old.source),
+                           routing=copy.deepcopy(old.routing),steps=[{**extractor, 'status':'reused',
+                               'origin_run_id':old_id, 'reused_for_manifest_hash':literature.manifest_hash(source)}])
+        s.add(current); current_id=current.id
+    # Extraction's independent validator has a separate integration suite; this
+    # fixture checks that the reviewer gate invokes it and checks the origin.
+    monkeypatch.setattr(jobs, 'valid_reused_extraction', lambda db, run, step: step.get('origin_run_id') == old_id)
+    with factory() as s:
+        plan = s.scalar(select(StageAttemptPlan).where(StageAttemptPlan.run_id == old_id))
+        current = s.get(jobs.Run, current_id)
+        assert review_reuse.verified_candidate(s,current,plan.id,'continuity_reviewer',binding,payload,prompt,schema)['origin_run_id'] == old_id
+        reused = review_reuse.materialize(s,current,plan.id,'continuity_reviewer',binding,payload,prompt,schema,current.fence)
+        assert reused['status'] == 'reused' and reused['origin_run_id'] == old_id
+        assert reused['validation_id'] != record['validation_id']
+        current.steps = [*current.steps, reused]
+        current.stage = 2; current.status = 'succeeded'
+        assert review_reuse.valid_materialized(s,current,'continuity_reviewer',reused)
+        assert review_reuse.reviewer_identity(s,current,'continuity_reviewer',reused)['actual_model'] == 'model-a'
+        damaged = copy.deepcopy(reused); damaged['output']['summary'] = 'изменено'
+        assert not review_reuse.valid_materialized(s,current,'continuity_reviewer',damaged)
+        assert review_reuse.reviewer_identity(s,current,'continuity_reviewer',damaged) is None
+        previous = current.steps
+        current.steps = [{**previous[0], 'origin_run_id':'other'}, previous[1]]
+        assert not review_reuse.valid_materialized(s,current,'continuity_reviewer',reused)
+        current.steps = previous
+        new_validation = s.get(literature.Validation,reused['validation_id'])
+        original_issues = new_validation.issues
+        new_validation.issues = [{'message':'подмена'}]
+        assert not review_reuse.valid_materialized(s,current,'continuity_reviewer',reused)
+        new_validation.issues = original_issues
+        current.steps = current.steps[:1]; current.stage = 1; current.status = 'running'
+        assert review_reuse.verified_candidate(s,current,plan.id,'continuity_reviewer',binding,payload+'x',prompt,schema) is None
+        assert review_reuse.verified_candidate(s,current,plan.id,'continuity_reviewer',binding,payload,prompt+'x',schema) is None
+        assert review_reuse.verified_candidate(s,current,plan.id,'continuity_reviewer',{**binding,'model':'other'},payload,prompt,schema) is None
+        current.steps = [{**current.steps[0], 'origin_run_id':'other'}]
+        assert review_reuse.verified_candidate(s,current,plan.id,'continuity_reviewer',binding,payload,prompt,schema) is None
+        current.steps = [{**current.steps[0], 'origin_run_id':old_id}]
+        current.stage = 2
+        assert review_reuse.verified_candidate(s,current,plan.id,'continuity_reviewer',binding,payload,prompt,schema) is None
+        current.stage = 1
+        old = s.get(jobs.Run, old_id)
+        old.error = 'any error'
+        assert review_reuse.verified_candidate(s,current,plan.id,'continuity_reviewer',binding,payload,prompt,schema) is None
+        old.error = None
+        s.add(StageAttemptDispatch(id=literature.uid(),project_id=current.project_id,run_id=old_id,
+             fence=99,plan_id=plan.id,dispatch={},dispatch_hash='x'*64))
+        s.flush()
+        assert review_reuse.verified_candidate(s,current,plan.id,'continuity_reviewer',binding,payload,prompt,schema) is None
+        current.source = {**current.source, 'text':'changed'}
+        assert review_reuse.verified_candidate(s,current,plan.id,'continuity_reviewer',binding,payload,prompt,schema) is None

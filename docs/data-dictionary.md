@@ -69,6 +69,11 @@ erDiagram
     retrieval_vectors
     routing_revisions
     scene_disclosure_tasks
+    semantic_pair_tasks
+    stage_attempt_dispatches
+    stage_attempt_plans
+    stage_checkpoints
+    stage_reuse_decisions
     storyline_deadlines
     style_card_revisions
     text_ru_checks
@@ -244,6 +249,17 @@ erDiagram
     retrieval_chunks ||--o{ retrieval_vectors : "chunk_id"
     literature_projects ||--o{ scene_disclosure_tasks : "project_id"
     literature_scenes ||--o{ scene_disclosure_tasks : "target_scene_id"
+    literature_projects ||--o{ semantic_pair_tasks : "project_id"
+    literature_scenes ||--o{ semantic_pair_tasks : "scene_id"
+    stage_attempt_plans ||--o{ stage_attempt_dispatches : "plan_id"
+    literature_projects ||--o{ stage_attempt_dispatches : "project_id"
+    editorial_runs ||--o{ stage_attempt_dispatches : "run_id"
+    literature_projects ||--o{ stage_attempt_plans : "project_id"
+    editorial_runs ||--o{ stage_attempt_plans : "run_id"
+    literature_projects ||--o{ stage_checkpoints : "project_id"
+    editorial_runs ||--o{ stage_checkpoints : "run_id"
+    literature_projects ||--o{ stage_reuse_decisions : "project_id"
+    editorial_runs ||--o{ stage_reuse_decisions : "run_id"
     literature_books ||--o{ storyline_deadlines : "due_book_id"
     world_entities ||--o{ storyline_deadlines : "entity_id"
     literature_projects ||--o{ storyline_deadlines : "project_id"
@@ -1127,6 +1143,73 @@ erDiagram
 | `fence` | INTEGER | нет | — |
 | `due` | INTEGER | нет | — |
 | `created_at` | INTEGER | нет | — |
+
+## semantic_pair_tasks
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `request_key` | VARCHAR(128) | нет | — |
+| `body_hash` | VARCHAR(64) | нет | — |
+| `status` | VARCHAR(32) | нет | — |
+| `snapshot` | JSON | нет | — |
+| `routes` | JSON | нет | — |
+| `configuration` | JSON | нет | — |
+| `attempts` | JSON | нет | — |
+| `result` | JSON | да | — |
+| `error` | VARCHAR(160) | да | — |
+| `created_at` | INTEGER | нет | — |
+| `due` | INTEGER | нет | — |
+| `lease` | INTEGER | нет | — |
+| `fence` | INTEGER | нет | — |
+
+## stage_attempt_dispatches
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `fence` | INTEGER | нет | — |
+| `plan_id` | VARCHAR(36) | нет | stage_attempt_plans.id |
+| `dispatch` | JSON | нет | — |
+| `dispatch_hash` | VARCHAR(64) | нет | — |
+
+## stage_attempt_plans
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `fence` | INTEGER | нет | — |
+| `stage_index` | INTEGER | нет | — |
+| `plan` | JSON | нет | — |
+| `plan_hash` | VARCHAR(64) | нет | — |
+
+## stage_checkpoints
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `stage_index` | INTEGER | нет | — |
+| `commitment` | JSON | нет | — |
+| `commitment_hash` | VARCHAR(64) | нет | — |
+
+## stage_reuse_decisions
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `stage_index` | INTEGER | нет | — |
+| `decision` | JSON | нет | — |
+| `decision_hash` | VARCHAR(64) | нет | — |
 
 ## storyline_deadlines
 
