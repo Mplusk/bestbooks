@@ -229,3 +229,36 @@ def test_frozen_routing_and_settings_must_match_current(monkeypatch):
         dirty=(dirty_connection,)
     assert not revalidation._routing_is_current(DirtyDB(),'p',scene,run,{})
     assert dirty_connection.generation==1
+
+
+def test_real_settings_and_model_records_allow_exact_match(site, monkeypatch):
+    """Use actual settings, routing and context; no model is called."""
+    from bookfactory import providers, settings
+    client, mailbox, factory=site
+    login(client,mailbox)
+    project=client.post(P+'/projects',json={'title':'Мир'}).json()['id']
+    book=client.post(P+f'/projects/{project}/books',json={'title':'Книга'}).json()['id']
+    scene=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Сцена','text':'Утро.'}).json()
+    monkeypatch.setenv('APP_VERSION','development')
+    # The shared helper is deliberately a no-op on SQLite; production on
+    # PostgreSQL uses the real row/advisory locks covered by the PG test.
+    monkeypatch.setattr(providers,'lock_model_catalogs',lambda *_:None,raising=False)
+    monkeypatch.setattr(providers,'require_operation',lambda *_:None)
+    with factory.begin() as db:
+        conn=providers.Connection(id='synthetic-connection',provider='ollama',name='test',secret='',enabled=True,generation=1)
+        db.add(conn);db.flush()
+        targets={role:{'connection_id':conn.id,'model':role,'family':'chatCompletions','fallbacks':[]}
+                 for role in jobs.PIPELINES['review']}
+        for role in targets:
+            db.add(providers.Catalog(connection_id=conn.id,model=role,name=role,raw={},methods=[],state='available',
+                input_limit=100,output_limit=100,probes={'resolved/chatCompletions':role}))
+        db.add(providers.Profile(scope='workspace',preset='custom',bindings=targets));db.flush()
+        row=db.get(literature.Scene,scene['id']); source=jobs.scene_context(db,project,row.id)
+        profile=providers.effective(db,project,book)
+        frozen={role:{**target,'provider':'ollama','credential_generation':1,'input_limit':100,'shared_window':None,
+            'capability_revision':None,'catalog_output_limit':100,'resolved_model':role} for role,target in targets.items()}
+        run=SimpleNamespace(kind='review',instructions='',routing={**profile,'bindings':frozen,
+            'sequence':jobs.PIPELINES['review'],'configuration':settings.snapshot(db),'software_version':'development'})
+        assert revalidation._routing_is_current(db,project,row,run,source)
+        db.add(providers.Profile(scope='workspace',preset='custom',bindings={**targets,'extractor':{**targets['extractor'],'model':'new'}}));db.flush()
+        assert not revalidation._routing_is_current(db,project,row,run,source)
