@@ -105,6 +105,7 @@ def preview(project_id: str, connection_id: str, db: Session = Depends(get_db)):
 
 @router.post(PATH)
 def activate(data: Activation, db: Session = Depends(get_db)):
+    providers.lock_model_configuration(db)
     literature.project(db, data.project_id, lock=True)
     connection = providers.connection(db, data.connection_id, lock=True)
     models, independent = inspect_models(db, connection)

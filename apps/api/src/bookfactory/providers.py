@@ -43,6 +43,22 @@ def lock_configuration_barrier(db):
 def lock_model_configuration(db):
     """Serialize configuration operations without holding locks over the network."""
     lock_configuration_barrier(db)
+    ensure_configuration_idle(db)
+
+
+def try_lock_model_configuration(db):
+    """Nonblocking variant for callers already holding project/run locks."""
+    if db.get_bind().dialect.name == 'postgresql':
+        if not db.scalar(text('SELECT pg_try_advisory_xact_lock(:key)'), {'key': 18695673560544068}):
+            return False
+    try:
+        ensure_configuration_idle(db)
+    except HTTPException:
+        return False
+    return True
+
+
+def ensure_configuration_idle(db):
     # A committed dispatch may still be in flight, including after worker
     # loss. Hold no database locks across the network; instead prevent
     # configuration writes until the outcome is known. Unknown outcomes are

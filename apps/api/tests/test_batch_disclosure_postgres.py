@@ -98,6 +98,10 @@ def test_batch_dispatch_concurrent_claim_and_late_receipt(postgres, monkeypatch)
     from test_batch_disclosure import sample
     snap,_ = sample()
     with postgres.begin() as db:
+        db.add(providers.Connection(id='c1',provider='ollama',name='Synthetic',secret='synthetic',enabled=True,generation=1))
+        db.flush()
+        db.add(providers.Catalog(connection_id='c1',model='a',name='Synthetic',raw={},methods=[],
+                                 input_limit=1000,output_limit=1000,probes={'resolved/chat':'old'}))
         old=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene['id'],kind='write',
                      body_hash='a'*64,status='succeeded',source={},routing={},steps=[])
         run=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene['id'],kind='write',
@@ -123,7 +127,7 @@ def test_batch_dispatch_concurrent_claim_and_late_receipt(postgres, monkeypatch)
         assert locked.wait(10)
         with postgres.begin() as db:
             writer_started.set()
-            try: providers.lock_model_configuration(db)
+            try: providers.disable('c1',db)
             except HTTPException as error: return error.status_code
             return 200
     try:
@@ -137,6 +141,15 @@ def test_batch_dispatch_concurrent_claim_and_late_receipt(postgres, monkeypatch)
     finally:
         release.set()
     assert work and work['ordinal']==1
+    from bookfactory import capabilities, ollama_literary
+    with postgres.begin() as db:
+        with pytest.raises(HTTPException): providers.rotate('c1',providers.Rotate(api_key='synthetic-key-123'),db)
+        with pytest.raises(HTTPException): ollama_literary.activate(
+            ollama_literary.Activation(project_id=project,connection_id='c1'),db)
+        assert capabilities.observe(db,'c1','a','chat','new') is False
+        connection=db.get(providers.Connection,'c1'); catalog=db.get(providers.Catalog,('c1','a'))
+        assert connection.enabled and connection.generation == 1 and connection.secret == 'synthetic'
+        assert catalog.probes == {'resolved/chat':'old'}
     with postgres.begin() as db:
         task=db.get(batch_disclosure.BatchDisclosureTask,task_id)
         assert batch_disclosure.expire(task,1000); db.flush()

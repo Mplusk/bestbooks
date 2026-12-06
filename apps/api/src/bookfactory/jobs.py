@@ -3229,10 +3229,11 @@ def execute(id):
             r.due, r.lease = now() + 5, 0
             log(db, r)
             return
+        observed_model = True
         if not error and private_reuse is None:
             from .capabilities import observe
 
-            observe(db, c.id, binding["model"], binding["family"], record.get("actual_model"))
+            observed_model = observe(db, c.id, binding["model"], binding["family"], record.get("actual_model"))
         expected_model, actual_model = binding.get("resolved_model"), record.get("actual_model")
         changed_model = not error and expected_model and actual_model and not quality_identity_overlap(
             {"model": expected_model}, {"model": actual_model},
@@ -3240,6 +3241,9 @@ def execute(id):
         if changed_model:
             record["status"] = "model_version_changed"
             record["reason"] = "Провайдер сообщил другую версию модели. Результат не применён."
+        elif not observed_model:
+            record["status"] = "model_version_changed"
+            record["reason"] = "Версию модели нельзя подтвердить: настройки заняты. Результат не применён."
         record["stage_index"] = r.stage
         if (stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE and r.kind == "review"
             and role in {"continuity_reviewer", "style_reviewer"} and isinstance(r.routing.get("sequence"), list)):
@@ -3254,7 +3258,7 @@ def execute(id):
         # document or evidence. Keep it independent of the working dict so
         # SQLAlchemy detects subsequent JSON replacements.
         r.steps = [*r.steps, dict(record)]
-        if changed_model:
+        if changed_model or not observed_model:
             r.status = "cancelled" if pending == "cancel_requested" else "paused_stale"
             r.error, r.lease, r.due = record["reason"], 0, 0
             log(db, r)

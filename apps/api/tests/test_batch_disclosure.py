@@ -208,6 +208,13 @@ def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypa
         assert batch_disclosure.create_task(db,intent).id == task.id
         first_call = batch_disclosure.claim(db,task.id,100)
         assert first_call and first_call['ordinal'] == 1
+        from fastapi import HTTPException
+        from bookfactory import capabilities, ollama_literary
+        with pytest.raises(HTTPException): providers.disable('c1',db)
+        with pytest.raises(HTTPException): providers.rotate('c1',providers.Rotate(api_key='synthetic-key-123'),db)
+        with pytest.raises(HTTPException): ollama_literary.activate(
+            ollama_literary.Activation(project_id=project,connection_id='c1'),db)
+        assert capabilities.observe(db,'c1','a','chat','new-version') is False
         import json
         batch_disclosure.finish(db,task.id,first_call['fence'],result=results[0],
                                 raw_response=json.dumps(results[0]['output']))
@@ -276,7 +283,6 @@ def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypa
             batch_disclosure.BatchDisclosureWire.kind=='receipt')) is not None
         assert db.scalar(select(batch_disclosure.BatchDisclosureResult).where(
             batch_disclosure.BatchDisclosureResult.intent_id==late_intent.id)) is None
-        from fastapi import HTTPException
         with pytest.raises(HTTPException,match='Настройки заняты'):
             providers.lock_model_configuration(db)
         note='Все старые процессы исполнителя остановлены и проверены в панели управления.'
