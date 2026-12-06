@@ -19,7 +19,7 @@ from .db import Base
 ENABLED = False
 ROLES = frozenset({'writer', 'extractor', 'continuity_reviewer', 'style_reviewer',
                    'editor', 'regression_previous', 'regression_original'})
-KINDS = frozenset({'start','plan','dispatch','wire','receipt','edit_candidate','regression','transition'})
+KINDS = frozenset({'start','plan','dispatch','wire','receipt','edit_candidate','regression','transition','extract_result'})
 
 
 def stable_writer_context(source):
@@ -148,9 +148,15 @@ def _checked_origin(db, plan, delivery):
         or p.get('scene_id')!=run.scene_id or p.get('revision_id')!=source.get('scene_revision_id')
         or p.get('fence')!=plan.fence or intent.intent.get('body_hash')!=run.body_hash
         or intent.intent.get('project_id')!=run.project_id or intent.intent.get('scene_id')!=run.scene_id
-        or intent.intent.get('run_id')!=run.id or source!=intent.intent.get('initial_source')
+        or intent.intent.get('run_id')!=run.id
         or delivery.data.get('plan_id')!=plan.id or delivery.data.get('plan_hash')!=plan.data_hash):
         raise ValueError('Scene stage evidence does not belong to this run')
+    if source!=intent.intent.get('initial_source'):
+        from . import scene_writer_provenance
+        if (not scene_writer_provenance.ENABLED or p.get('role')!='extractor'
+            or not scene_writer_provenance.valid_extractor_after_writer(
+                db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)):
+            raise ValueError('Scene stage source transition is not authorized')
     expected_start={'method':'scene-stage-start-v1','project_id':run.project_id,'run_id':run.id,'scene_id':run.scene_id,
         'fence':plan.fence,'stage_index':p.get('stage_index'),'role':p.get('role'),'intent_id':intent.id,
         'intent_hash':intent.intent_hash,'body_hash':run.body_hash,'accepted_revision_id':p.get('accepted_revision_id'),
@@ -184,8 +190,13 @@ def start_attempt(db,run,fence,role,binding):
         raise ValueError('Scene stage start is not authorized')
     intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
         scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
-    if not intent or run.source!=intent.intent.get('initial_source'):
-        raise ValueError('Scene source transition is not authorized')
+    if not intent: raise ValueError('Scene source transition is not authorized')
+    if run.source!=intent.intent.get('initial_source'):
+        from . import scene_writer_provenance
+        if (not scene_writer_provenance.ENABLED or role!='extractor'
+            or not scene_writer_provenance.valid_extractor_after_writer(
+                db,run,run.source,run.stage,fence,require_current=True)):
+            raise ValueError('Scene source transition is not authorized')
     scene=db.get(literature.Scene,run.scene_id); head=_main_head(db,run.project_id,run.scene_id)
     if (not scene or scene.project_id!=run.project_id or not head
         or scene.accepted_revision_id!=head.accepted_revision_id or run.source.get('branch_id') is not None):
@@ -221,7 +232,11 @@ def prepare(run_id, fence, role, binding, payload, prompt, schema):
             raise ValueError('Scene stage request is stale')
         intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run_id))
         if run.source != intent.intent.get('initial_source'):
-            raise ValueError('Scene source transition is not authorized')
+            from . import scene_writer_provenance
+            if (not scene_writer_provenance.ENABLED or role!='extractor'
+                or not scene_writer_provenance.valid_extractor_after_writer(
+                    db,run,run.source,run.stage,fence,require_current=True)):
+                raise ValueError('Scene source transition is not authorized')
         start=_checked_row(db,run_id,fence,'start')
         if (start.project_id!=project_id or start.data.get('role')!=role or start.data.get('binding')!=binding
             or start.data.get('source')!=run.source or start.data.get('routing')!=run.routing
@@ -331,6 +346,82 @@ def receipt(run_id, fence, raw):
                 'plan_id':plan.id,'plan_hash':plan.data_hash,'dispatch_id':delivery.id,
                 'dispatch_hash':delivery.data_hash,'wire_id':wire_id,'wire_hash':wire_hash,'response':copy.deepcopy(raw)})
     return True
+
+
+def verify_extractor_result(plan,raw,record,facts,revision):
+    from types import SimpleNamespace
+    from . import extraction_quotes, jobs
+    from .assertion_anchors import extraction_fingerprint
+    from .portable_story_event import FACT_FIELDS
+    try:
+        source=plan['source']
+        parsed=jobs.Extraction.model_validate_json(raw['raw_response']).model_dump()
+        output=extraction_quotes.resolve(source['text'],parsed)
+        ids=record['extraction']['ids']
+        rejected=record['extraction'].get('rejected')
+        reasons={'INVALID_PROPOSAL','INVALID_KNOWLEDGE_PROVENANCE','UNKNOWN_KNOWLEDGE_SOURCE','INVALID_OR_AMBIGUOUS_EVIDENCE'}
+        if (not isinstance(rejected,list) or any(not isinstance(row,dict) or set(row)!={'index','reason'}
+            or type(row['index']) is not int or row['index']<0 or row['index']>=len(output['facts'])
+            or row['reason'] not in reasons for row in rejected)
+            or len({row['index'] for row in rejected})!=len(rejected)
+            or record['extraction'].get('status')!=('INCONCLUSIVE' if rejected else 'PROPOSED')):
+            raise ValueError('Invalid rejected extraction results')
+        rejected_ids={row['index'] for row in rejected}
+        for row in rejected:
+            if row['reason']=='INVALID_OR_AMBIGUOUS_EVIDENCE':
+                quote=output['facts'][row['index']].get('quote')
+                if isinstance(quote,str) and source['text'].count(quote)==1:
+                    raise ValueError('Valid quote was marked rejected')
+        saved_items=[item for index,item in enumerate(output['facts']) if index not in rejected_ids]
+        if (plan['role']!='extractor' or not matching_actual_model(plan,raw)
+            or record.get('role')!='extractor' or record.get('status')!='succeeded'
+            or record.get('output')!=output or not extraction_quotes.verify(source['text'],record)
+            or any(record.get(k)!=raw.get(k) for k in ('provider','model','actual_model','transport','response_id'))
+            or record.get('source_hash')!=plan['request_hash'] or record.get('prompt_sha256')!=plan['prompt_hash']
+            or record.get('schema_sha256')!=plan['schema_hash']
+            or record.get('target_revision_id')!=source['scene_revision_id']
+            or record.get('source_manifest_hash')!=literature.manifest_hash(source)
+            or not isinstance(ids,list) or not isinstance(facts,list)
+            or len(ids)!=len(set(ids)) or len(ids)!=len(saved_items) or len(ids)!=len(facts)
+            or not revision or revision.id!=source['scene_revision_id'] or revision.scene_id!=source['scene_id']
+            or revision.text!=source['text'] or revision.sha256!=literature.digest(revision.text)):
+            raise ValueError('Invalid extractor result')
+        if jobs.extractor_quote_selection(plan['routing'].get('configuration',{})):
+            if record.get('provider_output')!=parsed: raise ValueError('Invalid selected quote response')
+        elif record.get('provider_output') is not None or any(x.get('source_quote_id') is not None for x in parsed['facts']):
+            raise ValueError('Unexpected selected quote response')
+        for saved,item,fact_id in zip(facts,saved_items,ids):
+            if (not isinstance(saved,dict) or set(saved)!=set(FACT_FIELDS) or saved['id']!=fact_id
+                or saved['project_id']!=source['project_id'] or saved['source_revision_id']!=revision.id
+                or saved['source_type']!='model_extraction'
+                or any(saved[k]!=item.get(k) for k in ('subject','predicate','value','quote','modality','holder','basis_event_id'))):
+                raise ValueError('Invalid extracted fact')
+            extraction_fingerprint(SimpleNamespace(**saved),revision)
+    except Exception as exc:
+        raise ValueError('Extractor result is not supported by its receipt') from exc
+    return True
+
+
+def capture_extractor_result(db,run,fence,record):
+    from .portable_story_event import FACT_FIELDS
+    plan=_checked_row(db,run.id,fence,'plan')
+    dispatch=_checked_row(db,run.id,fence,'dispatch')
+    receipt=_checked_row(db,run.id,fence,'receipt')
+    _checked_origin(db,plan,dispatch)
+    if (receipt.project_id!=run.project_id or receipt.data.get('plan_id')!=plan.id
+        or receipt.data.get('plan_hash')!=plan.data_hash or receipt.data.get('dispatch_id')!=dispatch.id
+        or receipt.data.get('dispatch_hash')!=dispatch.data_hash):
+        raise ValueError('Extractor receipt does not match the recorded request')
+    ids=record.get('extraction',{}).get('ids',[])
+    facts=[db.get(literature.Fact,item) for item in ids]
+    if any(fact is None for fact in facts): raise ValueError('Missing extracted fact')
+    snapshot=[{key:getattr(fact,key) for key in FACT_FIELDS} for fact in facts]
+    verify_extractor_result(plan.data,receipt.data.get('response'),record,snapshot,
+                            db.get(literature.Revision,run.source.get('scene_revision_id')))
+    return _append(db,run.project_id,run.id,fence,'extract_result',{
+        'method':'scene-extractor-result-v1','plan_id':plan.id,'plan_hash':plan.data_hash,
+        'receipt_id':receipt.id,'receipt_hash':receipt.data_hash,
+        'record':copy.deepcopy(record),'facts':snapshot})
 
 
 def capture_writer_transition(db, run, fence, record, before_source, before_accepted):

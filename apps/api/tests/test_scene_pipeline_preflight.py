@@ -50,6 +50,39 @@ def test_local_stage_runs_before_extraction_without_network(trace_job,monkeypatc
         assert run.stage==2 and run.steps[-1]['role']=='extractor' and run.steps[-1]['transport']=='test'
 
 
+def test_experimental_ledger_preserves_rejected_extraction(trace_job,monkeypatch,tmp_path):
+    from bookfactory import scene_stage_evidence as proof
+    client,factory,project,_,old_id,_=trace_job
+    run_id,_=start_local(client,factory,old_id,project)
+    monkeypatch.setattr(proof,'ENABLED',True)
+    class Transport:
+        attempt_log=[]
+        def generate(self,model,family,*args,**kwargs):
+            output={'facts':[{'subject':'Тим','predicate':'sees','value':'свет',
+                              'quote':'Не существующая цитата.','modality':'narrated_observation'}]}
+            return Result(json.dumps(output,ensure_ascii=False),'version-'+model,'fixture',{})
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _c:Transport())
+    jobs.execute.run(run_id); jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status=='paused_review' and run.stage==1
+        result=s.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                        proof.SceneStageEvidence.kind=='extract_result'))
+        assert result and result.data['record']['extraction']['status']=='INCONCLUSIVE'
+        assert result.data['record']['extraction']['rejected'][0]['reason']=='INVALID_OR_AMBIGUOUS_EVIDENCE'
+        assert result.data['facts']==[]
+    exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+    assert exported.status_code==200,exported.text
+    restored,engine=client_for(tmp_path/'rejected-extraction.db')
+    try:
+        response=post_archive(restored,exported.content)
+        assert response.status_code==201,response.text
+        assert restored.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
+    finally:
+        restored.close(); engine.dispose()
+
+
 def test_experimental_ledger_records_extraction_and_both_reviewers(trace_job,monkeypatch,tmp_path):
     from bookfactory import scene_stage_evidence as proof
     client,factory,project,_,old_id,_=trace_job
@@ -80,7 +113,9 @@ def test_experimental_ledger_records_extraction_and_both_reviewers(trace_job,mon
         assert {row.data['role'] for row in rows if row.kind=='start'}=={'extractor','continuity_reviewer','style_reviewer'}
         for fence in (1,2,3):
             group=[row for row in rows if row.fence==fence]
-            assert {row.kind for row in group}=={'start','plan','dispatch','receipt'}
+            role=next(row for row in group if row.kind=='start').data['role']
+            expected={'start','plan','dispatch','receipt'} | ({'extract_result'} if role=='extractor' else set())
+            assert {row.kind for row in group}==expected
             assert next(row for row in group if row.kind=='receipt').data['response']['transport']=='test'
         assert all(step.get('transport') in (None,'local','test') for step in run.steps)
     exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')

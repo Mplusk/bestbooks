@@ -1423,10 +1423,11 @@ def export_archive(
                     initial_revision = db.get(Revision,intent.intent.get('initial_source',{}).get('scene_revision_id')) if isinstance(intent.intent,dict) else None
                     history.append({'id':intent.id,'kind':'scene_pipeline_intent',
                         'data':{'archived_scene_pipeline_intent':capture_pipeline_intent(db,intent,run,initial_revision)}})
-                    from .portable_scene_stage import capture as capture_stage
+                    from .portable_scene_stage import capture as capture_stage, capture_extractor_after_writer
                     run_evidence=[row for row in stage_evidence if row.run_id==run.id]
                     if any(row.project_id!=project_id for row in run_evidence):
                         raise ValueError('История вызова принадлежит другому проекту')
+                    writer_bundle=None
                     for fence in sorted({row.fence for row in run_evidence}):
                         group=[row for row in run_evidence if row.fence==fence]
                         transitions=[row for row in group if row.kind=='transition']
@@ -1442,7 +1443,19 @@ def export_archive(
                         accepted_id=(starts[0].data.get('accepted_revision_id') if len(starts)==1
                                      and isinstance(starts[0].data,dict) else None)
                         accepted_revision=db.get(Revision,accepted_id) if isinstance(accepted_id,str) else None
-                        bundle=capture_stage(group,capture_pipeline_intent(db,intent,run,initial_revision),initial_revision,target,editor,accepted_revision)
+                        portable_intent=capture_pipeline_intent(db,intent,run,initial_revision)
+                        stage_source=starts[0].data.get('source') if len(starts)==1 else None
+                        if stage_source==intent.intent.get('initial_source'):
+                            bundle=capture_stage(group,portable_intent,initial_revision,target,editor,accepted_revision)
+                        else:
+                            stage_revision=db.get(Revision,stage_source.get('scene_revision_id')) if isinstance(stage_source,dict) else None
+                            if not writer_bundle or not stage_revision:
+                                raise ValueError('Не найдена цепочка написания перед извлечением')
+                            bundle=capture_extractor_after_writer(group,portable_intent,stage_revision,writer_bundle,initial_revision,accepted_revision)
+                        if (len(transitions)==1 and isinstance(transitions[0].data,dict)
+                            and transitions[0].data.get('method')=='scene-writer-transition-candidate-v1'):
+                            if writer_bundle is not None: raise ValueError('Повторная история написания')
+                            writer_bundle=bundle
                         history.append({'id':bundle['id'],'kind':'scene_stage_evidence',
                                         'data':{'archived_scene_stage_evidence':bundle}})
                     for step in run.steps:
@@ -2504,7 +2517,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     or any(getattr(fact,key,None) != proposal[key] for key in FACT_FIELDS if key != 'project_id')):
                     raise ValueError('История извлечения не соответствует предложениям')
         if history.kind == 'scene_stage_evidence':
-            from .portable_scene_stage import verify as verify_stage_evidence
+            from .portable_scene_stage import verify as verify_stage_evidence, verify_extractor_after_writer
             if not allow_original_canon or set(history.data)!={'archived_scene_stage_evidence'}:
                 raise ValueError('История вызова требует восстановления с исходными ID')
             bundle=history.data['archived_scene_stage_evidence']
@@ -2540,7 +2553,33 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                      if isinstance(e,dict) and e.get('id')==editor_id] if editor_id else []
             accepted_id=start.get('accepted_revision_id')
             accepted_revision=revs.get(accepted_id) if isinstance(accepted_id,str) else None
-            verify_stage_evidence(bundle,intents[0],revision,target,editors[0] if len(editors)==1 else None,accepted_revision)
+            initial=intents[0].get('intent',{}).get('initial_source')
+            if source==initial:
+                verify_stage_evidence(bundle,intents[0],revision,target,editors[0] if len(editors)==1 else None,accepted_revision)
+            else:
+                predecessors=[h.data.get('archived_scene_stage_evidence') for h in data.history
+                    if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
+                    and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']
+                    and any(isinstance(e,dict) and e.get('kind')=='transition'
+                            and isinstance(e.get('data'),dict)
+                            and e['data'].get('method')=='scene-writer-transition-candidate-v1'
+                            for e in h.data['archived_scene_stage_evidence'].get('entries',[]))]
+                original_revision=revs.get(initial.get('scene_revision_id')) if isinstance(initial,dict) else None
+                if len(predecessors)!=1 or not original_revision:
+                    raise ValueError('Не найдена история написания перед извлечением')
+                verify_extractor_after_writer(bundle,intents[0],revision,predecessors[0],original_revision,accepted_revision)
+                parents=[h.data for h in data.history if h.kind=='run' and h.data.get('origin_ref')==bundle['run_id']]
+                if (len(parents)==1 and any(step.get('role')=='extractor' and step.get('status')=='succeeded'
+                    and step.get('target_revision_id')==revision.id for step in parents[0].get('steps',[]))
+                    and not any(entry.get('kind')=='extract_result' for entry in entries)):
+                    raise ValueError('Не найден сохранённый результат извлечения')
+            from .portable_story_event import FACT_FIELDS
+            for entry in entries:
+                if entry.get('kind')!='extract_result': continue
+                for embedded in entry['data']['facts']:
+                    saved=facts_by_id.get(embedded['id'])
+                    if not saved or any(getattr(saved,key)!=embedded[key] for key in FACT_FIELDS if key!='project_id'):
+                        raise ValueError('Не найдены сохранённые результаты извлечения')
         if history.kind == 'scene_pipeline_intent':
             from .portable_scene_pipeline_intent import verify as verify_pipeline_intent
             if not allow_original_canon or set(history.data) != {'archived_scene_pipeline_intent'}:
