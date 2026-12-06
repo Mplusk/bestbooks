@@ -482,6 +482,17 @@ def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monk
             with s.no_autoflush:
                 assert not scene_review_provenance.valid_continuity_predecessor(s,run,run.source,4,run.fence+1,require_current=True)
             validation.status='INCONCLUSIVE'
+        with factory.begin() as s:
+            run=s.get(jobs.Run,run_id)
+            result=s.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.kind=='review_result'))
+            s.get(literature.Validation,result.data['validation']['id']).status='FAIL'
+        jobs.execute.run(run_id)
+        with factory.begin() as s:
+            run=s.get(jobs.Run,run_id)
+            assert run.status=='paused_stale' and len(calls)==3
+            result=s.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.kind=='review_result'))
+            s.get(literature.Validation,result.data['validation']['id']).status='INCONCLUSIVE'
+            run.status='queued'; run.error=None
         jobs.execute.run(run_id)
         with factory() as s:
             run=s.get(jobs.Run,run_id)
