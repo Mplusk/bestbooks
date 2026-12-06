@@ -845,8 +845,6 @@ def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Dep
     # from the scene. Require a reviewed canon change for removed/altered effects.
     carried = None
     if obj.accepted_revision_id and obj.accepted_revision_id != obj.revision_id:
-        from .canon_fact_link import require_no_active_carry
-        require_no_active_carry(db, project_id, obj.accepted_revision_id)
         previous = db.scalars(
             select(Fact).where(
                 Fact.project_id == project_id,
@@ -854,6 +852,8 @@ def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Dep
                 Fact.source_revision_id == obj.accepted_revision_id,
             )
         ).all()
+        from .canon_fact_link import visible_carry_facts
+        previous.extend(visible_carry_facts(db, project_id, main, [obj.accepted_revision_id]))
         remaining = {comparison_key(f) for f in proposed}
         if any(comparison_key(f) not in remaining for f in previous):
             raise HTTPException(

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from bookfactory.canon_fact_correspondence import match
+from bookfactory.canon_fact_correspondence import match, match_carried
 from bookfactory.literature import digest
 
 
@@ -70,3 +70,18 @@ def test_rejects_changed_quote_even_if_each_quote_is_present():
     proposal.end_offset = proposal.start_offset + len(proposal.quote)
     with pytest.raises(ValueError, match="quote_changed"):
         match("project", before, after, [fact], [proposal])
+
+
+def test_second_revision_retains_original_fact_through_checked_predecessor():
+    before, after, fact, proposal = pair()
+    predecessor = match('project', before, after, [fact], [proposal])
+    third = SimpleNamespace(id='third', scene_id=after.scene_id, parent_id=after.id, text=after.text[:-1]+'y')
+    third_proposal = deepcopy(proposal)
+    third_proposal.id, third_proposal.source_revision_id = 'third-proposal', 'third'
+    pairs = match_carried('project', after, third, [fact], [proposal], [third_proposal], predecessor)
+    assert pairs[0]['fact_id'] == fact.id and pairs[0]['proposal_id'] == third_proposal.id
+    assert pairs[0]['before']['revision_id'] == after.id
+    assert pairs[0]['after']['revision_id'] == third.id
+    proposal.start_offset += 1
+    with pytest.raises(ValueError,match='invalid_quote|invalid_predecessor'):
+        match_carried('project', after, third, [fact], [proposal], [third_proposal], predecessor)
