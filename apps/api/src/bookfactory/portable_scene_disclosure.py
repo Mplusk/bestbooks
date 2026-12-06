@@ -67,6 +67,17 @@ def verify(bundle, data):
         cursor = commit.parent_id
     if not found:
         raise ValueError("История принятия предыдущей сцены не найдена")
+    from .historical_scene_frame import verify as verify_historical_frame
+    report = reports.get(snapshot["source_commit"]["validation_id"])
+    if not report:
+        raise ValueError("Нет исходного отчёта предыдущей сцены")
+    provenance = snapshot["previous_frame_provenance"]
+    verify_historical_frame(provenance, snapshot["source_commit"], bundle["project_id"], previous.id,
+                            prev_rev.id, prev_rev.text, snapshot["previous_frame"], report)
+    parents = [h.data for h in data.history if h.kind == "run" and h.data.get("origin_ref") == provenance["run_id"]]
+    if (len(parents) != 1 or parents[0].get("scene_id") != previous.id
+        or parents[0].get("operation") != provenance["run_kind"]):
+        raise ValueError("Исторический запуск точки зрения отсутствует")
     status = bundle["status"]
     allowed = {"queued", "running", "paused_stale", "paused_review", "paused_provider", "failed",
                "unknown_remote_outcome", "cancelled", "INCONCLUSIVE", "succeeded"}

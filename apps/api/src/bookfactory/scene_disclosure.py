@@ -170,6 +170,10 @@ def verify_snapshot(snapshot):
         or type(previous_frame.get("reading_order")) is not int or type(target_frame.get("reading_order")) is not int
         or previous_frame["at"] > target_frame["at"] or previous_frame["reading_order"] >= target_frame["reading_order"]):
         raise ValueError("Точка зрения или порядок сцен не подтверждены")
+    from .historical_scene_frame import verify as verify_historical_frame
+    verify_historical_frame(snapshot.get("previous_frame_provenance"), snapshot["source_commit"],
+                            snapshot["project_id"], snapshot["previous_scene_id"],
+                            snapshot["previous_revision_id"], text, previous_frame)
     bindings = snapshot.get("bindings")
     if not isinstance(bindings, list) or len(bindings) != 2 or not all(isinstance(x, dict) for x in bindings):
         raise ValueError("Нужны два маршрута проверки")
@@ -279,6 +283,9 @@ def build_snapshot(db, project_id, target_scene_id, bindings):
         if value and re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", folded):
             raise ValueError("В предыдущем тексте есть недоступные сведения")
     commits = {"source_commit": commit_snapshot(source_commit), "head_commit": commit_snapshot(head)}
+    from .historical_scene_frame import capture as capture_historical_frame
+    previous_frame = semantic.record(previous_scope)
+    previous_frame_provenance = capture_historical_frame(db, source_commit, old_revision, previous_frame)
     scenes = db.scalars(select(literature.Scene).where(
         literature.Scene.project_id == project_id, literature.Scene.book_id == target.book_id)).all()
     snapshot = {
@@ -291,7 +298,7 @@ def build_snapshot(db, project_id, target_scene_id, bindings):
         **commits, **{key + "_hash": manifest_hash(value) for key, value in commits.items()},
         "target_source": source, "target_source_hash": manifest_hash(source),
         "target_frame": source.get("world", {}).get("frame"),
-        "previous_frame": semantic.record(previous_scope),
+        "previous_frame": previous_frame, "previous_frame_provenance": previous_frame_provenance,
         "sections": sections(text), "bindings": copy.deepcopy(bindings),
     }
     verify_snapshot(snapshot)

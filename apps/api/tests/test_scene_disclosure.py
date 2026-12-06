@@ -28,11 +28,39 @@ def example():
                 'previous_sha256': hashlib.sha256(text.encode()).hexdigest(), 'sections': disclosure.sections(text),
                 'bindings': [{'provider': 'ollama', 'model': 'first', 'connection_id': 'conn', 'family': 'chatCompletions', 'credential_generation': 1},
                              {'provider': 'ollama', 'model': 'second', 'connection_id': 'conn', 'family': 'chatCompletions', 'credential_generation': 1}]}
+    old_source = {'project_id': 'p', 'scene_id': 'old', 'scene_revision_id': 'rev-old',
+                  'text': text, 'world': {'frame': previous_frame}}
+    old_coverage = {'kind': 'final_validation', 'not_run': [], 'base_canon_head_id': None,
+                    'source_manifest_hash': manifest_hash(old_source)}
+    old_output = {'id': 'report', 'scene_id': 'old', 'revision_id': 'rev-old', 'status': 'PASS',
+                  'coverage': old_coverage, 'issues': []}
+    snapshot['previous_frame_provenance'] = {'run_id': 'old-run', 'run_kind': 'review', 'source': old_source,
+                                             'final_step': {'role': 'final_validate', 'status': 'PASS', 'output': old_output}}
     def result(model):
         return {'provider': 'ollama', 'model': model, 'actual_model': model, 'transport': 'provider', 'response_id': 'id',
                 'snapshot_hash': manifest_hash(snapshot), 'output': {'status': 'PASS', 'sections': [
                     {'id': part['id'], 'status': 'PASS', 'reason': 'Проверено'} for part in snapshot['sections']]}}
     return snapshot, result('first'), result('second')
+
+
+def seed_previous_frame(prepared):
+    """Synthetic immutable validation/run provenance; no model is called."""
+    from bookfactory import jobs, literature
+    from bookfactory.branches import CanonCommit, main_branch
+    db, project, old, _, _, _, _ = prepared
+    commit = db.get(CanonCommit, main_branch(db, project).canon_head_id)
+    report = db.get(literature.Validation, commit.validation_id)
+    source = jobs.scene_context(db, project, old['id'])
+    report.coverage = {'kind': 'final_validation', 'not_run': [], 'base_canon_head_id': commit.parent_id,
+                       'source_manifest_hash': manifest_hash(source)}
+    output = {'id': report.id, 'scene_id': old['id'], 'revision_id': old['revision_id'],
+              'status': 'PASS', 'coverage': report.coverage, 'issues': report.issues}
+    run = jobs.Run(id=literature.uid(), project_id=project, scene_id=old['id'], kind='review',
+                   body_hash='synthetic', status='succeeded', source=source, routing={}, instructions='',
+                   steps=[{'role': 'final_validate', 'status': 'PASS', 'output': output}])
+    db.add(run)
+    db.flush()
+    return run
 
 
 def test_synthetic_two_model_proof_replays():
@@ -89,6 +117,7 @@ def test_current_proof_rechecks_previous_acceptance_and_pov(prepared, monkeypatc
     from types import SimpleNamespace
     from bookfactory import semantic
     db, project, old, target, _, _, source = prepared
+    seed_previous_frame(prepared)
     bindings = [{'provider': 'ollama', 'model': model, 'connection_id': 'conn',
                  'family': 'chatCompletions', 'credential_generation': 1} for model in ('first', 'second')]
     snapshot = disclosure.build_snapshot(db, project, target['id'], bindings)
@@ -106,6 +135,38 @@ def test_current_proof_rechecks_previous_acceptance_and_pov(prepared, monkeypatc
     db.get(semantic.SceneScope, old['id']).pov_id = None
     db.flush()
     assert not disclosure.verify_current(db, task, target_source=source)
+
+
+@pytest.mark.parametrize('mutation', ['missing_run', 'duplicate_run', 'changed_source', 'changed_review', 'new_pov'])
+def test_previous_frame_requires_exact_accepted_run(prepared, mutation):
+    from bookfactory import jobs, literature, semantic
+    db, project, old, target, _, _, _ = prepared
+    original = seed_previous_frame(prepared)
+    bindings = [{'provider': 'ollama', 'model': model, 'connection_id': 'conn',
+                 'family': 'chatCompletions', 'credential_generation': 1} for model in ('first', 'second')]
+    assert disclosure.build_snapshot(db, project, target['id'], bindings)['previous_frame_provenance']['run_id'] == original.id
+    if mutation == 'missing_run':
+        db.delete(original)
+    elif mutation == 'duplicate_run':
+        db.add(jobs.Run(id=literature.uid(), project_id=project, scene_id=old['id'], kind='review',
+                        body_hash='duplicate', status='succeeded', source=copy.deepcopy(original.source),
+                        routing={}, instructions='', steps=copy.deepcopy(original.steps)))
+    elif mutation == 'changed_source':
+        altered = copy.deepcopy(original.source)
+        altered['world']['frame']['pov_id'] = 'another-actor'
+        original.source = altered
+    elif mutation == 'changed_review':
+        altered = copy.deepcopy(original.steps)
+        altered[0]['output']['issues'] = [{'severity': 'major'}]
+        original.steps = altered
+    else:
+        actor = semantic.Entity(id=literature.uid(), project_id=project, name='Другой', kind='character', aliases=[])
+        db.add(actor); db.flush()
+        db.get(semantic.SceneScope, old['id']).pov_id = actor.id
+        db.get(semantic.SceneScope, target['id']).pov_id = actor.id
+    db.flush()
+    with pytest.raises(ValueError):
+        disclosure.build_snapshot(db, project, target['id'], bindings)
 
 
 def test_fenced_two_stage_completion_rejects_repeated_delivery(prepared, monkeypatch):
@@ -193,6 +254,7 @@ def test_synthetic_disclosure_archive_roundtrip(prepared, tmp_path, complete):
     commit.fact_ids = []
     db.delete(fact)
     db.commit()
+    seed_previous_frame(prepared)
     bindings = [{'provider': 'ollama', 'model': model, 'connection_id': 'conn',
                  'family': 'chatCompletions', 'credential_generation': 1} for model in ('first', 'second')]
     snapshot = disclosure.build_snapshot(db, project, target['id'], bindings)
@@ -243,6 +305,27 @@ def test_synthetic_disclosure_archive_roundtrip(prepared, tmp_path, complete):
                 proof = next(x for x in data['history'] if x['kind'] == 'scene_disclosure')['data']['archived_scene_disclosure_bundle']
                 proof['writers'][0]['steps'][0]['source_hash'] = '0' * 64
             assert post_archive(target_client, _edit_zip(exported.content, tamper_writer)).status_code == 422
+        def tamper_historical_frame(data):
+            bundle = next(x for x in data['history'] if x['kind'] == 'scene_disclosure')['data']['archived_scene_disclosure_bundle']
+            snap = bundle['snapshot']
+            forged = '00000000-0000-0000-0000-000000000001'
+            snap['previous_frame']['pov_id'] = forged
+            snap['target_frame']['pov_id'] = forged
+            snap['target_source']['world']['frame']['pov_id'] = forged
+            snap['target_source_hash'] = manifest_hash(snap['target_source'])
+            provenance = snap['previous_frame_provenance']
+            provenance['source']['world']['frame']['pov_id'] = forged
+            provenance['final_step']['output']['coverage']['source_manifest_hash'] = manifest_hash(provenance['source'])
+            bundle['snapshot_hash'] = manifest_hash(snap)
+            for result in (bundle['first_result'], bundle['second_result']):
+                if result:
+                    result['snapshot_hash'] = bundle['snapshot_hash']
+        assert post_archive(target_client, _edit_zip(exported.content, tamper_historical_frame)).status_code == 422
+        def remove_historical_run(data):
+            bundle = next(x for x in data['history'] if x['kind'] == 'scene_disclosure')['data']['archived_scene_disclosure_bundle']
+            origin = bundle['snapshot']['previous_frame_provenance']['run_id']
+            data['history'] = [x for x in data['history'] if x['kind'] != 'run' or x['data'].get('origin_ref') != origin]
+        assert post_archive(target_client, _edit_zip(exported.content, remove_historical_run)).status_code == 422
         restored = post_archive(target_client, exported.content)
         assert restored.status_code == 201, restored.text
         again = target_client.get(path + '?include_evidence=true')
@@ -273,6 +356,7 @@ def test_recorded_secret_mention_stops_snapshot_before_provider(prepared):
 def test_writer_receives_only_current_verified_full_text(prepared, monkeypatch):
     from bookfactory import semantic, writer_context
     db, project, old, target, _, _, source = prepared
+    seed_previous_frame(prepared)
     monkeypatch.setattr(disclosure, 'PORTABLE_DISCLOSURE_AVAILABLE', True)
     monkeypatch.setenv('BOOKFACTORY_SCENE_DISCLOSURE_ENABLED', 'true')
     bindings = [{'provider': 'ollama', 'model': model, 'connection_id': 'conn',
