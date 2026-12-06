@@ -552,6 +552,9 @@ def test_chapter_acceptance_promotes_all_only_after_audits(client, monkeypatch):
         },
     )
     monkeypatch.setattr(chapter_audits, "adapter", lambda *_: FakeAdapter())
+    # This fixture is explicitly synthetic; arbitrary adapters in production
+    # remain unknown unless their actual HTTP transport can be identified.
+    monkeypatch.setattr(chapter_audits.chapter_audit_ledger, "transport_label", lambda _: "test")
     monkeypatch.setattr(independent_audits, "choose", lambda *_: {"independent_review_method": "blind-source-only-v1", "connection_id": "critic", "model": "critic", "provider": "gemini", "family": "responses", "role": "style_reviewer"})
     monkeypatch.setattr(independent_audits, "current", lambda *_: True)
     monkeypatch.setattr(chapter_audits, "heartbeat", lambda *_: nullcontext())
