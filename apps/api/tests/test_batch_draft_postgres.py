@@ -142,3 +142,42 @@ def test_batch_archive_does_not_wait_for_busy_campaign(postgres):
     with postgres() as db:
         literature.project(db, project['id'], lock=True)
         require_portable_batch_state(db, project['id'])
+
+
+def test_concurrent_batch_resume_records_completed_step_once(postgres, monkeypatch):
+    """The row lock serializes two resume clicks; no model is called here."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from bookfactory import batch_draft_guard
+
+    monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', True)
+    monkeypatch.setattr(batch_draft_guard, 'completed_draft_pin', lambda db, campaign, run: {'run_id': run.id})
+    with postgres() as db:
+        project = literature.create_project(literature.ProjectCreate(title='Тест'), db)['id']
+        book = literature.create_book(project, literature.BookCreate(title='Книга'), db)['id']
+        scene = literature.create_scene(project, book, literature.SceneCreate(title='Сцена', text=''), db)
+        chapter = campaigns.create_chapter(project, book, campaigns.ChapterInput(title='Глава'), db)
+        branch = branches.create_branch(project, branches.CreateBranch(title='Черновик'), db)
+    campaign_id, run_id = literature.uid(), literature.uid()
+    with postgres.begin() as db:
+        db.add(jobs.Run(id=run_id, project_id=project, scene_id=scene['id'], kind='write',
+                        body_hash='synthetic', status='succeeded', source={}, routing={}, steps=[]))
+        db.add(campaigns.Campaign(id=campaign_id, project_id=project, chapter_id=chapter['id'],
+            branch_id=branch['id'], request_key='concurrent-resume', body_hash='synthetic',
+            scene_ids=[scene['id']], kind='write', cursor=0, job_id=run_id, status='paused_review',
+            config_snapshot={'campaign_workflow_mode': 'batch_draft', 'batch_pins': []}))
+    barrier = Barrier(2, timeout=10)
+    def resume(_):
+        with postgres() as db:
+            barrier.wait()
+            try:
+                campaigns.campaign_action(campaign_id, 'resume', db)
+                return 200
+            except HTTPException as error:
+                return error.status_code
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(resume, range(2))) == [200, 409]
+    with postgres() as db:
+        row = db.get(campaigns.Campaign, campaign_id)
+        assert row.cursor == 1 and row.job_id is None and row.status == 'needs_audit'
+        assert row.config_snapshot['batch_pins'] == [{'run_id': run_id}]

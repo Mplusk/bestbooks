@@ -594,6 +594,22 @@ def get_campaign(campaign_id: str, db: Session = Depends(get_db)):
     return show(obj)
 
 
+def advance_batch_step(db: Session, obj: Campaign, run: jobs.Run):
+    """Record an already completed step once; never start another model call."""
+    from .batch_draft_guard import completed_draft_pin
+    if not BATCH_DRAFT_AVAILABLE or not obj.branch_id or obj.job_id != run.id:
+        raise ValueError("Пакетный запуск недоступен или изменился")
+    pin = completed_draft_pin(db, obj, run)
+    obj.config_snapshot = {**obj.config_snapshot, "batch_pins": [*obj.config_snapshot["batch_pins"], pin]}
+    obj.cursor += 1
+    obj.job_id = None
+    if obj.cursor < len(obj.scene_ids):
+        obj.status, obj.reason = "queued", None
+    else:
+        obj.status = "needs_audit"
+        obj.reason = "Независимые черновики готовы к рассмотрению. Проверьте связность и примите сцены перед аудитом главы."
+
+
 @router.post("/campaigns/{campaign_id}/{action}")
 def campaign_action(
     campaign_id: str, action: Literal["pause", "resume", "cancel"], db: Session = Depends(get_db)
@@ -606,6 +622,19 @@ def campaign_action(
     if action == "pause" and obj.status in ("queued", "running"):
         obj.status = "pause_requested" if obj.job_id else "paused_user"
     elif action == "resume" and obj.status in ("paused_user", "paused_provider", "paused_review"):
+        if obj.config_snapshot.get("campaign_workflow_mode") == "batch_draft" and not BATCH_DRAFT_AVAILABLE:
+            raise HTTPException(409, "Пакетный режим отключён до проверки безопасности")
+        if obj.config_snapshot.get("campaign_workflow_mode") == "batch_draft" and obj.job_id:
+            run = db.scalar(select(jobs.Run).where(jobs.Run.id == obj.job_id).with_for_update(skip_locked=True))
+            if not run:
+                raise HTTPException(409, "Запуск недоступен или изменяется")
+            if run.status == "succeeded":
+                try:
+                    advance_batch_step(db, obj, run)
+                except (HTTPException, ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
+                    raise HTTPException(409, "Независимая проверка и её доказательства не подтверждены") from exc
+                db.commit()
+                return show(obj)
         if obj.status == "paused_review":
             if obj.config_snapshot.get("campaign_workflow_mode") == "batch_draft":
                 raise HTTPException(409, "Пакет остановлен для проверки; автоматическое принятие черновиков недоступно")
@@ -1265,18 +1294,8 @@ def tick_campaigns(db: Session):
                 if obj.branch_id:
                     workflow_mode = obj.config_snapshot.get("campaign_workflow_mode")
                     if workflow_mode == "batch_draft":
-                        from .batch_draft_guard import completed_draft_pin
                         try:
-                            pin = completed_draft_pin(db, obj, run)
-                            obj.config_snapshot = {**obj.config_snapshot,
-                                                   "batch_pins": [*obj.config_snapshot["batch_pins"], pin]}
-                            obj.cursor += 1
-                            obj.job_id = None
-                            if obj.cursor < len(obj.scene_ids):
-                                obj.status, obj.reason = "queued", None
-                            else:
-                                obj.status = "needs_audit"
-                                obj.reason = "Независимые черновики готовы к рассмотрению. Проверьте связность и примите сцены перед аудитом главы."
+                            advance_batch_step(db, obj, run)
                         except (HTTPException, ValueError, KeyError, TypeError, AttributeError, IndexError):
                             obj.status = "paused_review"
                             obj.reason = "Пакет остановлен: независимая проверка и её доказательства не подтверждены."
