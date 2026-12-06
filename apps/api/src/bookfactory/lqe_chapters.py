@@ -120,6 +120,10 @@ def snapshot(db, p, c):
     branch = main_branch(db, p)
     scenes = []
     for scene, rev in rows:
+        # Revisions hash NFC-normalized text with normalized line endings;
+        # use exactly the same digest as the writer, including for Cyrillic.
+        if not isinstance(rev.text, str) or rev.sha256 != literature.digest(rev.text):
+            raise HTTPException(409, "Контрольная сумма текста сцены не совпадает с ревизией")
         source = jobs.scene_context(db, p, scene.id)
         if source["scene_revision_id"] != rev.id or source["text"] != rev.text:
             raise HTTPException(409, "Изменился текст главы")

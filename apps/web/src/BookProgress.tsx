@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { ArrowUpRight, RefreshCw } from 'lucide-react';
 import { api } from './api';
 import { jobStatus } from './jobStatus';
+import { BookTriage } from './BookTriage';
 
 type Column = 'empty' | 'needs_check' | 'action' | 'in_progress' | 'ready';
 type Progress = {
@@ -97,6 +98,7 @@ export function BookProgress({ projectId, bookId, onSettled, bookPicker }: {
             </li>)}
           </ul> : <p>На доске нет сцен, требующих внимания. Это не означает, что книга готова к выпуску.</p>}
           <p className="muted">Проверки глав, общий аудит и выпуск книги показаны отдельно ниже. Решения здесь не принимаются автоматически.</p>
+          <BookTriage key={projectId + '/' + bookId} projectId={projectId} bookId={bookId} />
         </section>}
       </div>
       {data.scenes.length === 0 ? <p className="board-empty">Добавьте первую сцену в разделе «Сцены» ниже.</p> : <>

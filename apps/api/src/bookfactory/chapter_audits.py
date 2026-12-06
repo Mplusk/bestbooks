@@ -10,7 +10,7 @@ from typing import Literal
 from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 from .db import Base, SessionLocal, get_db
-from .literature import Revision, Scene, manifest_hash, now, project, uid
+from .literature import Revision, Scene, digest, manifest_hash, now, project, uid
 from .branches import Branch, BranchHead, get_branch
 from .campaigns import chapter, chapter_json
 from .providers import adapter, effective, get_binding
@@ -196,7 +196,11 @@ def build_manifest(db, project_id, chapter_id, branch_id):
         rev = db.get(Revision, head.draft_revision_id) if head else None
         if not scene or not rev or rev.scene_id != sid or not rev.text.strip():
             raise HTTPException(409, "В ветке отсутствует текст сцены")
+        if rev.sha256 != digest(rev.text):
+            raise HTTPException(409, "Контрольная сумма текста сцены не совпадает с ревизией")
         source = scene_context(db, project_id, sid, branch_id=branch_id)
+        if source.get("scene_revision_id") != rev.id or source.get("text") != rev.text:
+            raise HTTPException(409, "Изменился текст сцены в ветке")
         result.append(
             {
                 "scene_id": sid,

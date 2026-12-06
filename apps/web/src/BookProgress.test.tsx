@@ -90,7 +90,7 @@ it('offers a clear decision overview without implying that problems were resolve
   expect(deck.getByText(/Неизвестно, завершил ли провайдер запрос/)).toBeTruthy();
   expect(deck.queryByText('Финал')).toBeNull();
   expect(deck.queryByRole('button', {name:/Принять|Исправить/})).toBeNull();
-  expect(fetcher.mock.calls).toHaveLength(1);
+  expect(fetcher.mock.calls).toHaveLength(2); // progress and the read-only triage overview
   fireEvent.click(toggle);
   expect(screen.queryByRole('region', {name:'Центр решений'})).toBeNull();
   expect(document.activeElement).toBe(toggle);

@@ -188,17 +188,29 @@ def list_proposals(project_id: str, scene_id: str, validation_id: str, db: Annot
     report = db.get(Validation, validation_id)
     if not report or report.project_id != project_id or report.scene_id != scene_id:
         raise HTTPException(404, "Отчёт не найден")
-    rows = db.scalars(select(OmissionProposal).where(OmissionProposal.project_id == project_id,
-        OmissionProposal.scene_id == scene_id, OmissionProposal.validation_id == validation_id)
+    # validation_id is globally unique: include all its rows so a corrupted
+    # project/scene reference cannot disappear as an apparently empty list.
+    rows = db.scalars(select(OmissionProposal).where(OmissionProposal.validation_id == validation_id)
         .order_by(OmissionProposal.omission_hash, OmissionProposal.version.desc())).all()
     latest = {}
     for row in rows:
-        if (row.revision_id != report.revision_id or not isinstance(row.evidence, dict)
+        if (row.project_id != project_id or row.scene_id != scene_id or row.revision_id != report.revision_id
+            or not isinstance(row.evidence, dict)
             or manifest_hash(row.evidence) != row.evidence_hash
             or row.evidence.get("payload") != row.payload or row.evidence.get("snapshot_hash") != row.snapshot_hash
             or row.evidence.get("validation_id") != validation_id
             or manifest_hash(row.evidence.get("omission")) != row.omission_hash):
             raise HTTPException(409, "Повреждено происхождение предложения")
+        # A historical proposal is checked against its own immutable source
+        # revision, never against the scene's currently selected revision.
+        revision = db.get(Revision, row.revision_id)
+        snapshot = report.coverage.get("extraction_snapshot_v1") if isinstance(report.coverage, dict) else None
+        if not revision or revision.scene_id != scene_id:
+            raise HTTPException(409, "Ревизия доказательства отсутствует")
+        try:
+            validate_portable_evidence(encode(row), snapshot, revision.text)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise HTTPException(409, "Доказательства пропущенного факта повреждены") from exc
         latest.setdefault(row.omission_hash, row)
     return {"items": [encode(row) for row in latest.values()]}
 

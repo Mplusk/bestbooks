@@ -60,6 +60,7 @@
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/scenes` | List Scenes |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/scenes` | Create Scene |
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/storyline-check` | Check |
+| GET | `/api/v1/projects/{project_id}/books/{book_id}/triage` | Book Triage |
 | GET | `/api/v1/projects/{project_id}/branches` | List Branches |
 | POST | `/api/v1/projects/{project_id}/branches` | Create Branch |
 | POST | `/api/v1/projects/{project_id}/branches/{branch_id}/archive` | Archive Branch |

@@ -42,6 +42,7 @@ from . import anchor_disclosure_archive  # Register archive table for migrations
 from . import canon_append
 from . import text_suggestions
 from . import book_progress
+from . import book_triage
 from . import anchor_disclosure
 from . import anchor_local_certificate
 from . import anchor_disclosure_continuation
@@ -90,6 +91,7 @@ for module in (
     extraction_decisions,
     text_suggestions,
     book_progress,
+    book_triage,
     anchor_disclosure,
     anchor_local_certificate,
     anchor_disclosure_continuation,
