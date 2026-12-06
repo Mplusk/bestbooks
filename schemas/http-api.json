@@ -717,6 +717,22 @@
             "minItems": 1,
             "title": "Scene Ids",
             "type": "array"
+          },
+          "workflow_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "guided",
+                  "semi_auto",
+                  "batch_draft"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow Mode"
           }
         },
         "required": [
@@ -11809,6 +11825,78 @@
         "summary": "Register",
         "tags": [
           "Мир"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/revision-impact": {
+      "get": {
+        "description": "Private mechanical comparison; always requires later independent checks.",
+        "operationId": "compare_revisions_api_v1_projects__project_id__scenes__scene_id__revision_impact_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before_revision_id",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "minLength": 1,
+              "title": "Before Revision Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after_revision_id",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "minLength": 1,
+              "title": "After Revision Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Compare Revisions",
+        "tags": [
+          "revision-impact"
         ]
       }
     },

@@ -57,6 +57,7 @@ from . import correction_final_report
 from . import ollama_literary
 from . import chapter_finding_adjudication
 from . import scene_disclosure
+from . import revision_impact
 
 app = FastAPI(title="BookFactory", docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(auth.router, prefix="/api/v1")
@@ -102,6 +103,7 @@ for module in (
     ollama_literary,
     chapter_finding_adjudication,
     scene_disclosure,
+    revision_impact,
 ):
     app.include_router(module.router, prefix="/api/v1", dependencies=[Depends(auth.owner)])
 

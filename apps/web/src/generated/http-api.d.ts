@@ -1765,6 +1765,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/revision-impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Compare Revisions
+         * @description Private mechanical comparison; always requires later independent checks.
+         */
+        get: operations["compare_revisions_api_v1_projects__project_id__scenes__scene_id__revision_impact_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/scenes/{scene_id}/revisions": {
         parameters: {
             query?: never;
@@ -2591,6 +2611,8 @@ export interface components {
             project_id: string;
             /** Scene Ids */
             scene_ids: string[];
+            /** Workflow Mode */
+            workflow_mode?: ("guided" | "semi_auto" | "batch_draft") | null;
         };
         /** Candidate */
         Candidate: {
@@ -8425,6 +8447,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Registered"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    compare_revisions_api_v1_projects__project_id__scenes__scene_id__revision_impact_get: {
+        parameters: {
+            query: {
+                before_revision_id: string;
+                after_revision_id: string;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

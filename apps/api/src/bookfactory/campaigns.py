@@ -81,6 +81,7 @@ class CampaignInput(BaseModel):
     scene_ids: list[str] = Field(min_length=1, max_length=20)
     kind: Literal["write", "review"] = "write"
     instructions: str = Field(default="", max_length=8000)
+    workflow_mode: Literal["guided", "semi_auto", "batch_draft"] | None = None
 
 
 def chapter(db, project_id, chapter_id):
@@ -120,6 +121,7 @@ def show(obj):
         "job_id": obj.job_id,
         "status": obj.status,
         "config_snapshot": obj.config_snapshot,
+        "workflow_mode": obj.config_snapshot.get("campaign_workflow_mode") if isinstance(obj.config_snapshot, dict) else None,
         "reason": obj.reason,
         "created_at": obj.created_at,
     }
@@ -460,7 +462,9 @@ def create_campaign(
 ):
     project(db, body.project_id, True)
     chapter(db, body.project_id, body.chapter_id)
-    payload = body.model_dump()
+    payload = body.model_dump(exclude_none=True)
+    # Omitted mode preserves the exact idempotency hash for existing clients.
+    payload.setdefault("branch_id", None)
     digest = hashlib.sha256(
         json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()
     ).hexdigest()
@@ -473,6 +477,10 @@ def create_campaign(
         if old.body_hash != digest:
             raise HTTPException(409, "Ключ запроса уже использован для другой кампании")
         return show(old)
+    if body.workflow_mode == "batch_draft":
+        raise HTTPException(409, "Пакетный черновик пока недоступен: контекст непринятых сцен не проверен")
+    if body.workflow_mode == "semi_auto" and not body.branch_id:
+        raise HTTPException(409, "Полуавтоматический режим доступен только в рабочей ветке")
     if len(set(body.scene_ids)) != len(body.scene_ids):
         raise HTTPException(422, "Повторяющиеся сцены недопустимы")
     linked = chapter_json(db, chapter(db, body.project_id, body.chapter_id))["scene_ids"]
@@ -506,6 +514,8 @@ def create_campaign(
 
     config = snapshot(db)
     config["routing"] = effective(db, body.project_id)
+    if body.workflow_mode is not None:
+        config["campaign_workflow_mode"] = body.workflow_mode
     policy = config["policies"]["values"]
     limits = config["limits"]["values"]
     if len(body.scene_ids) > limits["max_scenes"]:
@@ -515,7 +525,8 @@ def create_campaign(
     # Campaigns do not span chapters: requiring an audit at every chapter end is
     # stricter than the configured maximum audit interval and cannot skip a gate.
     obj = Campaign(
-        id=uid(), request_key=idempotency_key, body_hash=digest, config_snapshot=config, **payload
+        id=uid(), request_key=idempotency_key, body_hash=digest, config_snapshot=config,
+        **{key: value for key, value in payload.items() if key != "workflow_mode"},
     )
     db.add(obj)
     from sqlalchemy.exc import IntegrityError
@@ -563,6 +574,8 @@ def campaign_action(
     obj = db.scalar(select(Campaign).where(Campaign.id == campaign_id).with_for_update())
     if not obj:
         raise HTTPException(404, "Кампания не найдена")
+    if not isinstance(obj.config_snapshot, dict) or obj.config_snapshot.get("campaign_workflow_mode") not in (None, "guided", "semi_auto"):
+        raise HTTPException(409, "Режим кампании не подтверждён")
     if action == "pause" and obj.status in ("queued", "running"):
         obj.status = "pause_requested" if obj.job_id else "paused_user"
     elif action == "resume" and obj.status in ("paused_user", "paused_provider", "paused_review"):
@@ -571,6 +584,8 @@ def campaign_action(
                 run = db.get(jobs.Run, obj.job_id) if obj.job_id else None
                 if not run or run.status != "succeeded":
                     raise HTTPException(409, "Нужна успешная проверка текущей сцены ветки")
+                if obj.config_snapshot.get("campaign_workflow_mode") and uncertain_campaign_run(run):
+                    raise HTTPException(409, "История проверки содержит неизвестный исход или исчерпанный лимит попыток")
                 accept_local_step(db, obj, run)
             else:
                 scene = db.get(Scene, obj.scene_ids[obj.cursor])
@@ -595,6 +610,8 @@ def campaign_action(
                 return show(obj)
             if run.status not in ("paused_user", "paused_provider"):
                 raise HTTPException(409, "Этот запуск нельзя продолжить автоматически")
+            if obj.config_snapshot.get("campaign_workflow_mode") and run.error == "unknown_remote_outcome":
+                raise HTTPException(409, "Исход предыдущего запроса неизвестен; автоматический повтор остановлен")
             if run.error in {"attempt_budget_exhausted", "retry_after_unrepresentable"}:
                 raise HTTPException(
                     409,
@@ -739,6 +756,45 @@ def branch_is_current(db: Session, obj: Campaign):
     } == branch.parent_snapshot
 
 
+def provider_steps_verified(run):
+    """Auto-advance only when each remote result matches its frozen model route."""
+    from .literature import distinct_scene_reviewers, scene_step_identity
+    if not isinstance(run.steps, list) or not isinstance(run.routing, dict):
+        return False
+    remote = []
+    reviews = {}
+    for step in run.steps:
+        if not isinstance(step, dict):
+            return False
+        role = step.get("role")
+        if role == "final_validate":
+            continue
+        if role == "quality_verifier":
+            role = run.routing.get("quality_verifier_role")
+        if role == "quality" and step.get("reviewer_role"):
+            role = step["reviewer_role"]
+        if role in {"regression_previous", "regression_original"}:
+            bindings = run.routing.get("bindings", {})
+            role = "regression_reviewer" if isinstance(bindings, dict) and "regression_reviewer" in bindings else "style_reviewer"
+        identity = scene_step_identity(run, role, step) if isinstance(role, str) else None
+        if not identity:
+            return False
+        if role in {"continuity_reviewer", "style_reviewer"}:
+            reviews[role] = identity
+        remote.append(step)
+    return bool(remote and set(reviews) == {"continuity_reviewer", "style_reviewer"}
+                and distinct_scene_reviewers(reviews["continuity_reviewer"], reviews["style_reviewer"]))
+
+
+def uncertain_campaign_run(run):
+    """Unknown outcomes and exhausted budgets must never be treated as success."""
+    unsafe = ("unknown_remote_outcome", "attempt_budget_exhausted", "retry_after_unrepresentable")
+    if run.error in unsafe or not isinstance(run.steps, list):
+        return True
+    return any(not isinstance(step, dict) or step.get("status") in unsafe or step.get("error") in unsafe
+               for step in run.steps)
+
+
 def qualified_runs(db: Session, obj: Campaign):
     from .qualification import qualifies_for_automatic_acceptance
 
@@ -769,6 +825,10 @@ def qualified_runs(db: Session, obj: Campaign):
 
 
 def begin_branch_audit(db: Session, obj: Campaign):
+    if obj.config_snapshot.get("campaign_workflow_mode") == "guided":
+        obj.status = "needs_audit"
+        obj.reason = "Проверьте главу и подтвердите перенос в основную ветку."
+        return
     if obj.config_snapshot.get("policies", {}).get("values", {}).get("mode") != "autopilot":
         obj.status = "needs_audit"
         obj.reason = "Проверьте главу и подтвердите перенос в основную ветку."
@@ -793,6 +853,11 @@ def begin_branch_audit(db: Session, obj: Campaign):
 def finish_autopilot(db: Session, obj: Campaign):
     from .chapter_audits import ChapterAudit
     from .qualification import configuration
+
+    if obj.config_snapshot.get("campaign_workflow_mode") == "guided":
+        obj.status = "needs_audit"
+        obj.reason = "Ручной режим: подтвердите перенос главы отдельно."
+        return
 
     audit = db.get(ChapterAudit, obj.audit_id) if obj.audit_id else None
     if not audit:
@@ -868,6 +933,11 @@ def tick_campaigns(db: Session):
             select(Campaign).where(Campaign.id == campaign_id).with_for_update(skip_locked=True)
         )
         if obj is None:
+            continue
+        if not isinstance(obj.config_snapshot, dict) or obj.config_snapshot.get("campaign_workflow_mode") not in (None, "guided", "semi_auto"):
+            obj.status = "paused_review"
+            obj.reason = "Режим кампании не подтверждён; выполнение остановлено."
+            db.commit()
             continue
         if obj.status == "auditing":
             finish_autopilot(db, obj)
@@ -1029,6 +1099,26 @@ def tick_campaigns(db: Session):
                     jobs.log(db, run)
             elif run.status == "succeeded":
                 if obj.branch_id:
+                    workflow_mode = obj.config_snapshot.get("campaign_workflow_mode")
+                    if workflow_mode == "guided":
+                        obj.status = "paused_review"
+                        obj.reason = "Проверьте сцену и подтвердите переход к следующей."
+                        db.commit()
+                        continue
+                    if workflow_mode == "semi_auto":
+                        from .qualification import qualifies_for_automatic_acceptance
+                        ch = chapter(db, obj.project_id, obj.chapter_id)
+                        try:
+                            qualified = (not uncertain_campaign_run(run)
+                                         and qualifies_for_automatic_acceptance(db, run, ch.book_id)
+                                         and provider_steps_verified(run))
+                        except (HTTPException, KeyError, TypeError, AttributeError, IndexError, ValueError):
+                            qualified = False
+                        if not qualified:
+                            obj.status = "paused_review"
+                            obj.reason = "Автопереход недоступен: независимая квалификация не подтверждена."
+                            db.commit()
+                            continue
                     try:
                         accept_local_step(db, obj, run)
                         obj.cursor += 1

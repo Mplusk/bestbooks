@@ -18,6 +18,7 @@ type Campaign = {
   status: string;
   reason: string | null;
   job_id: string | null;
+  workflow_mode?: string;
 };
 type Audit = {
   status: string;
@@ -37,6 +38,7 @@ export function Chapters() {
     [selected, setSelected] = useState(''),
     [chosen, setChosen] = useState<string[]>([]),
     [kind, setKind] = useState('write'),
+    [workflowMode, setWorkflowMode] = useState<'guided' | 'semi_auto'>('guided'),
     [instructions, setInstructions] = useState(''),
     [audit, setAudit] = useState<Audit | null>(null),
     [batch, setBatch] = useState<{chapter_id:string; title:string; status:string; error?:string}[]>([]),
@@ -251,18 +253,28 @@ export function Chapters() {
                 chapterId={current.id}
                 sceneIds={current.scene_ids}
                 branchId={branchId}
-                onBranch={setBranchId}
+                onBranch={(value) => { setBranchId(value); if (!value) setWorkflowMode('guided'); }}
               />
               <div className="campaign-form">
                 <h3>Последовательная работа над главой</h3>
                 <p className="muted">
                   {branchId
-                    ? 'В рабочей ветке сцены обрабатываются последовательно. Переход возможен после положительной проверки другими моделями. Время, порядок чтения и слой должны быть заданы; перенос в основу подтверждается отдельно.'
+                    ? 'Рабочая ветка: время, порядок чтения и слой должны быть заданы; перенос в основу подтверждается отдельно.'
                     : 'Работа в основной ветке: переход требует принятия сцены автором.'}
                 </p>
-                <p className="muted">
-                  Выберите до 20 сцен в порядке главы. Следующая сцена не начнётся до принятия предыдущей.
-                </p>
+                <label>
+                  Режим работы
+                  <select value={workflowMode} onChange={(e) => setWorkflowMode(e.target.value as 'guided' | 'semi_auto')}>
+                    <option value="guided">С участием автора</option>
+                    <option value="semi_auto" disabled={!branchId}>Полуавтоматический — рабочая ветка</option>
+                    <option value="batch_draft" disabled>Пакетный черновик — недоступен</option>
+                  </select>
+                </label>
+                <p className="muted">{workflowMode === 'guided'
+                  ? 'После успешной сцены кампания остановится и будет ждать вашего подтверждения продолжения.'
+                  : 'В рабочей ветке продолжение возможно автоматически при подходящих настройках и успешных проверках. При неопределённости кампания остановится.'}</p>
+                <p className="muted">Полуавтоматический режим доступен только в рабочей ветке. Пакетный черновик пока не реализован. Правила допуска к публикации не меняются.</p>
+                <p className="muted">Выберите до 20 последовательных сцен. Условия перехода и проверки зависят от выбранной ветки и режима.</p>
                 <p className="muted">Работа использует назначенные модели и может потребовать платных вызовов. При ошибке, изменении данных или неполной проверке процесс остановится.</p>
                 <button type="button" className="button" disabled={!current.scene_ids.length || current.scene_ids.length > 20}
                   onClick={() => setChosen(chosen.length === current.scene_ids.length ? [] : [...current.scene_ids])}>
@@ -306,6 +318,7 @@ export function Chapters() {
                         scene_ids: ordered,
                         kind,
                         instructions,
+                        workflow_mode: workflowMode,
                       },
                       'POST',
                       { 'Idempotency-Key': key.current },
@@ -333,6 +346,7 @@ export function Chapters() {
               <strong>
                 {c.status === 'needs_audit' ? 'Нужна проверка главы' : c.status === 'accepted' ? 'Глава принята' : jobStatus(c.status)} · обработано {c.cursor} из {c.scene_ids.length}
               </strong>
+              <p>Режим: {c.workflow_mode === 'guided' ? 'С участием автора' : c.workflow_mode === 'semi_auto' ? 'Полуавтоматический' : c.workflow_mode === 'batch_draft' ? 'Пакетный черновик' : 'Не указан в данных запуска'}</p>
               {c.reason && <p>{c.reason}</p>}
               {c.job_id && (
                 <Link className="plain-link" to={'/runs?project=' + enc(id) + '&run=' + enc(c.job_id) + '#task-details'}>

@@ -144,6 +144,241 @@ def test_campaign_boundaries_idempotency_and_gate(client, monkeypatch):
         assert len(db.scalars(select(jobs.Run)).all()) == 1
 
 
+def test_campaign_explicit_modes_require_safe_scope_and_idempotency(client):
+    p = client.post('/api/v1/projects', json={'title': 'Мир'}).json()
+    base = '/api/v1/projects/' + p['id']
+    book = client.post(base + '/books', json={'title': 'Книга'}).json()
+    root = base + '/books/' + book['id']
+    scene = client.post(root + '/scenes', json={'title': 'Сцена', 'text': 'Текст'}).json()
+    chapter = client.post(root + '/chapters', json={'title': 'Глава'}).json()
+    client.post(base + '/chapters/' + chapter['id'] + '/scenes', json={'scene_id': scene['id']})
+    body = {'project_id': p['id'], 'chapter_id': chapter['id'], 'scene_ids': [scene['id']]}
+    headers = {'Idempotency-Key': 'modes'}
+    assert client.post('/api/v1/campaigns', json={**body, 'workflow_mode': 'batch_draft'}, headers=headers).status_code == 409
+    assert client.post('/api/v1/campaigns', json={**body, 'workflow_mode': 'semi_auto'}, headers=headers).status_code == 409
+    response = client.post('/api/v1/campaigns', json={**body, 'workflow_mode': 'guided'}, headers=headers)
+    assert response.status_code == 202
+    assert response.json()['workflow_mode'] == 'guided'
+    assert client.post('/api/v1/campaigns', json={**body, 'workflow_mode': 'guided'}, headers=headers).json()['id'] == response.json()['id']
+    assert client.post('/api/v1/campaigns', json=body, headers=headers).status_code == 409
+    legacy = client.post('/api/v1/campaigns', json=body, headers={'Idempotency-Key': 'legacy'})
+    assert legacy.status_code == 202 and legacy.json()['workflow_mode'] is None
+
+
+@pytest.mark.parametrize('mode,qualified,expected,advances', [
+    ('guided', True, 'paused_review', False),
+    ('semi_auto', False, 'paused_review', False),
+    ('semi_auto', True, 'queued', True),
+    (None, False, 'queued', True),  # existing campaigns keep their branch behavior
+])
+def test_campaign_mode_controls_branch_progress(client, monkeypatch, mode, qualified, expected, advances):
+    from bookfactory import qualification
+    p = client.post('/api/v1/projects', json={'title': 'Мир'}).json()
+    base = '/api/v1/projects/' + p['id']
+    book = client.post(base + '/books', json={'title': 'Книга'}).json()
+    root = base + '/books/' + book['id']
+    scene = client.post(root + '/scenes', json={'title': 'Сцена', 'text': 'Текст'}).json()
+    chapter = client.post(root + '/chapters', json={'title': 'Глава'}).json()
+    with client.factory.begin() as db:
+        run = jobs.Run(id=literature.uid(), project_id=p['id'], scene_id=scene['id'], kind='write',
+            request_key='run', body_hash='hash', status='succeeded', source={}, routing={}, instructions='')
+        config = {'campaign_workflow_mode': mode} if mode else {}
+        obj = campaigns.Campaign(id=literature.uid(), project_id=p['id'], chapter_id=chapter['id'],
+            branch_id='branch', request_key='campaign', body_hash='hash', scene_ids=[scene['id'], 'next'],
+            kind='write', config_snapshot=config, status='running', cursor=0, job_id=run.id)
+        db.add_all([run, obj]); campaign_id = obj.id
+    accepted = []
+    monkeypatch.setattr(qualification, 'qualifies_for_automatic_acceptance', lambda *args: qualified)
+    monkeypatch.setattr(campaigns, 'provider_steps_verified', lambda run: True)
+    monkeypatch.setattr(campaigns, 'accept_local_step', lambda db, campaign, run: accepted.append(run.id))
+    with client.factory() as db:
+        campaigns.tick_campaigns(db)
+    result = client.get('/api/v1/campaigns/' + campaign_id).json()
+    assert result['status'] == expected
+    assert result['cursor'] == (1 if advances else 0)
+    assert bool(accepted) == advances
+
+
+def test_auto_advance_requires_real_provider_and_actual_model():
+    from types import SimpleNamespace
+    step = {'role': 'writer', 'status': 'succeeded', 'provider': 'ollama', 'model': 'model-a',
+            'actual_model': 'model-a', 'transport': 'provider'}
+    reviewers = [{'role': 'continuity_reviewer', 'status': 'succeeded', 'provider': 'deepseek',
+                  'model': 'model-b', 'actual_model': 'model-b', 'transport': 'provider'},
+                 {'role': 'style_reviewer', 'status': 'succeeded', 'provider': 'ollama',
+                  'model': 'model-c', 'actual_model': 'model-c', 'transport': 'provider'}]
+    bindings = {'writer': {'provider': 'ollama', 'model': 'model-a'},
+                'continuity_reviewer': {'provider': 'deepseek', 'model': 'model-b'},
+                'style_reviewer': {'provider': 'ollama', 'model': 'model-c'}}
+    run = SimpleNamespace(steps=[step, *reviewers, {'role': 'final_validate', 'status': 'PASS'}],
+        routing={'bindings': bindings})
+    assert campaigns.provider_steps_verified(run)
+    for changed in ({'transport': 'test'}, {'transport': None}, {'actual_model': None}, {'model': 'other'}):
+        run.steps = [{**step, **changed}, *reviewers, {'role': 'final_validate', 'status': 'PASS'}]
+        assert not campaigns.provider_steps_verified(run)
+    same = {**reviewers[1], 'provider': 'deepseek', 'model': 'model-b', 'actual_model': 'model-b'}
+    run.steps = [step, reviewers[0], same, {'role': 'final_validate', 'status': 'PASS'}]
+    run.routing['bindings']['style_reviewer'] = {'provider': 'deepseek', 'model': 'model-b'}
+    assert not campaigns.provider_steps_verified(run)
+
+
+@pytest.mark.parametrize('bad', ['test_transport', 'run_unknown', 'step_unknown', 'run_exhausted', 'step_exhausted', 'run_unrepresentable'])
+def test_semi_auto_does_not_promote_unproven_or_uncertain_run(client, monkeypatch, bad):
+    from bookfactory import qualification
+    p = client.post('/api/v1/projects', json={'title': 'Мир'}).json()
+    base = '/api/v1/projects/' + p['id']
+    book = client.post(base + '/books', json={'title': 'Книга'}).json()
+    root = base + '/books/' + book['id']
+    scene = client.post(root + '/scenes', json={'title': 'Сцена', 'text': 'Текст'}).json()
+    chapter = client.post(root + '/chapters', json={'title': 'Глава'}).json()
+    step = {'role': 'writer', 'status': 'succeeded', 'provider': 'ollama', 'model': 'm',
+            'actual_model': 'm', 'transport': 'test' if bad == 'test_transport' else 'provider'}
+    if bad == 'step_unknown': step['error'] = 'unknown_remote_outcome'
+    if bad == 'step_exhausted': step['error'] = 'attempt_budget_exhausted'
+    with client.factory.begin() as db:
+        run = jobs.Run(id=literature.uid(), project_id=p['id'], scene_id=scene['id'], kind='write',
+            request_key='run-test', body_hash='hash', status='succeeded', source={},
+            routing={'bindings': {'writer': {'provider': 'ollama', 'model': 'm'}}},
+            instructions='', steps=[step, {'role': 'final_validate', 'status': 'PASS'}],
+            error={'run_unknown': 'unknown_remote_outcome', 'run_exhausted': 'attempt_budget_exhausted',
+                   'run_unrepresentable': 'retry_after_unrepresentable'}.get(bad))
+        obj = campaigns.Campaign(id=literature.uid(), project_id=p['id'], chapter_id=chapter['id'],
+            branch_id='branch', request_key='campaign-test', body_hash='hash', scene_ids=[scene['id']],
+            kind='write', config_snapshot={'campaign_workflow_mode': 'semi_auto'},
+            status='running', cursor=0, job_id=run.id)
+        db.add_all([run, obj]); campaign_id = obj.id
+    accepted = []
+    monkeypatch.setattr(qualification, 'qualifies_for_automatic_acceptance', lambda *args: True)
+    monkeypatch.setattr(campaigns, 'accept_local_step', lambda *args: accepted.append(True))
+    with client.factory() as db:
+        campaigns.tick_campaigns(db)
+    result = client.get('/api/v1/campaigns/' + campaign_id).json()
+    assert result['status'] == 'paused_review' and result['cursor'] == 0 and not accepted
+    if bad != 'test_transport':
+        assert client.post('/api/v1/campaigns/' + campaign_id + '/resume').status_code == 409
+        assert not accepted
+
+
+def test_semi_auto_checks_real_qualification_and_model_trace(client, monkeypatch):
+    from bookfactory import qualification
+    p = client.post('/api/v1/projects', json={'title': 'Мир'}).json()
+    base = '/api/v1/projects/' + p['id']
+    b = client.post(base + '/books', json={'title': 'Книга'}).json()
+    root = base + '/books/' + b['id']
+    scene = client.post(root + '/scenes', json={'title': 'Сцена', 'text': 'Текст'}).json()
+    chapter = client.post(root + '/chapters', json={'title': 'Глава'}).json()
+    bindings = {r: {'model': 'author', 'provider': 'ollama'} for r in ('writer', 'extractor')}
+    bindings['continuity_reviewer'] = {'model': 'critic-a', 'provider': 'deepseek'}
+    bindings['style_reviewer'] = {'model': 'critic-b', 'provider': 'ollama'}
+    cfg = {'bindings': bindings}
+    steps = [{'role': r, 'status': 'succeeded', 'provider': v['provider'], 'model': v['model'],
+              'actual_model': v['model'], 'transport': 'provider'} for r, v in bindings.items()]
+    steps.append({'role': 'final_validate', 'status': 'PASS'})
+    monkeypatch.setattr(qualification, 'configuration', lambda *args: cfg)
+    monkeypatch.setattr(qualification, 'current', lambda *args: {'status': 'qualified'})
+    with client.factory.begin() as db:
+        run = jobs.Run(id=literature.uid(), project_id=p['id'], scene_id=scene['id'], kind='write',
+            request_key='verified-run', body_hash='hash', status='succeeded', source={},
+            routing={'qualification_hash': literature.manifest_hash(cfg), 'bindings': bindings}, instructions='', steps=steps)
+        obj = campaigns.Campaign(id=literature.uid(), project_id=p['id'], chapter_id=chapter['id'],
+            branch_id='branch', request_key='verified-campaign', body_hash='hash', scene_ids=[scene['id'], 'next'],
+            kind='write', config_snapshot={'campaign_workflow_mode': 'semi_auto'}, status='running', cursor=0, job_id=run.id)
+        db.add_all([run, obj]); campaign_id, run_id = obj.id, run.id
+    accepted = []
+    monkeypatch.setattr(campaigns, 'accept_local_step', lambda *args: accepted.append(True))
+    # A stale qualification must stop even with otherwise valid model traces.
+    with client.factory.begin() as db:
+        db.get(jobs.Run, run_id).routing = {'qualification_hash': 'stale', 'bindings': bindings}
+    with client.factory() as db: campaigns.tick_campaigns(db)
+    assert client.get('/api/v1/campaigns/' + campaign_id).json()['status'] == 'paused_review'
+    assert not accepted
+    # Restoring the current qualification allows the worker to reach the separately guarded acceptance step.
+    with client.factory.begin() as db:
+        db.get(jobs.Run, run_id).routing = {'qualification_hash': literature.manifest_hash(cfg), 'bindings': bindings}
+        db.get(campaigns.Campaign, campaign_id).status = 'running'
+    with client.factory() as db: campaigns.tick_campaigns(db)
+    assert accepted and client.get('/api/v1/campaigns/' + campaign_id).json()['cursor'] == 1
+
+
+def test_same_reviewer_model_stops_before_real_acceptance(client, monkeypatch):
+    from bookfactory import qualification
+    p = client.post('/api/v1/projects', json={'title': 'Мир'}).json()
+    base = '/api/v1/projects/' + p['id']
+    b = client.post(base + '/books', json={'title': 'Книга'}).json()
+    root = base + '/books/' + b['id']
+    scene = client.post(root + '/scenes', json={'title': 'Сцена', 'text': 'Текст'}).json()
+    chapter = client.post(root + '/chapters', json={'title': 'Глава'}).json()
+    bindings = {r: {'model': 'author', 'provider': 'ollama'} for r in ('writer', 'extractor')}
+    bindings.update({r: {'model': 'same-critic', 'provider': 'deepseek'} for r in ('continuity_reviewer', 'style_reviewer')})
+    cfg = {'bindings': bindings}
+    steps = [{'role': r, 'status': 'succeeded', 'provider': v['provider'], 'model': v['model'],
+              'actual_model': v['model'], 'transport': 'provider'} for r, v in bindings.items()]
+    steps.append({'role': 'final_validate', 'status': 'PASS'})
+    monkeypatch.setattr(qualification, 'configuration', lambda *args: cfg)
+    monkeypatch.setattr(qualification, 'current', lambda *args: {'status': 'qualified'})
+    with client.factory.begin() as db:
+        run = jobs.Run(id=literature.uid(), project_id=p['id'], scene_id=scene['id'], kind='write', request_key='same-run',
+            body_hash='hash', status='succeeded', source={}, routing={'qualification_hash': literature.manifest_hash(cfg),
+            'bindings': bindings}, instructions='', steps=steps)
+        obj = campaigns.Campaign(id=literature.uid(), project_id=p['id'], chapter_id=chapter['id'], branch_id='branch',
+            request_key='same-campaign', body_hash='hash', scene_ids=[scene['id']], kind='write',
+            config_snapshot={'campaign_workflow_mode': 'semi_auto'}, status='running', cursor=0, job_id=run.id)
+        db.add_all([run, obj]); campaign_id = obj.id
+    with client.factory() as db:
+        campaigns.tick_campaigns(db)
+    result = client.get('/api/v1/campaigns/' + campaign_id).json()
+    assert result['status'] == 'paused_review' and result['cursor'] == 0
+
+
+@pytest.mark.parametrize('error', ['unknown_remote_outcome', 'attempt_budget_exhausted'])
+def test_new_mode_resume_never_retries_uncertain_or_exhausted_run(client, error):
+    p = client.post('/api/v1/projects', json={'title': 'Мир'}).json()
+    base = '/api/v1/projects/' + p['id']
+    b = client.post(base + '/books', json={'title': 'Книга'}).json()
+    chapter = client.post(base + '/books/' + b['id'] + '/chapters', json={'title': 'Глава'}).json()
+    with client.factory.begin() as db:
+        run = jobs.Run(id=literature.uid(), project_id=p['id'], scene_id='scene', kind='write', request_key='r',
+            body_hash='hash', status='paused_provider', error=error, source={}, routing={}, instructions='')
+        obj = campaigns.Campaign(id=literature.uid(), project_id=p['id'], chapter_id=chapter['id'],
+            request_key='c', body_hash='hash', scene_ids=['scene'], kind='write', config_snapshot={'campaign_workflow_mode': 'guided'},
+            status='paused_provider', cursor=0, job_id=run.id)
+        db.add_all([run, obj]); campaign_id, run_id = obj.id, run.id
+    assert client.post('/api/v1/campaigns/' + campaign_id + '/resume').status_code == 409
+    with client.factory() as db:
+        assert db.get(jobs.Run, run_id).status == 'paused_provider'
+
+
+def test_guided_never_autopromotes_even_with_autopilot_policy_or_audit(client, monkeypatch):
+    from types import SimpleNamespace
+    obj = SimpleNamespace(config_snapshot={'campaign_workflow_mode': 'guided',
+        'policies': {'values': {'mode': 'autopilot'}}}, status='running', reason=None, audit_id='existing')
+    monkeypatch.setattr(campaigns, 'accept_chapter_atomic', lambda *args: pytest.fail('must not promote'))
+    campaigns.begin_branch_audit(None, obj)
+    assert obj.status == 'needs_audit'
+    obj.status = 'auditing'
+    campaigns.finish_autopilot(None, obj)
+    assert obj.status == 'needs_audit' and 'отдельно' in obj.reason
+
+
+def test_unknown_saved_campaign_mode_stops_without_a_job(client, monkeypatch):
+    p = client.post('/api/v1/projects', json={'title': 'Мир'}).json()
+    base = '/api/v1/projects/' + p['id']
+    book = client.post(base + '/books', json={'title': 'Книга'}).json()
+    chapter = client.post(base + '/books/' + book['id'] + '/chapters', json={'title': 'Глава'}).json()
+    with client.factory.begin() as db:
+        obj = campaigns.Campaign(id=literature.uid(), project_id=p['id'], chapter_id=chapter['id'],
+            request_key='corrupt-mode', body_hash='hash', scene_ids=['scene'], kind='write',
+            config_snapshot={'campaign_workflow_mode': 'future_unknown'}, status='queued', cursor=0)
+        db.add(obj); campaign_id = obj.id
+    calls = []
+    monkeypatch.setattr(jobs, 'start', lambda *args, **kwargs: calls.append(True))
+    with client.factory() as db:
+        campaigns.tick_campaigns(db)
+    result = client.get('/api/v1/campaigns/' + campaign_id).json()
+    assert result['status'] == 'paused_review' and not calls
+    assert client.post('/api/v1/campaigns/' + campaign_id + '/resume').status_code == 409
+
+
 def test_demo_fixture_scope_and_minimum_length():
     import json
     from pathlib import Path
@@ -374,7 +609,8 @@ def test_chapter_acceptance_promotes_all_only_after_audits(client, monkeypatch):
     assert client.post(url, json=body).status_code == 409
 
 
-def test_branch_campaign_advances_only_after_branch_final_validation(client, monkeypatch):
+@pytest.mark.parametrize('guided', [False, True])
+def test_branch_campaign_advances_only_after_branch_final_validation(client, monkeypatch, guided):
     p = client.post("/api/v1/projects", json={"title": "Мир"}).json()
     base = "/api/v1/projects/" + p["id"]
     b = client.post(base + "/books", json={"title": "Книга"}).json()
@@ -398,6 +634,8 @@ def test_branch_campaign_advances_only_after_branch_final_validation(client, mon
         "scene_ids": [s["id"] for s in scenes],
         "kind": "review",
     }
+    if guided:
+        body['workflow_mode'] = 'guided'
     assert (
         client.post(
             "/api/v1/campaigns", json=body, headers={"Idempotency-Key": "missing-scope"}
@@ -509,15 +747,23 @@ def test_branch_campaign_advances_only_after_branch_final_validation(client, mon
     with client.factory() as db:
         campaigns.tick_campaigns(db)
     blocked = client.get("/api/v1/campaigns/" + cid).json()
-    assert blocked["status"] == "paused_review" and "независимой проверки" in blocked["reason"]
+    assert blocked["status"] == "paused_review"
+    if guided:
+        assert client.post('/api/v1/campaigns/' + cid + '/resume').status_code == 409
+    else:
+        assert "независимой проверки" in blocked["reason"]
     with client.factory.begin() as db:
         obj = db.get(campaigns.Campaign, cid)
         run = db.get(jobs.Run, obj.job_id)
         run.steps[1].update(provider="openai", actual_model="reviewer-one")
         flag_modified(run, "steps")
-        obj.status = "running"
-    with client.factory() as db:
-        campaigns.tick_campaigns(db)
+        if not guided:
+            obj.status = "running"
+    if guided:
+        assert client.post('/api/v1/campaigns/' + cid + '/resume').status_code == 200
+    else:
+        with client.factory() as db:
+            campaigns.tick_campaigns(db)
     current = client.get("/api/v1/campaigns/" + cid).json()
     assert current["cursor"] == 1 and current["status"] == "queued"
     with client.factory() as db:
@@ -588,6 +834,13 @@ def test_branch_campaign_advances_only_after_branch_final_validation(client, mon
     monkeypatch.setattr(qualification, "qualifies_for_automatic_acceptance", lambda *_: False)
     with client.factory() as db:
         campaigns.tick_campaigns(db)
+    if guided:
+        assert client.get('/api/v1/campaigns/' + cid).json()['status'] == 'paused_review'
+        assert client.post('/api/v1/campaigns/' + cid + '/resume').status_code == 200
+        assert client.get('/api/v1/campaigns/' + cid).json()['status'] == 'needs_audit'
+        with client.factory() as db:
+            assert all(db.get(literature.Scene, s['id']).accepted_revision_id is None for s in scenes)
+        return
     assert client.get("/api/v1/campaigns/" + cid).json()["status"] == "needs_audit"
     with client.factory() as db:
         assert all(db.get(literature.Scene, s["id"]).accepted_revision_id is None for s in scenes)

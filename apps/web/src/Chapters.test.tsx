@@ -5,7 +5,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { Chapters } from './Chapters';
 
-vi.mock('./BranchChapter', () => ({ BranchChapter: () => null }));
+vi.mock('./BranchChapter', () => ({ BranchChapter: ({ onBranch }: { onBranch: (value: string) => void }) => <>
+  <button onClick={() => onBranch('branch')}>Выбрать рабочую ветку</button>
+  <button onClick={() => onBranch('')}>Основная ветка</button>
+</> }));
 vi.mock('./ChapterQuality', () => ({ ChapterQuality: () => null }));
 vi.mock('./RevisionPlans', () => ({ RevisionPlans: () => null }));
 vi.mock('./ChapterDashboard', () => ({ ChapterDashboard: () => null }));
@@ -13,11 +16,11 @@ vi.mock('./SeriesDrift', () => ({ SeriesDrift: () => null }));
 vi.mock('./TextSuggestions', () => ({ TextSuggestions: () => null }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-async function openChapter(count = 3) {
+async function openChapter(count = 3, campaignRows: unknown[] = []) {
   const ids = Array.from({ length: count }, (_, i) => `s${i + 1}`);
   const fetcher = vi.fn(async (url: RequestInfo | URL, options?: RequestInit) => {
     const path = String(url);
-    const result = options?.method === 'POST' ? { id: 'campaign' } : path.includes('/campaigns?') ? []
+    const result = options?.method === 'POST' ? { id: 'campaign' } : path.includes('/campaigns?') ? campaignRows
       : path.endsWith('/chapters') ? [{ id: 'c', title: 'Глава первая', scene_ids: ids }]
       : path.endsWith('/scenes') ? ids.map((id, i) => ({ id, title: `Сцена ${i + 1}` }))
       : path.endsWith('/books') ? [{ id: 'b', title: 'Книга' }] : [];
@@ -54,7 +57,37 @@ it('blocks gaps and submits a contiguous range in chapter order', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Начать последовательную работу' }));
   await waitFor(() => expect(fetcher.mock.calls.some(([url, opts]) => String(url).endsWith('/campaigns') && opts?.method === 'POST')).toBe(true));
   const call = fetcher.mock.calls.find(([url, opts]) => String(url).endsWith('/campaigns') && opts?.method === 'POST')!;
-  expect(JSON.parse(String(call[1]?.body)).scene_ids).toEqual(['s1', 's2', 's3']);
+  const body = JSON.parse(String(call[1]?.body));
+  expect(body.scene_ids).toEqual(['s1', 's2', 's3']);
+  expect(body.workflow_mode).toBe('guided');
+});
+
+it('allows semi-automatic work only on a working branch and resets when leaving it', async () => {
+  const fetcher = await openChapter();
+  const mode = screen.getByLabelText('Режим работы') as HTMLSelectElement;
+  expect(mode.value).toBe('guided');
+  expect((screen.getByRole('option', {name: /Полуавтоматический — рабочая ветка/}) as HTMLOptionElement).disabled).toBe(true);
+  expect((screen.getByRole('option', {name: /Пакетный черновик — недоступен/}) as HTMLOptionElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', {name: 'Выбрать рабочую ветку'}));
+  expect((screen.getByRole('option', {name: /Полуавтоматический — рабочая ветка/}) as HTMLOptionElement).disabled).toBe(false);
+  fireEvent.change(mode, {target: {value: 'semi_auto'}});
+  expect(screen.getByText(/При неопределённости кампания остановится/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('checkbox', {name: 'Сцена 1'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Начать последовательную работу'}));
+  await waitFor(() => expect(fetcher.mock.calls.some(([url, opts]) => String(url).endsWith('/campaigns') && opts?.method === 'POST')).toBe(true));
+  const call = fetcher.mock.calls.find(([url, opts]) => String(url).endsWith('/campaigns') && opts?.method === 'POST')!;
+  expect(JSON.parse(String(call[1]?.body))).toMatchObject({branch_id: 'branch', workflow_mode: 'semi_auto'});
+  fireEvent.click(screen.getByRole('button', {name: 'Основная ветка'}));
+  expect(mode.value).toBe('guided');
+});
+
+it('shows recorded and legacy campaign modes without guessing', async () => {
+  await openChapter(3, [
+    {id:'1', chapter_id:'c', scene_ids:['s1'], cursor:0, status:'queued', reason:null, job_id:null, workflow_mode:'semi_auto'},
+    {id:'2', chapter_id:'c', scene_ids:['s1'], cursor:0, status:'queued', reason:null, job_id:null},
+  ]);
+  expect(screen.getByText('Режим: Полуавтоматический')).toBeTruthy();
+  expect(screen.getByText('Режим: Не указан в данных запуска')).toBeTruthy();
 });
 
 it('does not offer bulk selection for a chapter above the 20 scene limit', async () => {
