@@ -38,6 +38,19 @@ def semantic_raw_response_scope(callback, wire_callback=None):
 def _review_checkpoint_scope(run, fence, role, binding):
     callbacks = None
     reuse_callback = None
+    raw_token = wire_token = None
+    from . import scene_stage_evidence
+    if (scene_stage_evidence.ENABLED and role in scene_stage_evidence.ROLES
+        and run.routing.get('scene_pipeline') == scene_pipeline_intent.METHOD):
+        callbacks = (lambda payload,prompt,schema: scene_stage_evidence.prepare(run.id,fence,role,binding,payload,prompt,schema),
+                     lambda payload,prompt,schema: scene_stage_evidence.dispatch(run.id,fence,payload,prompt,schema))
+        def capture_raw(raw):
+            try: return scene_stage_evidence.receipt(run.id,fence,raw)
+            except Exception as exc: raise ProviderError('unknown_remote_outcome') from exc
+        def capture_wire(wire):
+            return scene_stage_evidence.wire(run.id,fence,wire)
+        raw_token = _semantic_raw_response.set(capture_raw)
+        wire_token = _semantic_wire_receipt.set(capture_wire)
     marker = run.routing.get('review_reuse') if isinstance(run.routing, dict) else None
     if marker and role == 'continuity_reviewer' and run.stage == marker.get('stage_index'):
         def lookup(payload, prompt, schema):
@@ -67,6 +80,8 @@ def _review_checkpoint_scope(run, fence, role, binding):
     finally:
         _review_request_prepared.reset(token)
         _review_reuse_prepared.reset(reuse_token)
+        if wire_token is not None: _semantic_wire_receipt.reset(wire_token)
+        if raw_token is not None: _semantic_raw_response.reset(raw_token)
 
 from celery import Celery
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -87,7 +102,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import literature, semantic, lqe_edits, lqe_regression, lqe_quality, stage_checkpoints
-from . import scene_pipeline_intent
+from . import scene_pipeline_intent, scene_stage_evidence
 from . import lqe_specialists as specialists
 from .adapters import (
     DeepSeekAdapter,

@@ -10,12 +10,12 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import event, select, text
 from sqlalchemy.exc import DBAPIError
-from bookfactory import jobs, literature, scene_pipeline_intent, scene_pipeline_preflight
+from bookfactory import jobs, literature, scene_pipeline_intent, scene_pipeline_preflight, scene_stage_evidence as proof
 from bookfactory.branches import BranchHead
 from test_postgres_integration import postgres  # noqa:F401
 
 
-def seed(factory,full_context=False):
+def seed(factory,full_context=False,role='extractor'):
     with factory() as s:
         project=literature.create_project(literature.ProjectCreate(title='Мир'),s)['id']
         book=literature.create_book(project,literature.BookCreate(title='Книга'),s)['id']
@@ -23,10 +23,11 @@ def seed(factory,full_context=False):
         source={'project_id':project,'scene_id':scene['id'],'scene_revision_id':scene['revision_id'],
                 'text':'Текст.','branch_id':None,'protected':[]}
         if full_context: source=jobs.scene_context(s,project,scene['id'])
-        routing={'scene_pipeline':'local-preflight-v1','sequence':[scene_pipeline_preflight.ROLE,'extractor'],
-                 'bindings':{'extractor':{'provider':'ollama','model':'model-a','fallbacks':[]}},'configuration':{}}
+        routing={'scene_pipeline':'local-preflight-v1','sequence':([scene_pipeline_preflight.ROLE,'extractor'] if role=='extractor' else [role]),
+                 'bindings':{role:{'provider':'ollama','model':'model-a','family':'test','fallbacks':[]}},'configuration':{}}
         run=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene['id'],kind='review',
-                     body_hash='a'*64,status='queued',stage=0,source=source,routing=routing,steps=[])
+                     body_hash='a'*64,status=('queued' if role=='extractor' else 'running'),
+                     fence=(0 if role=='extractor' else 1),stage=0,source=source,routing=routing,steps=[])
         s.add(run); s.flush(); scene_pipeline_intent.attach(s,run)
         run_id=run.id; s.commit()
         return project,run_id
@@ -102,6 +103,52 @@ def test_changed_scene_after_delivery_does_not_apply_old_answer(postgres,monkeyp
         assert not any(step.get('extraction') for step in run.steps)
 
 
+def test_receipt_serializes_with_archive_without_waiting_on_project_or_run(postgres,monkeypatch):
+    project,run_id=seed(postgres,full_context=True,role='editor')
+    monkeypatch.setattr(jobs,'SessionLocal',postgres)
+    with postgres() as s: binding=s.get(jobs.Run,run_id).routing['bindings']['editor']
+    proof.prepare(run_id,1,'editor',binding,'payload','prompt',None)
+    proof.dispatch(run_id,1,'payload','prompt',None)
+    hashes=proof._hashes('payload','prompt',None)
+    raw={'role':'editor','provider':'ollama','model':'model-a','transport':'test',
+         'actual_model':'model-a','response_id':'fixture','raw_response':'{}',
+         'source_hash':hashes['request_hash'],'prompt_sha256':hashes['prompt_hash'],'schema_sha256':None}
+    started=Event()
+    def save():
+        started.set()
+        return proof.receipt(run_id,1,raw)
+    with ThreadPoolExecutor(1) as pool:
+        with postgres.begin() as holder:
+            assert holder.scalar(select(literature.Project).where(literature.Project.id==project).with_for_update())
+            assert holder.scalar(select(jobs.Run).where(jobs.Run.id==run_id).with_for_update())
+            assert proof.archive_receipt_lock(holder,project,wait=False)
+            future=pool.submit(save)
+            assert started.wait(1)
+            with postgres.begin() as contender:
+                assert not proof.archive_receipt_lock(contender,project,wait=False)
+        assert future.result(timeout=5) is True
+    with postgres() as s:
+        assert {r.kind for r in s.scalars(select(proof.SceneStageEvidence).where(
+            proof.SceneStageEvidence.run_id==run_id))}=={'plan','dispatch','receipt'}
+
+
+def test_receipt_is_written_while_project_and_run_are_locked(postgres,monkeypatch):
+    project,run_id=seed(postgres,full_context=True,role='editor')
+    monkeypatch.setattr(jobs,'SessionLocal',postgres)
+    with postgres() as s: binding=s.get(jobs.Run,run_id).routing['bindings']['editor']
+    proof.prepare(run_id,1,'editor',binding,'payload','prompt',None)
+    proof.dispatch(run_id,1,'payload','prompt',None)
+    hashes=proof._hashes('payload','prompt',None)
+    raw={'role':'editor','provider':'ollama','model':'model-a','transport':'test',
+         'actual_model':'model-a','response_id':'fixture','raw_response':'{}',
+         'source_hash':hashes['request_hash'],'prompt_sha256':hashes['prompt_hash'],'schema_sha256':None}
+    with ThreadPoolExecutor(1) as pool:
+        with postgres.begin() as holder:
+            assert holder.scalar(select(literature.Project).where(literature.Project.id==project).with_for_update())
+            assert holder.scalar(select(jobs.Run).where(jobs.Run.id==run_id).with_for_update())
+            assert pool.submit(proof.receipt,run_id,1,raw).result(timeout=5) is True
+
+
 @pytest.mark.parametrize('locked_kind',['scene','head'])
 def test_busy_provisional_rows_requeue_without_network(postgres,monkeypatch,locked_kind):
     project,run_id=seed(postgres)
@@ -134,6 +181,26 @@ def test_postgres_migration_forbids_intent_mutation_and_nonempty_downgrade(postg
         migration.upgrade()
     seed(postgres)
     for sql in ("UPDATE scene_pipeline_intents SET intent_hash='broken'",'DELETE FROM scene_pipeline_intents'):
+        with pytest.raises(DBAPIError):
+            with engine.begin() as connection: connection.execute(text(sql))
+    with engine.begin() as connection:
+        monkeypatch.setattr(migration,'op',Operations(MigrationContext.configure(connection)))
+        with pytest.raises(RuntimeError,match='Cannot discard'):
+            migration.downgrade()
+
+
+def test_postgres_migration_forbids_evidence_mutation_and_nonempty_downgrade(postgres,monkeypatch):
+    engine=postgres.kw['bind']
+    path=Path(__file__).parents[1]/'alembic'/'versions'/'0062_scene_stage_evidence.py'
+    spec=importlib.util.spec_from_file_location('scene_stage_evidence_pg_migration_test',path)
+    migration=importlib.util.module_from_spec(spec); spec.loader.exec_module(migration)
+    with engine.begin() as connection:
+        proof.SceneStageEvidence.__table__.drop(connection)
+        monkeypatch.setattr(migration,'op',Operations(MigrationContext.configure(connection)))
+        migration.upgrade()
+    with postgres.begin() as s:
+        proof._append(s,'project','run',1,'plan',{'example':'test'})
+    for sql in ("UPDATE scene_stage_evidence SET data_hash='tampered'",'DELETE FROM scene_stage_evidence'):
         with pytest.raises(DBAPIError):
             with engine.begin() as connection: connection.execute(text(sql))
     with engine.begin() as connection:

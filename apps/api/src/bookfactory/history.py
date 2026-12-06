@@ -68,6 +68,10 @@ def safe_data(kind, data, include_payload):
         return {'archived_scene_pipeline_intent':data['archived_scene_pipeline_intent']} if (
             include_payload and isinstance(data,dict) and set(data) == {'archived_scene_pipeline_intent'}
         ) else {}
+    if kind == 'scene_stage_evidence':
+        return {'archived_scene_stage_evidence':data['archived_scene_stage_evidence']} if (
+            include_payload and isinstance(data,dict) and set(data) == {'archived_scene_stage_evidence'}
+        ) else {}
     if kind == "stage_attempt":
         return {"archived_stage_attempt": data["archived_stage_attempt"]} if (
             include_payload and isinstance(data, dict) and set(data) == {"archived_stage_attempt"}
