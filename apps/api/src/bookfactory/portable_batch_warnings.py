@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from . import archive_evidence, batch_draft_guard, literature
 
 METHOD = 'batch-warning-history-v1'
+HISTORICAL_METHOD = 'batch-warning-history-v2'
 
 
 def _verify_literary_check(run, revision_id):
@@ -33,11 +34,14 @@ def _verify_literary_check(run, revision_id):
 def capture(db, campaign):
     from . import jobs
     from .branches import BranchHead
-    if campaign.status != 'needs_audit' or campaign.job_id is not None:
+    if campaign.status not in {'needs_audit', 'cancelled'}:
         raise ValueError('Незавершённая кампания не переносится')
     warnings, valid = batch_draft_guard.warning_snapshot(db, campaign)
-    if not valid or campaign.cursor != len(campaign.scene_ids):
-        raise ValueError('Очередь предупреждений не подтверждена')
+    historical = campaign.status == 'cancelled' or not valid
+    if campaign.status == 'needs_audit' and (campaign.job_id is not None or campaign.cursor != len(campaign.scene_ids)):
+        raise ValueError('Незавершённая кампания не переносится')
+    if historical:
+        warnings = []
     entries = []
     for pin in campaign.config_snapshot['batch_pins']:
         run = db.get(jobs.Run, pin['run_id'])
@@ -46,8 +50,13 @@ def capture(db, campaign):
         revision = db.get(literature.Revision, pin['revision_id'])
         if not run or not head or not report or not revision:
             raise ValueError('Не найдены исходные доказательства')
+        frozen_head = {'branch_id': campaign.branch_id, 'scene_id': pin['scene_id'],
+                       'draft_revision_id': pin['revision_id'], 'accepted_revision_id': pin['accepted_revision_id']}
+        if historical:
+            warnings.extend({'scene_id':pin['scene_id'],'revision_id':pin['revision_id'],
+                             'run_id':pin['run_id'],'report_id':pin['report_id'],**w} for w in pin['soft_warnings'])
         entries.append({'pin': copy.deepcopy(pin),
-            'head': {'branch_id': head.branch_id, 'scene_id': head.scene_id,
+            'head': frozen_head if historical else {'branch_id': head.branch_id, 'scene_id': head.scene_id,
                      'draft_revision_id': head.draft_revision_id, 'accepted_revision_id': head.accepted_revision_id},
             'run': {'id': run.id, 'project_id': run.project_id, 'scene_id': run.scene_id, 'kind': run.kind,
                     'status': run.status, 'error': run.error, 'source': copy.deepcopy(run.source),
@@ -55,10 +64,20 @@ def capture(db, campaign):
             'report': {'id': report.id, 'project_id': report.project_id, 'scene_id': report.scene_id,
                        'revision_id': report.revision_id, 'status': report.status,
                        'coverage': copy.deepcopy(report.coverage), 'issues': copy.deepcopy(report.issues)}})
-    value = {'method': METHOD, 'campaign_id': campaign.id, 'project_id': campaign.project_id,
+    value = {'method': HISTORICAL_METHOD if historical else METHOD, 'campaign_id': campaign.id, 'project_id': campaign.project_id,
              'chapter_id': campaign.chapter_id, 'branch_id': campaign.branch_id,
              'scene_ids': copy.deepcopy(campaign.scene_ids), 'cursor': campaign.cursor,
              'status': campaign.status, 'entries': entries, 'warnings': warnings}
+    if historical:
+        pending = db.get(jobs.Run, campaign.job_id) if campaign.job_id else None
+        if campaign.job_id and not pending:
+            raise ValueError('Не найден незавершённый запуск')
+        value['unfinished_run'] = ({k: copy.deepcopy(getattr(pending, k)) for k in
+            ('id','project_id','scene_id','kind','status','error','stage','request_key','body_hash',
+             'source','routing','steps','instructions','preview','retry_of','created_at','due','lease','fence')}
+            if pending else None)
+        if value['unfinished_run'] is not None:
+            value['unfinished_run']['evidence_status'] = 'not_verified'
     archive_evidence.check_sensitive(value)
     return {'value': value, 'sha256': literature.manifest_hash(value)}
 
@@ -67,6 +86,8 @@ def verify(bundle, project_id, revisions):
     if not isinstance(bundle, dict) or set(bundle) != {'value', 'sha256'} or not isinstance(bundle['value'], dict):
         raise ValueError('Повреждена история предупреждений')
     v = bundle['value']
+    if v.get('method') == HISTORICAL_METHOD:
+        return _verify_historical(bundle, project_id, revisions)
     if (set(v) != {'method','campaign_id','project_id','chapter_id','branch_id','scene_ids','cursor','status','entries','warnings'}
         or v['method'] != METHOD or v['project_id'] != project_id or v['status'] != 'needs_audit'
         or any(not isinstance(v[k], str) or not v[k] for k in ('campaign_id','project_id','chapter_id','branch_id'))
@@ -145,4 +166,63 @@ def verify(bundle, project_id, revisions):
                          'run_id':pin['run_id'],'report_id':pin['report_id'],**w} for w in pin['soft_warnings'])
     if warnings != v['warnings']:
         raise ValueError('Очередь предупреждений изменена')
+    return True
+
+
+def _verify_historical(bundle, project_id, revisions):
+    """Verify historical pins; retain a stopped request only as unverified data."""
+    v = bundle['value']
+    keys = {'method','campaign_id','project_id','chapter_id','branch_id','scene_ids','cursor',
+            'status','entries','warnings','unfinished_run'}
+    if (set(v) != keys or v.get('status') not in {'cancelled','needs_audit'}
+        or v.get('project_id') != project_id or literature.manifest_hash(v) != bundle['sha256']
+        or any(not isinstance(v.get(k),str) or not v[k] for k in ('campaign_id','project_id','chapter_id','branch_id'))
+        or not isinstance(v.get('scene_ids'),list) or not v['scene_ids']
+        or any(not isinstance(s,str) or not s for s in v['scene_ids'])
+        or len(set(v['scene_ids'])) != len(v['scene_ids'])
+        or type(v.get('cursor')) is not int or not 0 <= v['cursor'] <= len(v['scene_ids'])
+        or not isinstance(v.get('entries'),list) or len(v['entries']) != v['cursor']
+        or not isinstance(v.get('warnings'),list)
+        or (v['status'] == 'needs_audit' and (v['cursor'] != len(v['scene_ids']) or v['unfinished_run'] is not None))):
+        raise ValueError('Историческая кампания повреждена')
+    archive_evidence.check_sensitive(v)
+    if v['cursor']:
+        old = {key: copy.deepcopy(v[key]) for key in ('campaign_id','project_id','chapter_id','branch_id','cursor','entries','warnings')}
+        old.update(method=METHOD, scene_ids=v['scene_ids'][:v['cursor']], status='needs_audit')
+        verify({'value':old,'sha256':literature.manifest_hash(old)}, project_id, revisions)
+    elif v['warnings']:
+        raise ValueError('Предупреждения не связаны с проверенными сценами')
+    pending = v['unfinished_run']
+    if pending is None:
+        return True
+    required = {'id','project_id','scene_id','kind','status','error','stage','request_key','body_hash',
+                'source','routing','steps','instructions','preview','retry_of','created_at','due','lease','fence',
+                'evidence_status'}
+    if (v['status'] != 'cancelled' or v['cursor'] >= len(v['scene_ids']) or not isinstance(pending,dict)
+        or set(pending) != required or not isinstance(pending['id'],str) or not pending['id']
+        or pending['project_id'] != project_id or pending['scene_id'] != v['scene_ids'][v['cursor']]
+        or pending['kind'] != 'write' or pending['status'] not in {'cancelled','failed','succeeded','unknown_remote_outcome'}
+        or pending['evidence_status'] != 'not_verified'
+        or type(pending['stage']) is not int or pending['stage'] < 0
+        or any(type(pending[key]) is not int for key in ('created_at','due','lease','fence'))
+        or not isinstance(pending['body_hash'],str)
+        or any(pending[key] is not None and not isinstance(pending[key],str) for key in ('error','preview','retry_of'))
+        or pending['request_key'] != f"campaign:{v['campaign_id']}:{v['cursor']}"
+        or not isinstance(pending['source'],dict) or not isinstance(pending['routing'],dict)
+        or not isinstance(pending['steps'],list) or not isinstance(pending['instructions'],str)):
+        raise ValueError('Незавершённый запуск не соответствует кампании')
+    source, marker = pending['source'], pending['routing'].get('batch_draft')
+    revision = revisions.get(source.get('scene_revision_id')) if isinstance(source.get('scene_revision_id'),str) else None
+    if (not revision or revision.scene_id != pending['scene_id'] or source.get('project_id') != project_id
+        or source.get('scene_id') != pending['scene_id'] or source.get('branch_id') != v['branch_id']
+        or source.get('text') != revision.text or not isinstance(marker,dict)
+        or set(marker) != {'campaign_id','cursor','pins','initial_revision_id'}
+        or marker.get('campaign_id') != v['campaign_id'] or marker.get('cursor') != v['cursor']
+        or marker.get('pins') != [entry['pin'] for entry in v['entries']]
+        or not isinstance(marker.get('initial_revision_id'),str)):
+        raise ValueError('Источники незавершённого запуска не подтверждены')
+    initial = revisions.get(marker['initial_revision_id'])
+    if not initial or initial.scene_id != pending['scene_id'] or initial.text.strip():
+        raise ValueError('Исходная пустая версия не найдена')
+    # No output in this stopped run is asserted to be provider-verified.
     return True

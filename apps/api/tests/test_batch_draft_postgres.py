@@ -181,3 +181,54 @@ def test_concurrent_batch_resume_records_completed_step_once(postgres, monkeypat
         row = db.get(campaigns.Campaign, campaign_id)
         assert row.cursor == 1 and row.job_id is None and row.status == 'needs_audit'
         assert row.config_snapshot['batch_pins'] == [{'run_id': run_id}]
+
+
+def test_cancel_waits_for_inflight_worker_response_postgres(postgres, monkeypatch):
+    """Simulate a worker outside a DB transaction; retain its late test result."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', True)
+    with postgres() as db:
+        project = literature.create_project(literature.ProjectCreate(title='Тест'), db)['id']
+        book = literature.create_book(project, literature.BookCreate(title='Книга'), db)['id']
+        scene = literature.create_scene(project, book, literature.SceneCreate(title='Сцена', text=''), db)
+        chapter = campaigns.create_chapter(project, book, campaigns.ChapterInput(title='Глава'), db)
+        branch = branches.create_branch(project, branches.CreateBranch(title='Черновик'), db)
+    campaign_id, run_id = literature.uid(), literature.uid()
+    with postgres.begin() as db:
+        db.add(jobs.Run(id=run_id, project_id=project, scene_id=scene['id'], kind='write',
+                        body_hash='synthetic', status='running', source={}, routing={}, steps=[]))
+        db.add(campaigns.Campaign(id=campaign_id, project_id=project, chapter_id=chapter['id'],
+            branch_id=branch['id'], request_key='inflight-cancel', body_hash='synthetic',
+            scene_ids=[scene['id']], kind='write', cursor=0, job_id=run_id, status='running',
+            config_snapshot={'campaign_workflow_mode': 'batch_draft', 'batch_pins': []}))
+    started, finish = Event(), Event()
+    def worker():
+        started.set()
+        assert finish.wait(10)
+        with postgres.begin() as db:
+            run = db.scalar(select(jobs.Run).where(jobs.Run.id == run_id).with_for_update())
+            assert run.status == 'cancel_requested'
+            run.steps = [{'role':'writer','output':'Поздний ответ','transport':'test'}]
+            run.status = 'cancelled'
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(worker)
+            assert started.wait(10)
+            with postgres() as db:
+                campaigns.campaign_action(campaign_id, 'cancel', db)
+            for _ in range(2):
+                with postgres() as db:
+                    campaigns.tick_campaigns(db)
+                with postgres() as db:
+                    assert db.get(campaigns.Campaign, campaign_id).status == 'cancel_requested'
+                    assert db.get(jobs.Run, run_id).status == 'cancel_requested'
+            finish.set()
+            future.result(timeout=10)
+    finally:
+        finish.set()
+    with postgres() as db:
+        campaigns.tick_campaigns(db)
+    with postgres() as db:
+        assert db.get(campaigns.Campaign, campaign_id).status == 'cancelled'
+        assert db.get(jobs.Run, run_id).steps[0]['output'] == 'Поздний ответ'

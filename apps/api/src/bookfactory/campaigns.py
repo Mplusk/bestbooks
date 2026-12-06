@@ -1259,13 +1259,13 @@ def tick_campaigns(db: Session):
                 obj.reason = "Запуск не найден"
             elif obj.status == "cancel_requested":
                 before = run.status
-                if run.status in ("running", "pause_requested"):
+                if run.status in ("running", "pause_requested", "cancel_requested"):
                     run.status = "cancel_requested"
-                elif run.status not in ("succeeded", "failed", "cancelled"):
+                elif run.status not in ("succeeded", "failed", "cancelled", "unknown_remote_outcome"):
                     run.status = "cancelled"
                 if before != run.status:
                     jobs.log(db, run)
-                if run.status in ("succeeded", "failed", "cancelled"):
+                if run.status in ("succeeded", "failed", "cancelled", "unknown_remote_outcome"):
                     obj.status = "cancelled"
             elif obj.status == "pause_requested":
                 before = run.status
