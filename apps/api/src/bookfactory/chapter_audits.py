@@ -315,8 +315,19 @@ def claim(db, audit_id):
     # This transaction never contains an external provider request.
     from .providers import lock_model_configuration
     lock_model_configuration(db)
-    row = db.scalar(select(ChapterAudit).where(ChapterAudit.id == audit_id).with_for_update())
-    if not row or row.status != "queued":
+    # Finding adjudication locks Project before ChapterAudit. Never hold the
+    # audit lock while waiting for Project, and never wait on either row here.
+    from .literature import Project
+    project_id = db.scalar(select(ChapterAudit.project_id).where(ChapterAudit.id == audit_id))
+    if not project_id:
+        return None
+    locked_project = db.scalar(select(Project).where(Project.id == project_id)
+        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if not locked_project:
+        return None
+    row = db.scalar(select(ChapterAudit).where(ChapterAudit.id == audit_id)
+        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if not row or row.project_id != project_id or row.status != "queued":
         return None
     try:
         # A previously queued automatic audit must obey the same gate before
@@ -440,8 +451,19 @@ def require_automatic_dispatch(work):
 def complete(db, audit_id, fence, report=None, error=None, automatic_work=None):
     if automatic_work and automatic_work.get('automatic_campaign_id'):
         from .providers import lock_model_configuration
+        from .literature import Project
         lock_model_configuration(db)
-    row = db.scalar(select(ChapterAudit).where(ChapterAudit.id == audit_id).with_for_update())
+        project_id = db.scalar(select(ChapterAudit.project_id).where(ChapterAudit.id == audit_id))
+        locked_project = db.scalar(select(Project).where(Project.id == project_id)
+            .with_for_update(skip_locked=True).execution_options(populate_existing=True)) if project_id else None
+        if not locked_project:
+            return None
+        row = db.scalar(select(ChapterAudit).where(ChapterAudit.id == audit_id)
+            .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        if row and row.project_id != project_id:
+            return None
+    else:
+        row = db.scalar(select(ChapterAudit).where(ChapterAudit.id == audit_id).with_for_update())
     if not row or row.status != "running" or row.fence != fence:
         return None
     if error:

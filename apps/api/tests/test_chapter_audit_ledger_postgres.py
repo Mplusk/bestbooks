@@ -3,6 +3,7 @@ import importlib.util
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from pathlib import Path
+from threading import Event, get_ident
 
 import pytest
 from alembic.migration import MigrationContext
@@ -95,3 +96,42 @@ def test_postgres_migration_immutable_and_downgrade_refuses_data(postgres,monkey
                 monkeypatch.setattr(migration,'op',Operations(MigrationContext.configure(conn)))
                 migration.downgrade()
     finally: client.close()
+
+
+@pytest.mark.parametrize('operation',['claim','complete'])
+def test_finding_start_holding_project_does_not_deadlock_audit_worker(postgres,monkeypatch,operation):
+    from bookfactory import chapter_finding_adjudication as finding
+    client,project,work=build(postgres); engine=postgres.kw['bind']
+    expected_status='queued' if operation=='claim' else 'running'
+    with postgres.begin() as db: db.get(chapter_audits.ChapterAudit,work['id']).status=expected_status
+    before_audit=Event(); release=Event(); owner={'thread':None}
+    def observe(_conn,_cursor,statement,_params,_context,_many):
+        if (get_ident()==owner['thread'] and 'literature_chapter_audits' in statement
+            and 'FOR UPDATE' in statement.upper()):
+            before_audit.set()
+            if not release.wait(8): raise AssertionError('finding review not released')
+    monkeypatch.setattr(finding,'create',lambda *_:object())
+    monkeypatch.setattr(finding,'public',lambda _:{'status':'synthetic'})
+    event.listen(engine,'before_cursor_execute',observe)
+    pool=ThreadPoolExecutor(2)
+    try:
+        def start_finding():
+            owner['thread']=get_ident()
+            with postgres() as db: return finding.start_review(project,work['id'],'primary',db)
+        def claim():
+            with postgres.begin() as db:
+                if operation=='claim': return chapter_audits.claim(db,work['id'])
+                return chapter_audits.complete(db,work['id'],work['fence'],{},None,automatic_work=work)
+        finding_future=pool.submit(start_finding)
+        assert before_audit.wait(5), 'finding review never reached audit lock'
+        claim_future=pool.submit(claim)
+        try:
+            assert claim_future.result(timeout=5) is None
+        except FutureTimeout as exc:
+            raise AssertionError('claim waited on the project held by finding review') from exc
+        release.set()
+        assert finding_future.result(timeout=5)=={'status':'synthetic'}
+        with postgres() as db:
+            assert db.get(chapter_audits.ChapterAudit,work['id']).status==expected_status
+    finally:
+        release.set(); pool.shutdown(wait=True); event.remove(engine,'before_cursor_execute',observe); client.close()

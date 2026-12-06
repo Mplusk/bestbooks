@@ -27,10 +27,12 @@ def test_disabled_gate_prevents_oauth_and_all_following_requests(operation):
 
 
 def test_automatic_result_not_committed_when_live_source_becomes_stale(monkeypatch):
-    row=SimpleNamespace(status='running',fence=1,lease=99,error=None,audit_phase='primary')
+    row=SimpleNamespace(project_id='p',status='running',fence=1,lease=99,error=None,audit_phase='primary')
     class DB:
         def get_bind(self): return SimpleNamespace(dialect=SimpleNamespace(name='sqlite'))
-        def scalar(self,_): return row
+        def scalar(self,query):
+            col=query.column_descriptions[0]
+            return 'p' if col['name']=='project_id' else SimpleNamespace() if col['entity'].__name__=='Project' else row
     def stale(*_): raise adapters.ProviderError('source changed')
     monkeypatch.setattr(chapter_audits,'require_automatic_state',stale)
     monkeypatch.setattr(chapter_audits,'encoded',lambda item:{'status':item.status,'error':item.error})
