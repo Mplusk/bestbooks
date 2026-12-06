@@ -20,6 +20,37 @@ FACT_FIELDS = ('id','project_id','source_revision_id','subject','predicate','val
                'quote_sha256','start_offset','end_offset','modality','holder','basis_event_id')
 
 
+def verified_report_coverage(saved, report, revision):
+    """Normalize an archive wrapper only after independently replaying it.
+
+    This verifies internal historical consistency; it does not certify the
+    origin of an imported model response or authorize a carried fact.
+    """
+    if not isinstance(saved, dict) or not isinstance(report.coverage, dict):
+        raise ValueError('Повреждён отчёт о проверке')
+    actual = dict(report.coverage)
+    bundle = actual.pop('archived_fact_state_bundle', None)
+    if actual != saved:
+        raise ValueError('Исходное покрытие проверки изменилось')
+    if bundle is not None:
+        from .portable_fact_state import verify as verify_states
+        markers = saved.get('fact_states')
+        if (not isinstance(bundle, dict) or not isinstance(markers, list) or not markers
+            or bundle.get('report_id') != report.id
+            or bundle.get('run_id') != saved.get('fact_state_run_id')
+            or literature.manifest_hash(bundle.get('source')) != saved.get('source_manifest_hash')):
+            raise ValueError('Нет связанного пакета проверки состояний')
+        verify_states(bundle, revision.text, markers, require_author=revision.source == 'ai')
+        finals = [step for step in bundle['steps'] if isinstance(step,dict) and step.get('role') == 'final_validate']
+        output = finals[0].get('output') if len(finals) == 1 else None
+        if (not isinstance(output,dict) or finals[0].get('status') != report.status
+            or output.get('id') != report.id or output.get('status') != report.status
+            or output.get('revision_id') != report.revision_id or output.get('scene_id') != report.scene_id
+            or output.get('issues') != report.issues or output.get('coverage') != saved):
+            raise ValueError('Итоговый отчёт состояний изменился')
+    return True
+
+
 def verify(bundle, project_id, revision, report=None):
     """Verify bounded self-contained evidence, never resurrect executable jobs."""
     from .semantic_diff_guard import _selected
@@ -51,8 +82,10 @@ def verify(bundle, project_id, revision, report=None):
         or saved['coverage'].get('source_manifest_hash') != literature.manifest_hash(source)): reject()
     if any(key in saved['coverage'] for key in ('fact_states','fact_state_run_id','archived_fact_state_bundle')):
         raise ValueError('Перенос проверенных состояний пока не поддерживает архив доказательств')
-    if report is not None and any(saved.get(key) != getattr(report,key,project_id if key == 'project_id' else None)
-                                  for key in ('id','project_id','scene_id','revision_id','status','coverage','issues')): reject()
+    if report is not None:
+        if any(saved.get(key) != getattr(report,key,project_id if key == 'project_id' else None)
+               for key in ('id','project_id','scene_id','revision_id','status','issues')): reject()
+        verified_report_coverage(saved['coverage'],report,revision)
     run=SimpleNamespace(id=bundle['run_id'],source=source,routing=routing,steps=steps,instructions=bundle['instructions'])
     selected=_selected(run,revision.id)
     if not literature.distinct_scene_reviewers(selected['continuity_reviewer'],selected['style_reviewer']): reject()
