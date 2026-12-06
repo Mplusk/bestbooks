@@ -20,6 +20,7 @@ erDiagram
     archived_extraction_decisions
     archived_omission_proposals
     canon_change_requests
+    canon_fact_revision_links
     canon_revalidations
     capability_revisions
     chapter_audit_evidence
@@ -143,6 +144,12 @@ erDiagram
     literature_projects ||--o{ canon_change_requests : "project_id"
     literature_facts |o--o{ canon_change_requests : "proposed_id"
     literature_facts |o--o{ canon_change_requests : "result_id"
+    literature_validations ||--o{ canon_fact_revision_links : "after_report_id"
+    literature_revisions ||--o{ canon_fact_revision_links : "after_revision_id"
+    literature_validations ||--o{ canon_fact_revision_links : "before_report_id"
+    literature_revisions ||--o{ canon_fact_revision_links : "before_revision_id"
+    literature_projects ||--o{ canon_fact_revision_links : "project_id"
+    literature_scenes ||--o{ canon_fact_revision_links : "scene_id"
     canon_change_requests |o--o{ canon_revalidations : "change_id"
     literature_projects ||--o{ canon_revalidations : "project_id"
     literature_revisions ||--o{ canon_revalidations : "revision_id"
@@ -479,6 +486,20 @@ erDiagram
 | `created_at` | INTEGER | нет | — |
 | `decided_at` | INTEGER | да | — |
 | `result_id` | VARCHAR(36) | да | literature_facts.id |
+
+## canon_fact_revision_links
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `before_revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `after_revision_id` | VARCHAR(36) | нет | literature_revisions.id |
+| `before_report_id` | VARCHAR(36) | нет | literature_validations.id |
+| `after_report_id` | VARCHAR(36) | нет | literature_validations.id |
+| `evidence` | JSON | нет | — |
+| `evidence_sha256` | VARCHAR(64) | нет | — |
 
 ## canon_revalidations
 
