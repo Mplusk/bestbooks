@@ -167,6 +167,47 @@ def capture_continuity_after_edit(rows,intent,revision,extractor,regression,edit
     return bundle
 
 
+def verify_style_after_edit(bundle,intent,revision,continuity,extractor,regression,editor,original_revision,accepted_revision=None):
+    verify_continuity_after_edit(continuity,intent,revision,extractor,regression,editor,original_revision,accepted_revision)
+    reviews=[e.get('data') for e in continuity['entries'] if e.get('kind')=='review_result']
+    previous=[e.get('data') for e in continuity['entries'] if e.get('kind')=='start']
+    starts=[e.get('data') for e in bundle.get('entries',[]) if isinstance(e,dict) and e.get('kind')=='start']
+    if len(reviews)!=1 or len(previous)!=1 or len(starts)!=1 or not all(isinstance(x,dict) for x in (reviews[0],previous[0],starts[0])):
+        raise ValueError('Не найдены зависимости проверки стиля')
+    start=starts[0]; record=reviews[0].get('record')
+    if (bundle.get('run_id')!=continuity.get('run_id') or bundle.get('project_id')!=continuity.get('project_id')
+        or type(bundle.get('fence')) is not int or continuity['fence']>=bundle['fence']
+        or start.get('role')!='style_reviewer' or start.get('source')!=previous[0].get('source')
+        or type(start.get('stage_index')) is not int or type(previous[0].get('stage_index')) is not int
+        or previous[0]['stage_index']>=start['stage_index']
+        or start.get('accepted_revision_id')!=previous[0].get('accepted_revision_id')
+        or not isinstance(start.get('predecessor_snapshot'),list)
+        or sum(step==record for step in start['predecessor_snapshot'])!=1):
+        raise ValueError('Проверка стиля не связана с проверкой канона')
+    editor_receipts=[e['data'].get('response') for e in editor['entries'] if e.get('kind')=='receipt']
+    reviewer_receipts=[e['data'].get('response') for e in bundle['entries'] if e.get('kind')=='receipt']
+    if reviewer_receipts:
+        from .jobs import quality_identity_overlap
+        if (len(editor_receipts)!=1 or len(reviewer_receipts)!=1
+            or not isinstance(editor_receipts[0],dict) or not isinstance(reviewer_receipts[0],dict)
+            or not editor_receipts[0].get('actual_model') or not reviewer_receipts[0].get('actual_model')
+            or quality_identity_overlap({'model':editor_receipts[0]['actual_model']},
+                                        {'model':reviewer_receipts[0]['actual_model']})):
+            raise ValueError('Проверку стиля выполнила модель редактора')
+    return _verify(bundle,intent,revision,accepted_revision=accepted_revision,authorized_source=start['source'])
+
+
+def capture_style_after_edit(rows,intent,revision,continuity,extractor,regression,editor,original_revision,accepted_revision=None):
+    entries=[{'id':row.id,'project_id':row.project_id,'run_id':row.run_id,'fence':row.fence,
+              'kind':row.kind,'data':copy.deepcopy(row.data),'data_hash':row.data_hash} for row in rows]
+    start=next((x for x in entries if x['kind']=='start'),None)
+    if not start: raise ValueError('Не найден старт проверки стиля')
+    bundle={'method':'scene-stage-evidence-history-v1','id':start['id'],'project_id':start['project_id'],
+            'run_id':start['run_id'],'fence':start['fence'],'entries':entries}
+    verify_style_after_edit(bundle,intent,revision,continuity,extractor,regression,editor,original_revision,accepted_revision)
+    return bundle
+
+
 def verify_continuity_after_writer(bundle,intent,revision,extractor,writer,original_revision,accepted_revision=None):
     verify_extractor_after_writer(extractor,intent,revision,writer,original_revision,accepted_revision)
     extracted=[e.get('data') for e in extractor['entries'] if e.get('kind')=='extract_result']

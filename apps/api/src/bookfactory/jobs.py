@@ -2778,6 +2778,9 @@ def execute(id):
                                  db,r,r.source,r.stage,r.fence+1,require_current=True))
                          or (sequence[r.stage]=='style_reviewer'
                              and scene_review_provenance.valid_continuity_predecessor(
+                                 db,r,r.source,r.stage,r.fence+1,require_current=True))
+                         or (sequence[r.stage]=='style_reviewer' and scene_edit_provenance.ENABLED
+                             and scene_edit_provenance.valid_continuity_predecessor(
                                  db,r,r.source,r.stage,r.fence+1,require_current=True))))
                 if not permitted:
                     r.status,r.error,r.lease = 'paused_stale','Нет подтверждённой цепочки смены снимка сцены',0
@@ -2866,9 +2869,10 @@ def execute(id):
             writer_predecessor=(valid_extractor_predecessor(db,r,r.source,r.stage,r.fence+1,require_current=True)
                                 if role=='continuity_reviewer' else valid_continuity_predecessor(
                                     db,r,r.source,r.stage,r.fence+1,require_current=True))
-            edit_predecessor=(role=='continuity_reviewer' and scene_edit_provenance.ENABLED
-                              and scene_edit_provenance.valid_extraction_predecessor(
-                                  db,r,r.source,r.stage,r.fence+1,require_current=True))
+            edit_predecessor=(scene_edit_provenance.ENABLED and (
+                scene_edit_provenance.valid_extraction_predecessor(db,r,r.source,r.stage,r.fence+1,require_current=True)
+                if role=='continuity_reviewer' else scene_edit_provenance.valid_continuity_predecessor(
+                    db,r,r.source,r.stage,r.fence+1,require_current=True)))
             if not ((writer_predecessor and different_writer_model(db,r,binding)) or
                     (edit_predecessor and different_editor_model(db,r,binding))):
                 r.status,r.error,r.lease='paused_review','Для проверки нужна другая модель, чем автор текста',0

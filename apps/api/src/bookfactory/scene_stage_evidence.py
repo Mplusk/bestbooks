@@ -176,6 +176,8 @@ def _checked_origin(db, plan, delivery):
             or role=='continuity_reviewer' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_extraction_predecessor(
                 db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)
             or role=='style_reviewer' and scene_review_provenance.valid_continuity_predecessor(
+                db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)
+            or role=='style_reviewer' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_continuity_predecessor(
                 db,run,source,p.get('stage_index'),p.get('fence'),require_current=False))):
             raise ValueError('Scene stage source transition is not authorized')
     expected_start={'method':'scene-stage-start-v1','project_id':run.project_id,'run_id':run.id,'scene_id':run.scene_id,
@@ -224,7 +226,9 @@ def start_attempt(db,run,fence,role,binding):
             or role=='continuity_reviewer' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_extraction_predecessor(
                 db,run,run.source,run.stage,fence,require_current=True,provisional_scope=True)
             or role=='style_reviewer' and scene_review_provenance.valid_continuity_predecessor(
-                db,run,run.source,run.stage,fence,require_current=True))):
+                db,run,run.source,run.stage,fence,require_current=True)
+            or role=='style_reviewer' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_continuity_predecessor(
+                db,run,run.source,run.stage,fence,require_current=True,provisional_scope=True))):
             raise ValueError('Scene source transition is not authorized')
     scene=db.get(literature.Scene,run.scene_id); head=_main_head(db,run.project_id,run.scene_id)
     if (not scene or scene.project_id!=run.project_id or not head
@@ -272,6 +276,8 @@ def prepare(run_id, fence, role, binding, payload, prompt, schema):
             or role=='continuity_reviewer' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_extraction_predecessor(
                 db,run,run.source,run.stage,fence,require_current=True)
             or role=='style_reviewer' and scene_review_provenance.valid_continuity_predecessor(
+                db,run,run.source,run.stage,fence,require_current=True)
+            or role=='style_reviewer' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_continuity_predecessor(
                 db,run,run.source,run.stage,fence,require_current=True))):
                 raise ValueError('Scene source transition is not authorized')
         start=_checked_row(db,run_id,fence,'start')
@@ -565,11 +571,15 @@ def capture_style_result(db,run,fence,record):
         raise ValueError('Review receipt does not match the recorded request')
     if run.source!=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
         scene_pipeline_intent.ScenePipelineIntent.run_id==run.id)).intent.get('initial_source'):
-        if not scene_review_provenance.valid_continuity_predecessor(
-            db,run,run.source,run.stage,fence,require_current=True):
-            raise ValueError('Review extractor predecessor changed after dispatch')
-        if not scene_review_provenance.different_writer_model(db,run,{'model':record.get('actual_model')}):
-            raise ValueError('Review model is not independent from writer')
+        from . import scene_edit_provenance
+        writer=scene_review_provenance.valid_continuity_predecessor(db,run,run.source,run.stage,fence,require_current=True)
+        edit=(scene_edit_provenance.ENABLED and scene_edit_provenance.valid_continuity_predecessor(
+            db,run,run.source,run.stage,fence,require_current=True,provisional_scope=True))
+        if not writer and not edit: raise ValueError('Review predecessor changed after dispatch')
+        identity={'model':record.get('actual_model')}
+        if not ((writer and scene_review_provenance.different_writer_model(db,run,identity)) or
+                (edit and scene_edit_provenance.different_editor_model(db,run,identity))):
+            raise ValueError('Review model is not independent from author')
     validation=db.get(literature.Validation,record.get('validation_id'))
     if not validation: raise ValueError('Missing review validation')
     snapshot={key:getattr(validation,key) for key in ('id','project_id','scene_id','revision_id','status','coverage','issues')}
