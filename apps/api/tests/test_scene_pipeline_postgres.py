@@ -69,6 +69,46 @@ def test_busy_project_requeues_without_network_or_partial_result(postgres,monkey
     assert not calls
 
 
+@pytest.mark.parametrize('locked_row',['project','run'])
+def test_pipeline_preview_drops_busy_output_without_waiting(postgres,monkeypatch,locked_row):
+    project,run_id=seed(postgres,full_context=True,role='writer')
+    monkeypatch.setattr(jobs,'SessionLocal',postgres)
+    buffer=jobs.PreviewBuffer(run_id,1)
+    with ThreadPoolExecutor(1) as pool:
+        with postgres.begin() as holder:
+            if locked_row=='project': literature.project(holder,project,writable=True)
+            else: holder.scalar(select(jobs.Run).where(jobs.Run.id==run_id).with_for_update())
+            pool.submit(buffer.add,'x'*40000).result(timeout=5)
+            assert buffer.pending==''
+    with postgres() as s:
+        assert s.get(jobs.Run,run_id).preview is None
+        assert not list(s.scalars(select(jobs.Event).where(jobs.Event.run_id==run_id)))
+
+
+@pytest.mark.parametrize('locked_row',['project','run'])
+@pytest.mark.parametrize(('action','status'),[('pause','queued'),('resume','paused_user'),('cancel','running')])
+def test_pipeline_action_fails_closed_when_rows_busy(postgres,locked_row,action,status):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from bookfactory.db import get_db
+    project,run_id=seed(postgres,full_context=True,role='writer')
+    with postgres.begin() as s: s.get(jobs.Run,run_id).status=status
+    app=FastAPI(); app.include_router(jobs.router,prefix='/api/v1')
+    def override():
+        with postgres() as s: yield s
+    app.dependency_overrides[get_db]=override
+    with TestClient(app) as client:
+        with ThreadPoolExecutor(1) as pool:
+            with postgres.begin() as holder:
+                if locked_row=='project': literature.project(holder,project,writable=True)
+                else: holder.scalar(select(jobs.Run).where(jobs.Run.id==run_id).with_for_update())
+                result=pool.submit(client.post,f'/api/v1/jobs/{run_id}/{action}').result(timeout=5)
+                assert result.status_code==409
+    with postgres() as s:
+        assert s.get(jobs.Run,run_id).status==status
+        assert not list(s.scalars(select(jobs.Event).where(jobs.Event.run_id==run_id)))
+
+
 def test_changed_scene_after_delivery_does_not_apply_old_answer(postgres,monkeypatch):
     from bookfactory import capabilities, permits, providers
     project,run_id=seed(postgres,full_context=True)

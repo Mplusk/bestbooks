@@ -40,8 +40,13 @@ def _review_checkpoint_scope(run, fence, role, binding):
     reuse_callback = None
     raw_token = wire_token = None
     from . import scene_stage_evidence
-    if (scene_stage_evidence.ENABLED and role in scene_stage_evidence.ROLES
-        and run.routing.get('scene_pipeline') == scene_pipeline_intent.METHOD):
+    pipeline_proof = (scene_stage_evidence.ENABLED and role in scene_stage_evidence.ROLES
+                      and run.routing.get('scene_pipeline') == scene_pipeline_intent.METHOD)
+    if pipeline_proof and (run.routing.get('review_reuse') or
+        (stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE and run.kind == 'review'
+         and role in {'continuity_reviewer','style_reviewer'})):
+        raise ProviderError('checkpoint_protocol_conflict')
+    if pipeline_proof:
         callbacks = (lambda payload,prompt,schema: scene_stage_evidence.prepare(run.id,fence,role,binding,payload,prompt,schema),
                      lambda payload,prompt,schema: scene_stage_evidence.dispatch(run.id,fence,payload,prompt,schema))
         def capture_raw(raw):
@@ -2593,7 +2598,11 @@ class PreviewBuffer:
             intent = db.scalar(select(stage_checkpoints.StageReuseIntent.id).where(stage_checkpoints.StageReuseIntent.run_id == self.id))
             reuse = intent is not None or (snapshot is not None and isinstance(snapshot.routing, dict)
                                            and 'review_reuse' in snapshot.routing)
-            if reuse:
+            pipeline_intent = db.scalar(select(scene_pipeline_intent.ScenePipelineIntent.id).where(
+                scene_pipeline_intent.ScenePipelineIntent.run_id == self.id))
+            pipeline = pipeline_intent is not None or (snapshot is not None and isinstance(snapshot.routing,dict)
+                                                        and 'scene_pipeline' in snapshot.routing)
+            if reuse or pipeline:
                 run = db.scalar(select(Run).where(Run.id == self.id).with_for_update(skip_locked=True)
                                 .execution_options(populate_existing=True))
                 if not run:
@@ -2615,7 +2624,10 @@ class PreviewBuffer:
             # overlooked by the initial read.
             intent = db.scalar(select(stage_checkpoints.StageReuseIntent.id).where(stage_checkpoints.StageReuseIntent.run_id == self.id))
             reuse = intent is not None or (isinstance(run.routing, dict) and 'review_reuse' in run.routing)
-            if reuse and not _lock_review_reuse_project(db, run):
+            pipeline_intent = db.scalar(select(scene_pipeline_intent.ScenePipelineIntent.id).where(
+                scene_pipeline_intent.ScenePipelineIntent.run_id == self.id))
+            pipeline = pipeline_intent is not None or (isinstance(run.routing,dict) and 'scene_pipeline' in run.routing)
+            if (reuse or pipeline) and not _lock_review_reuse_project(db, run):
                 self.pending = ""
                 self.last = time.monotonic()
                 return

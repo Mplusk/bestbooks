@@ -70,6 +70,7 @@ erDiagram
     routing_revisions
     scene_disclosure_tasks
     scene_pipeline_intents
+    scene_stage_evidence
     semantic_pair_tasks
     stage_attempt_dispatches
     stage_attempt_plans
@@ -1161,6 +1162,18 @@ erDiagram
 | `run_id` | VARCHAR(36) | нет | editorial_runs.id |
 | `intent` | JSON | нет | — |
 | `intent_hash` | VARCHAR(64) | нет | — |
+
+## scene_stage_evidence
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | — |
+| `run_id` | VARCHAR(36) | нет | — |
+| `fence` | INTEGER | нет | — |
+| `kind` | VARCHAR(16) | нет | — |
+| `data` | JSON | нет | — |
+| `data_hash` | VARCHAR(64) | нет | — |
 
 ## semantic_pair_tasks
 
