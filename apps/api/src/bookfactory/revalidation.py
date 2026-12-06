@@ -54,6 +54,78 @@ def enqueue_change(db, change):
             )
 
 
+def _routing_is_current(db, project_id, scene, run, source):
+    """Check the frozen review's current configuration without sending requests."""
+    import os
+    from . import jobs, literature, providers, settings
+    from .capabilities import manual, smallest_limit
+    from .voice_signals import accepted_reference, build_review_voice_context
+    try:
+        # The caller already owns Project. Never wait here for the global
+        # configuration lock: writers take that lock before Project.
+        if db.get_bind().dialect.name == 'postgresql':
+            from sqlalchemy import text
+            if not db.scalar(text('SELECT pg_try_advisory_xact_lock(:key)'), {'key': 18695673560544068}):
+                return False
+        routing = run.routing
+        if (run.kind != 'review' or run.instructions or not isinstance(routing, dict)
+            or routing.get('run_override') or routing.get('scene_pipeline')
+            or routing.get('software_version') != os.environ.get('APP_VERSION', 'development')
+            or routing.get('sequence') != jobs.PIPELINES['review']
+            or routing.get('configuration') != settings.snapshot(db)):
+            return False
+        profile = providers.effective(db, project_id, scene.book_id)
+        if any(routing.get(k) != profile.get(k) for k in ('version', 'preset', 'sources')):
+            return False
+        current_bindings, saved_bindings = profile.get('bindings'), routing.get('bindings')
+        if not isinstance(current_bindings, dict) or not isinstance(saved_bindings, dict):
+            return False
+        if set(current_bindings) != set(saved_bindings):
+            return False
+        for role, configured in current_bindings.items():
+            saved = saved_bindings.get(role)
+            if not isinstance(configured, dict) or not isinstance(saved, dict): return False
+            choices = [configured, *configured.get('fallbacks', [])]
+            frozen = [saved, *saved.get('fallbacks', [])]
+            if len(choices) != len(frozen): return False
+            for want, have in zip(choices, frozen):
+                if not isinstance(want, dict) or not isinstance(have, dict): return False
+                for key, value in want.items():
+                    if key == 'fallbacks' or (key == 'family' and value is None): continue
+                    if have.get(key) != value: return False
+                if role not in jobs.PIPELINES['review']:
+                    continue
+                # jobs.observe can update Catalog without the global lock.
+                # Lock without waiting because that worker may hold Run first.
+                with db.no_autoflush:
+                    catalog = db.scalar(select(providers.Catalog).where(
+                        providers.Catalog.connection_id == want.get('connection_id'),
+                        providers.Catalog.model == want.get('model'))
+                        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+                if catalog is None: return False
+                connection, model, family = providers.get_binding(db, want)
+                capability = manual(db, connection.id, model.model, family)
+                flags = capability.flags if capability else {}
+                expected = {'provider': connection.provider, 'family': family,
+                    'credential_generation': connection.generation,
+                    'input_limit': flags.get('input_limit', model.input_limit),
+                    'shared_window': flags.get('shared_window'),
+                    'capability_revision': capability.id if capability else None,
+                    'catalog_output_limit': smallest_limit(flags.get('output_limit'), model.output_limit),
+                    'resolved_model': (model.probes or {}).get('resolved/' + family)}
+                if any(have.get(k) != v for k, v in expected.items()): return False
+                providers.require_operation(connection, model, family, role)
+        voice = accepted_reference(db, project_id, scene.id, None, source)
+        if routing.get('voice_reference') != voice: return False
+        if voice and routing.get('voice_reference_sha256') != literature.manifest_hash(voice): return False
+        review_voice = build_review_voice_context(db, project_id, scene.id, None, source)
+        if routing.get('review_voice_context') != review_voice: return False
+        if review_voice and routing.get('review_voice_context_sha256') != literature.manifest_hash(review_voice): return False
+        return True
+    except (ValueError, HTTPException, KeyError, TypeError, AttributeError):
+        return False
+
+
 def _unchanged_review_input(db, project_id, scene):
     """Reuse a current PASS only if the *entire* reviewed input is unchanged.
 
@@ -83,7 +155,8 @@ def _unchanged_review_input(db, project_id, scene):
                 run, _ = _review(db, project_id, scene.id, revision, report.id)
             except (ValueError, HTTPException, KeyError, TypeError, AttributeError):
                 continue
-            if run.source == current and jobs.current_run_source(db, run) == current:
+            if (run.source == current and jobs.current_run_source(db, run) == current
+                and _routing_is_current(db, project_id, scene, run, current)):
                 return True
     except (ValueError, HTTPException, KeyError, TypeError, AttributeError):
         return False
