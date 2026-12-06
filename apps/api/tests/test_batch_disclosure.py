@@ -125,6 +125,7 @@ def test_batch_disclosure_worker_dispatches_after_commit_and_preserves_receipt(m
     monkeypatch.setattr(providers,'adapter',lambda *_: FakeAdapter())
     monkeypatch.setattr(capabilities,'generation_limits',lambda *args,**kwargs: (64000,8000))
     monkeypatch.setattr(permits,'permit',lambda: nullcontext())
+    monkeypatch.setattr(jobs,'heartbeat',lambda *_: nullcontext())
     batch_disclosure_worker.run('task')
     assert captured[0]['error'] is remote_error
     if not remote_error:

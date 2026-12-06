@@ -60,7 +60,7 @@ def run(task_id):
                  + json.dumps(scene_disclosure.SCHEMA_V1,ensure_ascii=False)).encode('utf-8')
         if len(total) > cap * .9:
             raise ValueError('context_overflow')
-        with permit():
+        with jobs.heartbeat(task_id,work['fence'],batch_disclosure.BatchDisclosureTask), permit():
             answer = adapter.generate(binding['model'],family,scene_disclosure.INSTRUCTION,
                                       work['payload'],limit,scene_disclosure.SCHEMA_V1)
         raw = answer.text
