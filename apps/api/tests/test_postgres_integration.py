@@ -76,6 +76,36 @@ def test_concurrent_edits_have_one_winner(postgres):
         assert len(literature.list_revisions(project, scene["id"], db)) == 2
 
 
+def test_noop_and_edit_are_serialized_against_expected_revision(postgres):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from fastapi import HTTPException
+
+    with postgres() as db:
+        project = literature.create_project(literature.ProjectCreate(title="No-op race"), db)["id"]
+        book = literature.create_book(project, literature.BookCreate(title="Book"), db)["id"]
+        scene = literature.create_scene(project, book, literature.SceneCreate(title="Scene", text="Утро."), db)
+    start = Barrier(2, timeout=10)
+
+    def save(text):
+        with postgres() as db:
+            start.wait()
+            try:
+                result = literature.update_scene(project, scene["id"], literature.SceneUpdate(
+                    text=text, expected_revision_id=scene["revision_id"]), db)
+                return 200, result["revision_id"]
+            except HTTPException as error:
+                return error.status_code, None
+
+    with ThreadPoolExecutor(2) as pool:
+        noop, edit = list(pool.map(save, ("Утро.", "Вечер.")))
+    assert edit[0] == 200 and edit[1] != scene["revision_id"]
+    assert noop in ((200, scene["revision_id"]), (409, None))
+    with postgres() as db:
+        assert len(literature.list_revisions(project, scene["id"], db)) == 2
+        assert literature.get_scene(project, scene["id"], db)["text"] == "Вечер."
+
+
 def test_concurrent_accepts_preserve_canon_and_serialize_on_project(postgres, monkeypatch):
     """Two independent transactions must not reaccept one accepted revision."""
     from concurrent.futures import ThreadPoolExecutor

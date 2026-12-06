@@ -50,6 +50,7 @@ jobs:
           python3 scripts/tests/test_backup_retention.py
           python3 scripts/tests/test_snapshot_manifest.py
           python3 scripts/tests/test_backup_success.py
+          python3 scripts/tests/test_backup_script.py
       - name: Verify deployment checks
         run: python3 scripts/tests/test_deployment.py
       - name: Build application images

@@ -66,3 +66,11 @@ it('explains a source-backed omission and blocks scene acceptance', async () => 
   expect(screen.getByText('Проверяющий стиль не подтвердил полноту каждого фрагмента подходящими фактами и цитатами.')).toBeTruthy();
   expect(screen.queryByRole('button', { name: /Принять сцену/ })).toBeNull();
 });
+
+it('explains missing story event checks without offering scene acceptance', async () => {
+  show([{ ...report, coverage: { kind: 'final_validation', not_run: ['story_event_scope', 'story_event_actor_status'] }, issues: [] }]);
+  fireEvent.click(await screen.findByText(/Проверка не завершена · Текущая версия/));
+  expect(screen.getByText('Не удалось подтвердить участников или условия проверки сюжетного события.')).toBeTruthy();
+  expect(screen.getByText('Не удалось подтвердить состояние участника в момент сюжетного события.')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Принять сцену/ })).toBeNull();
+});

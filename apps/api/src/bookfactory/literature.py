@@ -536,6 +536,33 @@ def save_revision(
 def update_scene(project_id: str, scene_id: str, body: SceneUpdate, db: Session = Depends(get_db)):
     project(db, project_id, True)
     obj = scene(db, project_id, scene_id)
+    parent = db.get(Revision, body.expected_revision_id)
+    # An unchanged human PUT is not a new edit. Keep the existing revision and
+    # its validation, but never suppress a provenance transition or a document
+    # change. Restore and branch routes continue to create their own revisions.
+    if (parent and parent.scene_id == scene_id and parent.source == "human"
+        and parent.source_file_id is None and parent.text == body.text
+        and parent.document == body.document
+        and (body.title is None or body.title == obj.title)):
+        if body.document is not None and validate_document(body.document, body.text) != parent.document:
+            raise HTTPException(409, "Сохранённый документ ревизии повреждён")
+        locked = db.scalar(select(Scene).where(Scene.id == scene_id, Scene.project_id == project_id)
+                           .with_for_update().execution_options(populate_existing=True))
+        if not locked or locked.revision_id != body.expected_revision_id:
+            raise HTTPException(409, "STALE_REVISION")
+        from .branches import BranchHead, main_branch
+        main = main_branch(db, project_id)
+        head = db.scalar(select(BranchHead).where(BranchHead.branch_id == main.id, BranchHead.scene_id == scene_id)
+                         .with_for_update().execution_options(populate_existing=True))
+        if not head or head.draft_revision_id != body.expected_revision_id:
+            raise HTTPException(409, "STALE_REVISION")
+        if parent.sha256 != digest(body.text):
+            raise HTTPException(409, "Контрольная сумма исходной ревизии повреждена")
+        if body.title is None or body.title == locked.title:
+            result = scene_json(db, locked)
+            db.commit()
+            return result
+        obj = locked
     return save_revision(
         db, obj, body.expected_revision_id, body.text, "human", body.title, document=body.document
     )
