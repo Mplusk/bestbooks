@@ -32,6 +32,43 @@ def sample():
     return snapshot, results
 
 
+def test_portable_dispatch_replays_inputs_and_receipts_only_as_inert_history():
+    import json
+    from types import SimpleNamespace
+    from bookfactory import portable_batch_dispatch
+    snapshot, results = sample()
+    intent = {'id':'intent','project_id':'p','snapshot':snapshot,
+              'snapshot_sha256':literature.manifest_hash(snapshot)}
+    task = SimpleNamespace(id='task',project_id='p',intent_id='intent',status='checked',
+                           ordinal=2,fence=2,lease=0,error=None)
+    wires=[]; result_rows=[]
+    for ordinal in (1,2):
+        data,_ = batch_disclosure.dispatch_input(SimpleNamespace(**intent),ordinal,ordinal)
+        dispatch = SimpleNamespace(id=f'd{ordinal}',project_id='p',task_id='task',ordinal=ordinal,
+                                   fence=ordinal,kind='dispatch',data=data,data_sha256=literature.manifest_hash(data))
+        receipt_data = {'dispatch_id':dispatch.id,'dispatch_sha256':dispatch.data_sha256,
+                        'raw_response':json.dumps(results[ordinal-1]['output']), 'result':results[ordinal-1]}
+        receipt = SimpleNamespace(id=f'r{ordinal}',project_id='p',task_id='task',ordinal=ordinal,
+                                  fence=ordinal,kind='receipt',data=receipt_data,
+                                  data_sha256=literature.manifest_hash(receipt_data))
+        wires += [dispatch,receipt]
+        result_rows.append({'ordinal':ordinal,'result':results[ordinal-1]})
+    bundle=portable_batch_dispatch.capture(task,wires)
+    assert portable_batch_dispatch.verify(bundle,intent,result_rows) == {
+        'status':'historical_unverified','can_disclose':False}
+    for change in ('payload','raw','missing','intent','fence'):
+        bad=copy.deepcopy(bundle)
+        rows=bad['value']['wires']
+        if change=='payload': rows[0]['data']['payload_sha256']='0'*64
+        if change=='raw': rows[1]['data']['raw_response']='{}'
+        if change=='missing': rows.pop(0)
+        if change=='intent': bad['value']['task']['intent_id']='other'
+        if change=='fence': rows[1]['fence']=42
+        for row in rows: row['data_sha256']=literature.manifest_hash(row['data'])
+        bad['sha256']=literature.manifest_hash(bad['value'])
+        with pytest.raises(ValueError): portable_batch_dispatch.verify(bad,intent,result_rows)
+
+
 def test_history_replays_two_answers_but_never_grants_live_disclosure(monkeypatch):
     snapshot, results = sample()
     with pytest.raises(ValueError):
