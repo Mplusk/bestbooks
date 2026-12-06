@@ -114,6 +114,59 @@ def test_protected_fragment_failure_is_not_a_quality_pass():
     assert record['transport']=='local' and 'PASS' not in str(record['output'])
 
 
+@pytest.mark.parametrize('damage',['none','marker_removed','marker_null'])
+def test_unknown_cancel_retry_is_blocked_by_immutable_intent(trace_job,monkeypatch,damage):
+    client,factory,project,_,old_id,_=trace_job
+    run_id,_=start_local(client,factory,old_id,project)
+    calls=[]; monkeypatch.setattr(jobs,'adapter',lambda *_: calls.append('network'))
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id)
+        run.status='unknown_remote_outcome'; run.error='Исход вызова провайдера неизвестен'
+        if damage=='marker_removed': run.routing={k:v for k,v in run.routing.items() if k!='scene_pipeline'}
+        if damage=='marker_null': run.routing={**run.routing,'scene_pipeline':None}
+        before=set(s.scalars(select(jobs.Run.id)))
+    assert client.post(P+f'/jobs/{run_id}/cancel').status_code==200
+    response=client.post(P+f'/jobs/{run_id}/retry')
+    assert response.status_code==409
+    with factory() as s:
+        assert s.get(jobs.Run,run_id).status=='cancelled'
+        assert set(s.scalars(select(jobs.Run.id)))==before
+    assert calls==[]
+
+
+def test_ordinary_run_retry_remains_available(trace_job):
+    client,factory,_,_,run_id,_=trace_job
+    with factory.begin() as s:
+        s.get(jobs.Run,run_id).status='failed'
+    response=client.post(P+f'/jobs/{run_id}/retry')
+    assert response.status_code==200,response.text
+    assert response.json()['id']!=run_id
+
+
+def test_marker_even_without_intent_blocks_retry(trace_job):
+    client,factory,_,_,run_id,_=trace_job
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id)
+        run.status='failed'; run.routing={**run.routing,'scene_pipeline':None}
+    assert client.post(P+f'/jobs/{run_id}/retry').status_code==409
+
+
+@pytest.mark.parametrize('damage',['source','archived'])
+def test_new_source_or_archived_project_blocks_before_stage(trace_job,monkeypatch,damage):
+    client,factory,project,_,old_id,_=trace_job
+    run_id,_=start_local(client,factory,old_id,project)
+    calls=[]; monkeypatch.setattr(jobs,'adapter',lambda *_:calls.append('network'))
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id)
+        if damage=='source': run.source={**run.source,'text':'Подменённый текст.'}
+        else: s.get(literature.Project,project).status='archived'
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status=='paused_stale' and run.stage==0 and run.steps==[]
+    assert calls==[]
+
+
 def test_local_evidence_is_inert_through_two_archive_restores(trace_job,tmp_path):
     client,factory,project,_,old_id,_=trace_job
     run_id,_=start_local(client,factory,old_id,project)

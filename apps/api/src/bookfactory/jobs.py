@@ -1855,19 +1855,23 @@ def action(
     original = (snapshot.fence, snapshot.status, snapshot.routing)
     intent = db.scalar(select(stage_checkpoints.StageReuseIntent.id).where(stage_checkpoints.StageReuseIntent.run_id == id))
     reuse = intent is not None or (isinstance(snapshot.routing, dict) and 'review_reuse' in snapshot.routing)
-    query = select(Run).where(Run.id == id).with_for_update(skip_locked=reuse).execution_options(populate_existing=True)
+    pipeline_intent = db.scalar(select(scene_pipeline_intent.ScenePipelineIntent.id).where(scene_pipeline_intent.ScenePipelineIntent.run_id == id))
+    pipeline = pipeline_intent is not None or (isinstance(snapshot.routing,dict) and 'scene_pipeline' in snapshot.routing)
+    query = select(Run).where(Run.id == id).with_for_update(skip_locked=reuse or pipeline).execution_options(populate_existing=True)
     r = db.scalar(query)
     if not r:
         raise HTTPException(409, "Задание изменяется; повторите команду позже")
     # A marker could have changed between the initial read and the lock.
     intent = db.scalar(select(stage_checkpoints.StageReuseIntent.id).where(stage_checkpoints.StageReuseIntent.run_id == id))
     reuse = intent is not None or (isinstance(r.routing, dict) and 'review_reuse' in r.routing)
+    pipeline_intent = db.scalar(select(scene_pipeline_intent.ScenePipelineIntent.id).where(scene_pipeline_intent.ScenePipelineIntent.run_id == id))
+    pipeline = pipeline_intent is not None or (isinstance(r.routing,dict) and 'scene_pipeline' in r.routing)
     status = r.status
-    if reuse:
+    if reuse or pipeline:
         if (r.fence, r.status, r.routing) != original:
             raise HTTPException(409, "Задание изменилось; повторите команду позже")
         if action == "retry":
-            raise HTTPException(409, "Повторное использование проверки нельзя повторить как новую задачу")
+            raise HTTPException(409, "Повтор защищённого запуска запрещён; проверьте его историю")
         if not _lock_review_reuse_project(db, r):
             raise HTTPException(409, "Проект изменяется; повторите команду позже")
     if action == "retry" and r.kind in {"correction_review", "effect_review", "intention_review"}:
@@ -1880,17 +1884,6 @@ def action(
         "paused_provider",
         "succeeded",
     } or (status == "paused_review" and r.kind == "review")):
-        intent = db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
-            scene_pipeline_intent.ScenePipelineIntent.run_id == r.id
-        ))
-        marker = r.routing.get("scene_pipeline")
-        if intent or marker:
-            if not scene_pipeline_intent.valid(db, r, intent):
-                raise HTTPException(409, "История конвейера повреждена; повтор заблокирован")
-            if (status == "unknown_remote_outcome" or r.error == "unknown_remote_outcome"
-                or any(step.get("status") == "unknown_remote_outcome" or step.get("error") == "unknown_remote_outcome"
-                       for step in r.steps if isinstance(step, dict))):
-                raise HTTPException(409, "Исход вызова неизвестен; автоматический повтор заблокирован")
         return show(
             start(
                 db,
@@ -1902,7 +1895,6 @@ def action(
                     branch_id=r.source.get("branch_id"),
                     routing_override=r.routing.get("run_override"),
                     comparison=r.routing.get("comparison"),
-                    scene_pipeline=marker,
                 ),
                 retry_of=r.id,
             ),
@@ -2629,8 +2621,24 @@ def execute(id):
         pipeline_intent = db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
             scene_pipeline_intent.ScenePipelineIntent.run_id == r.id))
         if pipeline_intent is not None or (isinstance(r.routing,dict) and 'scene_pipeline' in r.routing):
+            # Do not dirty Run or insert Event before this no-wait lock: a
+            # concurrent project update otherwise makes the FK check wait.
+            project = db.scalar(select(literature.Project).where(literature.Project.id == r.project_id)
+                                .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+            if project is None:
+                return
+            if project.status != 'active':
+                r.status,r.error,r.lease = 'paused_stale','Проект архивирован',0
+                log(db,r)
+                return
             if not scene_pipeline_intent.valid(db,r,pipeline_intent):
                 r.status,r.error,r.lease = 'paused_stale','Не подтверждён снимок сценового конвейера',0
+                log(db,r)
+                return
+            # Until an immutable, portable transition chain is available, a
+            # changed snapshot has no authority to make another model call.
+            if r.source != pipeline_intent.intent.get('initial_source'):
+                r.status,r.error,r.lease = 'paused_stale','Нет подтверждённой цепочки смены снимка сцены',0
                 log(db,r)
                 return
         reuse_intent = db.scalar(select(stage_checkpoints.StageReuseIntent).where(stage_checkpoints.StageReuseIntent.run_id == r.id))

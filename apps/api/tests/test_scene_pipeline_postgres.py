@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 from sqlalchemy.exc import DBAPIError
 from bookfactory import jobs, literature, scene_pipeline_intent, scene_pipeline_preflight
 from bookfactory.branches import BranchHead
@@ -28,17 +28,38 @@ def seed(factory):
         return project,run_id
 
 
-def test_busy_project_requeues_without_network_or_partial_result(postgres,monkeypatch):
+@pytest.fixture(autouse=True)
+def finite_db_timeouts(postgres):
+    engine=postgres.kw['bind']
+    def limit(dbapi, *_):
+        cursor=dbapi.cursor()
+        try:
+            cursor.execute("SET lock_timeout = '2s'")
+            cursor.execute("SET statement_timeout = '4s'")
+        finally:
+            cursor.close()
+    event.listen(engine,'checkout',limit)
+    yield
+    event.remove(engine,'checkout',limit)
+
+
+@pytest.mark.parametrize('damaged',[False,True])
+def test_busy_project_requeues_without_network_or_partial_result(postgres,monkeypatch,damaged):
     project,run_id=seed(postgres)
+    if damaged:
+        with postgres.begin() as s:
+            run=s.get(jobs.Run,run_id)
+            run.routing={k:v for k,v in run.routing.items() if k!='scene_pipeline'}
     monkeypatch.setattr(jobs,'SessionLocal',postgres)
     calls=[]; monkeypatch.setattr(jobs,'adapter',lambda *_:calls.append('network'))
-    with postgres.begin() as holder:
-        literature.project(holder,project,writable=True)
-        with ThreadPoolExecutor(1) as pool:
+    with ThreadPoolExecutor(1) as pool:
+        with postgres.begin() as holder:
+            literature.project(holder,project,writable=True)
             pool.submit(jobs.execute.run,run_id).result(timeout=5)
     with postgres() as s:
         run=s.get(jobs.Run,run_id)
-        assert run.status=='queued' and run.stage==0 and run.steps==[] and run.due>jobs.now()
+        assert run.status=='queued' and run.stage==0 and run.steps==[]
+        assert not list(s.scalars(select(jobs.Event).where(jobs.Event.run_id==run_id)))
     assert not calls
 
 
@@ -51,11 +72,11 @@ def test_busy_provisional_rows_requeue_without_network(postgres,monkeypatch,lock
         scene_id=run.scene_id
     monkeypatch.setattr(jobs,'SessionLocal',postgres)
     calls=[]; monkeypatch.setattr(jobs,'adapter',lambda *_:calls.append('network'))
-    with postgres.begin() as holder:
-        model=literature.Scene if locked_kind=='scene' else BranchHead
-        field=literature.Scene.id if locked_kind=='scene' else BranchHead.scene_id
-        assert holder.scalar(select(model).where(field==scene_id).with_for_update())
-        with ThreadPoolExecutor(1) as pool:
+    with ThreadPoolExecutor(1) as pool:
+        with postgres.begin() as holder:
+            model=literature.Scene if locked_kind=='scene' else BranchHead
+            field=literature.Scene.id if locked_kind=='scene' else BranchHead.scene_id
+            assert holder.scalar(select(model).where(field==scene_id).with_for_update())
             pool.submit(jobs.execute.run,run_id).result(timeout=5)
     with postgres() as s:
         run=s.get(jobs.Run,run_id)
