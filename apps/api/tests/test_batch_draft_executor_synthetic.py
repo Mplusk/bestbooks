@@ -14,7 +14,9 @@ from test_campaigns import client  # noqa: F401
 
 
 @pytest.mark.parametrize('scenario', ['clean', 'soft', 'hard', 'stale', 'tampered', 'quality_soft',
-                                     'quality_unsafe', 'resume_review', 'resume_user', 'resume_process', 'resume_provider'])
+                                     'quality_unsafe', 'resume_review', 'resume_user', 'resume_process', 'resume_provider',
+                                     'archive_cancel', 'archive_cancel_pending', 'archive_stale',
+                                     'archive_cancel_inflight', 'archive_cancel_unknown'])
 def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkeypatch, tmp_path, scenario):
     monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', True)
     monkeypatch.setattr(jobs, 'SessionLocal', client.factory)
@@ -48,12 +50,21 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
     monkeypatch.setattr(settings, 'snapshot', autopilot_snapshot)
     text = 'Кот нашёл письмо.'
     calls = []
+    from threading import Event
+    started, release = Event(), Event()
     class Transport:
         def count_tokens(self, *_): return 100
         def close(self): pass
         def generate(self, model, family, instructions, payload, limit, schema, stream=False):
             calls.append(model)
             if not schema:
+                if scenario in {'archive_cancel_inflight', 'archive_cancel_unknown'}:
+                    started.set()
+                    if not release.wait(20):
+                        raise RuntimeError('Тест не освободил ответ')
+                    if scenario == 'archive_cancel_unknown':
+                        from bookfactory.adapters import ProviderError
+                        raise ProviderError('unknown_remote_outcome')
                 result = text
             elif 'facts' in schema['properties']:
                 result = json.dumps({'facts': []})
@@ -124,11 +135,98 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
         return run
     monkeypatch.setattr(jobs, 'start', start_fixture)
 
+    def restore_historical(expected_status, expected_cursor, has_pending):
+        import io, zipfile
+        from test_restore_original_ids import client_for, post_archive
+        from bookfactory.history import ArchiveHistory
+        archive = client.get(base + '/archive-export?include_evidence=true')
+        assert archive.status_code == 200, archive.text
+        with zipfile.ZipFile(io.BytesIO(archive.content)) as z:
+            data = json.loads(z.read('project.json'))
+        history = next(h for h in data['history'] if h['kind'] == 'batch_warning')
+        archived = history['data']['archived_batch_warning']
+        bundle = archived['value']
+        assert bundle['method'] == 'batch-warning-history-v2'
+        assert bundle['status'] == expected_status and bundle['cursor'] == expected_cursor
+        assert bool(bundle['unfinished_run']) == has_pending
+        if has_pending:
+            assert bundle['unfinished_run']['status'] == ('unknown_remote_outcome' if scenario == 'archive_cancel_unknown' else 'cancelled')
+            assert bundle['unfinished_run']['evidence_status'] == 'not_verified'
+            assert all(step.get('transport') in (None, 'test') for step in bundle['unfinished_run']['steps'])
+            if scenario == 'archive_cancel_inflight':
+                assert bundle['unfinished_run']['steps'][0]['output'] == text
+            if scenario == 'archive_cancel_unknown':
+                assert bundle['unfinished_run']['error'] == 'unknown_remote_outcome'
+        from bookfactory.portable_batch_warnings import verify
+        revisions = {r['id']: SimpleNamespace(**r) for r in data['revisions']}
+        if expected_cursor:
+            forged = copy.deepcopy(archived)
+            forged['value']['entries'][0]['run']['source']['text'] = 'Подмена'
+            forged['sha256'] = literature.manifest_hash(forged['value'])
+            with pytest.raises(ValueError):
+                verify(forged, project['id'], revisions)
+        if has_pending:
+            forged = copy.deepcopy(archived)
+            forged['value']['unfinished_run']['routing']['batch_draft']['cursor'] = 999
+            forged['sha256'] = literature.manifest_hash(forged['value'])
+            with pytest.raises(ValueError):
+                verify(forged, project['id'], revisions)
+            from bookfactory.archive_full import Archive, validate_archive
+            altered = copy.deepcopy(data)
+            altered_history = next(h for h in altered['history'] if h['kind'] == 'batch_warning')
+            altered_bundle = altered_history['data']['archived_batch_warning']
+            altered_bundle['value']['unfinished_run']['status'] = 'succeeded'
+            altered_bundle['sha256'] = literature.manifest_hash(altered_bundle['value'])
+            with pytest.raises(ValueError):
+                validate_archive(Archive.model_validate(altered), allow_original_canon=True)
+        restored, engine = client_for(tmp_path / ('historical-' + scenario + '.db'))
+        try:
+            result = post_archive(restored, archive.content)
+            assert result.status_code == 201, result.text
+            from sqlalchemy.orm import Session
+            with Session(engine) as db:
+                assert db.scalar(select(ArchiveHistory.id).where(ArchiveHistory.kind == 'batch_warning'))
+                assert db.scalar(select(campaigns.Campaign.id)) is None
+                assert db.scalar(select(jobs.Run.id)) is None
+                assert db.scalar(select(func.count()).select_from(branches.CanonCommit)) == before_commits
+            repeated = restored.get(base + '/archive-export?include_evidence=true')
+            assert repeated.status_code == 200, repeated.text
+            with zipfile.ZipFile(io.BytesIO(repeated.content)) as z:
+                repeated_data = json.loads(z.read('project.json'))
+            assert next(h for h in repeated_data['history'] if h['kind'] == 'batch_warning') == history
+        finally:
+            restored.close()
+            engine.dispose()
+
     for index in range(2):
         with client.factory() as db:
             campaigns.tick_campaigns(db)
         campaign = client.get('/api/v1/campaigns/' + response.json()['id']).json()
         assert campaign['status'] == 'running', campaign
+        if scenario in {'archive_cancel_inflight', 'archive_cancel_unknown'}:
+            from concurrent.futures import ThreadPoolExecutor
+            try:
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    worker = pool.submit(jobs.execute.run, campaign['job_id'])
+                    assert started.wait(20)
+                    assert client.post('/api/v1/campaigns/' + response.json()['id'] + '/cancel').status_code == 200
+                    for _ in range(2):
+                        with client.factory() as db:
+                            campaigns.tick_campaigns(db)
+                        with client.factory() as db:
+                            current = db.get(campaigns.Campaign, response.json()['id'])
+                            assert current.status == 'cancel_requested'
+                            assert db.get(jobs.Run, current.job_id).status == 'cancel_requested'
+                    assert client.get(base + '/archive-export?include_evidence=true').status_code == 409
+                    release.set()
+                    worker.result(timeout=20)
+            finally:
+                release.set()
+            with client.factory() as db:
+                campaigns.tick_campaigns(db)
+            assert client.get('/api/v1/campaigns/' + response.json()['id']).json()['status'] == 'cancelled'
+            restore_historical('cancelled', 0, True)
+            return
         for _ in range(20):
             jobs.execute.run(campaign['job_id'])
             with client.factory() as db:
@@ -234,6 +332,18 @@ with Session(create_engine("sqlite:///" + sys.argv[1])) as db:
             return
         assert campaign['cursor'] == index + 1, campaign
         assert campaign['soft_warnings_state'] == 'recorded'
+        if index == 0 and scenario in {'archive_cancel', 'archive_cancel_pending'}:
+            if scenario == 'archive_cancel_pending':
+                with client.factory() as db:
+                    campaigns.tick_campaigns(db)
+                assert client.get('/api/v1/campaigns/' + response.json()['id']).json()['job_id']
+            assert client.post('/api/v1/campaigns/' + response.json()['id'] + '/cancel').status_code == 200
+            with client.factory() as db:
+                campaigns.tick_campaigns(db)
+            cancelled = client.get('/api/v1/campaigns/' + response.json()['id']).json()
+            assert cancelled['status'] == 'cancelled'
+            restore_historical('cancelled', 1, scenario == 'archive_cancel_pending')
+            return
         if index == 0 and scenario in {'stale', 'tampered'}:
             assert len(campaign['soft_warnings']) == 1
             old_warnings = campaign['soft_warnings']
@@ -288,6 +398,14 @@ with Session(create_engine("sqlite:///" + sys.argv[1])) as db:
     with client.factory() as db:
         assert db.scalar(select(func.count()).select_from(branches.CanonCommit)) == before_commits
         assert [db.get(branches.BranchHead, (branch['id'], s['id'])).accepted_revision_id for s in scenes] == before_accepted
+    if scenario == 'archive_stale':
+        with client.factory() as db:
+            head = db.get(branches.BranchHead, (branch['id'], scenes[0]['id']))
+            previous_revision = head.draft_revision_id
+        changed = client.put(base + '/branches/' + branch['id'] + '/scenes/' + scenes[0]['id'],
+                             json={'text': 'Изменённый черновик.', 'expected_revision_id': previous_revision})
+        assert changed.status_code == 200, changed.text
+        restore_historical('needs_audit', 2, False)
     if scenario == 'quality_soft':
         # Preserve both independent literary findings across archival restore.
         import io, zipfile

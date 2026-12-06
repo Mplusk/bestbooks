@@ -1152,6 +1152,9 @@ def export_archive(
             with db.begin_nested():
                 for campaign in portable_batches:
                     pins = campaign.config_snapshot['batch_pins']
+                    if campaign.job_id:
+                        current_run = db.scalar(select(Run).where(Run.id == campaign.job_id).with_for_update(nowait=True).execution_options(populate_existing=True))
+                        if not current_run: raise ValueError('Незавершённый запуск занят или отсутствует')
                     for pin in pins:
                         if not isinstance(pin,dict): raise ValueError('Некорректный снимок')
                         run = db.scalar(select(Run).where(Run.id == pin.get('run_id')).with_for_update(nowait=True).execution_options(populate_existing=True))
@@ -2308,8 +2311,10 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             for entry in v['entries']:
                 pin, embedded = entry['pin'], entry['report']
                 heads = [x for x in data.branch_heads if x.branch_id == v['branch_id'] and x.scene_id == pin['scene_id']]
-                if (len(heads) != 1 or heads[0].draft_revision_id != entry['head']['draft_revision_id']
-                    or heads[0].accepted_revision_id != entry['head']['accepted_revision_id']):
+                historical = v.get('method') == 'batch-warning-history-v2'
+                if (len(heads) != 1 or (not historical and
+                    (heads[0].draft_revision_id != entry['head']['draft_revision_id']
+                     or heads[0].accepted_revision_id != entry['head']['accepted_revision_id']))):
                     raise ValueError('Черновик предупреждения не соответствует ветке')
                 report = reports.get(pin['report_id'])
                 if (not report or report.scene_id != pin['scene_id'] or report.revision_id != pin['revision_id']
@@ -2321,6 +2326,13 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     or runs[0].get('branch_id') != v['branch_id'] or runs[0].get('operation') != 'write'
                     or runs[0].get('status') != 'succeeded'):
                     raise ValueError('Не найдена исходная проверка предупреждения')
+            if v.get('method') == 'batch-warning-history-v2' and v.get('unfinished_run'):
+                pending = v['unfinished_run']
+                runs = [h.data for h in data.history if h.kind == 'run' and h.data.get('origin_ref') == pending['id']]
+                if (len(runs) != 1 or runs[0].get('scene_id') != pending['scene_id']
+                    or runs[0].get('branch_id') != v['branch_id'] or runs[0].get('operation') != 'write'
+                    or runs[0].get('status') != pending['status']):
+                    raise ValueError('Не найдена история незавершённого запуска')
         if history.kind == 'semantic_guard':
             from .semantic_guard_bundle import verify as verify_guard
             if not allow_original_canon or set(history.data) != {'archived_semantic_guard'}:

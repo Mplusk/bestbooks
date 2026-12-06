@@ -37,12 +37,19 @@ def require_portable_batch_state(db, project_id, include_evidence=False):
             raise HTTPException(409, "Экспорт недоступен: история пакетной кампании не переносится в архив")
         if row.status == 'cancelled' and row.job_id is None and row.cursor == 0 and pins == []:
             continue
-        if (not include_evidence or row.status != 'needs_audit' or row.job_id is not None
+        if (not include_evidence or row.status not in {'needs_audit', 'cancelled'}
             or not isinstance(row.scene_ids, list) or not row.scene_ids
-            or not isinstance(pins, list) or row.cursor != len(row.scene_ids) or len(pins) != row.cursor):
+            or type(row.cursor) is not int or row.cursor < 0 or row.cursor > len(row.scene_ids)
+            or not isinstance(pins, list) or len(pins) != row.cursor
+            or (row.status == 'needs_audit' and (row.job_id is not None or row.cursor != len(row.scene_ids)))
+            or (row.job_id is not None and (not isinstance(row.job_id, str) or row.cursor >= len(row.scene_ids)))):
             raise HTTPException(409, "Экспорт недоступен: история пакетной кампании не переносится в архив")
         try:
             expected = {p['run_id'] for p in pins if isinstance(p,dict)}
+            if row.job_id is not None:
+                if row.job_id in expected:
+                    raise ValueError('Повторная ссылка на запуск')
+                expected.add(row.job_id)
             runs = db.scalars(select(Run).where(or_(Run.project_id == project_id,
                 Run.request_key.like('campaign:' + row.id + ':%'),
                 Run.routing['batch_draft']['campaign_id'].as_string() == row.id))).all()
@@ -50,7 +57,7 @@ def require_portable_batch_state(db, project_id, include_evidence=False):
                           (isinstance(run.request_key,str) and run.request_key.startswith('campaign:' + row.id + ':'))
                           or (isinstance(run.routing,dict) and isinstance(run.routing.get('batch_draft'),dict)
                               and run.routing['batch_draft'].get('campaign_id') == row.id)}
-            if (len(expected) != len(pins) or expected != associated
+            if (len(expected) != len(pins) + int(row.job_id is not None) or expected != associated
                 or any(run.project_id != project_id for run in runs if run.id in associated)):
                 raise ValueError('Неполная история запусков')
         except (ValueError,TypeError,KeyError,AttributeError) as exc:

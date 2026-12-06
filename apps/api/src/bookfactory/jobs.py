@@ -3030,7 +3030,7 @@ def execute(id):
                 else:
                     r.status = "waiting_retry"
                 r.error = "rate_limit"
-            elif pending == "cancel_requested" and not archived_unknown:
+            elif pending == "cancel_requested" and not archived_unknown and error != "unknown_remote_outcome":
                 r.status = "cancelled"
             elif pending == "pause_requested" and error != "unknown_remote_outcome":
                 r.status = "paused_user"
