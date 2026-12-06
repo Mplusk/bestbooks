@@ -1,13 +1,20 @@
 """PostgreSQL serialization with synthetic runs; no provider delivery."""
 import copy
+import importlib.util
+import json
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Barrier
-from sqlalchemy import select
+import pytest
+from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 from fastapi.testclient import TestClient
 
 from bookfactory import jobs, literature, scene_resume
 from test_postgres_integration import postgres  # noqa:F401
 from test_review_reuse_postgres import build
+from test_private_workspace import P, site, login  # noqa:F401
+from test_job_model_trace import trace_job  # noqa:F401
 
 
 def test_same_resume_key_is_serialized(postgres,monkeypatch):
@@ -42,3 +49,88 @@ def test_same_resume_key_is_serialized(postgres,monkeypatch):
         rows=s.scalars(select(scene_resume.SceneResumeIntent)).all()
         assert len(rows)==1 and rows[0].run_id==created[0]
     client.close()
+
+
+def test_postgres_migration_forbids_mutation_and_nonempty_downgrade(site, monkeypatch):
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    client, mailbox, factory = site
+    engine = factory.kw['bind']
+    if engine.dialect.name != 'postgresql':
+        pytest.skip('Requires disposable PostgreSQL')
+    login(client, mailbox)
+    path = Path(__file__).parents[1] / 'alembic' / 'versions' / '0068_scene_resume_intents.py'
+    spec = importlib.util.spec_from_file_location('pg_resume_migration', path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    with engine.begin() as conn:
+        scene_resume.SceneResumeIntent.__table__.drop(conn)
+        monkeypatch.setattr(migration, 'op', Operations(MigrationContext.configure(conn)))
+        migration.upgrade()
+    project = client.post(P + '/projects', json={'title': 'Проект'}).json()['id']
+    book = client.post(P + f'/projects/{project}/books', json={'title': 'Книга'}).json()['id']
+    scene = client.post(P + f'/projects/{project}/books/{book}/scenes',
+                        json={'title': 'Сцена', 'text': 'Текст.'}).json()['id']
+    with factory.begin() as db:
+        origin = jobs.Run(id=literature.uid(), project_id=project, scene_id=scene, kind='review',
+                          body_hash='a'*64, status='succeeded', source={}, routing={}, steps=[])
+        current = jobs.Run(id=literature.uid(), project_id=project, scene_id=scene, kind='review',
+                           body_hash='b'*64, status='queued', source={}, routing={}, steps=[])
+        db.add_all([origin, current]); db.flush()
+        db.add(scene_resume.SceneResumeIntent(project_id=project, run_id=current.id, origin_run_id=origin.id,
+                                             target_stage=0, intent={}, intent_hash='0'*64))
+    for sql in ("UPDATE scene_resume_intents SET intent_hash='changed'", 'DELETE FROM scene_resume_intents'):
+        with pytest.raises(DBAPIError):
+            with engine.begin() as conn:
+                conn.execute(text(sql))
+    with engine.begin() as conn:
+        monkeypatch.setattr(migration, 'op', Operations(MigrationContext.configure(conn)))
+        with pytest.raises(RuntimeError, match='Cannot discard'):
+            migration.downgrade()
+        assert conn.scalar(text('SELECT count(*) FROM scene_resume_intents')) == 1
+
+
+def test_resume_validation_refreshes_connection_across_sessions(trace_job, monkeypatch):
+    """The cached credential generation must never authorize a stale resume."""
+    from bookfactory import providers
+    from bookfactory.adapters import Result
+
+    client, factory, _, connection_id, old_id, _ = trace_job
+    monkeypatch.setattr(scene_resume, 'ENABLED', True)
+    monkeypatch.setattr(jobs, 'reusable_extractor_identity', lambda *_: True)
+    calls = []
+
+    class TestAdapter:
+        attempt_log = []
+        def count_tokens(self, *_): return 1
+        def generate(self, model, family, *args, **kwargs):
+            calls.append(model)
+            return Result(json.dumps({'facts': []}), 'version-' + model, 'test-response', {})
+        def close(self): pass
+
+    monkeypatch.setattr(jobs, 'adapter', lambda _: TestAdapter())
+    jobs.execute.run(old_id)
+    with factory.begin() as db:
+        origin = db.get(jobs.Run, old_id)
+        assert origin.stage == 1 and origin.steps[0]['transport'] == 'test'
+        origin.status = 'succeeded'; origin.error = None
+    calls.clear()
+    response = client.post(P + f'/jobs/{old_id}/resume-from/1', headers={'Idempotency-Key': 'stale-config'})
+    assert response.status_code == 202, response.text
+    new_id = response.json()['id']
+    with factory() as reader:
+        run = reader.get(jobs.Run, new_id)
+        intent = reader.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id == new_id))
+        cached = reader.get(providers.Connection, connection_id)
+        assert cached.generation == 1
+        with factory.begin() as writer:
+            writer.get(providers.Connection, connection_id).generation = 2
+        assert cached.generation == 1
+        assert not scene_resume.valid(reader, run, intent)
+        assert cached.generation == 2
+    jobs.execute.run(new_id)
+    with factory() as db:
+        current = db.get(jobs.Run, new_id)
+        assert current.status == 'paused_review' and current.stage == 1
+    assert calls == []
