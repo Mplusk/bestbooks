@@ -3259,11 +3259,10 @@ def execute(id):
                         if report["status"] == "PASS" and r.status == "succeeded":
                             # Capture only at this original validation. Older
                             # jobs are never backfilled from mutable context.
-                            from .semantic_guard_bundle import record_current
+                            from .semantic_guard_bundle import record_if_available
                             from sqlalchemy.exc import SQLAlchemyError as EvidenceDBError
                             try:
-                                with db.begin_nested():
-                                    record_current(db, r, report["id"])
+                                record_if_available(db, r, report["id"])
                             except (ValueError, TypeError, KeyError, AttributeError, HTTPException, EvidenceDBError):
                                 # Unsupported or nonportable evidence simply
                                 # leaves the semantic guard stale.

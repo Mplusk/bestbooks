@@ -13,6 +13,9 @@ from sqlalchemy import select
 from . import archive_evidence, literature
 
 METHOD = 'semantic-guard-review-evidence-v1'
+# Enable only after PostgreSQL lock-order and portable provenance verification.
+# This flag does not affect ordinary review finalization.
+RECORDING_ENABLED = False
 FACT_FIELDS = ('id','project_id','source_revision_id','subject','predicate','value','quote',
                'quote_sha256','start_offset','end_offset','modality','holder','basis_event_id')
 
@@ -157,3 +160,26 @@ def record_current(db, run, report_id):
                           data={'archived_semantic_guard':bundle}))
     db.flush()
     return True
+
+
+def record_if_available(db, run, report_id):
+    """Best-effort capture: no autoflush before no-wait Run/Project locks.
+
+    The caller owns the surrounding transaction and handles errors. This helper
+    never waits for a busy source or sends model requests.
+    """
+    if not RECORDING_ENABLED:
+        return False
+    from . import jobs
+    with db.no_autoflush:
+        locked_run = db.scalar(select(jobs.Run).where(jobs.Run.id == run.id)
+                               .with_for_update(skip_locked=True))
+        if locked_run is not run:
+            return False
+        project = db.scalar(select(literature.Project).where(literature.Project.id == run.project_id)
+                            .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        if not project or project.status != 'active' or project.restored_unverified:
+            return False
+    # begin_nested() always flushes, so do not enter until both locks are held.
+    with db.begin_nested():
+        return record_current(db, run, report_id)
