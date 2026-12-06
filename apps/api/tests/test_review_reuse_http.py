@@ -4,6 +4,9 @@ import io
 import zipfile
 import hashlib
 import copy
+import os
+import subprocess
+import sys
 import pytest
 from sqlalchemy import select
 from bookfactory import jobs, literature, review_reuse, stage_checkpoints
@@ -12,6 +15,20 @@ from semantic_test_identity import permit_test_identities
 from test_job_model_trace import trace_job  # noqa:F401
 from test_private_workspace import P, site, login  # noqa:F401
 from test_restore_original_ids import client_for, post_archive
+
+
+@pytest.mark.parametrize(('value','expected'), [(None, 'False False'), ('true', 'True True'), ('yes', 'False False')])
+def test_review_checkpoint_and_resume_share_explicit_opt_in(value, expected):
+    environment = os.environ.copy()
+    environment['DATABASE_URL'] = 'sqlite://'
+    if value is None:
+        environment.pop('BOOKFACTORY_REVIEW_REUSE_ENABLED', None)
+    else:
+        environment['BOOKFACTORY_REVIEW_REUSE_ENABLED'] = value
+    code = ('from bookfactory import stage_checkpoints, review_reuse; '
+            'print(stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE, review_reuse.REVIEW_REUSE_ENABLED)')
+    result = subprocess.run([sys.executable, '-c', code], env=environment, capture_output=True, text=True, check=True)
+    assert result.stdout.strip() == expected
 
 
 def test_resume_route_requires_owner_and_csrf_without_side_effects(site, monkeypatch):
