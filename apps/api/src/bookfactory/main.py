@@ -59,6 +59,7 @@ from . import chapter_finding_adjudication
 from . import scene_disclosure
 from . import revision_impact
 from . import semantic_diff_guard
+from . import canon_fact_link  # Register immutable revision correspondence.
 from . import semantic_pair_tasks
 from . import review_reuse
 from . import stage_checkpoints
