@@ -36,7 +36,9 @@ def origin_identity(run, role, record):
 
 
 def _intent_value(run, marker):
-    if (not isinstance(marker,dict) or set(marker) != {'origin_run_id','plan_id','stage_index'}
+    basic = {'origin_run_id','plan_id','stage_index'}
+    if (not isinstance(marker,dict) or set(marker) not in (basic,basic | {'target_stage'})
+        or ('target_stage' in marker and marker['target_stage'] != 2)
         or not isinstance(run.request_key,str) or not run.request_key or not isinstance(run.body_hash,str)
         or run.retry_of != marker['origin_run_id'] or type(marker['stage_index']) is not int):
         raise ValueError('Некорректное намерение повторной проверки')
@@ -46,6 +48,7 @@ def _intent_value(run, marker):
         raise ValueError('Некорректный снимок назначений') from exc
     return {'method':'review-reuse-intent-v1','project_id':run.project_id,'run_id':run.id,
             'origin_run_id':marker['origin_run_id'],'plan_id':marker['plan_id'],'stage_index':marker['stage_index'],
+            **({'target_stage':2} if marker.get('target_stage') == 2 else {}),
             'body_hash':run.body_hash,'key_sha256':hashlib.sha256(run.request_key.encode()).hexdigest(),
             'source_hash':literature.manifest_hash(run.source),'routing_hash':literature.manifest_hash(routing)}
 
@@ -78,10 +81,23 @@ def valid_existing_lookup(db, run, origin_id, stage_index):
     try:
         row = db.scalar(select(stage_checkpoints.StageReuseIntent).where(stage_checkpoints.StageReuseIntent.run_id == run.id))
         marker = run.routing.get('review_reuse') if isinstance(run.routing,dict) else None
-        return bool(row and row.project_id == run.project_id and row.run_id == run.id
-                    and row.origin_run_id == origin_id and row.stage_index == stage_index
+        chain = db.scalar(select(stage_checkpoints.StageReuseChainIntent).where(
+            stage_checkpoints.StageReuseChainIntent.run_id == run.id,
+            stage_checkpoints.StageReuseChainIntent.stage_index == 2))
+        chain_ok = (stage_index == 1 and not chain and isinstance(marker,dict) and 'target_stage' not in marker) or bool(
+            stage_index == 2 and row and chain and isinstance(marker,dict) and marker.get('target_stage') == 2 and chain.project_id == run.project_id
+            and chain.parent_intent_id == row.id and isinstance(chain.intent,dict)
+            and chain.intent.get('project_id') == run.project_id and chain.intent.get('run_id') == run.id
+            and chain.intent.get('stage_index') == 2 and chain.intent.get('plan_id') == chain.plan_id
+            and chain.intent.get('source_hash') == literature.manifest_hash(run.source)
+            and chain.intent.get('routing_hash') == literature.manifest_hash(run.routing)
+            and chain.intent.get('origin_run_id') == origin_id
+            and chain.intent.get('parent_intent_id') == row.id and chain.intent.get('parent_intent_hash') == row.intent_hash
+            and chain.intent_hash == literature.manifest_hash(chain.intent))
+        return bool(row and chain_ok and row.project_id == run.project_id and row.run_id == run.id
+                    and row.origin_run_id == origin_id and row.stage_index == 1
                     and row.plan_id == marker.get('plan_id') and marker.get('origin_run_id') == origin_id
-                    and marker.get('stage_index') == stage_index and run.retry_of == origin_id
+                    and marker.get('stage_index') == 1 and run.retry_of == origin_id
                     and row.intent == _intent_value(run,marker) and row.intent_hash == literature.manifest_hash(row.intent))
     except (AttributeError,KeyError,TypeError,ValueError):
         return False
@@ -93,11 +109,21 @@ def safe_initial_resume(db, run):
     try:
         marker = run.routing.get('review_reuse') if isinstance(run.routing,dict) else None
         project = db.get(literature.Project,run.project_id)
+        chain = db.scalar(select(stage_checkpoints.StageReuseChainIntent).where(
+            stage_checkpoints.StageReuseChainIntent.run_id == run.id))
+        if isinstance(marker,dict) and marker.get('target_stage') == 2:
+            from . import review_reuse_chain
+            chain_ok = bool(chain and review_reuse_chain.ENABLED and review_reuse_chain.valid(db,run))
+        else:
+            chain_ok = not chain
+        permitted_error = (run.error == 'Повторная проверка недоступна или назначена модель Google'
+                           or (isinstance(marker,dict) and marker.get('target_stage') == 2
+                               and run.error == 'Не подтверждены зависимости повторной проверки стиля'))
         return bool(REVIEW_REUSE_ENABLED and stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE
             and run.kind == 'review' and run.status == 'paused_review'
-            and run.error == 'Повторная проверка недоступна или назначена модель Google'
+            and permitted_error
             and run.fence == 0 and run.stage == 1 and isinstance(marker,dict)
-            and marker.get('stage_index') == 1 and valid_intent(db,run)
+            and marker.get('stage_index') == 1 and valid_intent(db,run) and chain_ok
             and project and project.status == 'active' and non_google_routes(run.routing)
             and isinstance(run.steps,list) and len(run.steps) == 1
             and jobs.valid_reused_extraction(db,run,run.steps[0])
@@ -144,23 +170,26 @@ def resume_review(run_id: str, stage_index: int, idempotency_key: str = Header(m
                     .execution_options(populate_existing=True))
     if not old:
         raise HTTPException(409, 'Исходная задача изменяется; повторите запрос')
+    from . import review_reuse_chain
+    if stage_index == 2 and not review_reuse_chain.ENABLED:
+        raise HTTPException(409, 'Повтор проверки стиля пока недоступен')
     if (old.kind != 'review' or old.status != 'succeeded' or old.error is not None
-        or not isinstance(old.source,dict) or old.source.get('branch_id') or stage_index != 1):
+        or not isinstance(old.source,dict) or old.source.get('branch_id') or stage_index not in {1,2}):
         raise HTTPException(409, 'Доступна только повторная проверка основной ветки с завершённым извлечением')
     cp = db.scalar(select(stage_checkpoints.StageCheckpoint).where(
         stage_checkpoints.StageCheckpoint.project_id == old.project_id,
         stage_checkpoints.StageCheckpoint.run_id == old.id,
-        stage_checkpoints.StageCheckpoint.stage_index == stage_index))
+        stage_checkpoints.StageCheckpoint.stage_index == 1))
     if not cp or not isinstance(cp.commitment,dict):
         raise HTTPException(409, 'Не найдена контрольная точка проверяющего')
     plan = db.get(stage_checkpoints.StageAttemptPlan, cp.commitment.get('plan_id'))
-    if (not plan or plan.run_id != old.id or plan.project_id != old.project_id or plan.stage_index != stage_index
+    if (not plan or plan.run_id != old.id or plan.project_id != old.project_id or plan.stage_index != 1
         or not isinstance(plan.plan,dict) or plan.plan.get('role') != 'continuity_reviewer'):
         raise HTTPException(409, 'Неподдерживаемый этап проверки')
     # Do not persist an immutable intent for corrupted or incomplete evidence.
     # list_checkpoints verifies the plan, dispatch, record, and Validation.
     checked = stage_checkpoints.list_checkpoints(old.id, db)
-    if not any(item.get('stage_index') == stage_index and item.get('role') == 'continuity_reviewer'
+    if not any(item.get('stage_index') == 1 and item.get('role') == 'continuity_reviewer'
                for item in checked.get('checkpoints', [])):
         raise HTTPException(409, 'Контрольная точка проверяющего повреждена')
     # The checkpoint's linked Validation must still be a faithful rendering of
@@ -173,7 +202,7 @@ def resume_review(run_id: str, stage_index: int, idempotency_key: str = Header(m
             raise ValueError('Неполная история проверки')
         build_stage_evidence(old,plan,dispatch,cp,validation)
         records = [step for step in old.steps if isinstance(step,dict)
-                   and step.get('stage_index') == stage_index and step.get('role') == 'continuity_reviewer'
+                   and step.get('stage_index') == 1 and step.get('role') == 'continuity_reviewer'
                    and literature.manifest_hash(step) == cp.commitment.get('record_hash')]
         if len(records) != 1 or not origin_identity(old, 'continuity_reviewer', records[0]):
             raise ValueError('Исходная модель или транспорт не подтверждены')
@@ -182,20 +211,21 @@ def resume_review(run_id: str, stage_index: int, idempotency_key: str = Header(m
     body = jobs.TaskInput(project_id=old.project_id, scene_id=old.scene_id, kind='review',
         instructions=old.instructions, reuse_extraction_run_id=old.id,
         reuse_expected_revision_id=old.source.get('scene_revision_id'))
-    marker = {'origin_run_id':old.id, 'plan_id':plan.id, 'stage_index':stage_index}
+    marker = {'origin_run_id':old.id, 'plan_id':plan.id, 'stage_index':1,
+              **({'target_stage':2} if stage_index == 2 else {})}
     body_hash = hashlib.sha256(body.model_dump_json(exclude_none=True).encode()).hexdigest()
     existing_run = db.scalar(select(Run).where(Run.project_id == old.project_id, Run.request_key == idempotency_key))
     if existing_run:
         if (existing_run.body_hash != body_hash or existing_run.retry_of != old.id
             or not isinstance(existing_run.routing,dict) or existing_run.routing.get('review_reuse') != marker
-            or not valid_intent(db,existing_run)):
+            or not valid_existing_lookup(db,existing_run,old.id,stage_index)):
             raise HTTPException(409, 'Ключ запроса уже связан с другой задачей')
         return jobs.show(existing_run, True)
     if db.scalar(select(stage_checkpoints.StageReuseIntent.id).where(
         stage_checkpoints.StageReuseIntent.project_id == old.project_id,
         stage_checkpoints.StageReuseIntent.origin_run_id == old.id,
         stage_checkpoints.StageReuseIntent.plan_id == plan.id,
-        stage_checkpoints.StageReuseIntent.stage_index == stage_index).limit(1)):
+        stage_checkpoints.StageReuseIntent.stage_index == 1).limit(1)):
         raise HTTPException(409, 'Повтор этой проверки уже создан; откройте исходную задачу')
     other_runs = db.scalars(select(Run).where(Run.project_id == old.project_id,
                                               Run.scene_id == old.scene_id, Run.retry_of == old.id)).all()
@@ -215,11 +245,24 @@ def resume_review(run_id: str, stage_index: int, idempotency_key: str = Header(m
         persisted_routing = json.loads(json.dumps({k:v for k,v in current.routing.items() if k != 'review_reuse'}, allow_nan=False))
     except (TypeError, ValueError):
         raise HTTPException(409, 'Некорректный снимок назначений') from None
-    if (current.retry_of != old.id or current.stage != stage_index or current.source != plan.plan.get('source_snapshot')
+    if (current.retry_of != old.id or current.stage != 1 or current.source != plan.plan.get('source_snapshot')
         or persisted_routing != plan.plan.get('routing_snapshot')):
         raise HTTPException(409, 'Исходный контекст или назначения изменились')
-    current.routing = {**current.routing, 'review_reuse':marker}
+    # Store the same JSON-normalised value that was compared above; otherwise
+    # freshly created Python tuples can differ from a persisted snapshot.
+    current.routing = {**persisted_routing, 'review_reuse':marker}
     create_intent(db,current,marker)
+    if stage_index == 2:
+        style_checkpoint = db.scalar(select(stage_checkpoints.StageCheckpoint).where(
+            stage_checkpoints.StageCheckpoint.project_id == old.project_id,
+            stage_checkpoints.StageCheckpoint.run_id == old.id,stage_checkpoints.StageCheckpoint.stage_index == 2))
+        style_plan = db.get(stage_checkpoints.StageAttemptPlan,style_checkpoint.commitment.get('plan_id')) if style_checkpoint and isinstance(style_checkpoint.commitment,dict) else None
+        try:
+            if not style_plan:
+                raise ValueError('Не найдена контрольная точка стиля')
+            review_reuse_chain.attach(db,current,style_plan)
+        except (ValueError,TypeError,KeyError,AttributeError) as exc:
+            raise HTTPException(409, 'Не подтверждены зависимости проверки стиля') from exc
     db.commit()
     return jobs.show(current, True)
 
@@ -262,10 +305,23 @@ def _candidate_for_hashes(db, current, plan_id, role, binding, hashes, require_b
     project = db.get(literature.Project, current.project_id)
     routing = {k:v for k,v in current.routing.items() if k != 'review_reuse'} if isinstance(current.routing,dict) else None
     marker = current.routing.get('review_reuse') if isinstance(current.routing,dict) else None
+    marker_ok = bool(old and isinstance(marker,dict) and marker.get('origin_run_id') == old.id
+                     and marker.get('plan_id') == plan.id and marker.get('stage_index') == plan.stage_index
+                     and set(marker) in ({'origin_run_id','plan_id','stage_index'},
+                                         {'origin_run_id','plan_id','stage_index','target_stage'}))
+    if marker_ok and marker.get('target_stage') == 2:
+        from . import review_reuse_chain
+        marker_ok = review_reuse_chain.valid(db,current)
+    if role == 'style_reviewer' and plan.stage_index == 2:
+        from . import review_reuse_chain
+        chain = db.scalar(select(stage_checkpoints.StageReuseChainIntent).where(
+            stage_checkpoints.StageReuseChainIntent.run_id == current.id,
+            stage_checkpoints.StageReuseChainIntent.stage_index == 2))
+        marker_ok = bool(chain and chain.plan_id == plan.id and review_reuse_chain.valid(db,current))
     if (not old or not project or project.status != 'active' or old.id == current.id or old.kind != 'review' or current.kind != 'review'
         or old.project_id != current.project_id or old.scene_id != current.scene_id
         or plan.project_id != current.project_id or old.status not in {'succeeded', 'paused_review'} or old.error is not None
-        or marker != {'origin_run_id':old.id,'plan_id':plan.id,'stage_index':plan.stage_index}
+        or not marker_ok
         or current.status != 'running' or current.stage != plan.stage_index
         or not isinstance(old.steps, list) or not isinstance(current.steps, list)
         or any(not isinstance(s, dict) or s.get('error') == 'unknown_remote_outcome'
@@ -395,7 +451,8 @@ def valid_materialized(db, run, role, record):
         if not plan or not isinstance(plan.plan,dict): return False
         p = plan.plan
         proxy = SimpleNamespace(id=run.id,project_id=run.project_id,scene_id=run.scene_id,kind=run.kind,
-            status='running',stage=row.stage_index,source=run.source,routing=run.routing,steps=run.steps[:indices[0]],instructions=run.instructions)
+            status='running',stage=row.stage_index,source=run.source,routing=run.routing,steps=run.steps[:indices[0]],instructions=run.instructions,
+            request_key=run.request_key,body_hash=run.body_hash,retry_of=run.retry_of,fence=run.fence)
         primary = run.routing.get('bindings',{}).get(role,{})
         index = record.get('fallback_index')
         binding = primary if index is None else primary.get('fallbacks',[])[index]

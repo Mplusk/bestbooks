@@ -57,7 +57,16 @@ def _review_checkpoint_scope(run, fence, role, binding):
         raw_token = _semantic_raw_response.set(capture_raw)
         wire_token = _semantic_wire_receipt.set(capture_wire)
     marker = run.routing.get('review_reuse') if isinstance(run.routing, dict) else None
-    if marker and role == 'continuity_reviewer' and run.stage == marker.get('stage_index'):
+    target_plan = marker.get('plan_id') if marker and role == 'continuity_reviewer' and run.stage == marker.get('stage_index') else None
+    if marker and role == 'style_reviewer' and run.stage == 2:
+        with SessionLocal() as db:
+            chain = db.scalar(select(stage_checkpoints.StageReuseChainIntent).where(
+                stage_checkpoints.StageReuseChainIntent.run_id == run.id,stage_checkpoints.StageReuseChainIntent.stage_index == 2))
+            if bool(chain) != (marker.get('target_stage') == 2):
+                raise ProviderError('review_reuse_stale')
+            if chain:
+                target_plan = chain.plan_id
+    if target_plan:
         def lookup(payload, prompt, schema):
             from . import review_reuse
             if not review_reuse.REVIEW_REUSE_ENABLED:
@@ -67,7 +76,7 @@ def _review_checkpoint_scope(run, fence, role, binding):
                 if (not current or current.fence != fence or current.status != 'running'
                     or current.routing.get('review_reuse') != marker or current_run_source(db,current) != current.source):
                     return None
-                return review_reuse.verified_candidate(db,current,marker.get('plan_id'),role,binding,payload,prompt,schema)
+                return review_reuse.verified_candidate(db,current,target_plan,role,binding,payload,prompt,schema)
         reuse_callback = lookup
     # Historical runs without an explicit frozen sequence retain their old
     # pipeline behaviour and are not represented as checkpoint evidence.
@@ -1540,6 +1549,12 @@ def start(db, data, key=None, retry_of=None, commit=True):
         r.stage = 1
     if not commit:
         try:
+            # SQLite legacy transaction mode does not start a physical outer
+            # transaction for SELECT. Releasing the first SAVEPOINT would
+            # otherwise persist this Run even when the caller later rolls back.
+            connection = db.connection()
+            if connection.dialect.name == 'sqlite' and not connection.connection.driver_connection.in_transaction:
+                connection.exec_driver_sql('BEGIN')
             with db.begin_nested():
                 db.add(r)
                 db.flush()
@@ -2435,7 +2450,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
             # Private request material stays in the worker's memory only; it
             # is removed before the Run record is written.
             return {'role':role, 'status':'reuse_candidate', 'provider':c.provider, 'model':model,
-                    '_private_review_inputs':{'payload':payload, 'prompt':sys_prompt, 'schema':schema}}
+                    '_private_review_inputs':{'payload':payload, 'prompt':sys_prompt, 'schema':schema,
+                                              'plan_id':candidate['origin_plan_id']}}
         finally:
             api.close()
     # Review payloads are frozen at this point; record them before even a
@@ -2711,6 +2727,15 @@ def execute(id):
                 r.status, r.error, r.lease = 'paused_review', 'Повторная проверка недоступна или назначена модель Google', 0
                 log(db, r)
                 return
+            chain = db.scalar(select(stage_checkpoints.StageReuseChainIntent).where(
+                stage_checkpoints.StageReuseChainIntent.run_id == r.id,stage_checkpoints.StageReuseChainIntent.stage_index == 2))
+            if chain or marker.get('target_stage') == 2:
+                from . import review_reuse_chain
+                if (not chain or marker.get('target_stage') != 2 or not review_reuse_chain.ENABLED
+                    or not review_reuse_chain.valid(db,r)):
+                    r.status,r.error,r.lease = 'paused_review','Не подтверждены зависимости повторной проверки стиля',0
+                    log(db,r)
+                    return
         active = list(
             db.scalars(
                 select(Run).where(
@@ -3259,7 +3284,7 @@ def execute(id):
                                 raise HTTPException(409, 'CHECKPOINT_INTEGRITY')
                             r.steps = r.steps[:-1]
                             try:
-                                record = review_reuse.materialize(db,r,marker['plan_id'],role,binding,
+                                record = review_reuse.materialize(db,r,private_reuse.get('plan_id',marker['plan_id']),role,binding,
                                     private_reuse['payload'],private_reuse['prompt'],private_reuse['schema'],fence)
                             except (ValueError, KeyError) as exc:
                                 raise HTTPException(409, 'CHECKPOINT_INTEGRITY') from exc
