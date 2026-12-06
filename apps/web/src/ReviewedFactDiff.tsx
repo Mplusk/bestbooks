@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 
-type Fact = {subject:string; predicate:string; value:string; modality:string; holder:string|null; quote:string};
+type Fact = {subject:string; predicate:string; value:string; modality:string; holder:string|null; basis_event_id:string|null; quote:string};
 type Difference = {observation:'changed'|'no_difference_detected'; added:Fact[]; removed:Fact[]; added_count:number; removed_count:number; truncated:boolean};
 const object=(value:unknown):value is Record<string,unknown> => !!value && typeof value==='object' && !Array.isArray(value);
 const count=(value:unknown):value is number => typeof value==='number' && Number.isSafeInteger(value) && value>=0;
 const modalities:Record<string,string>={narrated_observation:'событие',narrated_intention:'намерение',belief:'мнение или предположение',dialogue:'слова персонажа',plan:'план',uncertain_memory:'неточное воспоминание',author_declaration:'решение автора'};
+const predicates:Record<string,string>={action:'действие',intention:'намерение',story_event:'сюжетное событие',scene_occurrence:'событие сцены'};
 function fact(value:unknown, text:string):value is Fact {
   if (!object(value) || !['subject','predicate','value','modality','quote'].every(k=>typeof value[k]==='string' && !!(value[k] as string).trim())
-    || !(value.holder===null || typeof value.holder==='string')) return false;
+    || !(value.holder===null || typeof value.holder==='string')
+    || !(value.basis_event_id===null || typeof value.basis_event_id==='string')) return false;
   const quote=value.quote as string, at=text.indexOf(quote);
   return at>=0 && text.indexOf(quote,at+1)<0;
 }
@@ -69,7 +71,8 @@ export function ReviewedFactDiff({projectId,sceneId,beforeId,afterId,beforeText,
     finally {if(token===generation.current)setBusy(false);}
   }
   const list=(items:Fact[])=><ul>{items.map((item,index)=><li key={index}><strong>{item.subject}: {item.value}</strong>
-    <p>Тип: {modalities[item.modality] || item.modality}{item.holder ? `; носитель знания: ${item.holder}` : ''}</p><p><q>{item.quote}</q></p></li>)}</ul>;
+    <p>Признак: {predicates[item.predicate] || item.predicate}; тип: {modalities[item.modality] || item.modality}{item.holder ? `; носитель знания: ${item.holder}` : ''}</p>
+    {item.basis_event_id && <p>Связано с событием: {item.basis_event_id}</p>}<p><q>{item.quote}</q></p></li>)}</ul>;
   return <section aria-label="Сравнение проверенных фактов">
     <h4>Факты до и после правки</h4>
     <p>Сравниваются только результаты существующих проверок; новых вызовов ИИ нет.</p>

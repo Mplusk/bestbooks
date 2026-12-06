@@ -5,7 +5,7 @@ import {ReviewedFactDiff} from './ReviewedFactDiff';
 
 const before='Тим решил показать письмо.', after='Тим показал письмо.';
 const checks=[{id:'one',scene_id:'s',revision_id:'a',status:'PASS'},{id:'two',scene_id:'s',revision_id:'b',status:'PASS'}];
-const assertion=(quote:string,modality:string)=>({subject:'Тим',predicate:'action',value:'показать письмо',modality,holder:null,quote});
+const assertion=(quote:string,modality:string)=>({subject:'Тим',predicate:'action',value:'показать письмо',modality,holder:null,basis_event_id:null,quote});
 const response=()=>({method:'semantic-diff-guard-preview-v1',status:'stale',canon_changed:false,can_reuse_checks:false,before_revision_id:'a',after_revision_id:'b',before_report_id:'one',after_report_id:'two',
   fact_difference:{method:'reviewed-fact-diff-v1',observation:'changed',added_count:1,removed_count:1,truncated:false,
     removed:[assertion(before,'narrated_intention')],added:[assertion(after,'narrated_observation')]}});
@@ -16,8 +16,8 @@ it('shows verified changes and their quotes without starting an AI task',async()
   vi.stubGlobal('fetch',vi.fn(async (url:string)=>{paths.push(url);return Response.json(url.endsWith('/checks')?checks:url.includes('/semantic-diff-guard?')?response():{id:'s',revision_id:'b',text:after});}));
   show();fireEvent.click(screen.getByText('Сравнить проверенные факты'));
   expect(await screen.findByText('Исчезло: 1; добавлено: 1.')).toBeTruthy();
-  expect(screen.getByText('Тип: намерение')).toBeTruthy();
-  expect(screen.getByText('Тип: событие')).toBeTruthy();
+  expect(screen.getByText('Признак: действие; тип: намерение')).toBeTruthy();
+  expect(screen.getByText('Признак: действие; тип: событие')).toBeTruthy();
   expect(screen.getByText(before)).toBeTruthy();expect(screen.getByText(after)).toBeTruthy();
   expect(paths).toHaveLength(3);expect(paths.every(x=>!x.includes('/semantic-pair'))).toBe(true);
 });
