@@ -8,7 +8,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:16
+        image: pgvector/pgvector:pg16
         env:
           POSTGRES_USER: bookfactory
           POSTGRES_PASSWORD: local-test-only
@@ -28,4 +28,5 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -e 'apps/api[test]'
+      - run: python -c "import psycopg; c=psycopg.connect('postgresql://bookfactory:local-test-only@localhost:5432/bookfactory'); c.execute('CREATE EXTENSION IF NOT EXISTS vector'); c.commit(); c.close()"
       - run: python -m pytest apps/api/tests/test_canon_fact_link_postgres.py apps/api/tests/test_canon_fact_link_archive.py -q
