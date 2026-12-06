@@ -493,6 +493,11 @@ def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monk
             result=s.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.kind=='review_result'))
             s.get(literature.Validation,result.data['validation']['id']).status='INCONCLUSIVE'
             run.status='queued'; run.error=None
+        paused=client.post(P+f'/jobs/{run_id}/pause')
+        assert paused.status_code==200,paused.text
+        resumed=client.post(P+f'/jobs/{run_id}/resume')
+        assert resumed.status_code==200,resumed.text
+        assert len(calls)==3
         jobs.execute.run(run_id)
         with factory() as s:
             run=s.get(jobs.Run,run_id)
@@ -500,6 +505,7 @@ def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monk
             results=s.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.kind=='review_result')).all()
             assert {x.data['method'] for x in results}=={'scene-continuity-result-v1','scene-style-result-v1'}
             assert all(x.data['record']['transport']=='test' and x.data['validation']['status']=='INCONCLUSIVE' for x in results)
+            assert calls==['synthetic','synthetic','synthetic-reviewer','synthetic-reviewer']
     exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert exported.status_code==200,exported.text
     with zipfile.ZipFile(io.BytesIO(exported.content)) as z:
