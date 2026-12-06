@@ -19,7 +19,10 @@ from test_job_model_trace import trace_job  # noqa:F401
 
 @pytest.mark.parametrize('target',['writer','editor','provisional'])
 @pytest.mark.parametrize('change',['scene','head','both','none'])
-def test_late_standard_response_checks_accepted_heads(site,monkeypatch,target,change):
+@pytest.mark.parametrize('unknown',[False,True])
+def test_late_standard_response_checks_accepted_heads(site,monkeypatch,target,change,unknown):
+    if unknown and (target,change)!=('provisional','both'):
+        pytest.skip('unknown provisional outcome is exercised once')
     client,mailbox,factory=site
     login(client,mailbox)
     project=client.post(P+'/projects',json={'title':'Тест'}).json()['id']
@@ -64,6 +67,12 @@ def test_late_standard_response_checks_accepted_heads(site,monkeypatch,target,ch
         def count_tokens(self,*_): return 1
         def generate(self,model,family,instruction,payload,*args,**kwargs):
             calls.append(model); sent.set(); assert release.wait(15)
+            if unknown:
+                from bookfactory.adapters import ProviderError
+                exc=ProviderError('unknown_remote_outcome')
+                exc.bookfactory_attempts=[{'transport':'test','outcome':'unknown_remote_outcome'}]
+                exc.bookfactory_result={'transport':'test','response_id':'synthetic-unknown'}
+                raise exc
             answer={'editor':json.dumps({'edits':[{'original':'свет','replacement':'цвет'}]},ensure_ascii=False),
                     'writer':'Тим увидел письмо.', 'provisional':json.dumps({'facts':[]})}[target]
             return Result(answer,model,'test-result')
@@ -84,7 +93,10 @@ def test_late_standard_response_checks_accepted_heads(site,monkeypatch,target,ch
     with factory() as s:
         result=s.get(jobs.Run,run_id)
         assert calls==[critic['model'] if target=='provisional' else binding['model']]
-        if change!='none':
+        if unknown:
+            assert result.status==result.error=='unknown_remote_outcome' and result.stage==0
+            assert len(result.steps)==before_steps+1 and result.steps[-1]['error']=='unknown_remote_outcome'
+        elif change!='none':
             assert result.status=='paused_stale' and result.stage==0,(result.status,result.error)
             assert len(result.steps)==before_steps
             assert s.get(literature.Scene,scene).revision_id==base
@@ -94,14 +106,20 @@ def test_late_standard_response_checks_accepted_heads(site,monkeypatch,target,ch
 
 
 @pytest.mark.parametrize('cancel',[False,True])
-def test_archived_unknown_keeps_attempt_evidence(trace_job,monkeypatch,cancel):
+@pytest.mark.parametrize('change',['archive','accepted_head'])
+def test_archived_unknown_keeps_attempt_evidence(trace_job,monkeypatch,cancel,change):
     from bookfactory.adapters import ProviderError
     client,factory,project,_,run_id,_=trace_job
     monkeypatch.setattr(jobs,'get_binding',lambda _db,b:(SimpleNamespace(id='test',provider=b['provider'],generation=1),None,b.get('family','test')))
     monkeypatch.setattr(providers,'require_operation',lambda *_a,**_k:None)
     def fake_call(*_a,**_k):
         with factory.begin() as s:
-            s.get(literature.Project,project).status='archived'
+            if change=='archive':
+                s.get(literature.Project,project).status='archived'
+            else:
+                run=s.get(jobs.Run,run_id); scene=s.get(literature.Scene,run.scene_id)
+                branch=main_branch(s,project); head=s.get(BranchHead,(branch.id,run.scene_id))
+                scene.accepted_revision_id=scene.revision_id; head.accepted_revision_id=scene.revision_id
             if cancel: s.get(jobs.Run,run_id).status='cancel_requested'
         exc=ProviderError('unknown_remote_outcome')
         exc.bookfactory_attempts=[{'transport':'test','outcome':'unknown_remote_outcome'}]
