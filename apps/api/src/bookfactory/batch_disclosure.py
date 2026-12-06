@@ -8,6 +8,7 @@ can disclose prose. No batch worker is connected to this contract yet.
 
 import copy
 import hashlib
+import json
 
 from sqlalchemy import JSON, CheckConstraint, ForeignKey, Integer, String, UniqueConstraint, event, select
 from sqlalchemy.orm import Mapped, mapped_column
@@ -17,6 +18,9 @@ from . import literature, scene_disclosure
 
 METHOD = 'batch-draft-disclosure-v1'
 PROVIDERS = {'ollama', 'openai', 'deepseek', 'gigachat'}
+# A worker is not enabled until its actual transport and portable wire history
+# are independently verified; an environment variable cannot bypass this.
+WORKER_AVAILABLE = False
 
 
 class BatchDisclosureIntent(Base):
@@ -44,10 +48,41 @@ class BatchDisclosureResult(Base):
     result_sha256: Mapped[str] = mapped_column(String(64))
 
 
+class BatchDisclosureTask(Base):
+    __tablename__ = 'batch_disclosure_tasks'
+    __table_args__ = (UniqueConstraint('intent_id', name='uq_batch_disclosure_task_intent'),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey('literature_projects.id'), index=True)
+    intent_id: Mapped[str] = mapped_column(ForeignKey('batch_disclosure_intents.id'))
+    status: Mapped[str] = mapped_column(String(32), index=True)
+    ordinal: Mapped[int] = mapped_column(Integer, default=1)
+    fence: Mapped[int] = mapped_column(Integer, default=0)
+    lease: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(String(500))
+
+
+class BatchDisclosureWire(Base):
+    """Append-only intent to send, or received raw answer, never a retry token."""
+    __tablename__ = 'batch_disclosure_wires'
+    __table_args__ = (UniqueConstraint('task_id','ordinal','kind',name='uq_batch_disclosure_wire'),
+                      CheckConstraint('ordinal IN (1, 2)',name='ck_batch_disclosure_wire_ordinal'),
+                      CheckConstraint("kind IN ('dispatch', 'receipt')",name='ck_batch_disclosure_wire_kind'))
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey('literature_projects.id'), index=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey('batch_disclosure_tasks.id'), index=True)
+    ordinal: Mapped[int] = mapped_column(Integer)
+    fence: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(16))
+    data: Mapped[dict] = mapped_column(JSON)
+    data_sha256: Mapped[str] = mapped_column(String(64))
+
+
 @event.listens_for(BatchDisclosureIntent, 'before_update')
 @event.listens_for(BatchDisclosureIntent, 'before_delete')
 @event.listens_for(BatchDisclosureResult, 'before_update')
 @event.listens_for(BatchDisclosureResult, 'before_delete')
+@event.listens_for(BatchDisclosureWire, 'before_update')
+@event.listens_for(BatchDisclosureWire, 'before_delete')
 def _immutable(*_args):
     raise ValueError('Batch disclosure intent is immutable')
 
@@ -299,3 +334,201 @@ def assert_current(db, run, intent):
     except (HTTPException,KeyError,TypeError,AttributeError,StopIteration) as exc:
         raise ValueError('Настройки проверки не подтверждены') from exc
     return True
+
+
+def create_task(db, intent):
+    """Idempotent local task creation; never dispatches a model request."""
+    if not WORKER_AVAILABLE:
+        raise ValueError('Проверка раскрытия пока недоступна')
+    if intent in db.new or intent in db.dirty or intent in db.deleted:
+        raise ValueError('Намерение ещё не сохранено')
+    project = db.scalar(select(literature.Project).where(literature.Project.id == intent.project_id)
+                        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if not project or project.status != 'active' or project.restored_unverified:
+        raise ValueError('Проект занят или не подтверждён')
+    locked = db.scalar(select(BatchDisclosureIntent).where(BatchDisclosureIntent.id == intent.id)
+                       .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if locked is not intent or intent.snapshot_sha256 != literature.manifest_hash(intent.snapshot):
+        raise ValueError('Намерение раскрытия изменилось')
+    existing = db.scalar(select(BatchDisclosureTask).where(BatchDisclosureTask.intent_id == intent.id))
+    if existing:
+        if existing.project_id != intent.project_id: raise ValueError('Задание другого проекта')
+        return existing
+    task = BatchDisclosureTask(id=literature.uid(),project_id=intent.project_id,intent_id=intent.id,
+                               status='queued',ordinal=1,fence=0,lease=0)
+    db.add(task); db.flush()
+    return task
+
+
+def dispatch_input(intent, ordinal, fence):
+    snapshot = intent.snapshot
+    if intent.snapshot_sha256 != literature.manifest_hash(snapshot):
+        raise ValueError('Снимок намерения изменён')
+    verify_snapshot(snapshot)
+    if ordinal not in (1,2) or type(fence) is not int or fence < 1:
+        raise ValueError('Неверный этап отправки')
+    payload = json.dumps({'previous_scene_text':snapshot['previous_text'],'sections':snapshot['sections'],
+                          'target_source':snapshot['target_source']},ensure_ascii=False,separators=(',',':'))
+    binding = snapshot['bindings'][ordinal-1]
+    dispatch = {'intent_id':intent.id,'snapshot_sha256':intent.snapshot_sha256,'ordinal':ordinal,
+                'fence':fence,'binding':copy.deepcopy(binding),
+                'instruction_sha256':hashlib.sha256(scene_disclosure.INSTRUCTION.encode('utf-8')).hexdigest(),
+                'payload_sha256':hashlib.sha256(payload.encode('utf-8')).hexdigest(),
+                'schema_sha256':literature.manifest_hash(scene_disclosure.SCHEMA_V1)}
+    return dispatch,payload
+
+
+def claim(db, task_id, now):
+    """Commit the returned dispatch before the caller can contact a model."""
+    from . import jobs
+    if not WORKER_AVAILABLE or type(now) is not int:
+        return None
+    if any(isinstance(obj,(BatchDisclosureTask,BatchDisclosureIntent,BatchDisclosureWire))
+           for collection in (db.new,db.dirty,db.deleted) for obj in collection):
+        return None
+    with db.no_autoflush:
+        project_id = db.scalar(select(BatchDisclosureTask.project_id).where(BatchDisclosureTask.id == task_id))
+    if not project_id:
+        return None
+    project = db.scalar(select(literature.Project).where(literature.Project.id == project_id)
+                        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    task = db.scalar(select(BatchDisclosureTask).where(BatchDisclosureTask.id == task_id)
+                     .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if not project or not task or task.project_id != project.id or task.status != 'queued':
+        return None
+    intent = db.scalar(select(BatchDisclosureIntent).where(BatchDisclosureIntent.id == task.intent_id)
+                       .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    run = db.scalar(select(jobs.Run).where(jobs.Run.id == intent.run_id)
+                    .with_for_update(skip_locked=True).execution_options(populate_existing=True)) if intent else None
+    if not intent or intent.project_id != project.id or not run or run.project_id != project.id:
+        task.status,task.error = 'paused_stale','Не подтверждены исходные данные'
+        return None
+    if task.ordinal not in (1,2):
+        task.status,task.error = 'paused_review','Неверный этап проверки'
+        return None
+    existing = db.scalar(select(BatchDisclosureWire).where(BatchDisclosureWire.task_id == task.id,
+        BatchDisclosureWire.ordinal == task.ordinal,BatchDisclosureWire.kind == 'dispatch'))
+    if existing:
+        task.status,task.error = 'unknown_remote_outcome','Предыдущая отправка может быть выполнена'
+        return None
+    if task.ordinal == 2:
+        first = db.scalar(select(BatchDisclosureResult).where(BatchDisclosureResult.intent_id == intent.id,
+                           BatchDisclosureResult.ordinal == 1))
+        if not first or first.result_sha256 != literature.manifest_hash(first.result):
+            task.status,task.error = 'paused_review','Не подтверждён первый ответ'
+            return None
+        try:
+            review = scene_disclosure.validate_result(intent.snapshot,intent.snapshot['bindings'][0],first.result)
+            if review.status != 'PASS' or any(section.status != 'PASS' for section in review.sections):
+                raise ValueError('Первый ответ не допускает продолжение')
+        except (ValueError,TypeError,KeyError):
+            task.status,task.error = 'paused_review','Первый ответ не подтверждён'
+            return None
+    try:
+        assert_current(db,run,intent)
+    except (ValueError,TypeError,KeyError,AttributeError):
+        task.status,task.error = 'paused_stale','Исходный снимок или настройки изменились'
+        return None
+    fence = task.fence + 1
+    dispatch,payload = dispatch_input(intent,task.ordinal,fence)
+    wire = BatchDisclosureWire(id=literature.uid(),project_id=project.id,task_id=task.id,
+        ordinal=task.ordinal,fence=fence,kind='dispatch',data=dispatch,data_sha256=literature.manifest_hash(dispatch))
+    db.add(wire)
+    task.status,task.fence,task.lease,task.error = 'running',fence,now+900,None
+    db.flush()
+    return {'task_id':task.id,'fence':fence,'ordinal':task.ordinal,'binding':copy.deepcopy(dispatch['binding']),
+            'snapshot':copy.deepcopy(intent.snapshot),'payload':payload,'dispatch_sha256':wire.data_sha256}
+
+
+def expire(task, now):
+    """A lost worker may have sent a paid request; it must never be retried."""
+    if task.status == 'running' and type(task.lease) is int and task.lease <= now:
+        task.status,task.error,task.lease = 'unknown_remote_outcome','Неизвестен исход отправки',0
+        task.fence += 1
+        return True
+    return False
+
+
+def finish(db, task_id, fence, *, result=None, raw_response=None, error=False):
+    """Record a receipt first; late/stale results never alter a scene or canon."""
+    from . import archive_evidence, jobs
+    if not WORKER_AVAILABLE or type(fence) is not int:
+        return None
+    with db.no_autoflush:
+        project_id = db.scalar(select(BatchDisclosureTask.project_id).where(BatchDisclosureTask.id == task_id))
+    if not project_id: return None
+    project = db.scalar(select(literature.Project).where(literature.Project.id == project_id)
+                        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    task = db.scalar(select(BatchDisclosureTask).where(BatchDisclosureTask.id == task_id)
+                     .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if not project or not task or task.project_id != project.id: return None
+    late = task.status == 'unknown_remote_outcome' and task.fence == fence + 1
+    if not late and (task.status != 'running' or task.fence != fence): return None
+    wire = db.scalar(select(BatchDisclosureWire).where(BatchDisclosureWire.task_id == task.id,
+        BatchDisclosureWire.ordinal == task.ordinal,BatchDisclosureWire.kind == 'dispatch',
+        BatchDisclosureWire.fence == fence))
+    intent = db.get(BatchDisclosureIntent,task.intent_id)
+    if (not wire or not intent or wire.project_id != project.id or intent.project_id != project.id
+        or wire.data_sha256 != literature.manifest_hash(wire.data)
+        or wire.data.get('intent_id') != intent.id or wire.data.get('snapshot_sha256') != intent.snapshot_sha256):
+        if not late: task.status,task.error,task.lease = 'unknown_remote_outcome','Не подтверждена отправка',0
+        return task
+    try:
+        expected,_ = dispatch_input(intent,task.ordinal,fence)
+        if expected != wire.data: raise ValueError('Отправка изменена')
+    except (ValueError,TypeError,KeyError,AttributeError):
+        if not late: task.status,task.error,task.lease = 'unknown_remote_outcome','Не подтверждены данные отправки',0
+        return task
+    if error or not isinstance(raw_response,str) or not isinstance(result,dict):
+        if not late: task.status,task.error,task.lease = 'unknown_remote_outcome','Не подтверждён ответ провайдера',0
+        return task
+    try:
+        response_size = len(raw_response.encode('utf-8'))
+    except UnicodeEncodeError:
+        if not late: task.status,task.error,task.lease = 'unknown_remote_outcome','Некорректная кодировка ответа',0
+        return task
+    if response_size > 2_000_000:
+        if not late: task.status,task.error,task.lease = 'unknown_remote_outcome','Ответ превышает допустимый размер',0
+        return task
+    payload = {'dispatch_id':wire.id,'dispatch_sha256':wire.data_sha256,
+               'raw_response':raw_response,'result':copy.deepcopy(result)}
+    try:
+        archive_evidence.check_sensitive(payload)
+    except ValueError:
+        if not late: task.status,task.error,task.lease = 'unknown_remote_outcome','Ответ нельзя сохранить',0
+        return task
+    existing = db.scalar(select(BatchDisclosureWire).where(BatchDisclosureWire.task_id == task.id,
+        BatchDisclosureWire.ordinal == task.ordinal,BatchDisclosureWire.kind == 'receipt'))
+    if existing:
+        if existing.data != payload or existing.data_sha256 != literature.manifest_hash(payload):
+            if not late: task.status,task.error,task.lease = 'unknown_remote_outcome','Получены разные ответы',0
+        return task
+    db.add(BatchDisclosureWire(id=literature.uid(),project_id=project.id,task_id=task.id,
+        ordinal=task.ordinal,fence=fence,kind='receipt',data=payload,data_sha256=literature.manifest_hash(payload)))
+    db.flush()
+    if late:
+        return task
+    run = db.scalar(select(jobs.Run).where(jobs.Run.id == intent.run_id)
+                    .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    try:
+        if not run or run.project_id != project.id: raise ValueError('Нет запуска')
+        assert_current(db,run,intent)
+    except (ValueError,TypeError,KeyError,AttributeError):
+        task.status,task.error,task.lease = 'paused_stale','Исходный снимок или настройки изменились',0
+        return task
+    try:
+        parsed = scene_disclosure.Review.model_validate_json(raw_response).model_dump()
+        if parsed != result.get('output'):
+            raise ValueError('Ответ отличается от сохранённой обработки')
+        saved = record_result(db,intent,task.ordinal,result)
+        review = scene_disclosure.validate_result(intent.snapshot,intent.snapshot['bindings'][task.ordinal-1],saved.result)
+        if review.status != 'PASS' or any(section.status != 'PASS' for section in review.sections):
+            task.status,task.error,task.lease = 'paused_review','Модель не подтвердила раскрытие',0
+        elif task.ordinal == 1:
+            task.status,task.ordinal,task.error,task.lease = 'queued',2,None,0
+        else:
+            # Even two matching receipts remain evidence, not a live permit.
+            task.status,task.error,task.lease = 'checked','Требуется подтверждение актуальности перед раскрытием',0
+    except (ValueError,TypeError,KeyError,AttributeError):
+        task.status,task.error,task.lease = 'paused_review','Ответ или его доказательства не подтверждены',0
+    return task

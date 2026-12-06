@@ -801,7 +801,7 @@ def export_archive(
         AutoFactStateOrigin.commit_id.in_(select(CanonCommit.id).where(CanonCommit.project_id == project_id)),
     ))).all()
     include_evidence = include_evidence or db.get(archive_evidence.RestoredEvidence, project_id) is not None
-    from .batch_disclosure import BatchDisclosureIntent, BatchDisclosureResult
+    from .batch_disclosure import BatchDisclosureIntent, BatchDisclosureResult, BatchDisclosureTask, BatchDisclosureWire
     from .jobs import Run
     disclosure_intents = db.scalars(select(BatchDisclosureIntent).where(or_(
         BatchDisclosureIntent.project_id == project_id,
@@ -809,6 +809,15 @@ def export_archive(
         BatchDisclosureIntent.source_run_id.in_(select(Run.id).where(Run.project_id == project_id)),
     ))).all()
     disclosure_ids = {row.id for row in disclosure_intents}
+    # Dispatch receipts do not yet have a portable replay contract; never
+    # export an archive that silently drops a task or an ambiguous wire.
+    if db.scalar(select(BatchDisclosureTask.id).where(or_(
+        BatchDisclosureTask.project_id == project_id,
+        BatchDisclosureTask.intent_id.in_(disclosure_ids),
+    )).limit(1)) or db.scalar(select(BatchDisclosureWire.id).where(
+        BatchDisclosureWire.project_id == project_id
+    ).limit(1)):
+        raise HTTPException(409, 'Экспорт истории отправки раскрытия ещё не поддерживается')
     disclosure_results = db.scalars(select(BatchDisclosureResult).where(or_(
         BatchDisclosureResult.project_id == project_id,
         BatchDisclosureResult.intent_id.in_(disclosure_ids),

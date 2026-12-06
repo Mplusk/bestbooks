@@ -100,14 +100,6 @@ def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypa
         # Preserve test-labelled responses; this only tests the guard plumbing.
         monkeypatch.setattr(literature,'scene_step_identity',lambda _run,_role,step: step if step.get('transport') == 'test' else None)
         assert batch_disclosure.assert_current(db,run,intent)
-        from bookfactory import semantic
-        secret=semantic.Entity(id=literature.uid(),project_id=project,kind='secret',name='Письмо',aliases=[])
-        db.add(secret); db.flush()
-        with pytest.raises(ValueError,match='недоступные сведения'):
-            batch_disclosure.assert_current(db,run,intent)
-        changed = copy.deepcopy(snapshot); changed['target_source']['text'] = 'изменено'
-        with pytest.raises(ValueError): batch_disclosure.record_intent(db,run,changed)
-        assert len(db.scalars(select(batch_disclosure.BatchDisclosureIntent)).all()) == 1
         _, results = sample()
         for result in results: result['snapshot_hash'] = literature.manifest_hash(snapshot)
         with pytest.raises(ValueError): batch_disclosure.record_result(db,intent,1,results[0])
@@ -117,7 +109,31 @@ def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypa
             return validate(s,binding,{**result,'transport':'provider'})
         monkeypatch.setattr(scene_disclosure, 'validate_result', test_identity)
         monkeypatch.setattr(literature, 'distinct_scene_reviewers', lambda a,b: a['actual_model'] != b['actual_model'])
-        with pytest.raises(ValueError): batch_disclosure.record_result(db,intent,2,results[1])
+        monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',True)
+        task = batch_disclosure.create_task(db,intent)
+        assert batch_disclosure.create_task(db,intent).id == task.id
+        first_call = batch_disclosure.claim(db,task.id,100)
+        assert first_call and first_call['ordinal'] == 1
+        import json
+        batch_disclosure.finish(db,task.id,first_call['fence'],result=results[0],
+                                raw_response=json.dumps(results[0]['output']))
+        assert task.status == 'queued' and task.ordinal == 2
+        db.flush()
+        second_call = batch_disclosure.claim(db,task.id,101)
+        assert second_call and second_call['ordinal'] == 2
+        batch_disclosure.finish(db,task.id,second_call['fence'],result=results[1],
+                                raw_response=json.dumps(results[1]['output']))
+        assert task.status == 'checked'  # historical evidence, not a disclosure permit
+        assert len(db.scalars(select(batch_disclosure.BatchDisclosureWire)).all()) == 4
+        db.flush()
+        from bookfactory import semantic
+        secret=semantic.Entity(id=literature.uid(),project_id=project,kind='secret',name='Письмо',aliases=[])
+        db.add(secret); db.flush()
+        with pytest.raises(ValueError,match='недоступные сведения'):
+            batch_disclosure.assert_current(db,run,intent)
+        changed = copy.deepcopy(snapshot); changed['target_source']['text'] = 'изменено'
+        with pytest.raises(ValueError): batch_disclosure.record_intent(db,run,changed)
+        assert len(db.scalars(select(batch_disclosure.BatchDisclosureIntent)).all()) == 1
         first = batch_disclosure.record_result(db,intent,1,results[0])
         assert batch_disclosure.record_result(db,intent,1,results[0]).id == first.id
         assert batch_disclosure.record_result(db,intent,2,results[1]).ordinal == 2
@@ -133,6 +149,39 @@ def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypa
         failed['output']['sections'][0]['status']='FAIL'
         assert batch_disclosure.record_result(db,failed_intent,1,failed).result['output']['status'] == 'FAIL'
         with pytest.raises(ValueError): batch_disclosure.record_result(db,failed_intent,2,results[1])
+        # A previously recorded dispatch is ambiguous, not an invitation to
+        # duplicate a possibly paid request after restart.
+        task = batch_disclosure.BatchDisclosureTask(id='duplicate-task',project_id=project,intent_id=failed_intent.id,
+            status='queued',ordinal=1,fence=1,lease=0)
+        db.add(task); db.flush()
+        db.add(batch_disclosure.BatchDisclosureWire(id='wire',project_id=project,task_id=task.id,
+            ordinal=1,fence=1,kind='dispatch',data={'synthetic':True},
+            data_sha256=literature.manifest_hash({'synthetic':True})))
+        db.flush()
+        monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',True)
+        assert batch_disclosure.claim(db,task.id,100) is None
+        assert task.status == 'unknown_remote_outcome'
+        late_run = jobs.Run(id='target-run-3',project_id=project,scene_id=target['id'],kind='write',body_hash='d'*64,
+                            status='queued',stage=0,source=copy.deepcopy(current),steps=[],routing={})
+        db.add(late_run); db.flush()
+        late_intent = batch_disclosure.BatchDisclosureIntent(id='late-intent',project_id=project,run_id=late_run.id,
+            source_run_id=old.id,snapshot=copy.deepcopy(snapshot),snapshot_sha256=literature.manifest_hash(snapshot))
+        db.add(late_intent); db.flush()
+        late_task = batch_disclosure.BatchDisclosureTask(id='late-task',project_id=project,intent_id=late_intent.id,
+            status='running',ordinal=1,fence=1,lease=10)
+        db.add(late_task); db.flush()
+        dispatch,_ = batch_disclosure.dispatch_input(late_intent,1,1)
+        db.add(batch_disclosure.BatchDisclosureWire(id='late-wire',project_id=project,task_id=late_task.id,
+            ordinal=1,fence=1,kind='dispatch',data=dispatch,data_sha256=literature.manifest_hash(dispatch)))
+        db.flush()
+        assert batch_disclosure.expire(late_task,10); db.flush()
+        batch_disclosure.finish(db,late_task.id,1,result=results[0],raw_response=json.dumps(results[0]['output']))
+        assert late_task.status == 'unknown_remote_outcome'
+        assert db.scalar(select(batch_disclosure.BatchDisclosureWire).where(
+            batch_disclosure.BatchDisclosureWire.task_id==late_task.id,
+            batch_disclosure.BatchDisclosureWire.kind=='receipt')) is not None
+        assert db.scalar(select(batch_disclosure.BatchDisclosureResult).where(
+            batch_disclosure.BatchDisclosureResult.intent_id==late_intent.id)) is None
     assert client.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code == 409
 
 
@@ -187,6 +236,39 @@ def test_result_migration_refuses_mutation_and_nonempty_downgrade(monkeypatch):
         monkeypatch.setattr(module, 'op', Operations(MigrationContext.configure(conn)))
         with pytest.raises(RuntimeError, match='Cannot discard'):
             module.downgrade()
+    engine.dispose()
+
+
+def test_dispatch_migration_is_immutable_and_timeout_does_not_retry(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from types import SimpleNamespace
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.exc import DBAPIError
+    path = Path(__file__).parents[1]/'alembic'/'versions'/'0070_batch_disclosure_dispatch.py'
+    spec = importlib.util.spec_from_file_location('batch_dispatch_migration_test', path)
+    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    engine = create_engine('sqlite://')
+    with engine.begin() as conn:
+        conn.execute(text('CREATE TABLE literature_projects (id VARCHAR(36) PRIMARY KEY)'))
+        conn.execute(text('CREATE TABLE batch_disclosure_intents (id VARCHAR(36) PRIMARY KEY)'))
+        monkeypatch.setattr(module, 'op', Operations(MigrationContext.configure(conn)))
+        module.upgrade()
+        conn.execute(text("INSERT INTO batch_disclosure_tasks VALUES ('t','p','i','running',1,1,10,NULL)"))
+        conn.execute(text("INSERT INTO batch_disclosure_wires VALUES ('w','p','t',1,1,'dispatch','{}','hash')"))
+    for sql in ("UPDATE batch_disclosure_wires SET data_sha256='changed'", 'DELETE FROM batch_disclosure_wires'):
+        with pytest.raises(DBAPIError):
+            with engine.begin() as conn: conn.execute(text(sql))
+    with engine.begin() as conn:
+        monkeypatch.setattr(module, 'op', Operations(MigrationContext.configure(conn)))
+        with pytest.raises(RuntimeError, match='Cannot discard'):
+            module.downgrade()
+    task = SimpleNamespace(status='running',lease=10,fence=1,error=None)
+    assert batch_disclosure.expire(task,10)
+    assert task.status == 'unknown_remote_outcome' and task.fence == 2
+    assert not batch_disclosure.expire(task,11)
     engine.dispose()
 
 
