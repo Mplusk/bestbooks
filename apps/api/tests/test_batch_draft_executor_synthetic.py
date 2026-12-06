@@ -225,9 +225,13 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
                 assert db.scalar(select(ArchiveHistory.id).where(ArchiveHistory.kind == 'batch_warning'))
                 assert db.scalar(select(campaigns.Campaign.id)) is None
                 if scenario == 'archive_disclosure':
-                    from bookfactory.batch_disclosure import BatchDisclosureIntent, BatchDisclosureResult
+                    from bookfactory.batch_disclosure import (BatchDisclosureIntent, BatchDisclosureResult,
+                        BatchDisclosureTask, BatchDisclosureWire, BatchDisclosureRelease)
                     assert db.scalar(select(BatchDisclosureIntent.id)) is None
                     assert db.scalar(select(BatchDisclosureResult.id)) is None
+                    assert db.scalar(select(BatchDisclosureTask.id)) is None
+                    assert db.scalar(select(BatchDisclosureWire.id)) is None
+                    assert db.scalar(select(BatchDisclosureRelease.id)) is None
                 assert db.scalar(select(jobs.Run.id)) is None
                 assert db.scalar(select(func.count()).select_from(branches.CanonCommit)) == before_commits
             repeated = restored.get(base + '/archive-export?include_evidence=true')
