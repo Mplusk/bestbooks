@@ -145,7 +145,7 @@ def test_changed_scene_after_delivery_does_not_apply_old_answer(postgres,monkeyp
 
 
 @pytest.mark.parametrize('change',['revision','archive','fact'])
-@pytest.mark.parametrize('target',['extractor','continuity_reviewer'])
+@pytest.mark.parametrize('target',['extractor','continuity_reviewer','style_reviewer'])
 def test_extractor_after_writer_keeps_late_receipt_without_applying(postgres,monkeypatch,change,target):
     """The provider response is synthetic; concurrent edits use real PG rows."""
     if target=='extractor' and change=='fact': pytest.skip('proposal exists only after extraction')
@@ -159,9 +159,10 @@ def test_extractor_after_writer_keeps_late_receipt_without_applying(postgres,mon
         source=jobs.scene_context(s,project,scene['id'])
         binding={'provider':'ollama','model':'model-a','family':'test','fallbacks':[]}
         reviewer={'provider':'ollama','model':'model-b','family':'test','fallbacks':[]}
+        stylist={'provider':'ollama','model':'model-c','family':'test','fallbacks':[]}
         routing={'scene_pipeline':'local-preflight-v1',
-                 'sequence':['writer',scene_pipeline_preflight.ROLE,'extractor','continuity_reviewer'],
-                 'bindings':{'writer':binding,'extractor':binding,'continuity_reviewer':reviewer},'configuration':{}}
+                 'sequence':['writer',scene_pipeline_preflight.ROLE,'extractor','continuity_reviewer','style_reviewer'],
+                 'bindings':{'writer':binding,'extractor':binding,'continuity_reviewer':reviewer,'style_reviewer':stylist},'configuration':{}}
         run=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene['id'],kind='write',
                      body_hash='c'*64,status='queued',fence=0,stage=0,source=source,routing=routing,steps=[])
         s.add(run); s.flush(); scene_pipeline_intent.attach(s,run); run_id=run.id; s.commit()
@@ -181,22 +182,23 @@ def test_extractor_after_writer_keeps_late_receipt_without_applying(postgres,mon
         def generate(self,model,family,*args,**kwargs):
             calls.append(model)
             if len(args)>3 and args[3]:
-                if (model=='model-a' and target=='extractor') or (model=='model-b' and target=='continuity_reviewer'):
+                if (model=='model-a' and target=='extractor') or (model=='model-b' and target=='continuity_reviewer') or (model=='model-c' and target=='style_reviewer'):
                     sent.set()
                     assert release.wait(10)
                 output=({'facts':[{'subject':'Тим','predicate':'sees','value':'рассвет',
                     'quote':'Тим увидел рассвет.','modality':'narrated_observation'}]} if model=='model-a' else {'findings':[],'summary':'Тест',
                     'extraction_coverage':{'status':'PASS','reason':'Тест'},
-                    'plan_compliance':{'status':'PASS','reason':'Тест','quote':'Тим увидел рассвет.'}})
+                    'plan_compliance':{'status':'PASS','reason':'Тест','quote':'Тим увидел рассвет.'}} if model=='model-b' else {'findings':[],'summary':'Стиль'})
                 return Result(json.dumps(output,ensure_ascii=False),model,'synthetic-review')
             return Result('Тим увидел рассвет.',model,'synthetic-writer')
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _c:Transport())
     jobs.execute.run(run_id); jobs.execute.run(run_id)
-    if target=='continuity_reviewer': jobs.execute.run(run_id)
+    if target in {'continuity_reviewer','style_reviewer'}: jobs.execute.run(run_id)
+    if target=='style_reviewer': jobs.execute.run(run_id)
     with postgres() as s:
         run=s.get(jobs.Run,run_id)
-        expected_stage=2 if target=='extractor' else 3
+        expected_stage={'extractor':2,'continuity_reviewer':3,'style_reviewer':4}[target]
         assert run.status=='queued' and run.stage==expected_stage
         draft=run.source['scene_revision_id']
         accepted=s.get(literature.Scene,scene['id']).accepted_revision_id
@@ -227,8 +229,9 @@ def test_extractor_after_writer_keeps_late_receipt_without_applying(postgres,mon
         assert {row.kind for row in rows}=={'start','plan','dispatch','receipt'}
         assert next(row for row in rows if row.kind=='receipt').data['response']['transport']=='test'
         if target=='extractor': assert not any(step.get('extraction') for step in run.steps)
-        else: assert not any(step.get('validation_id') for step in run.steps)
-    assert calls==(['model-a','model-a'] if target=='extractor' else ['model-a','model-a','model-b'])
+        else: assert sum(bool(step.get('validation_id')) for step in run.steps)==(1 if target=='style_reviewer' else 0)
+    assert calls==({'extractor':['model-a','model-a'],'continuity_reviewer':['model-a','model-a','model-b'],
+                    'style_reviewer':['model-a','model-a','model-b','model-c']}[target])
 
 
 def test_busy_project_after_response_never_waits_or_applies(postgres,monkeypatch):

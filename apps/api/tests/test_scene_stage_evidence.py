@@ -472,6 +472,16 @@ def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monk
         assert not any(v.status=='PASS' for v in s.scalars(select(literature.Validation).where(
             literature.Validation.project_id==project,literature.Validation.scene_id==scene_id)))
     if enable_style:
+        from bookfactory import scene_review_provenance
+        with factory.begin() as s:
+            run=s.get(jobs.Run,run_id)
+            assert scene_review_provenance.valid_continuity_predecessor(s,run,run.source,4,run.fence+1,require_current=True)
+            result=s.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.kind=='review_result'))
+            validation=s.get(literature.Validation,result.data['validation']['id'])
+            validation.status='PASS'
+            with s.no_autoflush:
+                assert not scene_review_provenance.valid_continuity_predecessor(s,run,run.source,4,run.fence+1,require_current=True)
+            validation.status='INCONCLUSIVE'
         jobs.execute.run(run_id)
         with factory() as s:
             run=s.get(jobs.Run,run_id)
