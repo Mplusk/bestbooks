@@ -238,3 +238,15 @@ def test_http_resume_reuses_review_without_provider_delivery(trace_job, monkeypa
             target2.close(); engine2.dispose()
     finally:
         target.close(); engine.dispose()
+    # Continue with the remaining reviewer and run the actual server-side
+    # validation; the reused continuity review must not be sent again.
+    deliveries.clear()
+    jobs.execute.run(new_id)
+    with factory() as s:
+        current = s.get(jobs.Run, new_id)
+        assert current.stage == 3, (current.status, current.error, current.steps)
+        assert [x.get('role') for x in current.steps].count('continuity_reviewer') == 1
+        assert next(x for x in current.steps if x.get('role') == 'continuity_reviewer')['status'] == 'reused'
+        assert next(x for x in current.steps if x.get('role') == 'style_reviewer')['transport'] == 'test'
+        assert next(x for x in current.steps if x.get('role') == 'final_validate')['status'] in {'PASS','FAIL','INCONCLUSIVE'}
+    assert deliveries == ['count', 'generate']
