@@ -3139,7 +3139,7 @@ def execute(id):
                     return
         pipeline_intent = db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
             scene_pipeline_intent.ScenePipelineIntent.run_id == r.id))
-        if pipeline_intent is not None or (isinstance(r.routing,dict) and 'scene_pipeline' in r.routing):
+        if not archived_unknown and (pipeline_intent is not None or (isinstance(r.routing,dict) and 'scene_pipeline' in r.routing)):
             # Run is already locked: never wait for a Project which might be
             # held by a transaction waiting for this Run. A lost race leaves
             # the Run running; the dispatcher records unknown outcome rather
@@ -3201,7 +3201,7 @@ def execute(id):
                             r.error,r.lease='Зависимости этапа изменились до применения ответа',0
                             log(db,r)
                             return
-        if provisional_accepted is not None:
+        if provisional_accepted is not None and not archived_unknown:
             from .branches import Branch, BranchHead
             project_guard=db.scalar(select(literature.Project).where(literature.Project.id==r.project_id)
                 .with_for_update(skip_locked=True).execution_options(populate_existing=True))
