@@ -2601,6 +2601,17 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             runs=[h.data for h in data.history if h.kind=='run' and h.data.get('origin_ref') in {bundle['run_id'],bundle['origin_run_id']}]
             if len(runs)!=2 or any(x.get('scene_id')!=revision.scene_id for x in runs):
                 raise ValueError('Не найдены запуски истории возобновления')
+            if bundle['intent'].get('version')=='writer-resume-v1':
+                stages=[h.data.get('archived_scene_stage_evidence') for h in data.history
+                        if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
+                        and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['origin_run_id']]
+                transitions=[entry for stage in stages for entry in stage.get('entries',[])
+                             if isinstance(entry,dict) and entry.get('kind')=='transition'
+                             and entry.get('id')==bundle['intent']['writer_transition_id']]
+                if (len(transitions)!=1 or transitions[0].get('data_hash')!=bundle['intent']['writer_transition_hash']
+                    or not isinstance(transitions[0].get('data'),dict)
+                    or transitions[0]['data'].get('after_source')!=bundle['source']):
+                    raise ValueError('Не найдено доказательство исходного написания')
             if bundle['target_stage'] in (2,3):
                 prior=[h for h in data.history if h.kind=='review_reuse_intent'
                        and h.data.get('archived_review_reuse_intent',{}).get('run_id')==bundle['run_id']]

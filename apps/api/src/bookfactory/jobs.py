@@ -2847,6 +2847,14 @@ def execute(id):
             r.due = now() + 5
             return
         role = r.routing.get("sequence", PIPELINES[r.kind])[r.stage]
+        if (resume_intent is not None and isinstance(resume_intent.intent,dict)
+            and resume_intent.intent.get('version')=='writer-resume-v1'
+            and role!='scene_local_preflight'):
+            # The author belongs to another Run. Until every downstream model
+            # checks that portable identity, do not send a provider request.
+            r.status,r.error,r.lease='paused_review','Независимость модели от исходного автора ещё не подтверждена',0
+            log(db,r)
+            return
         if r.routing.get('scene_pipeline') == 'local-preflight-v1':
             from .scene_pipeline_preflight import ROLE, extraction_allowed, run_local
             if role == ROLE:

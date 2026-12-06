@@ -69,6 +69,10 @@ def valid(db, current, row, *, require_enabled=True, require_current_config=True
         with db.no_autoflush:
             origin=db.scalar(select(jobs.Run).where(jobs.Run.id==row.origin_run_id)
                 .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        if isinstance(value,dict) and value.get('version')=='writer-resume-v1':
+            from . import writer_resume
+            return bool((not require_enabled or ENABLED) and origin and writer_resume.valid(
+                db,origin,current,row,require_current=require_current_config))
         if ((require_enabled and not ENABLED) or not origin or not isinstance(value,dict)
             or set(value)!={'version','project_id','scene_id','origin_run_id','run_id','target_stage',
                 'source_hash','routing_hash','origin_steps_hash','body_hash','instructions_hash','prefix','key_hash'}
@@ -128,6 +132,22 @@ def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_leng
         raise HTTPException(409,'Возобновление этого конвейера пока недоступно')
     if type(stage_index) is not int or stage_index not in range(4):
         raise HTTPException(409,'Этап пока не поддерживается')
+    if origin.kind=='write':
+        if stage_index!=1:
+            raise HTTPException(409,'Доступно только продолжение после написания')
+        from . import writer_resume
+        body=jobs.TaskInput(project_id=origin.project_id,scene_id=origin.scene_id,kind='write',instructions=origin.instructions)
+        try:
+            current=jobs.start(db,body,key=idempotency_key,retry_of=origin.id,commit=False)
+            value=writer_resume.snapshot(db,origin,current,idempotency_key)
+            db.add(SceneResumeIntent(project_id=current.project_id,run_id=current.id,origin_run_id=origin.id,
+                target_stage=stage_index,intent=value,intent_hash=literature.manifest_hash(value)))
+            db.flush()
+        except (ValueError,TypeError,KeyError,AttributeError,HTTPException) as exc:
+            db.rollback()
+            raise HTTPException(409,'Не подтверждён переход после написания') from exc
+        db.commit()
+        return jobs.show(current,True)
     if stage_index in (2,3):
         result=review_reuse._resume_review(run_id,stage_index-1,idempotency_key,db,commit=False)
         current=db.get(jobs.Run,result['id'])

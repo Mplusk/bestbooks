@@ -1,0 +1,120 @@
+"""Synthetic writer continuation; no provider call or production authority."""
+import copy
+import io
+import zipfile
+from contextlib import nullcontext
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import select
+
+from bookfactory import jobs, literature, scene_pipeline_intent, scene_resume
+from bookfactory import scene_stage_evidence as proof, scene_writer_provenance
+from bookfactory.adapters import Result
+from test_private_workspace import P, site  # noqa:F401
+from test_job_model_trace import trace_job  # noqa:F401
+
+
+def test_continue_after_proven_writer_without_rewriting(trace_job, monkeypatch, tmp_path):
+    from bookfactory import capabilities, permits, providers
+    client, factory, project, _, old_id, _ = trace_job
+    with factory() as db:
+        book = db.get(literature.Scene, db.get(jobs.Run, old_id).scene_id).book_id
+    scene = client.post(P + f'/projects/{project}/books/{book}/scenes', json={'title': 'Новая', 'text': ''}).json()
+    binding = {'provider':'ollama', 'model':'synthetic', 'family':'test', 'fallbacks':[]}
+    reviewer = {'provider':'ollama', 'model':'synthetic-reviewer', 'family':'test', 'fallbacks':[]}
+    with factory.begin() as db:
+        source = jobs.scene_context(db, project, scene['id'])
+        routing = {'scene_pipeline':'local-preflight-v1',
+                   'sequence':['writer','scene_local_preflight','extractor','continuity_reviewer','style_reviewer'],
+                   'bindings':{'writer':binding,'extractor':binding,'continuity_reviewer':reviewer,'style_reviewer':reviewer},
+                   'configuration':{}}
+        origin = jobs.Run(id=literature.uid(),project_id=project,scene_id=scene['id'],kind='write',
+                          body_hash='2'*64,status='queued',fence=0,stage=0,source=source,routing=routing,steps=[])
+        db.add(origin); db.flush(); scene_pipeline_intent.attach(db,origin); origin_id=origin.id
+    monkeypatch.setattr(jobs,'SessionLocal',factory)
+    monkeypatch.setattr(proof,'ENABLED',True)
+    monkeypatch.setattr(scene_writer_provenance,'ENABLED',True)
+    monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:receipt.get('transport')=='test')
+    monkeypatch.setattr(scene_resume,'ENABLED',True)
+    monkeypatch.setattr(jobs,'heartbeat',lambda *_:nullcontext())
+    monkeypatch.setattr(permits,'permit',lambda *_:nullcontext())
+    monkeypatch.setattr(providers,'require_operation',lambda *_a,**_k:None)
+    monkeypatch.setattr(capabilities,'observe',lambda *_a,**_k:None)
+    monkeypatch.setattr(jobs,'get_binding',lambda *_:(SimpleNamespace(id='synthetic',provider='ollama',generation=1),None,'test'))
+    calls=[]
+    class Transport:
+        attempt_log=[]
+        def count_tokens(self,*_): return 1
+        def generate(self,model,*args,**kwargs):
+            calls.append(model); return Result('Тим увидел рассвет.', model, 'fixture')
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
+    jobs.execute.run(origin_id)
+    with factory.begin() as db:
+        origin=db.get(jobs.Run,origin_id)
+        assert origin.stage==1 and origin.steps[0]['transport']=='test'
+        origin.status='succeeded'; origin.error=None
+    def fake_start(db,data,key=None,retry_of=None,commit=True):
+        origin=db.get(jobs.Run,retry_of); routing=copy.deepcopy(origin.routing); routing['sequence']=routing['sequence'][1:]
+        run=jobs.Run(id=literature.uid(),project_id=data.project_id,scene_id=data.scene_id,kind='write',
+                     body_hash='3'*64,status='queued',stage=0,source=copy.deepcopy(origin.source),routing=routing,
+                     steps=[],instructions=origin.instructions,request_key=key,retry_of=retry_of)
+        db.add(run); db.flush(); scene_pipeline_intent.attach(db,run); return run
+    monkeypatch.setattr(jobs,'start',fake_start)
+    response=client.post(P+f'/jobs/{origin_id}/resume-from/1',headers={'Idempotency-Key':'after-writer'})
+    assert response.status_code==202,response.text
+    new_id=response.json()['id']
+    assert calls==['synthetic']
+    assert client.post(P+f'/jobs/{origin_id}/resume-from/1',headers={'Idempotency-Key':'after-writer'}).json()['id']==new_id
+    assert client.post(P+f'/jobs/{origin_id}/resume-from/2',headers={'Idempotency-Key':'after-writer'}).status_code==409
+    with factory() as db:
+        run=db.get(jobs.Run,new_id)
+        intent=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==new_id))
+        assert intent.intent['version']=='writer-resume-v1' and scene_resume.valid(db,run,intent)
+        assert run.routing['sequence'][0]=='scene_local_preflight'
+        assert run.source['scene_revision_id']!=source['scene_revision_id']
+        routing=copy.deepcopy(run.routing)
+        run.routing={**routing,'configuration':{'tampered':True}}
+        assert not scene_resume.valid(db,run,intent)
+    from bookfactory.branches import BranchHead, main_branch
+    with factory.begin() as db:
+        head=db.get(BranchHead,(main_branch(db,project).id,scene['id']))
+        accepted=head.accepted_revision_id
+        head.accepted_revision_id=source['scene_revision_id']
+        db.get(literature.Scene,scene['id']).accepted_revision_id=source['scene_revision_id']
+    with factory() as db:
+        run=db.get(jobs.Run,new_id)
+        intent=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==new_id))
+        assert not scene_resume.valid(db,run,intent)
+    with factory.begin() as db:
+        db.get(BranchHead,(main_branch(db,project).id,scene['id'])).accepted_revision_id=accepted
+        db.get(literature.Scene,scene['id']).accepted_revision_id=accepted
+    jobs.execute.run(new_id)
+    with factory() as db:
+        run=db.get(jobs.Run,new_id)
+        assert run.stage==1,(run.status,run.error)
+        assert run.steps[0]['role']=='scene_local_preflight'
+    assert calls==['synthetic']
+    jobs.execute.run(new_id)
+    with factory() as db:
+        run=db.get(jobs.Run,new_id)
+        assert run.stage==1 and run.status=='paused_review' and 'Независимость' in run.error
+    assert calls==['synthetic']
+    archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+    assert archive.status_code==200,archive.text
+    from bookfactory.archive_full import Archive, validate_archive
+    with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+        altered=Archive.model_validate_json(zipped.read('project.json'))
+    altered.history=[item for item in altered.history if not (item.kind=='scene_stage_evidence'
+        and item.data.get('archived_scene_stage_evidence',{}).get('run_id')==origin_id)]
+    with pytest.raises(ValueError):
+        validate_archive(altered,allow_original_canon=True)
+    from test_restore_original_ids import client_for, post_archive
+    restored,engine=client_for(tmp_path/'writer-resume.db')
+    try:
+        result=post_archive(restored,archive.content)
+        assert result.status_code==201,result.text
+        assert restored.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
+    finally:
+        restored.close(); engine.dispose()

@@ -22,6 +22,30 @@ def verify(value, project_id=None, revision=None):
         raise ValueError('Повреждена история возобновления')
     archive_evidence.check_sensitive(value)
     intent,source,routing=value['intent'],value['source'],value['routing']
+    if isinstance(intent,dict) and intent.get('version')=='writer-resume-v1':
+        from . import scene_pipeline_intent
+        expected={'version','project_id','scene_id','origin_run_id','run_id','target_stage','writer_transition_id',
+                  'writer_transition_hash','source_hash','routing_hash','origin_steps_hash','body_hash',
+                  'instructions_hash','key_hash','prefix'}
+        if (set(intent)!=expected or not isinstance(source,dict) or not isinstance(routing,dict)
+            or literature.manifest_hash(intent)!=value['intent_hash'] or value['target_stage']!=1
+            or intent['target_stage']!=1 or intent['project_id']!=value['project_id']
+            or intent['scene_id']!=source.get('scene_id') or intent['run_id']!=value['run_id']
+            or intent['origin_run_id']!=value['origin_run_id'] or value['origin_run_id']==value['run_id']
+            or not isinstance(intent['writer_transition_id'],str) or not intent['writer_transition_id']
+            or intent['source_hash']!=literature.manifest_hash(source)
+            or intent['routing_hash']!=literature.manifest_hash(routing) or intent['prefix']!=[]
+            or not scene_pipeline_intent.non_google_routes(routing)
+            or (project_id is not None and value['project_id']!=project_id)):
+            raise ValueError('История написания не соответствует возобновлению')
+        for key in ('writer_transition_hash','source_hash','routing_hash','origin_steps_hash','body_hash','instructions_hash','key_hash'):
+            digest=intent[key]
+            if not isinstance(digest,str) or len(digest)!=64 or any(c not in '0123456789abcdef' for c in digest):
+                raise ValueError('Некорректный хеш написания')
+        if revision is not None and (revision.id!=source.get('scene_revision_id') or revision.scene_id!=source.get('scene_id')
+            or revision.text!=source.get('text') or revision.sha256!=literature.digest(revision.text)):
+            raise ValueError('История написания не соответствует ревизии')
+        return True
     expected={'version','project_id','scene_id','origin_run_id','run_id','target_stage',
               'source_hash','routing_hash','origin_steps_hash','body_hash','instructions_hash','prefix','key_hash'}
     if (not isinstance(intent,dict) or set(intent)!=expected or not isinstance(source,dict) or not isinstance(routing,dict)
