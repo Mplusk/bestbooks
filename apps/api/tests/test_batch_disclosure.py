@@ -98,6 +98,20 @@ def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypa
         changed = copy.deepcopy(snapshot); changed['target_source']['text'] = 'изменено'
         with pytest.raises(ValueError): batch_disclosure.record_intent(db,run,changed)
         assert len(db.scalars(select(batch_disclosure.BatchDisclosureIntent)).all()) == 1
+        _, results = sample()
+        for result in results: result['snapshot_hash'] = literature.manifest_hash(snapshot)
+        with pytest.raises(ValueError): batch_disclosure.record_result(db,intent,1,results[0])
+        validate = scene_disclosure.validate_result
+        def test_identity(s, binding, result):
+            assert result['transport'] == 'test'
+            return validate(s,binding,{**result,'transport':'provider'})
+        monkeypatch.setattr(scene_disclosure, 'validate_result', test_identity)
+        monkeypatch.setattr(literature, 'distinct_scene_reviewers', lambda a,b: a['actual_model'] != b['actual_model'])
+        with pytest.raises(ValueError): batch_disclosure.record_result(db,intent,2,results[1])
+        first = batch_disclosure.record_result(db,intent,1,results[0])
+        assert batch_disclosure.record_result(db,intent,1,results[0]).id == first.id
+        assert batch_disclosure.record_result(db,intent,2,results[1]).ordinal == 2
+        assert len(db.scalars(select(batch_disclosure.BatchDisclosureResult)).all()) == 2
     assert client.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code == 409
 
 
@@ -119,6 +133,33 @@ def test_intent_migration_refuses_mutation_and_nonempty_downgrade(monkeypatch):
         module.upgrade()
         conn.execute(text("INSERT INTO batch_disclosure_intents VALUES ('i','p','r','s','{}','hash')"))
     for sql in ("UPDATE batch_disclosure_intents SET snapshot_sha256='changed'", 'DELETE FROM batch_disclosure_intents'):
+        with pytest.raises(DBAPIError):
+            with engine.begin() as conn: conn.execute(text(sql))
+    with engine.begin() as conn:
+        monkeypatch.setattr(module, 'op', Operations(MigrationContext.configure(conn)))
+        with pytest.raises(RuntimeError, match='Cannot discard'):
+            module.downgrade()
+    engine.dispose()
+
+
+def test_result_migration_refuses_mutation_and_nonempty_downgrade(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.exc import DBAPIError
+    path = Path(__file__).parents[1]/'alembic'/'versions'/'0069_batch_disclosure_results.py'
+    spec = importlib.util.spec_from_file_location('batch_disclosure_result_migration_test', path)
+    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    engine = create_engine('sqlite://')
+    with engine.begin() as conn:
+        conn.execute(text('CREATE TABLE literature_projects (id VARCHAR(36) PRIMARY KEY)'))
+        conn.execute(text('CREATE TABLE batch_disclosure_intents (id VARCHAR(36) PRIMARY KEY)'))
+        monkeypatch.setattr(module, 'op', Operations(MigrationContext.configure(conn)))
+        module.upgrade()
+        conn.execute(text("INSERT INTO batch_disclosure_results VALUES ('i','p','intent',1,'{}','hash')"))
+    for sql in ("UPDATE batch_disclosure_results SET result_sha256='changed'", 'DELETE FROM batch_disclosure_results'):
         with pytest.raises(DBAPIError):
             with engine.begin() as conn: conn.execute(text(sql))
     with engine.begin() as conn:

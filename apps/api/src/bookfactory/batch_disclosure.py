@@ -9,7 +9,7 @@ can disclose prose. No batch worker is connected to this contract yet.
 import copy
 import hashlib
 
-from sqlalchemy import JSON, ForeignKey, String, UniqueConstraint, event, select
+from sqlalchemy import JSON, CheckConstraint, ForeignKey, Integer, String, UniqueConstraint, event, select
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base
@@ -31,8 +31,23 @@ class BatchDisclosureIntent(Base):
     snapshot_sha256: Mapped[str] = mapped_column(String(64))
 
 
+class BatchDisclosureResult(Base):
+    """An immutable historical answer; it is not proof of dispatch."""
+    __tablename__ = 'batch_disclosure_results'
+    __table_args__ = (UniqueConstraint('intent_id', 'ordinal', name='uq_batch_disclosure_result_ordinal'),
+                      CheckConstraint('ordinal IN (1, 2)', name='ck_batch_disclosure_result_ordinal'))
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey('literature_projects.id'), index=True)
+    intent_id: Mapped[str] = mapped_column(ForeignKey('batch_disclosure_intents.id'), index=True)
+    ordinal: Mapped[int] = mapped_column(Integer)
+    result: Mapped[dict] = mapped_column(JSON)
+    result_sha256: Mapped[str] = mapped_column(String(64))
+
+
 @event.listens_for(BatchDisclosureIntent, 'before_update')
 @event.listens_for(BatchDisclosureIntent, 'before_delete')
+@event.listens_for(BatchDisclosureResult, 'before_update')
+@event.listens_for(BatchDisclosureResult, 'before_delete')
 def _immutable(*_args):
     raise ValueError('Batch disclosure intent is immutable')
 
@@ -80,6 +95,49 @@ def record_intent(db, run, snapshot):
         run_id=run.id, source_run_id=prior.id, snapshot=copy.deepcopy(snapshot), snapshot_sha256=fingerprint)
     db.add(row)
     db.flush()
+    return row
+
+
+def record_result(db, intent, ordinal, result):
+    """Store a matching answer as history only; never authorize disclosure.
+
+    The eventual worker must independently bind a recorded dispatch and raw
+    provider receipt. This method deliberately provides no such guarantee.
+    """
+    if (type(ordinal) is not int or ordinal not in (1, 2)
+        or intent in db.new or intent in db.dirty or intent in db.deleted):
+        raise ValueError('Не подтверждено намерение раскрытия')
+    locked = db.scalar(select(BatchDisclosureIntent).where(BatchDisclosureIntent.id == intent.id)
+                       .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if (locked is not intent or intent.snapshot_sha256 != literature.manifest_hash(intent.snapshot)):
+        raise ValueError('Снимок раскрытия изменился')
+    verify_snapshot(intent.snapshot)
+    review = scene_disclosure.validate_result(intent.snapshot, intent.snapshot['bindings'][ordinal-1], result)
+    if review.status != 'PASS' or any(section.status != 'PASS' for section in review.sections):
+        raise ValueError('Не подтверждены все участки черновика')
+    author = next(step for step in intent.snapshot['previous_steps'] if isinstance(step, dict)
+                  and step.get('role') == 'writer' and step.get('status') == 'succeeded'
+                  and step.get('result_revision_id') == intent.snapshot['previous_pin']['revision_id']
+                  and step.get('output') == intent.snapshot['previous_text'])
+    if not literature.distinct_scene_reviewers(author, result):
+        raise ValueError('Проверку выполнила модель автора')
+    prior = db.scalar(select(BatchDisclosureResult).where(BatchDisclosureResult.intent_id == intent.id,
+                        BatchDisclosureResult.ordinal == 1))
+    if ordinal == 2:
+        if (not prior or prior.project_id != intent.project_id
+            or prior.result_sha256 != literature.manifest_hash(prior.result)):
+            raise ValueError('Не подтверждён первый результат')
+        verify_history(intent.snapshot, prior.result, result)
+    existing = prior if ordinal == 1 else db.scalar(select(BatchDisclosureResult).where(
+        BatchDisclosureResult.intent_id == intent.id, BatchDisclosureResult.ordinal == ordinal))
+    digest = literature.manifest_hash(result)
+    if existing:
+        if existing.project_id != intent.project_id or existing.result != result or existing.result_sha256 != digest:
+            raise ValueError('Результат этапа уже закреплён')
+        return existing
+    row = BatchDisclosureResult(id=literature.uid(),project_id=intent.project_id,intent_id=intent.id,
+                                ordinal=ordinal,result=copy.deepcopy(result),result_sha256=digest)
+    db.add(row); db.flush()
     return row
 
 
