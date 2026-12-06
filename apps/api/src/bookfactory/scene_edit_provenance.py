@@ -64,3 +64,62 @@ def valid_single_edit_history(db,run,source,stage_index,fence,*,require_current,
         return True
     except (ValueError,TypeError,KeyError,AttributeError):
         return False
+
+
+def different_editor_model(db,run,identity):
+    from .jobs import quality_identity_overlap
+    rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+        scene_stage_evidence.SceneStageEvidence.run_id==run.id,
+        scene_stage_evidence.SceneStageEvidence.kind=='edit_candidate')).all()
+    if len(rows)!=1 or not isinstance(identity,dict): return False
+    record=rows[0].data.get('record',{})
+    actual=record.get('actual_model')
+    if not isinstance(actual,str) or not actual.strip(): return False
+    if not any(isinstance(identity.get(k),str) and identity[k].strip() for k in ('model','resolved_model')): return False
+    return not quality_identity_overlap({'model':actual},identity)
+
+
+def valid_extraction_predecessor(db,run,source,stage_index,fence,*,require_current,provisional_scope=False):
+    from .portable_scene_pipeline_intent import capture as capture_intent
+    from .portable_scene_stage import capture as capture_stage, capture_extractor_after_edit
+    from .portable_story_event import FACT_FIELDS
+    from .scene_writer_provenance import provider_receipt
+    try:
+        if not valid_single_edit_history(db,run,source,stage_index,fence,require_current=require_current,
+                                         provisional_scope=provisional_scope): return False
+        intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+            scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
+        rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+            scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
+        edits=[r for r in rows if r.kind=='edit_candidate']; transitions=[r for r in rows if r.kind=='transition']
+        results=[r for r in rows if r.kind=='extract_result']
+        if len(edits)!=1 or len(transitions)!=1 or len(results)!=1: return False
+        edit,transition,result=edits[0],transitions[0],results[0]
+        if not edit.fence<transition.fence<result.fence<fence: return False
+        groups=lambda f:[r for r in rows if r.fence==f]
+        starts=[r for r in groups(result.fence) if r.kind=='start']
+        receipts=[r for r in groups(result.fence) if r.kind=='receipt']
+        record=result.data.get('record'); facts=result.data.get('facts')
+        if (len(starts)!=1 or len(receipts)!=1 or starts[0].data.get('role')!='extractor'
+            or starts[0].data.get('source')!=source or starts[0].data.get('stage_index',stage_index)>=stage_index
+            or not provider_receipt(receipts[0].data.get('response')) or not isinstance(record,dict)
+            or not isinstance(facts,list) or record.get('extraction',{}).get('status')!='PROPOSED'
+            or record.get('extraction',{}).get('rejected')
+            or (require_current and sum(step==record for step in (run.steps or []))!=1)): return False
+        if require_current:
+            for saved in facts:
+                fact=db.get(literature.Fact,saved.get('id')) if isinstance(saved,dict) else None
+                if not fact or any(getattr(fact,key)!=saved[key] for key in FACT_FIELDS): return False
+        before=db.get(literature.Revision,intent.intent['initial_source']['scene_revision_id'])
+        revision=db.get(literature.Revision,source['scene_revision_id'])
+        accepted_id=starts[0].data.get('accepted_revision_id')
+        accepted=db.get(literature.Revision,accepted_id) if accepted_id else None
+        portable=capture_intent(db,intent,run,before)
+        editor_bundle=capture_stage(groups(edit.fence),portable,before,accepted_revision=accepted)
+        editor_entry={'id':edit.id,'project_id':edit.project_id,'run_id':edit.run_id,'fence':edit.fence,
+                      'kind':edit.kind,'data':edit.data,'data_hash':edit.data_hash}
+        regression_bundle=capture_stage(groups(transition.fence),portable,before,revision,editor_entry,accepted)
+        capture_extractor_after_edit(groups(result.fence),portable,revision,regression_bundle,editor_bundle,before,accepted)
+        return True
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return False
