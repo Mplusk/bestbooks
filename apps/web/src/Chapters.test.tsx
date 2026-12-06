@@ -67,7 +67,7 @@ it('allows semi-automatic work only on a working branch and resets when leaving 
   const mode = screen.getByLabelText('Режим работы') as HTMLSelectElement;
   expect(mode.value).toBe('guided');
   expect((screen.getByRole('option', {name: /Полуавтоматический — рабочая ветка/}) as HTMLOptionElement).disabled).toBe(true);
-  expect((screen.getByRole('option', {name: /Пакетный черновик — недоступен/}) as HTMLOptionElement).disabled).toBe(true);
+  expect((screen.getByRole('option', {name: /Пакетный черновик — рабочая ветка/}) as HTMLOptionElement).disabled).toBe(true);
   fireEvent.click(screen.getByRole('button', {name: 'Выбрать рабочую ветку'}));
   expect((screen.getByRole('option', {name: /Полуавтоматический — рабочая ветка/}) as HTMLOptionElement).disabled).toBe(false);
   fireEvent.change(mode, {target: {value: 'semi_auto'}});
@@ -77,6 +77,22 @@ it('allows semi-automatic work only on a working branch and resets when leaving 
   await waitFor(() => expect(fetcher.mock.calls.some(([url, opts]) => String(url).endsWith('/campaigns') && opts?.method === 'POST')).toBe(true));
   const call = fetcher.mock.calls.find(([url, opts]) => String(url).endsWith('/campaigns') && opts?.method === 'POST')!;
   expect(JSON.parse(String(call[1]?.body))).toMatchObject({branch_id: 'branch', workflow_mode: 'semi_auto'});
+  fireEvent.click(screen.getByRole('button', {name: 'Основная ветка'}));
+  expect(mode.value).toBe('guided');
+});
+
+it('offers batch drafts only for a working branch and explains their limits', async () => {
+  const fetcher = await openChapter();
+  const mode = screen.getByLabelText('Режим работы') as HTMLSelectElement;
+  fireEvent.click(screen.getByRole('button', {name: 'Выбрать рабочую ветку'}));
+  expect((screen.getByRole('option', {name: /Пакетный черновик — рабочая ветка/}) as HTMLOptionElement).disabled).toBe(false);
+  fireEvent.change(mode, {target: {value: 'batch_draft'}});
+  expect(screen.getByText(/связность главы нужно проверить отдельно/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('checkbox', {name: 'Сцена 1'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Начать последовательную работу'}));
+  await waitFor(() => expect(fetcher.mock.calls.some(([url, opts]) => String(url).endsWith('/campaigns') && opts?.method === 'POST')).toBe(true));
+  const call = fetcher.mock.calls.find(([url, opts]) => String(url).endsWith('/campaigns') && opts?.method === 'POST')!;
+  expect(JSON.parse(String(call[1]?.body))).toMatchObject({branch_id: 'branch', workflow_mode: 'batch_draft'});
   fireEvent.click(screen.getByRole('button', {name: 'Основная ветка'}));
   expect(mode.value).toBe('guided');
 });
