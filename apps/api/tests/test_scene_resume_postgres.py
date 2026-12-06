@@ -68,6 +68,10 @@ def test_postgres_migration_forbids_mutation_and_nonempty_downgrade(site, monkey
         scene_resume.SceneResumeIntent.__table__.drop(conn)
         monkeypatch.setattr(migration, 'op', Operations(MigrationContext.configure(conn)))
         migration.upgrade()
+        # Empty downgrade is permitted; check the trigger function is removed
+        # as well, so a subsequent upgrade can recreate it in this schema.
+        migration.downgrade()
+        migration.upgrade()
     project = client.post(P + '/projects', json={'title': 'Проект'}).json()['id']
     book = client.post(P + f'/projects/{project}/books', json={'title': 'Книга'}).json()['id']
     scene = client.post(P + f'/projects/{project}/books/{book}/scenes',
