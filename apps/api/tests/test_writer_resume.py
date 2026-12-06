@@ -74,6 +74,12 @@ def test_continue_after_proven_writer_without_rewriting(trace_job, monkeypatch, 
         assert intent.intent['version']=='writer-resume-v1' and scene_resume.valid(db,run,intent)
         assert run.routing['sequence'][0]=='scene_local_preflight'
         assert run.source['scene_revision_id']!=source['scene_revision_id']
+        from bookfactory import writer_resume
+        replacement=SimpleNamespace(**{key:getattr(run,key) for key in ('id','kind','project_id','scene_id',
+            'retry_of','source','instructions','body_hash','stage','steps')},
+            routing={**copy.deepcopy(run.routing),'configuration':{'tampered':True}})
+        with pytest.raises(ValueError):
+            writer_resume.snapshot(db,db.get(jobs.Run,origin_id),replacement,'after-writer')
         routing=copy.deepcopy(run.routing)
         run.routing={**routing,'configuration':{'tampered':True}}
         assert not scene_resume.valid(db,run,intent)
