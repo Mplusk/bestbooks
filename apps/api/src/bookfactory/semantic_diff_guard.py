@@ -80,9 +80,50 @@ def _fact_difference(before, after):
             "before_count": sum(old.values()), "after_count": sum(new.values()),
             "removed_count": len(removed), "added_count": len(added),
             "removed": removed[:limit], "added": added[:limit],
+            "interpretation": _interpret_changes(removed, added, limit),
             "truncated": len(removed) > limit or len(added) > limit,
             "limitations": ["Различие извлечений может быть связано с пропущенным фактом.",
                             "Совпадение извлечений не доказывает неизменность смысла."]}
+
+
+def _interpret_changes(removed, added, limit=50):
+    """Pair only unambiguous exact keys; report observations, never equivalence."""
+    def key(item, fields):
+        return tuple(item.get(field) for field in fields)
+
+    def group(items, fields):
+        result={}
+        for item in items:
+            result.setdefault(key(item,fields),[]).append(item)
+        return result
+
+    remaining_old=list(removed); remaining_new=list(added); observations=[]; ambiguous=0
+    # First match the same assertion, exposing modality/holder changes.
+    # Then match a unique subject/predicate pair to surface a changed value.
+    for fields in (('subject','predicate','value'),('subject','predicate')):
+        old_groups=group(remaining_old,fields); new_groups=group(remaining_new,fields)
+        for identity in old_groups.keys() & new_groups.keys():
+            olds,news=old_groups[identity],new_groups[identity]
+            if len(olds)!=1 or len(news)!=1:
+                ambiguous+=1
+                continue
+            old,new=olds[0],news[0]
+            changed=[field for field in ('value','modality','holder','basis_event_id') if old.get(field)!=new.get(field)]
+            if not changed: continue
+            observations.append({'kind':'matched_assertion_changed','changed_fields':changed,
+                'before':old,'after':new,
+                'reason':'В проверенных извлечениях изменились: '+', '.join(changed)+'.',
+                'limitation':'Сопоставление по одинаковым полям не подтверждает тождество событий.'})
+            remaining_old.remove(old); remaining_new.remove(new)
+    observations.sort(key=lambda item: json.dumps(item,ensure_ascii=False,sort_keys=True))
+    return {'method':'reviewed-assertion-changes-v1',
+            'observation':'differences_detected' if removed or added else 'no_difference_detected',
+            'paired_change_count':len(observations),'paired_changes':observations[:limit],
+            'unpaired_removed_count':len(remaining_old),'unpaired_added_count':len(remaining_new),
+            'ambiguous_group_count':ambiguous,'truncated':len(observations)>limit,
+            'can_reuse_checks':False,
+            'limitations':['Пары построены по полям извлечений и могут обозначать разные события.',
+                           'Совпадение извлечений не доказывает полноту или неизменность смысла.']}
 
 
 def _selected(run, revision_id):
@@ -215,6 +256,59 @@ def assess(db, project_id, scene_id, before, after, before_report_id, after_repo
                  "review_run_missing_or_ambiguous", "review_source_mismatch", "unverified_extraction_or_review"}
         code = str(exc) if isinstance(exc, ValueError) else ""
         return _reason(code if code in known else "invalid_evidence")
+
+
+def assess_semantic_changes(db, project_id, scene_id, before, after, before_report_id, after_report_id):
+    """Explain differences in independently reviewed facts, without authorizing reuse."""
+    try:
+        project=literature.project(db,project_id)
+        scene=literature.scene(db,project_id,scene_id)
+        if project.status!='active' or scene.revision_id!=after.id:
+            return _reason('project_or_revision_not_current')
+        impact=analyze(before,after)
+        if before.id==after.id or before.scene_id!=scene_id or after.scene_id!=scene_id:
+            return _reason('revision_scope_mismatch')
+        old_run,old_extractor=_review(db,project_id,scene_id,before,before_report_id)
+        new_run,new_extractor=_review(db,project_id,scene_id,after,after_report_id)
+        if old_run.id==new_run.id:
+            return _reason('fresh_extraction_required')
+        if jobs.current_run_source(db,new_run)!=new_run.source:
+            return _reason('current_context_changed')
+        old_context={k:v for k,v in old_run.source.items() if k not in {'text','scene_revision_id'}}
+        new_context={k:v for k,v in new_run.source.items() if k not in {'text','scene_revision_id'}}
+        if old_context!=new_context:
+            return _reason('context_changed')
+        diff=_fact_difference(old_extractor,new_extractor)
+        return {'method':'reviewed-semantic-impact-v1','status':'observed',
+                'before_revision_id':before.id,'after_revision_id':after.id,
+                'before_revision_hash':before.sha256,'after_revision_hash':after.sha256,
+                'before_report_id':before_report_id,'after_report_id':after_report_id,
+                'before_run_id':old_run.id,'after_run_id':new_run.id,
+                'before_extraction_hash':literature.manifest_hash(old_extractor),
+                'after_extraction_hash':literature.manifest_hash(new_extractor),
+                'change':impact['change'],'fact_difference':diff,
+                'can_reuse_checks':False,'canon_changed':False,
+                'limitations':['Результат объясняет только проверенные извлечения, а не весь смысл текста.',
+                               'Сопоставление может пропустить события и не заменяет проверку изменённой ревизии.',
+                               'Никакие проверки или факты в канон автоматически не переносятся.']}
+    except (ValueError,UnicodeEncodeError,TypeError,KeyError,AttributeError,HTTPException):
+        return _reason('invalid_or_unverified_evidence')
+
+
+@router.get('/projects/{project_id}/scenes/{scene_id}/reviewed-semantic-impact')
+def reviewed_semantic_impact(project_id: str, scene_id: str,
+                            before_revision_id: str = Query(min_length=1,max_length=36),
+                            after_revision_id: str = Query(min_length=1,max_length=36),
+                            before_report_id: str = Query(min_length=1,max_length=36),
+                            after_report_id: str = Query(min_length=1,max_length=36),
+                            db: Session = Depends(get_db)):
+    literature.project(db,project_id)
+    literature.scene(db,project_id,scene_id)
+    before=db.get(literature.Revision,before_revision_id)
+    after=db.get(literature.Revision,after_revision_id)
+    if not before or not after or before.scene_id!=scene_id or after.scene_id!=scene_id:
+        raise HTTPException(404,'Ревизия этой сцены не найдена')
+    return assess_semantic_changes(db,project_id,scene_id,before,after,before_report_id,after_report_id)
 
 
 @router.get("/projects/{project_id}/scenes/{scene_id}/semantic-diff-guard")

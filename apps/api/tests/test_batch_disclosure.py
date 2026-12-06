@@ -67,6 +67,71 @@ def test_portable_dispatch_replays_inputs_and_receipts_only_as_inert_history():
         for row in rows: row['data_sha256']=literature.manifest_hash(row['data'])
         bad['sha256']=literature.manifest_hash(bad['value'])
         with pytest.raises(ValueError): portable_batch_dispatch.verify(bad,intent,result_rows)
+    # Unknown stays unknown even if a late raw response and an operator's
+    # external-stop attestation are present: neither authorizes a model call.
+    task.status='unknown_remote_outcome'; task.ordinal=1; task.fence=2
+    release=SimpleNamespace(id='release',project_id='p',task_id='task',fence=2,
+                            attestation='Исполнители остановлены и проверены оператором.',created_at=1)
+    unknown=portable_batch_dispatch.capture(task,wires[:2],release)
+    assert portable_batch_dispatch.verify(unknown,intent,[])['can_disclose'] is False
+    bad=copy.deepcopy(unknown); bad['value']['release']['fence']=1
+    bad['sha256']=literature.manifest_hash(bad['value'])
+    with pytest.raises(ValueError): portable_batch_dispatch.verify(bad,intent,[])
+
+
+def test_disabled_batch_disclosure_worker_never_contacts_model(monkeypatch):
+    from bookfactory import batch_disclosure_worker, providers
+    monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',False)
+    monkeypatch.setattr(providers,'adapter',lambda *_: pytest.fail('Доступ к модели запрещён'))
+    assert batch_disclosure_worker.run('task') is None
+
+
+@pytest.mark.parametrize('remote_error',[False,True])
+def test_batch_disclosure_worker_dispatches_after_commit_and_preserves_receipt(monkeypatch, remote_error):
+    import json
+    from contextlib import contextmanager, nullcontext
+    from types import SimpleNamespace
+    from bookfactory import batch_disclosure_worker, capabilities, db as db_module, jobs, permits, providers
+    snapshot, results = sample()
+    events=[]; captured=[]
+    work={'fence':1,'binding':snapshot['bindings'][0], 'snapshot':snapshot,'payload':'synthetic payload'}
+    task=SimpleNamespace(status='running',fence=1,intent_id='intent')
+    intent=SimpleNamespace(run_id='run')
+    class FakeDB:
+        def get(self,model,_):
+            return {batch_disclosure.BatchDisclosureTask:task,batch_disclosure.BatchDisclosureIntent:intent,
+                    jobs.Run:object()}[model]
+    class FakeSession:
+        @staticmethod
+        @contextmanager
+        def begin():
+            events.append('begin')
+            yield FakeDB()
+            events.append('commit')
+    class FakeAdapter:
+        def generate(self,*args):
+            assert events.count('commit') == 2
+            events.append('generate')
+            if remote_error: raise ConnectionError('synthetic')
+            return SimpleNamespace(text=json.dumps(results[0]['output']),model='a',response_id='synthetic')
+        def close(self): events.append('close')
+    monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',True)
+    monkeypatch.setattr(batch_disclosure,'claim',lambda *_: work)
+    monkeypatch.setattr(batch_disclosure,'assert_current',lambda *_: True)
+    monkeypatch.setattr(batch_disclosure,'finish',lambda *args,**kwargs: captured.append(kwargs))
+    monkeypatch.setattr(db_module,'SessionLocal',FakeSession)
+    monkeypatch.setattr(providers,'get_binding',lambda *_: (SimpleNamespace(provider='ollama',generation=1,managed=False),
+                                                            SimpleNamespace(model='a'),'chat'))
+    monkeypatch.setattr(providers,'adapter',lambda *_: FakeAdapter())
+    monkeypatch.setattr(capabilities,'generation_limits',lambda *args,**kwargs: (64000,8000))
+    monkeypatch.setattr(permits,'permit',lambda: nullcontext())
+    monkeypatch.setattr(jobs,'heartbeat',lambda *_: nullcontext())
+    batch_disclosure_worker.run('task')
+    assert captured[0]['error'] is remote_error
+    if not remote_error:
+        assert captured[0]['raw_response'] == json.dumps(results[0]['output'])
+        assert captured[0]['result']['transport'] == 'test'
+    assert 'close' in events
 
 
 def test_history_replays_two_answers_but_never_grants_live_disclosure(monkeypatch):
@@ -154,6 +219,13 @@ def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypa
         assert batch_disclosure.create_task(db,intent).id == task.id
         first_call = batch_disclosure.claim(db,task.id,100)
         assert first_call and first_call['ordinal'] == 1
+        from fastapi import HTTPException
+        from bookfactory import capabilities, ollama_literary
+        with pytest.raises(HTTPException): providers.disable('c1',db)
+        with pytest.raises(HTTPException): providers.rotate('c1',providers.Rotate(api_key='synthetic-key-123'),db)
+        with pytest.raises(HTTPException): ollama_literary.activate(
+            ollama_literary.Activation(project_id=project,connection_id='c1'),db)
+        assert capabilities.observe(db,'c1','a','chat','new-version') is False
         import json
         batch_disclosure.finish(db,task.id,first_call['fence'],result=results[0],
                                 raw_response=json.dumps(results[0]['output']))
@@ -166,6 +238,12 @@ def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypa
         assert task.status == 'checked'  # historical evidence, not a disclosure permit
         assert len(db.scalars(select(batch_disclosure.BatchDisclosureWire)).all()) == 4
         db.flush()
+        assert batch_disclosure.inspect_live_evidence(db,run)['can_disclose'] is False
+        # Without the explicit test-only identity replacement, test-labelled
+        # responses must never be treated as real model evidence.
+        with monkeypatch.context() as check:
+            check.setattr(scene_disclosure,'validate_result',validate)
+            with pytest.raises(ValueError): batch_disclosure.inspect_live_evidence(db,run)
         from bookfactory import semantic
         secret=semantic.Entity(id=literature.uid(),project_id=project,kind='secret',name='Письмо',aliases=[])
         db.add(secret); db.flush()
@@ -222,6 +300,18 @@ def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypa
             batch_disclosure.BatchDisclosureWire.kind=='receipt')) is not None
         assert db.scalar(select(batch_disclosure.BatchDisclosureResult).where(
             batch_disclosure.BatchDisclosureResult.intent_id==late_intent.id)) is None
+        with pytest.raises(HTTPException,match='Настройки заняты'):
+            providers.lock_model_configuration(db)
+        note='Все старые процессы исполнителя остановлены и проверены в панели управления.'
+        with pytest.raises(ValueError):
+            batch_disclosure.attest_stopped_worker(db,late_task.id,note,False)
+        batch_disclosure.attest_stopped_worker(db,late_task.id,note,True)
+        with pytest.raises(HTTPException,match='Настройки заняты'):
+            providers.lock_model_configuration(db)  # second unknown outcome still blocks
+        batch_disclosure.attest_stopped_worker(db,task.id,note,True)
+        providers.lock_model_configuration(db)
+        assert late_task.status == task.status == 'unknown_remote_outcome'
+        assert batch_disclosure.claim(db,late_task.id,100) is None
     assert client.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code == 409
 
 

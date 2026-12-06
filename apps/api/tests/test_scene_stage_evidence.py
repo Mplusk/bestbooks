@@ -32,7 +32,7 @@ def test_same_actual_model_across_providers_is_not_independent():
         proof.verify_first_regression(plan,raw,edit,{'role':'regression_previous'})
 
 
-def seed(trace_job,with_issue=False,create_start=True,scene_id=None,real_config=False):
+def seed(trace_job,with_issue=False,create_start=True,scene_id=None,real_config=False,independent=False):
     _,factory,project,_,old_id,_=trace_job
     with factory.begin() as s:
         old=s.get(jobs.Run,old_id)
@@ -44,12 +44,18 @@ def seed(trace_job,with_issue=False,create_start=True,scene_id=None,real_config=
         role_bindings={'editor':binding,'regression_previous':reviewer}
         if real_config:
             role_bindings.update({role:reviewer for role in ('extractor','continuity_reviewer','style_reviewer','quality','quality_verifier')})
+        if independent:
+            role_bindings['quality_verifier']=(binding if independent=='same_editor' else
+                {'provider':'deepseek','model':'synthetic-verifier','family':'test','fallbacks':[]})
         from bookfactory import settings
         configuration=(settings.snapshot(s) if real_config else
                        {'policies':{'values':{'lqe_step_percent':100,'lqe_total_percent':100}}} if with_issue else {})
         routing={'scene_pipeline':'local-preflight-v1','sequence':['editor'],
                  'bindings':role_bindings,
                  'configuration':configuration}
+        if independent:
+            from bookfactory.lqe_independent import BLIND_REVIEW_METHOD
+            routing['quality_verifier_method']=BLIND_REVIEW_METHOD
         steps=([{'role':'style_reviewer','status':'succeeded','revision_id':source['scene_revision_id'],
                  'output':{'findings':[{'quote':'свет','message':'Проверить слово',
                                         'suggestion':'Исправить слово','severity':'major','category':'STYLE'}]}}] if with_issue else [])
@@ -686,7 +692,8 @@ def test_synthetic_editor_candidate_is_bound_to_reply_and_archived(trace_job,mon
 
 
 @pytest.mark.parametrize('regression_status',['pass','uncertain','wrong_editor','wrong_regression'])
-def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(trace_job,monkeypatch,tmp_path,regression_status):
+@pytest.mark.parametrize('same_verifier_as_editor',[False,True])
+def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(trace_job,monkeypatch,tmp_path,regression_status,same_verifier_as_editor):
     from contextlib import nullcontext
     from bookfactory import capabilities, permits, providers
     from bookfactory.branches import BranchHead, main_branch
@@ -699,7 +706,8 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
     original='Рассвет. На полке лежало письмо и рядом стоял маленький фонарь.'
     created=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Правка','text':original})
     assert created.status_code==201,created.text
-    run_id,_=seed(trace_job,with_issue=True,create_start=False,scene_id=created.json()['id'],real_config=True)
+    run_id,_=seed(trace_job,with_issue=True,create_start=False,scene_id=created.json()['id'],real_config=True,
+                  independent='same_editor' if same_verifier_as_editor else True)
     edited=original.replace('свет','цвет')
     with factory.begin() as s:
         run=s.get(jobs.Run,run_id); run.status='queued'; run.fence=0
@@ -732,6 +740,10 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
                 elif len(calls)==3:
                     result=json.dumps({'facts':[{'subject':'письмо','predicate':'location','value':'полка',
                         'quote':'На полке лежало письмо','modality':'narrated_observation'}]},ensure_ascii=False)
+                elif len(calls) in {6,7}:
+                    from bookfactory.lqe_metrics import KEYS
+                    result=json.dumps({'coverage':[{'criterion':key,'status':'CHECKED','quote':'На полке лежало письмо','reason':'Тест'} for key in KEYS],
+                        'findings':[],'spelling':'CLEAR','punctuation':'CLEAR','contradictions':'CLEAR'},ensure_ascii=False)
                 else:
                     result=json.dumps({'findings':[],'summary':'Проверка',
                         'extraction_coverage':{'status':'PASS','reason':'Тест'},
@@ -839,7 +851,27 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
     jobs.execute.run(run_id)
     with factory() as s:
         run=s.get(jobs.Run,run_id)
-        assert run.stage==6 and run.status=='paused_stale'
+        assert run.stage==7 and run.status=='queued',(run.stage,run.status,run.error)
+        result=s.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                        proof.SceneStageEvidence.kind=='quality_result'))
+        assert result and result.data['record']['transport']=='test'
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        if same_verifier_as_editor:
+            assert run.stage==7 and run.status=='paused_review' and len(calls)==6
+            assert s.get(literature.Scene,scene_id).revision_id==before
+            return
+        assert run.stage==8 and run.status=='paused_review',(run.stage,run.status,run.error)
+        results=s.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                        proof.SceneStageEvidence.kind=='quality_result')).all()
+        assert {x.data['method'] for x in results}=={'scene-quality-result-v1','scene-quality-verifier-result-v1'}
+        assert all(x.data['record']['transport']=='test' for x in results)
+        assert s.get(literature.Scene,scene_id).revision_id==before
+        assert s.get(literature.Scene,scene_id).accepted_revision_id==accepted
+        assert s.get(BranchHead,(branch.id,scene_id)).accepted_revision_id==head_accepted
+        assert set(s.scalars(select(literature.Fact.id).where(literature.Fact.project_id==project,
+                              literature.Fact.status=='accepted')))==facts
     exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert exported.status_code==200,exported.text
     with zipfile.ZipFile(io.BytesIO(exported.content)) as z:
@@ -847,6 +879,24 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
     altered=json.loads(files['project.json'])
     all_bundles=[h['data']['archived_scene_stage_evidence'] for h in altered['history'] if h['kind']=='scene_stage_evidence']
     altered_fact=copy.deepcopy(altered)
+    altered_quality=copy.deepcopy(altered)
+    quality_bundle=next(h['data']['archived_scene_stage_evidence'] for h in altered_quality['history']
+                        if h['kind']=='scene_stage_evidence' and any(e['kind']=='quality_result' for e in h['data']['archived_scene_stage_evidence']['entries']))
+    quality_entry=next(e for e in quality_bundle['entries'] if e['kind']=='quality_result')
+    quality_entry['data']['record']['quality']['score']=101
+    quality_entry['data_hash']=literature.manifest_hash(quality_entry['data'])
+    from bookfactory.archive_full import Archive, validate_archive
+    with pytest.raises(ValueError):
+        validate_archive(Archive.model_validate(altered_quality),allow_original_canon=True)
+    altered_verifier=copy.deepcopy(altered)
+    verifier_bundle=next(h['data']['archived_scene_stage_evidence'] for h in altered_verifier['history']
+        if h['kind']=='scene_stage_evidence' and any(e['kind']=='quality_result' and e['data'].get('method')=='scene-quality-verifier-result-v1'
+                                                     for e in h['data']['archived_scene_stage_evidence']['entries']))
+    verifier_entry=next(e for e in verifier_bundle['entries'] if e['kind']=='quality_result')
+    verifier_entry['data']['record']['verification_quality']['score']=101
+    verifier_entry['data_hash']=literature.manifest_hash(verifier_entry['data'])
+    with pytest.raises(ValueError):
+        validate_archive(Archive.model_validate(altered_verifier),allow_original_canon=True)
     fact_bundle=next(h['data']['archived_scene_stage_evidence'] for h in altered_fact['history']
                      if h['kind']=='scene_stage_evidence' and any(e['kind']=='extract_result' for e in h['data']['archived_scene_stage_evidence']['entries']))
     fact_entry=next(e for e in fact_bundle['entries'] if e['kind']=='extract_result')
@@ -885,9 +935,10 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
         assert again.status_code==200,again.text
         with zipfile.ZipFile(io.BytesIO(again.content)) as z: data=json.loads(z.read('project.json'))
         bundles=[h['data']['archived_scene_stage_evidence'] for h in data['history'] if h['kind']=='scene_stage_evidence']
-        assert len(bundles)==5
+        assert len(bundles)==7
         assert any(row['kind']=='regression' for b in bundles for row in b['entries'])
         assert any(row['kind']=='extract_result' for b in bundles for row in b['entries'])
+        assert any(row['kind']=='quality_result' for b in bundles for row in b['entries'])
         from sqlalchemy.orm import Session
         with Session(engine) as s:
             assert s.scalar(select(jobs.Run.id)) is None

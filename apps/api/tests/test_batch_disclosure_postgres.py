@@ -85,11 +85,12 @@ def test_batch_dispatch_concurrent_claim_and_late_receipt(postgres, monkeypatch)
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
     from sqlalchemy import select
-    from bookfactory import batch_disclosure, jobs, literature
+    from bookfactory import batch_disclosure, jobs, literature, providers
+    from fastapi import HTTPException
     from test_postgres_integration import postgres as _postgres  # noqa:F401
 
     monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',True)
-    monkeypatch.setattr(batch_disclosure,'assert_current',lambda *_: True)
+    monkeypatch.setattr(batch_disclosure,'assert_current',lambda db,*_: providers.lock_configuration_barrier(db))
     with postgres() as db:
         project = literature.create_project(literature.ProjectCreate(title='Тест'),db)['id']
         book = literature.create_book(project,literature.BookCreate(title='Книга'),db)['id']
@@ -97,6 +98,10 @@ def test_batch_dispatch_concurrent_claim_and_late_receipt(postgres, monkeypatch)
     from test_batch_disclosure import sample
     snap,_ = sample()
     with postgres.begin() as db:
+        db.add(providers.Connection(id='c1',provider='ollama',name='Synthetic',secret='synthetic',enabled=True,generation=1))
+        db.flush()
+        db.add(providers.Catalog(connection_id='c1',model='a',name='Synthetic',raw={},methods=[],
+                                 input_limit=1000,output_limit=1000,probes={'resolved/chat':'old'}))
         old=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene['id'],kind='write',
                      body_hash='a'*64,status='succeeded',source={},routing={},steps=[])
         run=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene['id'],kind='write',
@@ -108,7 +113,7 @@ def test_batch_dispatch_concurrent_claim_and_late_receipt(postgres, monkeypatch)
         task=batch_disclosure.BatchDisclosureTask(id=literature.uid(),project_id=project,intent_id=intent.id,
             status='queued',ordinal=1,fence=0,lease=0)
         db.add(task); db.flush(); task_id=task.id
-    locked,release = Event(),Event()
+    locked,release,writer_started = Event(),Event(),Event()
     def first():
         with postgres.begin() as db:
             work=batch_disclosure.claim(db,task_id,100)
@@ -118,14 +123,33 @@ def test_batch_dispatch_concurrent_claim_and_late_receipt(postgres, monkeypatch)
         assert locked.wait(10)
         with postgres.begin() as db:
             return batch_disclosure.claim(db,task_id,100)
+    def configuration_writer():
+        assert locked.wait(10)
+        with postgres.begin() as db:
+            writer_started.set()
+            try: providers.disable('c1',db)
+            except HTTPException as error: return error.status_code
+            return 200
     try:
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        with ThreadPoolExecutor(max_workers=3) as pool:
             a=pool.submit(first); b=pool.submit(second)
             assert b.result(timeout=10) is None
+            writer=pool.submit(configuration_writer)
+            assert writer_started.wait(10)
             release.set(); work=a.result(timeout=10)
+            assert writer.result(timeout=10) == 409
     finally:
         release.set()
     assert work and work['ordinal']==1
+    from bookfactory import capabilities, ollama_literary
+    with postgres.begin() as db:
+        with pytest.raises(HTTPException): providers.rotate('c1',providers.Rotate(api_key='synthetic-key-123'),db)
+        with pytest.raises(HTTPException): ollama_literary.activate(
+            ollama_literary.Activation(project_id=project,connection_id='c1'),db)
+        assert capabilities.observe(db,'c1','a','chat','new') is False
+        connection=db.get(providers.Connection,'c1'); catalog=db.get(providers.Catalog,('c1','a'))
+        assert connection.enabled and connection.generation == 1 and connection.secret == 'synthetic'
+        assert catalog.probes == {'resolved/chat':'old'}
     with postgres.begin() as db:
         task=db.get(batch_disclosure.BatchDisclosureTask,task_id)
         assert batch_disclosure.expire(task,1000); db.flush()
@@ -135,6 +159,10 @@ def test_batch_dispatch_concurrent_claim_and_late_receipt(postgres, monkeypatch)
         assert len(db.scalars(select(batch_disclosure.BatchDisclosureWire).where(
             batch_disclosure.BatchDisclosureWire.task_id==task_id)).all()) == 2
         assert db.scalar(select(batch_disclosure.BatchDisclosureResult.id)) is None
+        with pytest.raises(HTTPException): providers.lock_model_configuration(db)
+        batch_disclosure.attest_stopped_worker(db,task_id,
+            'Все старые исполнители остановлены, завершение проверено оператором.',True)
+        providers.lock_model_configuration(db)
 
 
 def test_batch_disclosure_rechecks_postgres_configuration_after_rotation_and_lock(postgres, monkeypatch):
@@ -216,6 +244,35 @@ def test_batch_dispatch_postgres_migration_is_immutable(monkeypatch):
             conn.execute(sa.text("INSERT INTO batch_disclosure_tasks VALUES ('task','project','intent','running',1,1,100,NULL)"))
             conn.execute(sa.text("INSERT INTO batch_disclosure_wires VALUES ('wire','project','task',1,1,'dispatch','{}','hash')"))
             for statement in ("UPDATE batch_disclosure_wires SET data_sha256='changed'",'DELETE FROM batch_disclosure_wires'):
+                with pytest.raises(sa.exc.DBAPIError,match='immutable'):
+                    with conn.begin_nested(): conn.execute(sa.text(statement))
+            with pytest.raises(RuntimeError,match='Cannot discard'):
+                migration.downgrade()
+    finally:
+        engine.dispose()
+        with admin.begin() as conn: conn.execute(sa.schema.DropSchema(schema,cascade=True))
+        admin.dispose()
+
+
+def test_batch_release_postgres_migration_is_immutable(monkeypatch):
+    address=os.getenv('BOOKFACTORY_TEST_POSTGRES')
+    if not address: pytest.skip('Требуется отдельная тестовая PostgreSQL')
+    schema='bf_batch_release_'+uuid4().hex; admin=sa.create_engine(address)
+    with admin.begin() as conn: conn.execute(sa.schema.CreateSchema(schema))
+    engine=sa.create_engine(address,connect_args={'options':'-csearch_path='+schema+',public'})
+    try:
+        path=Path(__file__).parents[1]/'alembic'/'versions'/'0071_batch_disclosure_releases.py'
+        spec=importlib.util.spec_from_file_location('batch_release_pg_migration',path)
+        migration=importlib.util.module_from_spec(spec); spec.loader.exec_module(migration)
+        with engine.begin() as conn:
+            conn.execute(sa.text('CREATE TABLE literature_projects (id VARCHAR(36) PRIMARY KEY)'))
+            conn.execute(sa.text('CREATE TABLE batch_disclosure_tasks (id VARCHAR(36) PRIMARY KEY)'))
+            conn.execute(sa.text("INSERT INTO literature_projects VALUES ('project')"))
+            conn.execute(sa.text("INSERT INTO batch_disclosure_tasks VALUES ('task')"))
+            monkeypatch.setattr(migration,'op',Operations(MigrationContext.configure(conn)))
+            migration.upgrade()
+            conn.execute(sa.text("INSERT INTO batch_disclosure_releases VALUES ('release','project','task',2,'attested',1)"))
+            for statement in ("UPDATE batch_disclosure_releases SET attestation='changed'",'DELETE FROM batch_disclosure_releases'):
                 with pytest.raises(sa.exc.DBAPIError,match='immutable'):
                     with conn.begin_nested(): conn.execute(sa.text(statement))
             with pytest.raises(RuntimeError,match='Cannot discard'):

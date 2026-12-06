@@ -252,6 +252,10 @@ def test_endpoint_requires_owner(site):
         "before_revision_id": "a", "after_revision_id": "b",
         "before_report_id": "c", "after_report_id": "d"})
     assert response.status_code == 401
+    response = client.get(P + "/projects/p/scenes/s/reviewed-semantic-impact", params={
+        "before_revision_id": "a", "after_revision_id": "b",
+        "before_report_id": "c", "after_report_id": "d"})
+    assert response.status_code == 401
 
 
 def test_http_missing_fresh_reports_stays_stale_without_mutation(site):
@@ -273,6 +277,11 @@ def test_http_missing_fresh_reports_stays_stale_without_mutation(site):
         "before_report_id": "missing", "after_report_id": "missing"})
     assert response.status_code == 200 and response.json()["status"] == "stale"
     assert response.json()["reason"] == "review_missing_or_not_passed"
+    response = client.get(path + "/reviewed-semantic-impact", params={
+        "before_revision_id": scene["revision_id"], "after_revision_id": updated["revision_id"],
+        "before_report_id": "missing", "after_report_id": "missing"})
+    assert response.status_code == 200 and response.json()["status"] == "stale"
+    assert response.json()["reason"] == "invalid_or_unverified_evidence"
     with factory() as db:
         assert db.get(literature.Scene, scene["id"]).revision_id == before
         assert db.scalar(select(func.count()).select_from(literature.Fact)) == count
@@ -313,3 +322,57 @@ def test_real_save_and_verify_extractions_on_both_versions(site):
             literature.verify_reviewed_proposals(db, project, new_rev, wrong_quote, new_result["ids"])
         with pytest.raises(HTTPException):
             literature.verify_reviewed_proposals(db, project, old_rev, new_step, new_result["ids"])
+
+
+def test_reviewed_semantic_changes_explain_modality_without_reuse(scenario):
+    old,new,data,_=scenario
+    data['new'][1]=extraction(modality='narrated_observation')
+    result=guard.assess_semantic_changes(None,'p','s',old,new,'old-report','new-report')
+    assert result['status']=='observed' and result['can_reuse_checks'] is False
+    assert result['canon_changed'] is False
+    observations=result['fact_difference']['interpretation']['paired_changes']
+    assert len(observations)==1 and observations[0]['changed_fields']==['modality']
+    assert observations[0]['before']['modality']=='narrated_intention'
+    assert observations[0]['after']['modality']=='narrated_observation'
+    assert observations[0]['before']['quote']=='Тим решил показать письмо'
+    assert observations[0]['after']['quote']=='Тим решил показать письмо'
+    assert 'не подтверждает' in observations[0]['limitation']
+
+
+def test_reviewed_semantic_changes_do_not_claim_identical_meaning(scenario):
+    old,new,_,_=scenario
+    result=guard.assess_semantic_changes(None,'p','s',old,new,'old-report','new-report')
+    explanation=result['fact_difference']['interpretation']
+    assert explanation['observation']=='no_difference_detected'
+    assert explanation['can_reuse_checks'] is False and result['can_reuse_checks'] is False
+    assert any('не доказывает' in text for text in explanation['limitations'])
+
+
+def test_reviewed_semantic_changes_cover_large_edits_and_reject_stale_context(scenario):
+    old,new,data,_=scenario
+    new.text='y'*100; new.sha256=literature.digest(new.text); data['new'][0].source['text']=new.text
+    result=guard.assess_semantic_changes(None,'p','s',old,new,'old-report','new-report')
+    assert result['status']=='observed' and result['change']['enclosing_changed_characters']==100
+    data['new'][0].source['world']={'facts':['different']}
+    result=guard.assess_semantic_changes(None,'p','s',old,new,'old-report','new-report')
+    assert result['status']=='stale' and result['reason']=='context_changed' and result['can_reuse_checks'] is False
+
+
+def test_ambiguous_assertions_are_not_paired():
+    old={'output':{'facts':[{'subject':'Тим','predicate':'place','value':value,'modality':'narrated_intention','quote':value}
+                            for value in ('парк','дом')]}}
+    new={'output':{'facts':[{'subject':'Тим','predicate':'place','value':value,'modality':'narrated_observation','quote':value}
+                            for value in ('лес','сад')]}}
+    result=guard._fact_difference(old,new)['interpretation']
+    assert result['paired_changes']==[] and result['ambiguous_group_count']>0
+    assert result['unpaired_removed_count']==result['unpaired_added_count']==2
+    assert result['can_reuse_checks'] is False
+
+
+def test_reviewed_semantic_changes_reject_unverified_reports(scenario,monkeypatch):
+    old,new,_,_=scenario
+    def fail(*_args): raise ValueError('unverified_extraction_or_review')
+    monkeypatch.setattr(guard,'_review',fail)
+    result=guard.assess_semantic_changes(None,'p','s',old,new,'old-report','new-report')
+    assert result['status']=='stale' and result['reason']=='invalid_or_unverified_evidence'
+    assert result['can_reuse_checks'] is False

@@ -208,6 +208,45 @@ def capture_style_after_edit(rows,intent,revision,continuity,extractor,regressio
     return bundle
 
 
+def verify_quality_after_edit(bundle,intent,revision,style,continuity,extractor,regression,editor,original_revision,accepted_revision=None):
+    verify_style_after_edit(style,intent,revision,continuity,extractor,regression,editor,original_revision,accepted_revision)
+    reviews=[e.get('data') for e in style['entries'] if e.get('kind')=='review_result']
+    previous=[e.get('data') for e in style['entries'] if e.get('kind')=='start']
+    starts=[e.get('data') for e in bundle.get('entries',[]) if isinstance(e,dict) and e.get('kind')=='start']
+    if len(reviews)!=1 or len(previous)!=1 or len(starts)!=1 or not all(isinstance(x,dict) for x in (reviews[0],previous[0],starts[0])):
+        raise ValueError('Не найдены зависимости литературной оценки')
+    start=starts[0]; record=reviews[0].get('record')
+    if (bundle.get('run_id')!=style.get('run_id') or bundle.get('project_id')!=style.get('project_id')
+        or type(bundle.get('fence')) is not int or style['fence']>=bundle['fence']
+        or start.get('role')!='quality' or start.get('source')!=previous[0].get('source')
+        or type(start.get('stage_index')) is not int or type(previous[0].get('stage_index')) is not int
+        or previous[0]['stage_index']>=start['stage_index']
+        or start.get('accepted_revision_id')!=previous[0].get('accepted_revision_id')
+        or not isinstance(start.get('predecessor_snapshot'),list)
+        or sum(step==record for step in start['predecessor_snapshot'])!=1):
+        raise ValueError('Литературная оценка не связана с проверкой стиля')
+    editors=[e['data'].get('response') for e in editor['entries'] if e.get('kind')=='receipt']
+    critics=[e['data'].get('response') for e in bundle['entries'] if e.get('kind')=='receipt']
+    if critics:
+        from .jobs import quality_identity_overlap
+        if (len(editors)!=1 or len(critics)!=1 or not isinstance(editors[0],dict) or not isinstance(critics[0],dict)
+            or not editors[0].get('actual_model') or not critics[0].get('actual_model')
+            or quality_identity_overlap({'model':editors[0]['actual_model']},{'model':critics[0]['actual_model']})):
+            raise ValueError('Литературную оценку выполнила модель редактора')
+    return _verify(bundle,intent,revision,accepted_revision=accepted_revision,authorized_source=start['source'])
+
+
+def capture_quality_after_edit(rows,intent,revision,style,continuity,extractor,regression,editor,original_revision,accepted_revision=None):
+    entries=[{'id':row.id,'project_id':row.project_id,'run_id':row.run_id,'fence':row.fence,
+              'kind':row.kind,'data':copy.deepcopy(row.data),'data_hash':row.data_hash} for row in rows]
+    start=next((x for x in entries if x['kind']=='start'),None)
+    if not start: raise ValueError('Не найден старт литературной оценки')
+    bundle={'method':'scene-stage-evidence-history-v1','id':start['id'],'project_id':start['project_id'],
+            'run_id':start['run_id'],'fence':start['fence'],'entries':entries}
+    verify_quality_after_edit(bundle,intent,revision,style,continuity,extractor,regression,editor,original_revision,accepted_revision)
+    return bundle
+
+
 def verify_continuity_after_writer(bundle,intent,revision,extractor,writer,original_revision,accepted_revision=None):
     verify_extractor_after_writer(extractor,intent,revision,writer,original_revision,accepted_revision)
     extracted=[e.get('data') for e in extractor['entries'] if e.get('kind')=='extract_result']
@@ -323,9 +362,9 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
     if 'plan' not in kinds:
         if len(kinds)!=1: raise ValueError('Неполная история попытки')
         return True
-    if ('wire' in kinds or 'receipt' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'transition' in kinds or 'extract_result' in kinds or 'review_result' in kinds) and 'dispatch' not in kinds:
+    if ('wire' in kinds or 'receipt' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'transition' in kinds or 'extract_result' in kinds or 'review_result' in kinds or 'quality_result' in kinds) and 'dispatch' not in kinds:
         raise ValueError('Нет подтверждения отправки')
-    if ('transition' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'extract_result' in kinds or 'review_result' in kinds) and 'receipt' not in kinds:
+    if ('transition' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'extract_result' in kinds or 'review_result' in kinds or 'quality_result' in kinds) and 'receipt' not in kinds:
         raise ValueError('Нет исходного ответа для истории перехода')
     plan=kinds['plan']; p=plan['data']; source=p.get('source'); routing=p.get('routing'); binding=p.get('binding')
     if any(p.get(key)!=start.get(key) for key in ('project_id','run_id','scene_id','fence','stage_index','role',
@@ -422,6 +461,19 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
             scene_stage_evidence.verify_continuity_result(p,raw,value['record'],value['validation'],revision)
         else:
             scene_stage_evidence.verify_style_result(p,raw,value['record'],value['validation'],revision)
+    quality=kinds.get('quality_result')
+    if quality:
+        value=quality['data']
+        if (set(value)!={'method','plan_id','plan_hash','receipt_id','receipt_hash','record'}
+            or value.get('method') not in {'scene-quality-result-v1','scene-quality-verifier-result-v1'} or value.get('plan_id')!=plan['id']
+            or value.get('plan_hash')!=plan['data_hash'] or value.get('receipt_id')!=kinds['receipt']['id']
+            or value.get('receipt_hash')!=kinds['receipt']['data_hash']):
+            raise ValueError('Литературная оценка не соответствует ответу')
+        from .scene_lqe_evidence import verify_primary, verify_independent
+        if value.get('method')=='scene-quality-result-v1':
+            verify_primary(p,raw,value['record'],revision)
+        else:
+            verify_independent(p,raw,value['record'],revision)
     candidate=kinds.get('edit_candidate')
     if candidate:
         value=candidate['data']
@@ -494,3 +546,42 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
         else:
             raise ValueError('Неизвестный тип перехода')
     return True
+
+
+def verify_quality_verifier_after_edit(bundle,intent,revision,quality,style,continuity,extractor,regression,editor,original_revision,accepted_revision=None):
+    verify_quality_after_edit(quality,intent,revision,style,continuity,extractor,regression,editor,original_revision,accepted_revision)
+    results=[e.get('data') for e in quality['entries'] if e.get('kind')=='quality_result']
+    previous=[e.get('data') for e in quality['entries'] if e.get('kind')=='start']
+    starts=[e.get('data') for e in bundle.get('entries',[]) if isinstance(e,dict) and e.get('kind')=='start']
+    if len(results)!=1 or len(previous)!=1 or len(starts)!=1 or not all(isinstance(x,dict) for x in (results[0],previous[0],starts[0])):
+        raise ValueError('Не найдены зависимости независимой оценки')
+    start=starts[0]; record=results[0].get('record')
+    if (bundle.get('run_id')!=quality.get('run_id') or bundle.get('project_id')!=quality.get('project_id')
+        or type(bundle.get('fence')) is not int or quality['fence']>=bundle['fence']
+        or start.get('role')!='quality_verifier' or start.get('source')!=previous[0].get('source')
+        or type(start.get('stage_index')) is not int or type(previous[0].get('stage_index')) is not int
+        or previous[0]['stage_index']>=start['stage_index']
+        or start.get('accepted_revision_id')!=previous[0].get('accepted_revision_id')
+        or not isinstance(start.get('predecessor_snapshot'),list)
+        or sum(step==record for step in start['predecessor_snapshot'])!=1):
+        raise ValueError('Независимая оценка не связана с первичной оценкой')
+    editors=[e['data'].get('response') for e in editor['entries'] if e.get('kind')=='receipt']
+    critics=[e['data'].get('response') for e in bundle['entries'] if e.get('kind')=='receipt']
+    if critics:
+        from .jobs import quality_identity_overlap
+        if (len(editors)!=1 or len(critics)!=1 or not isinstance(editors[0],dict) or not isinstance(critics[0],dict)
+            or not editors[0].get('actual_model') or not critics[0].get('actual_model')
+            or quality_identity_overlap({'model':editors[0]['actual_model']},{'model':critics[0]['actual_model']})):
+            raise ValueError('Независимую оценку выполнила модель редактора')
+    return _verify(bundle,intent,revision,accepted_revision=accepted_revision,authorized_source=start['source'])
+
+
+def capture_quality_verifier_after_edit(rows,intent,revision,quality,style,continuity,extractor,regression,editor,original_revision,accepted_revision=None):
+    entries=[{'id':row.id,'project_id':row.project_id,'run_id':row.run_id,'fence':row.fence,
+              'kind':row.kind,'data':copy.deepcopy(row.data),'data_hash':row.data_hash} for row in rows]
+    start=next((x for x in entries if x['kind']=='start'),None)
+    if not start: raise ValueError('Не найден старт независимой литературной оценки')
+    bundle={'method':'scene-stage-evidence-history-v1','id':start['id'],'project_id':start['project_id'],
+            'run_id':start['run_id'],'fence':start['fence'],'entries':entries}
+    verify_quality_verifier_after_edit(bundle,intent,revision,quality,style,continuity,extractor,regression,editor,original_revision,accepted_revision)
+    return bundle

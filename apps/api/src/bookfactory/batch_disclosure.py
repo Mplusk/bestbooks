@@ -77,14 +77,60 @@ class BatchDisclosureWire(Base):
     data_sha256: Mapped[str] = mapped_column(String(64))
 
 
+class BatchDisclosureRelease(Base):
+    """Operator attestation, not proof of a model response or retry permission."""
+    __tablename__ = 'batch_disclosure_releases'
+    __table_args__ = (UniqueConstraint('task_id', name='uq_batch_disclosure_release_task'),)
+    id: Mapped[str] = mapped_column(String(36),primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey('literature_projects.id'),index=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey('batch_disclosure_tasks.id'))
+    fence: Mapped[int] = mapped_column(Integer)
+    attestation: Mapped[str] = mapped_column(String(2000))
+    created_at: Mapped[int] = mapped_column(Integer)
+
+
 @event.listens_for(BatchDisclosureIntent, 'before_update')
 @event.listens_for(BatchDisclosureIntent, 'before_delete')
 @event.listens_for(BatchDisclosureResult, 'before_update')
 @event.listens_for(BatchDisclosureResult, 'before_delete')
 @event.listens_for(BatchDisclosureWire, 'before_update')
 @event.listens_for(BatchDisclosureWire, 'before_delete')
+@event.listens_for(BatchDisclosureRelease, 'before_update')
+@event.listens_for(BatchDisclosureRelease, 'before_delete')
 def _immutable(*_args):
     raise ValueError('Batch disclosure intent is immutable')
+
+
+def attest_stopped_worker(db, task_id, attestation, confirmed_stopped):
+    """Record an operator's explicit external-process attestation; never retry.
+
+    The application cannot independently prove this attestation. Operators
+    must first terminate and verify *all* old executors through their control
+    plane. Time elapsed, a dead lease or lack of a reply is not evidence.
+    """
+    from . import archive_evidence, providers
+    if confirmed_stopped is not True or not isinstance(attestation,str) or not 30 <= len(attestation.strip()) <= 2000:
+        raise ValueError('Требуется подтверждение остановки всех исполнителей и описание проверки')
+    attestation = attestation.strip()
+    archive_evidence.check_sensitive({'attestation':attestation})
+    providers.lock_configuration_barrier(db)
+    task = db.scalar(select(BatchDisclosureTask).where(BatchDisclosureTask.id == task_id)
+                     .with_for_update().execution_options(populate_existing=True))
+    if not task or task.status != 'unknown_remote_outcome':
+        raise ValueError('Не найдено задание с неизвестным исходом')
+    wire = db.scalar(select(BatchDisclosureWire).where(BatchDisclosureWire.task_id == task.id,
+        BatchDisclosureWire.ordinal == task.ordinal,BatchDisclosureWire.kind == 'dispatch'))
+    if not wire or wire.fence not in (task.fence, task.fence-1):
+        raise ValueError('Не подтверждена исходная отправка')
+    existing = db.scalar(select(BatchDisclosureRelease).where(BatchDisclosureRelease.task_id == task.id))
+    if existing:
+        if existing.fence != task.fence or existing.attestation != attestation:
+            raise ValueError('Подтверждение уже записано')
+        return existing
+    row=BatchDisclosureRelease(id=literature.uid(),project_id=task.project_id,task_id=task.id,
+                               fence=task.fence,attestation=attestation.strip(),created_at=providers.now())
+    db.add(row); db.flush()
+    return row
 
 
 def record_intent(db, run, snapshot):
@@ -532,3 +578,37 @@ def finish(db, task_id, fence, *, result=None, raw_response=None, error=False):
     except (ValueError,TypeError,KeyError,AttributeError):
         task.status,task.error,task.lease = 'paused_review','Ответ или его доказательства не подтверждены',0
     return task
+
+
+def inspect_live_evidence(db, run):
+    """Recheck both provider receipts against the current pinned target.
+
+    This inspection returns no manuscript, creates no writer permit and must
+    not bypass the release gate. Caller owns the project/run locks.
+    """
+    from .portable_batch_dispatch import capture, verify
+    if not WORKER_AVAILABLE:
+        raise ValueError('Проверка раскрытия пока недоступна')
+    intent = db.scalar(select(BatchDisclosureIntent).where(BatchDisclosureIntent.run_id == run.id)
+                       .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if not intent or intent.project_id != run.project_id:
+        raise ValueError('Нет текущего намерения раскрытия')
+    task = db.scalar(select(BatchDisclosureTask).where(BatchDisclosureTask.intent_id == intent.id)
+                     .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if not task or task.project_id != run.project_id or task.status != 'checked':
+        raise ValueError('Две проверки раскрытия не завершены')
+    results = list(db.scalars(select(BatchDisclosureResult).where(BatchDisclosureResult.intent_id == intent.id)
+        .order_by(BatchDisclosureResult.ordinal).with_for_update(skip_locked=True).execution_options(populate_existing=True)))
+    wires = list(db.scalars(select(BatchDisclosureWire).where(BatchDisclosureWire.task_id == task.id)
+        .with_for_update(skip_locked=True).execution_options(populate_existing=True)))
+    if len(results) != 2 or len(wires) != 4 or any(row.project_id != run.project_id for row in [*results,*wires]):
+        raise ValueError('Не найдены оба ответа и подтверждения отправки')
+    assert_current(db,run,intent)
+    for row in results:
+        if row.intent_id != intent.id or row.result_sha256 != literature.manifest_hash(row.result):
+            raise ValueError('Результат проверки изменён')
+    verify_history(intent.snapshot,results[0].result,results[1].result)
+    value={'id':intent.id,'project_id':intent.project_id,'snapshot':intent.snapshot,'snapshot_sha256':intent.snapshot_sha256}
+    verify(capture(task,wires),value,[{'ordinal':r.ordinal,'result':r.result} for r in results])
+    return {'status':'checked','intent_id':intent.id,'task_id':task.id,
+            'snapshot_sha256':intent.snapshot_sha256,'can_disclose':False}

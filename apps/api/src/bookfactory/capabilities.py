@@ -152,14 +152,20 @@ def capabilities(id: str, model: str, db: Session = Depends(get_db)):
 
 def observe(db, connection_id, model, family, resolved):
     if not resolved:
-        return
+        return True
+    # Called by workers that may already hold project locks: never wait for
+    # the configuration lock in the reverse order, and never write catalog
+    # metadata while a disclosure dispatch is in flight.
+    from .providers import try_lock_model_configuration
+    if not try_lock_model_configuration(db):
+        return False
     m = db.scalar(
         select(Catalog)
         .where(Catalog.connection_id == connection_id, Catalog.model == model)
         .with_for_update()
     )
     if not m:
-        return
+        return True
     probes = dict(m.probes)
     old = probes.get("resolved/" + family)
     if old != resolved:
@@ -177,3 +183,4 @@ def observe(db, connection_id, model, family, resolved):
             probes = {k: v for k, v in probes.items() if not k.startswith(family + "/")}
             probes["qualification"] = "unverified"
         m.probes = probes
+    return True

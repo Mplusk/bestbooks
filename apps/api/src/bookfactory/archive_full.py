@@ -781,6 +781,13 @@ def require_no_archived_canonical_export(rows):
         raise HTTPException(409, "Экспорт архивных канонических пропусков пока не поддерживается")
 
 
+def require_no_batch_dispatch_export(tasks, wires, releases):
+    # This gate stays in place until the complete portable replay and database
+    # concurrency tests pass; tests may explicitly exercise the future path.
+    if tasks or wires or releases:
+        raise HTTPException(409, 'Экспорт истории отправки раскрытия ещё не поддерживается')
+
+
 @router.get("/projects/{project_id}/archive-export")
 def export_archive(
     project_id: str, db: Session = Depends(get_db), include_history_payload: bool = False,
@@ -801,7 +808,7 @@ def export_archive(
         AutoFactStateOrigin.commit_id.in_(select(CanonCommit.id).where(CanonCommit.project_id == project_id)),
     ))).all()
     include_evidence = include_evidence or db.get(archive_evidence.RestoredEvidence, project_id) is not None
-    from .batch_disclosure import BatchDisclosureIntent, BatchDisclosureResult, BatchDisclosureTask, BatchDisclosureWire
+    from .batch_disclosure import BatchDisclosureIntent, BatchDisclosureResult, BatchDisclosureTask, BatchDisclosureWire, BatchDisclosureRelease
     from .jobs import Run
     disclosure_intents = db.scalars(select(BatchDisclosureIntent).where(or_(
         BatchDisclosureIntent.project_id == project_id,
@@ -809,15 +816,19 @@ def export_archive(
         BatchDisclosureIntent.source_run_id.in_(select(Run.id).where(Run.project_id == project_id)),
     ))).all()
     disclosure_ids = {row.id for row in disclosure_intents}
-    # Dispatch receipts do not yet have a portable replay contract; never
-    # export an archive that silently drops a task or an ambiguous wire.
-    if db.scalar(select(BatchDisclosureTask.id).where(or_(
+    dispatch_tasks = db.scalars(select(BatchDisclosureTask).where(or_(
         BatchDisclosureTask.project_id == project_id,
         BatchDisclosureTask.intent_id.in_(disclosure_ids),
-    )).limit(1)) or db.scalar(select(BatchDisclosureWire.id).where(
-        BatchDisclosureWire.project_id == project_id
-    ).limit(1)):
-        raise HTTPException(409, 'Экспорт истории отправки раскрытия ещё не поддерживается')
+    ))).all()
+    task_ids = {row.id for row in dispatch_tasks}
+    dispatch_wires = db.scalars(select(BatchDisclosureWire).where(or_(
+        BatchDisclosureWire.project_id == project_id,BatchDisclosureWire.task_id.in_(task_ids)))).all()
+    dispatch_releases = db.scalars(select(BatchDisclosureRelease).where(or_(
+        BatchDisclosureRelease.project_id == project_id,BatchDisclosureRelease.task_id.in_(task_ids)))).all()
+    require_no_batch_dispatch_export(dispatch_tasks,dispatch_wires,dispatch_releases)
+    if (any(row.project_id != project_id or row.intent_id not in disclosure_ids for row in dispatch_tasks)
+        or any(row.project_id != project_id or row.task_id not in task_ids for row in [*dispatch_wires,*dispatch_releases])):
+        raise HTTPException(409,'История отправки относится к другому проекту')
     disclosure_results = db.scalars(select(BatchDisclosureResult).where(or_(
         BatchDisclosureResult.project_id == project_id,
         BatchDisclosureResult.intent_id.in_(disclosure_ids),
@@ -1470,11 +1481,11 @@ def export_archive(
                     initial_revision = db.get(Revision,intent.intent.get('initial_source',{}).get('scene_revision_id')) if isinstance(intent.intent,dict) else None
                     history.append({'id':intent.id,'kind':'scene_pipeline_intent',
                         'data':{'archived_scene_pipeline_intent':capture_pipeline_intent(db,intent,run,initial_revision)}})
-                    from .portable_scene_stage import capture as capture_stage, capture_extractor_after_writer, capture_continuity_after_writer, capture_style_after_writer, capture_extractor_after_edit, capture_continuity_after_edit, capture_style_after_edit
+                    from .portable_scene_stage import capture as capture_stage, capture_extractor_after_writer, capture_continuity_after_writer, capture_style_after_writer, capture_extractor_after_edit, capture_continuity_after_edit, capture_style_after_edit, capture_quality_after_edit, capture_quality_verifier_after_edit
                     run_evidence=[row for row in stage_evidence if row.run_id==run.id]
                     if any(row.project_id!=project_id for row in run_evidence):
                         raise ValueError('История вызова принадлежит другому проекту')
-                    writer_bundle=extractor_bundle=continuity_bundle=editor_bundle=edit_bundle=None
+                    writer_bundle=extractor_bundle=continuity_bundle=style_bundle=quality_bundle=editor_bundle=edit_bundle=None
                     for fence in sorted({row.fence for row in run_evidence}):
                         group=[row for row in run_evidence if row.fence==fence]
                         transitions=[row for row in group if row.kind=='transition']
@@ -1517,8 +1528,16 @@ def export_archive(
                                 continuity_bundle=bundle
                             elif role=='style_reviewer' and extractor_bundle is not None and continuity_bundle is not None and edit_bundle is not None and editor_bundle is not None:
                                 bundle=capture_style_after_edit(group,portable_intent,stage_revision,continuity_bundle,extractor_bundle,edit_bundle,editor_bundle,initial_revision,accepted_revision)
+                                if style_bundle is not None: raise ValueError('Повторная история проверки стиля')
+                                style_bundle=bundle
                             elif role=='style_reviewer' and extractor_bundle is not None and continuity_bundle is not None and writer_bundle is not None:
                                 bundle=capture_style_after_writer(group,portable_intent,stage_revision,continuity_bundle,extractor_bundle,writer_bundle,initial_revision,accepted_revision)
+                            elif role=='quality' and all(x is not None for x in (style_bundle,continuity_bundle,extractor_bundle,edit_bundle,editor_bundle)):
+                                bundle=capture_quality_after_edit(group,portable_intent,stage_revision,style_bundle,continuity_bundle,extractor_bundle,edit_bundle,editor_bundle,initial_revision,accepted_revision)
+                                if quality_bundle is not None: raise ValueError('Повторная история литературной оценки')
+                                quality_bundle=bundle
+                            elif role=='quality_verifier' and all(x is not None for x in (quality_bundle,style_bundle,continuity_bundle,extractor_bundle,edit_bundle,editor_bundle)):
+                                bundle=capture_quality_verifier_after_edit(group,portable_intent,stage_revision,quality_bundle,style_bundle,continuity_bundle,extractor_bundle,edit_bundle,editor_bundle,initial_revision,accepted_revision)
                             else:
                                 raise ValueError('Нет подтверждённых зависимостей проверки')
                         if (len(transitions)==1 and isinstance(transitions[0].data,dict)
@@ -1562,7 +1581,27 @@ def export_archive(
                     .with_for_update(skip_locked=True).execution_options(populate_existing=True)))
                 if ids != {row.id for row in results} or any(row.project_id != project_id for row in results):
                     raise ValueError('Результаты раскрытия заняты или относятся к другому проекту')
-                bundle = capture_batch_disclosure(intent, results)
+                matching = [row for row in dispatch_tasks if row.intent_id == intent.id]
+                if len(matching) > 1:
+                    raise ValueError('Повторяется задача отправки')
+                task = None
+                wires = []
+                release = None
+                if matching:
+                    task = db.scalar(select(BatchDisclosureTask).where(BatchDisclosureTask.id == matching[0].id)
+                        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+                    if not task or task.project_id != project_id or task.status == 'running':
+                        raise ValueError('Отправка занята или ещё выполняется')
+                    wires = list(db.scalars(select(BatchDisclosureWire).where(BatchDisclosureWire.task_id == task.id)
+                        .with_for_update(skip_locked=True).execution_options(populate_existing=True)))
+                    releases = list(db.scalars(select(BatchDisclosureRelease).where(BatchDisclosureRelease.task_id == task.id)
+                        .with_for_update(skip_locked=True).execution_options(populate_existing=True)))
+                    if ({row.id for row in wires} != {row.id for row in dispatch_wires if row.task_id == task.id}
+                        or {row.id for row in releases} != {row.id for row in dispatch_releases if row.task_id == task.id}
+                        or len(releases)>1):
+                        raise ValueError('История отправки занята или изменилась')
+                    release = releases[0] if releases else None
+                bundle = capture_batch_disclosure(intent,results,task,wires,release)
                 history.append({'id':intent.id,'kind':'batch_disclosure','data':{'archived_batch_disclosure':bundle}})
         except (ValueError,TypeError,KeyError,AttributeError) as exc:
             raise HTTPException(409, 'Нельзя перенести историю раскрытия без подтверждённых данных') from exc
@@ -2562,6 +2601,17 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             runs=[h.data for h in data.history if h.kind=='run' and h.data.get('origin_ref') in {bundle['run_id'],bundle['origin_run_id']}]
             if len(runs)!=2 or any(x.get('scene_id')!=revision.scene_id for x in runs):
                 raise ValueError('Не найдены запуски истории возобновления')
+            if bundle['intent'].get('version')=='writer-resume-v1':
+                stages=[h.data.get('archived_scene_stage_evidence') for h in data.history
+                        if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
+                        and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['origin_run_id']]
+                transitions=[entry for stage in stages for entry in stage.get('entries',[])
+                             if isinstance(entry,dict) and entry.get('kind')=='transition'
+                             and entry.get('id')==bundle['intent']['writer_transition_id']]
+                if (len(transitions)!=1 or transitions[0].get('data_hash')!=bundle['intent']['writer_transition_hash']
+                    or not isinstance(transitions[0].get('data'),dict)
+                    or transitions[0]['data'].get('after_source')!=bundle['source']):
+                    raise ValueError('Не найдено доказательство исходного написания')
             if bundle['target_stage'] in (2,3):
                 prior=[h for h in data.history if h.kind=='review_reuse_intent'
                        and h.data.get('archived_review_reuse_intent',{}).get('run_id')==bundle['run_id']]
@@ -2658,7 +2708,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     or any(getattr(fact,key,None) != proposal[key] for key in FACT_FIELDS if key != 'project_id')):
                     raise ValueError('История извлечения не соответствует предложениям')
         if history.kind == 'scene_stage_evidence':
-            from .portable_scene_stage import verify as verify_stage_evidence, verify_extractor_after_writer, verify_continuity_after_writer, verify_style_after_writer, verify_extractor_after_edit, verify_continuity_after_edit, verify_style_after_edit
+            from .portable_scene_stage import verify as verify_stage_evidence, verify_extractor_after_writer, verify_continuity_after_writer, verify_style_after_writer, verify_extractor_after_edit, verify_continuity_after_edit, verify_style_after_edit, verify_quality_after_edit, verify_quality_verifier_after_edit
             if not allow_original_canon or set(history.data)!={'archived_scene_stage_evidence'}:
                 raise ValueError('История вызова требует восстановления с исходными ID')
             bundle=history.data['archived_scene_stage_evidence']
@@ -2719,7 +2769,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     verify_extractor_after_edit(bundle,intents[0],revision,predecessors[0],editor_groups[0],original_revision,accepted_revision)
                 elif start.get('role')=='extractor' and transition.get('method')=='scene-writer-transition-candidate-v1':
                     verify_extractor_after_writer(bundle,intents[0],revision,predecessors[0],original_revision,accepted_revision)
-                elif start.get('role') in {'continuity_reviewer','style_reviewer'}:
+                elif start.get('role') in {'continuity_reviewer','style_reviewer','quality','quality_verifier'}:
                     extractors=[h.data.get('archived_scene_stage_evidence') for h in data.history
                         if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
                         and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']
@@ -2752,8 +2802,29 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                                 and any(isinstance(e,dict) and e.get('kind')=='edit_candidate'
                                         for e in h.data['archived_scene_stage_evidence'].get('entries',[]))]
                             if len(editor_groups)!=1: raise ValueError('Не найдена история редактора')
-                            verify_style_after_edit(bundle,intents[0],revision,continuity[0],extractors[0],predecessors[0],editor_groups[0],original_revision,accepted_revision)
+                            if start.get('role') in {'quality','quality_verifier'}:
+                                style_bundles=[h.data.get('archived_scene_stage_evidence') for h in data.history
+                                    if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
+                                    and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']
+                                    and any(isinstance(e,dict) and e.get('kind')=='start' and isinstance(e.get('data'),dict)
+                                            and e['data'].get('role')=='style_reviewer'
+                                            for e in h.data['archived_scene_stage_evidence'].get('entries',[]))]
+                                if len(style_bundles)!=1: raise ValueError('Не найдена проверка стиля перед литературной оценкой')
+                                if start.get('role')=='quality_verifier':
+                                    qualities=[h.data.get('archived_scene_stage_evidence') for h in data.history
+                                        if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
+                                        and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']
+                                        and any(isinstance(e,dict) and e.get('kind')=='start' and isinstance(e.get('data'),dict)
+                                                and e['data'].get('role')=='quality'
+                                                for e in h.data['archived_scene_stage_evidence'].get('entries',[]))]
+                                    if len(qualities)!=1: raise ValueError('Не найдена первичная литературная оценка')
+                                    verify_quality_verifier_after_edit(bundle,intents[0],revision,qualities[0],style_bundles[0],continuity[0],extractors[0],predecessors[0],editor_groups[0],original_revision,accepted_revision)
+                                else:
+                                    verify_quality_after_edit(bundle,intents[0],revision,style_bundles[0],continuity[0],extractors[0],predecessors[0],editor_groups[0],original_revision,accepted_revision)
+                            else:
+                                verify_style_after_edit(bundle,intents[0],revision,continuity[0],extractors[0],predecessors[0],editor_groups[0],original_revision,accepted_revision)
                         else:
+                            if start.get('role') in {'quality','quality_verifier'}: raise ValueError('Нет подтверждённых зависимостей литературной оценки')
                             verify_style_after_writer(bundle,intents[0],revision,continuity[0],extractors[0],predecessors[0],original_revision,accepted_revision)
                 else:
                     raise ValueError('Нет подтверждённых зависимостей проверки')
@@ -2767,6 +2838,15 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                             and step.get('target_revision_id')==revision.id for step in parents[0].get('steps',[]))
                     and not any(entry.get('kind')=='review_result' for entry in entries)):
                     raise ValueError('Не найден сохранённый результат проверки')
+                if start.get('role') in {'quality','quality_verifier'}:
+                    results=[entry.get('data',{}).get('record') for entry in entries if entry.get('kind')=='quality_result']
+                    steps=[step for parent in parents for step in parent.get('steps',[])
+                           if step.get('role')==start.get('role') and step.get('status')=='succeeded'
+                           and step.get('target_revision_id')==revision.id]
+                    if (len(results)>1 or (results and (len(steps)!=1 or any(
+                        steps[0].get(key)!=results[0].get(key) for key in ('role','status','target_revision_id'))))
+                        or (steps and not results)):
+                        raise ValueError('Не найден сохранённый результат литературной оценки')
             from .portable_story_event import FACT_FIELDS
             for entry in entries:
                 if entry.get('kind')=='review_result':

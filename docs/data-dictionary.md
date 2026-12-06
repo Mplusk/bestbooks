@@ -21,6 +21,7 @@ erDiagram
     archived_omission_proposals
     auto_fact_state_origins
     batch_disclosure_intents
+    batch_disclosure_releases
     batch_disclosure_results
     batch_disclosure_tasks
     batch_disclosure_wires
@@ -154,6 +155,8 @@ erDiagram
     literature_projects ||--o{ batch_disclosure_intents : "project_id"
     editorial_runs ||--o{ batch_disclosure_intents : "run_id"
     editorial_runs ||--o{ batch_disclosure_intents : "source_run_id"
+    literature_projects ||--o{ batch_disclosure_releases : "project_id"
+    batch_disclosure_tasks ||--o{ batch_disclosure_releases : "task_id"
     batch_disclosure_intents ||--o{ batch_disclosure_results : "intent_id"
     literature_projects ||--o{ batch_disclosure_results : "project_id"
     batch_disclosure_intents ||--o{ batch_disclosure_tasks : "intent_id"
@@ -516,6 +519,17 @@ erDiagram
 | `source_run_id` | VARCHAR(36) | нет | editorial_runs.id |
 | `snapshot` | JSON | нет | — |
 | `snapshot_sha256` | VARCHAR(64) | нет | — |
+
+## batch_disclosure_releases
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `task_id` | VARCHAR(36) | нет | batch_disclosure_tasks.id |
+| `fence` | INTEGER | нет | — |
+| `attestation` | VARCHAR(2000) | нет | — |
+| `created_at` | INTEGER | нет | — |
 
 ## batch_disclosure_results
 

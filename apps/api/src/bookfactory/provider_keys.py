@@ -80,8 +80,9 @@ def decrypt(connection, ring=None):
 
 def rewrap(db):
     from sqlalchemy import select
-    from .providers import Connection
+    from .providers import Connection, lock_model_configuration
 
+    lock_model_configuration(db)
     ring = keyring()
     active, keys = ring
     encryption_key(keys, active)

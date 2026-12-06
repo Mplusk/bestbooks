@@ -1,0 +1,70 @@
+"""Experimental content-bound continuation immediately after a writer.
+
+This does not carry any model review result or publication authority. The
+writer transition must be independently portable and the draft must still be
+the exact head. All following stages are run afresh.
+"""
+import copy
+import hashlib
+from types import SimpleNamespace
+
+from sqlalchemy import select
+
+from . import literature, scene_pipeline_intent, scene_stage_evidence, scene_writer_provenance
+
+METHOD = 'writer-resume-v1'
+
+
+def snapshot(db, origin, current, key, *, require_current=True):
+    if (origin.id == current.id or origin.kind != 'write' or current.kind != 'write'
+        or origin.project_id != current.project_id or origin.scene_id != current.scene_id
+        or origin.status != 'succeeded' or origin.error is not None
+        or current.retry_of != origin.id or not isinstance(origin.source, dict)
+        or not origin.source.get('text', '').strip() or origin.source != current.source
+        or not isinstance(origin.routing, dict) or not isinstance(current.routing, dict)
+        or not isinstance(origin.routing.get('sequence'), list)
+        or not origin.routing['sequence'] or origin.routing['sequence'][0] != 'writer'
+        or current.routing.get('sequence') != origin.routing['sequence'][1:]
+        or current.stage != 0 or current.steps != [] or not isinstance(origin.steps, list)
+        or not isinstance(origin.instructions, str) or current.instructions != origin.instructions
+        or not scene_pipeline_intent.non_google_routes(origin.routing)
+        or not scene_pipeline_intent.non_google_routes(current.routing)
+        or any(origin.routing.get(k) != current.routing.get(k) for k in
+               ('bindings', 'configuration', 'preset', 'sources', 'software_version'))
+        or (require_current and (not scene_writer_provenance.ENABLED or not scene_stage_evidence.ENABLED))
+        or not scene_writer_provenance.valid_single_writer_history(
+            db, origin, origin.source, origin.stage, origin.fence, require_current=require_current)):
+        raise ValueError('Не подтверждён переход после написания')
+    rows = db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+        scene_stage_evidence.SceneStageEvidence.run_id == origin.id,
+        scene_stage_evidence.SceneStageEvidence.kind == 'transition')).all()
+    if len(rows) != 1:
+        raise ValueError('Не найден результат написания')
+    row = rows[0]
+    return {'version': METHOD, 'project_id': origin.project_id, 'scene_id': origin.scene_id,
+            'origin_run_id': origin.id, 'run_id': current.id, 'target_stage': 1,
+            'writer_transition_id': row.id, 'writer_transition_hash': row.data_hash,
+            'source_hash': literature.manifest_hash(current.source),
+            'routing_hash': literature.manifest_hash(current.routing),
+            'origin_steps_hash': literature.manifest_hash(origin.steps), 'body_hash': current.body_hash,
+            'instructions_hash': hashlib.sha256(current.instructions.encode()).hexdigest(),
+            'key_hash': hashlib.sha256(key.encode()).hexdigest(), 'prefix': copy.deepcopy(current.steps)}
+
+
+def valid(db, origin, current, row, *, require_current=True):
+    if not isinstance(current.request_key, str) or not current.request_key:
+        return False
+    # The new Run accumulates its own steps; the immutable intent binds its
+    # initial empty prefix, not later stage records.
+    initial = SimpleNamespace(**{key: getattr(current, key) for key in (
+        'id', 'kind', 'project_id', 'scene_id', 'retry_of', 'source', 'routing', 'instructions', 'body_hash')},
+        stage=0, steps=[])
+    try:
+        expected = snapshot(db, origin, initial, current.request_key, require_current=require_current)
+        return (row.project_id == current.project_id and row.run_id == current.id
+                and row.origin_run_id == origin.id and row.target_stage == 1
+                and row.intent == expected and row.intent_hash == literature.manifest_hash(expected)
+                and isinstance(current.steps, list) and type(current.stage) is int
+                and 0 <= current.stage <= len(current.routing['sequence']))
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return False

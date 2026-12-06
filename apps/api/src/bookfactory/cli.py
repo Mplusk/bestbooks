@@ -192,15 +192,28 @@ def run():
             "revoke-sessions",
             "evals",
             "rewrap-provider-secrets",
+            "attest-batch-worker-stopped",
         ],
     )
     parser.add_argument("--provider", choices=["openai", "gemini", "mixed"], default="mixed")
+    parser.add_argument('--task-id')
+    parser.add_argument('--attestation')
+    parser.add_argument('--confirm-all-workers-terminated', action='store_true')
     parser.add_argument(
         "--group",
         choices=["formal", "development", "holdout", "correct", "english"],
         default="formal",
     )
     args = parser.parse_args()
+    if args.command == 'attest-batch-worker-stopped':
+        from .batch_disclosure import attest_stopped_worker
+        if not args.task_id or not args.attestation or not args.confirm_all_workers_terminated:
+            parser.error('Укажите --task-id, --attestation и --confirm-all-workers-terminated')
+        with SessionLocal.begin() as db:
+            row = attest_stopped_worker(db,args.task_id,args.attestation,True)
+            result = {'task_id':row.task_id,'release_id':row.id,'outcome':'unknown_remote_outcome'}
+        print(json.dumps(result,ensure_ascii=False))
+        return 0
     if args.command == "rewrap-provider-secrets":
         from .provider_keys import rewrap
 

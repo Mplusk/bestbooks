@@ -35,14 +35,42 @@ REVIEWERS = ("continuity_reviewer", "style_reviewer", "series_auditor")
 PRESETS = ("openai", "gemini", "openai_gemini", "gemini_openai", "custom")
 
 
-def lock_model_configuration(db):
-    """Serialize audit acceptance with changes to model routing and credentials.
-
-    Order: this transaction-scoped lock, then Project, then Connection. No
-    caller may keep the lock across an external provider request.
-    """
+def lock_configuration_barrier(db):
     if db.get_bind().dialect.name == 'postgresql':
         db.execute(text('SELECT pg_advisory_xact_lock(:key)'), {'key': 18695673560544068})
+
+
+def lock_model_configuration(db):
+    """Serialize configuration operations without holding locks over the network."""
+    lock_configuration_barrier(db)
+    ensure_configuration_idle(db)
+
+
+def try_lock_model_configuration(db):
+    """Nonblocking variant for callers already holding project/run locks."""
+    if db.get_bind().dialect.name == 'postgresql':
+        if not db.scalar(text('SELECT pg_try_advisory_xact_lock(:key)'), {'key': 18695673560544068}):
+            return False
+    try:
+        ensure_configuration_idle(db)
+    except HTTPException:
+        return False
+    return True
+
+
+def ensure_configuration_idle(db):
+    # A committed dispatch may still be in flight, including after worker
+    # loss. Hold no database locks across the network; instead prevent
+    # configuration writes until the outcome is known. Unknown outcomes are
+    # deliberately sticky until independently resolved.
+    from .batch_disclosure import BatchDisclosureTask, BatchDisclosureRelease
+    if db.scalar(select(BatchDisclosureTask.id).where(
+        (BatchDisclosureTask.status == 'running') | (
+            (BatchDisclosureTask.status == 'unknown_remote_outcome') & ~select(BatchDisclosureRelease.id).where(
+                BatchDisclosureRelease.task_id == BatchDisclosureTask.id,
+                BatchDisclosureRelease.fence == BatchDisclosureTask.fence).exists())
+    ).limit(1)):
+        raise HTTPException(409, 'Настройки заняты проверкой пакетного черновика; исход вызова должен быть установлен')
 
 
 def lock_model_catalogs(db, targets):
@@ -253,6 +281,7 @@ def providers(db: Session = Depends(get_db)):
 
 @router.post("/providers", status_code=201)
 def connect(data: Connect, db: Session = Depends(get_db)):
+    lock_model_configuration(db)
     if data.gigachat_scope and data.provider != "gigachat":
         raise HTTPException(422, "Область доступа применима только к GigaChat")
     c = Connection(id=uid(), provider=data.provider, name=data.name, generation=1,

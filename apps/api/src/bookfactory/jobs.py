@@ -2792,6 +2792,14 @@ def execute(id):
                                  db,r,r.source,r.stage,r.fence+1,require_current=True))
                          or (sequence[r.stage]=='style_reviewer' and scene_edit_provenance.ENABLED
                              and scene_edit_provenance.valid_continuity_predecessor(
+                                 db,r,r.source,r.stage,r.fence+1,require_current=True))
+                         or (sequence[r.stage]=='quality' and scene_edit_provenance.ENABLED
+                             and not r.routing.get('specialists')
+                             and scene_edit_provenance.valid_style_predecessor(
+                                 db,r,r.source,r.stage,r.fence+1,require_current=True))
+                         or (sequence[r.stage]=='quality_verifier' and scene_edit_provenance.ENABLED
+                             and not r.routing.get('specialists')
+                             and scene_edit_provenance.valid_quality_predecessor(
                                  db,r,r.source,r.stage,r.fence+1,require_current=True))))
                 if not permitted:
                     r.status,r.error,r.lease = 'paused_stale','Нет подтверждённой цепочки смены снимка сцены',0
@@ -2839,6 +2847,14 @@ def execute(id):
             r.due = now() + 5
             return
         role = r.routing.get("sequence", PIPELINES[r.kind])[r.stage]
+        if (resume_intent is not None and isinstance(resume_intent.intent,dict)
+            and resume_intent.intent.get('version')=='writer-resume-v1'
+            and role!='scene_local_preflight'):
+            # The author belongs to another Run. Until every downstream model
+            # checks that portable identity, do not send a provider request.
+            r.status,r.error,r.lease='paused_review','Независимость модели от исходного автора ещё не подтверждена',0
+            log(db,r)
+            return
         if r.routing.get('scene_pipeline') == 'local-preflight-v1':
             from .scene_pipeline_preflight import ROLE, extraction_allowed, run_local
             if role == ROLE:
@@ -2873,6 +2889,19 @@ def execute(id):
         # route. The next_fallback field authorizes a switch only when set.
         next_index = prior[-1].get("next_fallback", prior[-1].get("fallback_index")) if prior else None
         binding = primary["fallbacks"][next_index] if next_index is not None else primary
+        if (role=='quality' and pipeline_intent is not None and r.routing.get('provisional_base')
+            and scene_edit_provenance.ENABLED and not scene_edit_provenance.different_editor_model(db,r,binding)):
+            r.status,r.error,r.lease='paused_review','Для литературной проверки нужна другая модель, чем редактор',0
+            log(db,r)
+            return
+        if (role=='quality_verifier' and pipeline_intent is not None and r.routing.get('provisional_base')
+            and scene_edit_provenance.ENABLED):
+            prior_quality=[step for step in r.steps if step.get('role')=='quality' and step.get('status')=='succeeded']
+            if (len(prior_quality)!=1 or not scene_edit_provenance.different_editor_model(db,r,binding)
+                or quality_identity_overlap({'model':prior_quality[0].get('actual_model')},binding)):
+                r.status,r.error,r.lease='paused_review','Для независимой оценки нужна третья модель',0
+                log(db,r)
+                return
         if (role in {'continuity_reviewer','style_reviewer'} and pipeline_intent is not None
             and r.source!=pipeline_intent.intent.get('initial_source')):
             from .scene_review_provenance import different_writer_model, valid_extractor_predecessor, valid_continuity_predecessor
@@ -3229,10 +3258,11 @@ def execute(id):
             r.due, r.lease = now() + 5, 0
             log(db, r)
             return
+        observed_model = True
         if not error and private_reuse is None:
             from .capabilities import observe
 
-            observe(db, c.id, binding["model"], binding["family"], record.get("actual_model"))
+            observed_model = observe(db, c.id, binding["model"], binding["family"], record.get("actual_model")) is not False
         expected_model, actual_model = binding.get("resolved_model"), record.get("actual_model")
         changed_model = not error and expected_model and actual_model and not quality_identity_overlap(
             {"model": expected_model}, {"model": actual_model},
@@ -3240,6 +3270,9 @@ def execute(id):
         if changed_model:
             record["status"] = "model_version_changed"
             record["reason"] = "Провайдер сообщил другую версию модели. Результат не применён."
+        elif not observed_model:
+            record["status"] = "model_version_changed"
+            record["reason"] = "Версию модели нельзя подтвердить: настройки заняты. Результат не применён."
         record["stage_index"] = r.stage
         if (stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE and r.kind == "review"
             and role in {"continuity_reviewer", "style_reviewer"} and isinstance(r.routing.get("sequence"), list)):
@@ -3254,7 +3287,7 @@ def execute(id):
         # document or evidence. Keep it independent of the working dict so
         # SQLAlchemy detects subsequent JSON replacements.
         r.steps = [*r.steps, dict(record)]
-        if changed_model:
+        if changed_model or not observed_model:
             r.status = "cancelled" if pending == "cancel_requested" else "paused_stale"
             r.error, r.lease, r.due = record["reason"], 0, 0
             log(db, r)
@@ -3332,6 +3365,20 @@ def execute(id):
                                     primary, _, checked = lqe_independent.assess(r, record)
                                     record["verification_quality"] = checked
                                     record["verified_quality_hash"] = literature.manifest_hash(primary)
+                                    if (scene_stage_evidence.ENABLED and r.routing.get('provisional_base')
+                                        and r.routing.get('scene_pipeline')==scene_pipeline_intent.METHOD
+                                        and scene_edit_provenance.ENABLED):
+                                        try:
+                                            scene_stage_evidence.capture_quality_verifier_result(db,r,fence,record)
+                                        except (ValueError,TypeError,KeyError,AttributeError) as exc:
+                                            raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
+                                        # Final validation/promotion needs a separate
+                                        # portable proof and remains fail-closed.
+                                        r.steps=[*r.steps[:-1],dict(record)]
+                                        r.stage+=1
+                                        r.status,r.error,r.lease='paused_review','Литературные оценки сохранены; итоговый допуск пока недоступен',0
+                                        log(db,r)
+                                        return
                                 else:
                                     if r.routing.get("specialists"):
                                         prior = specialists.previous(r)
@@ -3340,6 +3387,13 @@ def execute(id):
                                         record["specialist_hashes"] = [literature.manifest_hash(s) for s in prior]
                                         record["output"] = specialists.combine(text, record["output"], prior, policy)
                                     record["quality"] = lqe_quality.assess(text, record["output"], policy)
+                                    if (scene_stage_evidence.ENABLED and r.routing.get('provisional_base')
+                                        and r.routing.get('scene_pipeline')==scene_pipeline_intent.METHOD
+                                        and scene_edit_provenance.ENABLED):
+                                        try:
+                                            scene_stage_evidence.capture_quality_result(db,r,fence,record)
+                                        except (ValueError,TypeError,KeyError,AttributeError) as exc:
+                                            raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
                             except ValueError as exc:
                                 invalid = isinstance(exc, lqe_quality.InvalidQuote)
                                 retry = invalid and not any(

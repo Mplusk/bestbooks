@@ -152,6 +152,7 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
         if scenario == 'archive_disclosure':
             disclosure = next(h for h in data['history'] if h['kind'] == 'batch_disclosure')
             assert len(disclosure['data']['archived_batch_disclosure']['value']['results']) == 2
+            assert len(disclosure['data']['archived_batch_disclosure']['value']['dispatch_history']['value']['wires']) == 4
             from bookfactory.archive_full import Archive, validate_archive
             broken = copy.deepcopy(data)
             broken['history'] = [h for h in broken['history'] if h['kind'] != 'batch_warning']
@@ -164,6 +165,22 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
             proof['sha256'] = literature.manifest_hash(proof['value'])
             with pytest.raises(ValueError):
                 validate_archive(Archive.model_validate(broken),allow_original_canon=True)
+            for alteration in ('payload','raw'):
+                broken=copy.deepcopy(data)
+                proof=next(h for h in broken['history'] if h['kind']=='batch_disclosure')['data']['archived_batch_disclosure']
+                dispatch=proof['value']['dispatch_history']
+                wires=dispatch['value']['wires']
+                if alteration=='payload':
+                    wire=next(row for row in wires if row['kind']=='dispatch')
+                    wire['data']['payload_sha256']='0'*64
+                else:
+                    wire=next(row for row in wires if row['kind']=='receipt')
+                    wire['data']['raw_response']='{}'
+                wire['data_sha256']=literature.manifest_hash(wire['data'])
+                dispatch['sha256']=literature.manifest_hash(dispatch['value'])
+                proof['sha256']=literature.manifest_hash(proof['value'])
+                with pytest.raises(ValueError):
+                    validate_archive(Archive.model_validate(broken),allow_original_canon=True)
         archived = history['data']['archived_batch_warning']
         bundle = archived['value']
         assert bundle['method'] == 'batch-warning-history-v2'
@@ -252,8 +269,33 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
                         'output':{'status':'PASS','sections':[{'id':section['id'],'status':'PASS','reason':'Тест'}
                                                              for section in snapshot['sections']]}}
                     batch_disclosure.record_result(db,intent,ordinal,result)
+                task=batch_disclosure.BatchDisclosureTask(id=literature.uid(),project_id=project['id'],intent_id=intent.id,
+                    status='checked',ordinal=2,fence=2,lease=0)
+                db.add(task); db.flush()
+                results=list(db.scalars(select(batch_disclosure.BatchDisclosureResult).where(
+                    batch_disclosure.BatchDisclosureResult.intent_id==intent.id).order_by(batch_disclosure.BatchDisclosureResult.ordinal)))
+                for row in results:
+                    dispatch,_=batch_disclosure.dispatch_input(intent,row.ordinal,row.ordinal)
+                    wire=batch_disclosure.BatchDisclosureWire(id=literature.uid(),project_id=project['id'],task_id=task.id,
+                        ordinal=row.ordinal,fence=row.ordinal,kind='dispatch',data=dispatch,
+                        data_sha256=literature.manifest_hash(dispatch))
+                    db.add(wire); db.flush()
+                    receipt={'dispatch_id':wire.id,'dispatch_sha256':wire.data_sha256,
+                             'raw_response':json.dumps(row.result['output']),'result':copy.deepcopy(row.result)}
+                    db.add(batch_disclosure.BatchDisclosureWire(id=literature.uid(),project_id=project['id'],task_id=task.id,
+                        ordinal=row.ordinal,fence=row.ordinal,kind='receipt',data=receipt,
+                        data_sha256=literature.manifest_hash(receipt)))
             assert client.post('/api/v1/campaigns/' + response.json()['id'] + '/cancel').status_code == 200
             with client.factory() as db: campaigns.tick_campaigns(db)
+            assert client.get(base + '/archive-export?include_evidence=true').status_code == 409
+            # Only the synthetic test bypasses the production export gate.
+            from bookfactory import archive_full
+            monkeypatch.setattr(archive_full,'require_no_batch_dispatch_export',lambda *_: None)
+            with client.factory.begin() as db:
+                db.get(batch_disclosure.BatchDisclosureTask,task.id).status='running'
+            assert client.get(base + '/archive-export?include_evidence=true').status_code == 409
+            with client.factory.begin() as db:
+                db.get(batch_disclosure.BatchDisclosureTask,task.id).status='checked'
             restore_historical('cancelled',1,True)
             return
         if scenario in {'archive_cancel_inflight', 'archive_cancel_unknown', 'archive_cancel_lease'}:
