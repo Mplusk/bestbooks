@@ -1,0 +1,51 @@
+// @vitest-environment jsdom
+import {afterEach, expect, it, vi} from 'vitest';
+import {cleanup, fireEvent, render, screen, waitFor} from '@testing-library/react';
+import {MemoryRouter} from 'react-router-dom';
+import {ReviewCheckpointResume} from './ReviewCheckpointResume';
+
+const available=()=>({method:'review-stage-checkpoint-v1',run_id:'old',resume_enabled:true,checkpoints:[{stage_index:1,
+  role:'continuity_reviewer',transport:'provider',resume_candidate:true,reusable:null,reuse_requires_preflight:true,reuse_reason:'Доступен запрос'}]});
+function show(){return render(<MemoryRouter><ReviewCheckpointResume runId="old"/></MemoryRouter>);}
+function open(){fireEvent.click(screen.getByText('Контрольные точки проверки'));}
+afterEach(()=>{cleanup();sessionStorage.clear();vi.restoreAllMocks();vi.unstubAllGlobals();});
+it('creates one guarded review and links the returned task',async()=>{
+  vi.spyOn(crypto,'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000001');
+  const fetcher=vi.fn(async (url:string, init?:RequestInit)=>{void init;return Response.json(url.endsWith('/stage-checkpoints')?available():
+    {id:'new',retry_of:'old',kind:'review'});});
+  vi.stubGlobal('fetch',fetcher);show();open();fireEvent.click(await screen.findByRole('button',{name:'Продолжить проверку'}));
+  expect((await screen.findByRole('link',{name:'Открыть созданную задачу'})).getAttribute('href')).toBe('/runs?run=new#task-details');
+  const [,init]=fetcher.mock.calls[1];expect(new Headers(init?.headers).get('Idempotency-Key')).toBe('00000000-0000-4000-8000-000000000001');
+  expect(fetcher.mock.calls[1][0]).toContain('/resume-review-from/1');
+});
+it('keeps the original idempotency key after a lost response',async()=>{
+  vi.spyOn(crypto,'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000001');
+  let posts=0; const keys:string[]=[];
+  vi.stubGlobal('fetch',vi.fn(async (url:string,init?:RequestInit)=>{
+    if(url.endsWith('/stage-checkpoints'))return Response.json(available());
+    keys.push(new Headers(init?.headers).get('Idempotency-Key')||'');if(++posts===1)throw new Error('network');
+    return Response.json({id:'new',retry_of:'old',kind:'review'});
+  }));
+  show();open();fireEvent.click(await screen.findByRole('button',{name:'Продолжить проверку'}));
+  fireEvent.click(await screen.findByRole('button',{name:'Проверить отправку с прежним ключом'}));
+  await screen.findByRole('link',{name:'Открыть созданную задачу'});expect(keys).toEqual([keys[0],keys[0]]);expect(keys[0]).toBeTruthy();
+});
+it('never offers an action for a disabled or unsupported checkpoint',async()=>{
+  const value=available();value.resume_enabled=false;value.checkpoints[0].resume_candidate=false;
+  value.checkpoints[0].reusable=null;value.checkpoints[0].reuse_requires_preflight=false;value.checkpoints[0].reuse_reason='Режим выключен';
+  vi.stubGlobal('fetch',vi.fn(async ()=>Response.json(value)));show();open();await waitFor(()=>expect(screen.getByText('Режим выключен')).toBeTruthy());
+  expect(screen.queryByRole('button',{name:'Продолжить проверку'})).toBeNull();
+});
+it('does not present a test response as a real resumable checkpoint',async()=>{
+  const value=available();value.checkpoints[0].transport='test';
+  vi.stubGlobal('fetch',vi.fn(async ()=>Response.json(value)));show();open();
+  expect(await screen.findByText(/Это тестовый ответ/)).toBeTruthy();
+  expect(screen.queryByRole('button',{name:'Продолжить проверку'})).toBeNull();
+});
+it('rejects a response pointing to an unrelated run',async()=>{
+  vi.spyOn(crypto,'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000001');
+  vi.stubGlobal('fetch',vi.fn(async (url:string)=>Response.json(url.endsWith('/stage-checkpoints')?available():{id:'new',retry_of:'other',kind:'review'})));
+  show();open();fireEvent.click(await screen.findByRole('button',{name:'Продолжить проверку'}));
+  expect((await screen.findByRole('alert')).textContent).toContain('не подтверждён');
+  expect(screen.queryByRole('link',{name:'Открыть созданную задачу'})).toBeNull();
+});

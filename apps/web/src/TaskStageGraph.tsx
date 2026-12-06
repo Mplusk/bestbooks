@@ -5,6 +5,7 @@ import { specialistRoles } from './specialistRoles';
 import './TaskStageGraph.css';
 import { useState } from 'react';
 import { ShadowDagPhases } from './ShadowDagPhases';
+import { ReviewCheckpointResume } from './ReviewCheckpointResume';
 
 type SavedResult = { source: string; origin_run_id: string | null; transport: string;
   provider: string | null; actual_model: string | null };
@@ -54,6 +55,7 @@ export function TaskStageGraph({ runId }: { runId: string }) {
     <details onToggle={event=>setShowPhases(event.currentTarget.open)}><summary>Посмотреть семь фаз</summary>
       {showPhases && <ShadowDagPhases key={runId} runId={runId}/>}
     </details>
+    <ReviewCheckpointResume key={runId} runId={runId}/>
     <p>Показан сохранённый порядок, не полный граф зависимостей. Произвольное возобновление и актуальность результатов здесь не подтверждаются.</p>
     {q.isLoading && <p role="status">Загружаем этапы…</p>}
     {q.isFetching && !q.isLoading && graph && <p role="status">Обновляем последовательность; пока показаны последние полученные данные.</p>}
