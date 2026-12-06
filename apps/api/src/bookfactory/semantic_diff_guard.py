@@ -284,6 +284,14 @@ def record_fact_correspondence(project_id: str, scene_id: str,
                                after_report_id: str = Query(min_length=1, max_length=36),
                                db: Session = Depends(get_db)):
     """Record reviewed correspondence without accepting or changing canon."""
+    return record_checked_correspondence(db, project_id, scene_id, before_revision_id,
+                                         after_revision_id, before_report_id, after_report_id,
+                                         commit=True)
+
+
+def record_checked_correspondence(db, project_id, scene_id, before_revision_id,
+                                  after_revision_id, before_report_id, after_report_id, *, commit):
+    """Record evidence in the caller's acceptance transaction, or commit alone."""
     from .branches import BranchHead, CanonCommit, main_branch
     from .canon_fact_link import CanonFactLink
     from .semantic_guard_bundle import capture
@@ -310,13 +318,13 @@ def record_fact_correspondence(project_id: str, scene_id: str,
         if cursor in visited:
             raise HTTPException(409, 'Повреждена история канона')
         visited.add(cursor)
-        commit = db.get(CanonCommit, cursor)
-        if not commit or commit.project_id != project_id or commit.branch_id != branch.id:
+        node = db.get(CanonCommit, cursor)
+        if not node or node.project_id != project_id or node.branch_id != branch.id:
             raise HTTPException(409, 'Повреждена история канона')
-        if commit.scene_id == scene_id:
-            source_commit = commit
+        if node.scene_id == scene_id:
+            source_commit = node
             break
-        cursor = commit.parent_id
+        cursor = node.parent_id
     if (not source_commit or source_commit.revision_id != before_revision_id
         or source_commit.validation_id != before_report_id
         or len(source_commit.fact_ids or []) != len(expected_facts)
@@ -346,7 +354,10 @@ def record_fact_correspondence(project_id: str, scene_id: str,
         before_report_id=before_report_id, after_report_id=after_report_id,
         evidence=evidence, evidence_sha256=checksum)
     db.add(row)
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return {'id': row.id, 'status': 'recorded', 'can_reuse_checks': False}
 
 
