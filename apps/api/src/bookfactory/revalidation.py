@@ -54,6 +54,42 @@ def enqueue_change(db, change):
             )
 
 
+def _unchanged_review_input(db, project_id, scene):
+    """Reuse a current PASS only if the *entire* reviewed input is unchanged.
+
+    This is stricter than semantic equivalence: it makes no judgment about a
+    changed text or an omitted fact and does not authorize publication. The
+    independent evidence verifier rejects test transports and Google routes.
+    """
+    from . import jobs, literature
+    from .semantic_diff_guard import _review
+    if not scene.accepted_revision_id or scene.revision_id != scene.accepted_revision_id:
+        return False
+    revision = db.get(literature.Revision, scene.accepted_revision_id)
+    if not revision or revision.scene_id != scene.id:
+        return False
+    try:
+        current = jobs.scene_context(db, project_id, scene.id)
+        reports = db.scalars(select(literature.Validation).where(
+            literature.Validation.project_id == project_id,
+            literature.Validation.scene_id == scene.id,
+            literature.Validation.revision_id == revision.id,
+            literature.Validation.status == 'PASS',
+        ).order_by(literature.Validation.created_at.desc(), literature.Validation.id.desc()).limit(20)).all()
+        for report in reports:
+            if not isinstance(report.coverage, dict) or report.coverage.get('source_manifest_hash') != literature.manifest_hash(current):
+                continue
+            try:
+                run, _ = _review(db, project_id, scene.id, revision, report.id)
+            except (ValueError, HTTPException, KeyError, TypeError, AttributeError):
+                continue
+            if run.source == current and jobs.current_run_source(db, run) == current:
+                return True
+    except (ValueError, HTTPException, KeyError, TypeError, AttributeError):
+        return False
+    return False
+
+
 def enqueue_snapshot_change(db, project_id, trigger_id, trigger_kind):
     """Record conservative, idempotent work inside the originating transaction.
 
@@ -73,7 +109,7 @@ def enqueue_snapshot_change(db, project_id, trigger_id, trigger_kind):
         )
     ).all())
     for scene in scenes:
-        if scene.id not in existing:
+        if scene.id not in existing and not _unchanged_review_input(db, project_id, scene):
             db.add(Revalidation(
                 id=uid(), project_id=project_id, change_id=None,
                 trigger_id=trigger_id, trigger_kind=trigger_kind,
