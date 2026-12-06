@@ -10796,6 +10796,100 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/canon-fact-correspondence": {
+      "get": {
+        "description": "Explain exact reviewed fact/quote matches without changing accepted canon.",
+        "operationId": "fact_correspondence_api_v1_projects__project_id__scenes__scene_id__canon_fact_correspondence_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before_revision_id",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "minLength": 1,
+              "title": "Before Revision Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after_revision_id",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "minLength": 1,
+              "title": "After Revision Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before_report_id",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "minLength": 1,
+              "title": "Before Report Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after_report_id",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "minLength": 1,
+              "title": "After Report Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Fact Correspondence",
+        "tags": [
+          "semantic-diff-guard"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/scenes/{scene_id}/checks": {
       "get": {
         "operationId": "list_checks_api_v1_projects__project_id__scenes__scene_id__checks_get",
