@@ -2758,11 +2758,14 @@ def execute(id):
             if r.source != pipeline_intent.intent.get('initial_source'):
                 from . import scene_writer_provenance
                 from . import scene_review_provenance
+                from . import scene_edit_provenance
                 from .scene_pipeline_preflight import ROLE as PREFLIGHT_ROLE
                 sequence=r.routing.get('sequence',[])
                 permitted=(scene_stage_evidence.ENABLED and scene_writer_provenance.ENABLED
                     and isinstance(sequence,list) and type(r.stage) is int and 0<=r.stage<len(sequence)
-                    and ((sequence[r.stage] in {PREFLIGHT_ROLE,'extractor'}
+                    and ((sequence[r.stage]==PREFLIGHT_ROLE and scene_edit_provenance.ENABLED
+                          and scene_edit_provenance.valid_single_edit_transition(db,r))
+                         or (sequence[r.stage] in {PREFLIGHT_ROLE,'extractor'}
                           and scene_writer_provenance.valid_single_writer_transition(db,r))
                          or (sequence[r.stage]=='continuity_reviewer'
                              and scene_review_provenance.valid_extractor_predecessor(

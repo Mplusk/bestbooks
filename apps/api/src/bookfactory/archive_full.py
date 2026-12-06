@@ -2671,7 +2671,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     starts=[e.get('data',{}) for e in entries if isinstance(e,dict) and e.get('kind')=='start']
                     transitions=[e.get('data',{}) for e in entries if isinstance(e,dict) and e.get('kind')=='transition']
                     if (len(starts)==1 and len(transitions)==1
-                        and transitions[0].get('method')=='scene-writer-transition-candidate-v1'
+                        and transitions[0].get('method') in {'scene-writer-transition-candidate-v1','scene-editor-transition-candidate-v1'}
                         and transitions[0].get('before_source')==initial
                         and transitions[0].get('after_source')==record['source_snapshot']
                         and type(starts[0].get('stage_index')) is int

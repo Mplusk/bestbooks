@@ -764,6 +764,31 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
     jobs.execute.run(run_id)
     with factory() as s:
         assert s.get(jobs.Run,run_id).status=='paused_stale'
+    # This opt-in permits only the local post-edit preflight. The next
+    # extractor stays blocked until its own portable provenance is available.
+    from bookfactory import scene_edit_provenance, scene_writer_provenance
+    monkeypatch.setattr(scene_edit_provenance,'ENABLED',True)
+    monkeypatch.setattr(scene_writer_provenance,'ENABLED',True)
+    monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda receipt: receipt.get('transport')=='test')
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id); run.status='queued'; run.error=None
+        assert scene_edit_provenance.valid_single_edit_transition(s,run)
+        candidate=s.scalar(select(proof.SceneStageEvidence).where(
+            proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.kind=='edit_candidate'))
+        original_data=candidate.data
+        candidate.data={**candidate.data,'plan_hash':'0'*64}
+        with s.no_autoflush:
+            assert not scene_edit_provenance.valid_single_edit_transition(s,run)
+        candidate.data=original_data
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.stage==3 and run.status=='queued',(run.stage,run.status,run.error)
+        assert run.steps[-1]['role']=='scene_local_preflight' and run.steps[-1]['transport']=='local'
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.stage==3 and run.status=='paused_stale'
     exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert exported.status_code==200,exported.text
     with zipfile.ZipFile(io.BytesIO(exported.content)) as z:
