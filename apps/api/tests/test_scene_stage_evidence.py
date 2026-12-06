@@ -45,7 +45,8 @@ def seed(trace_job,with_issue=False,create_start=True,scene_id=None,real_config=
         if real_config:
             role_bindings.update({role:reviewer for role in ('extractor','continuity_reviewer','style_reviewer','quality','quality_verifier')})
         if independent:
-            role_bindings['quality_verifier']={'provider':'deepseek','model':'synthetic-verifier','family':'test','fallbacks':[]}
+            role_bindings['quality_verifier']=(binding if independent=='same_editor' else
+                {'provider':'deepseek','model':'synthetic-verifier','family':'test','fallbacks':[]})
         from bookfactory import settings
         configuration=(settings.snapshot(s) if real_config else
                        {'policies':{'values':{'lqe_step_percent':100,'lqe_total_percent':100}}} if with_issue else {})
@@ -691,7 +692,8 @@ def test_synthetic_editor_candidate_is_bound_to_reply_and_archived(trace_job,mon
 
 
 @pytest.mark.parametrize('regression_status',['pass','uncertain','wrong_editor','wrong_regression'])
-def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(trace_job,monkeypatch,tmp_path,regression_status):
+@pytest.mark.parametrize('same_verifier_as_editor',[False,True])
+def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(trace_job,monkeypatch,tmp_path,regression_status,same_verifier_as_editor):
     from contextlib import nullcontext
     from bookfactory import capabilities, permits, providers
     from bookfactory.branches import BranchHead, main_branch
@@ -704,7 +706,8 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
     original='Рассвет. На полке лежало письмо и рядом стоял маленький фонарь.'
     created=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Правка','text':original})
     assert created.status_code==201,created.text
-    run_id,_=seed(trace_job,with_issue=True,create_start=False,scene_id=created.json()['id'],real_config=True,independent=True)
+    run_id,_=seed(trace_job,with_issue=True,create_start=False,scene_id=created.json()['id'],real_config=True,
+                  independent='same_editor' if same_verifier_as_editor else True)
     edited=original.replace('свет','цвет')
     with factory.begin() as s:
         run=s.get(jobs.Run,run_id); run.status='queued'; run.fence=0
@@ -855,6 +858,10 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
     jobs.execute.run(run_id)
     with factory() as s:
         run=s.get(jobs.Run,run_id)
+        if same_verifier_as_editor:
+            assert run.stage==7 and run.status=='paused_review' and len(calls)==6
+            assert s.get(literature.Scene,scene_id).revision_id==before
+            return
         assert run.stage==8 and run.status=='paused_review',(run.stage,run.status,run.error)
         results=s.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
                         proof.SceneStageEvidence.kind=='quality_result')).all()
