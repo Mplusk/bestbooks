@@ -90,6 +90,23 @@ it('shows recorded and legacy campaign modes without guessing', async () => {
   expect(screen.getByText('Режим: Не указан в данных запуска')).toBeTruthy();
 });
 
+it('shows linked batch warnings and clearly marks unverifiable history', async () => {
+  await openChapter(3, [
+    {id:'1', chapter_id:'c', scene_ids:['s1'], cursor:1, status:'needs_audit', reason:null, job_id:null,
+      workflow_mode:'batch_draft', soft_warnings_state:'recorded', soft_warnings:[{scene_id:'s1', revision_id:'revision',
+        run_id:'run-1', report_id:'report', severity:'minor', category:'STYLE', quote:'Старая цитата.',
+        message:'Повтор ритма', suggestion:'Изменить ритм'}]},
+    {id:'2', chapter_id:'c', scene_ids:['s2'], cursor:1, status:'paused_review', reason:null, job_id:null,
+      workflow_mode:'batch_draft', soft_warnings_state:'unavailable', soft_warnings:[]},
+  ]);
+  expect(screen.getByText('Предупреждения для рассмотрения: 1')).toBeTruthy();
+  fireEvent.click(screen.getByText('Предупреждения для рассмотрения: 1'));
+  expect(screen.getByText('Старая цитата.')).toBeTruthy();
+  expect(screen.getByText('Повтор ритма')).toBeTruthy();
+  expect(screen.getByRole('link', {name:'Открыть проверку →'}).getAttribute('href')).toContain('run=run-1');
+  expect(screen.getByRole('alert').textContent).toContain('Не удалось подтвердить сохранённые предупреждения');
+});
+
 it('does not offer bulk selection for a chapter above the 20 scene limit', async () => {
   await openChapter(21);
   expect((screen.getByRole('button', { name: 'Выбрать все сцены главы' }) as HTMLButtonElement).disabled).toBe(true);

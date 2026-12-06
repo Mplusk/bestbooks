@@ -19,6 +19,9 @@ type Campaign = {
   reason: string | null;
   job_id: string | null;
   workflow_mode?: string;
+  soft_warnings?: { scene_id: string; revision_id: string; run_id: string; report_id: string;
+    severity: string; category: string; quote: string; message: string; suggestion: string }[];
+  soft_warnings_state?: 'recorded' | 'unavailable' | null;
 };
 type Audit = {
   status: string;
@@ -348,6 +351,23 @@ export function Chapters() {
               </strong>
               <p>Режим: {c.workflow_mode === 'guided' ? 'С участием автора' : c.workflow_mode === 'semi_auto' ? 'Полуавтоматический' : c.workflow_mode === 'batch_draft' ? 'Пакетный черновик' : 'Не указан в данных запуска'}</p>
               {c.reason && <p>{c.reason}</p>}
+              {c.workflow_mode === 'batch_draft' && c.soft_warnings_state === 'unavailable' && (
+                <p role="alert">Не удалось подтвердить сохранённые предупреждения: связанная сцена или проверка изменилась.</p>
+              )}
+              {c.workflow_mode === 'batch_draft' && !!c.soft_warnings?.length && (
+                <details>
+                  <summary>Предупреждения для рассмотрения: {c.soft_warnings.length}</summary>
+                  <p>Замечания сохранены для указанных версий сцен. После изменений их нужно проверить заново.</p>
+                  {c.soft_warnings.map((warning, index) => (
+                    <article key={warning.report_id + ':' + index}>
+                      <blockquote>{warning.quote}</blockquote>
+                      <p>{warning.message}</p>
+                      {warning.suggestion && <p>Предложение: {warning.suggestion}</p>}
+                      <Link className="plain-link" to={'/runs?project=' + enc(id) + '&run=' + enc(warning.run_id) + '#task-details'}>Открыть проверку →</Link>
+                    </article>
+                  ))}
+                </details>
+              )}
               {c.job_id && (
                 <Link className="plain-link" to={'/runs?project=' + enc(id) + '&run=' + enc(c.job_id) + '#task-details'}>
                   Открыть текущую задачу →

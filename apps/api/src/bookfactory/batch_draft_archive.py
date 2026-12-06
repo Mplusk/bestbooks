@@ -5,7 +5,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import OperationalError
 
 
-def require_portable_batch_state(db, project_id):
+def require_portable_batch_state(db, project_id, include_evidence=False):
     """Called with the project lock held; fail instead of inverting locks.
 
     ZIP archives do not preserve active campaigns or their run evidence. Even
@@ -14,6 +14,7 @@ def require_portable_batch_state(db, project_id):
     """
     from .branches import Branch
     from .campaigns import Campaign
+    from .jobs import Run
 
     try:
         with db.begin_nested():
@@ -24,6 +25,7 @@ def require_portable_batch_state(db, project_id):
                               .execution_options(populate_existing=True)).all()
     except OperationalError as exc:
         raise HTTPException(409, "Кампании изменяются; повторите экспорт позже") from exc
+    portable = []
     for row in rows:
         snapshot = row.config_snapshot
         if not isinstance(snapshot, dict) or snapshot.get("campaign_workflow_mode") not in (None, "guided", "semi_auto", "batch_draft"):
@@ -31,10 +33,30 @@ def require_portable_batch_state(db, project_id):
         if snapshot.get("campaign_workflow_mode") != "batch_draft":
             continue
         pins = snapshot.get("batch_pins")
-        if (row.project_id != project_id or row.branch_id not in project_branches
-            or row.status != "cancelled" or row.job_id is not None
-            or row.cursor != 0 or pins != []):
+        if row.project_id != project_id or row.branch_id not in project_branches:
             raise HTTPException(409, "Экспорт недоступен: история пакетной кампании не переносится в архив")
+        if row.status == 'cancelled' and row.job_id is None and row.cursor == 0 and pins == []:
+            continue
+        if (not include_evidence or row.status != 'needs_audit' or row.job_id is not None
+            or not isinstance(row.scene_ids, list) or not row.scene_ids
+            or not isinstance(pins, list) or row.cursor != len(row.scene_ids) or len(pins) != row.cursor):
+            raise HTTPException(409, "Экспорт недоступен: история пакетной кампании не переносится в архив")
+        try:
+            expected = {p['run_id'] for p in pins if isinstance(p,dict)}
+            runs = db.scalars(select(Run).where(or_(Run.project_id == project_id,
+                Run.request_key.like('campaign:' + row.id + ':%'),
+                Run.routing['batch_draft']['campaign_id'].as_string() == row.id))).all()
+            associated = {run.id for run in runs if
+                          (isinstance(run.request_key,str) and run.request_key.startswith('campaign:' + row.id + ':'))
+                          or (isinstance(run.routing,dict) and isinstance(run.routing.get('batch_draft'),dict)
+                              and run.routing['batch_draft'].get('campaign_id') == row.id)}
+            if (len(expected) != len(pins) or expected != associated
+                or any(run.project_id != project_id for run in runs if run.id in associated)):
+                raise ValueError('Неполная история запусков')
+        except (ValueError,TypeError,KeyError,AttributeError) as exc:
+            raise HTTPException(409, 'Экспорт недоступен: история запусков кампании неполна') from exc
+        portable.append(row)
+    return portable
 
 
 def require_portable_stage_reuse_state(db, project_id):

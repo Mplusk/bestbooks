@@ -92,7 +92,7 @@ def test_export_detects_cross_project_semantic_pair(site):
     scene = client.post(P + f'/projects/{project}/books/{book}/scenes', json={'title': 'Сцена', 'text': 'Текст'}).json()['id']
     with factory.begin() as db:
         db.add(SemanticPairTask(id=literature.uid(), project_id=other, scene_id=scene, request_key='synthetic',
-            body_hash='0' * 64, status='queued', snapshot={}, routes={}, configuration={}, attempts=[], result=None,
+            body_hash='0' * 64, status='queued', snapshot={'project_id':other, 'scene_id':scene}, routes={}, configuration={}, attempts=[], result=None,
             error=None, created_at=1, due=0, lease=0, fence=0))
     for pid in (project, other):
         response = client.get(P + f'/projects/{pid}/archive-export?include_evidence=true')
