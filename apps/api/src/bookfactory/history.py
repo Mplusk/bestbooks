@@ -81,6 +81,14 @@ def _immutable_semantic_guard(_mapper, _connection, row):
 
 def safe_data(kind, data, include_payload):
     """Keep an explicit field allowlist, including every nested object."""
+    if kind == 'scene_resume_intent':
+        return {'archived_scene_resume_intent':data['archived_scene_resume_intent']} if (
+            include_payload and isinstance(data,dict) and set(data)=={'archived_scene_resume_intent'}
+        ) else {}
+    if kind == 'batch_disclosure':
+        return {'archived_batch_disclosure':data['archived_batch_disclosure']} if (
+            include_payload and isinstance(data,dict) and set(data) == {'archived_batch_disclosure'}
+        ) else {}
     if kind == 'batch_warning':
         return {'archived_batch_warning':data['archived_batch_warning']} if (
             include_payload and isinstance(data,dict) and set(data) == {'archived_batch_warning'}

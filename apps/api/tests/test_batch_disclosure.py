@@ -13,7 +13,7 @@ def sample():
     text = 'Письмо лежало у окна.'
     previous = {'project_id':'p','branch_id':'b','scene_id':'s1','scene_revision_id':'r1','text':text,
                 'world':{'frame':{'pov_id':'tim','at':1,'reading_order':1,'layer':'reality'}}}
-    target = {'project_id':'p','branch_id':'b','scene_id':'s2','scene_revision_id':'r2','text':'',
+    target = {'project_id':'p','branch_id':'b','scene_id':'s2','scene_revision_id':'r2','text':'','canon':[],
               'world':{'frame':{'pov_id':'tim','at':2,'reading_order':2,'layer':'reality'}}}
     steps = [{'role':'writer','status':'succeeded','result_revision_id':'r1','output':text,
               'provider':'openai','model':'writer','actual_model':'writer','transport':'test'}]
@@ -95,9 +95,44 @@ def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypa
         monkeypatch.setattr(batch_draft_guard, 'validate_campaign_pins', lambda *_: None)
         intent = batch_disclosure.record_intent(db,run,snapshot)
         assert batch_disclosure.record_intent(db,run,copy.deepcopy(snapshot)).id == intent.id
+        monkeypatch.setattr(jobs,'current_run_source',lambda _db, current_run: current_run.source)
+        monkeypatch.setattr(scene_disclosure,'freeze_routes',lambda *_: snapshot['bindings'])
+        # Preserve test-labelled responses; this only tests the guard plumbing.
+        monkeypatch.setattr(literature,'scene_step_identity',lambda _run,_role,step: step if step.get('transport') == 'test' else None)
+        assert batch_disclosure.assert_current(db,run,intent)
+        from bookfactory import semantic
+        secret=semantic.Entity(id=literature.uid(),project_id=project,kind='secret',name='Письмо',aliases=[])
+        db.add(secret); db.flush()
+        with pytest.raises(ValueError,match='недоступные сведения'):
+            batch_disclosure.assert_current(db,run,intent)
         changed = copy.deepcopy(snapshot); changed['target_source']['text'] = 'изменено'
         with pytest.raises(ValueError): batch_disclosure.record_intent(db,run,changed)
         assert len(db.scalars(select(batch_disclosure.BatchDisclosureIntent)).all()) == 1
+        _, results = sample()
+        for result in results: result['snapshot_hash'] = literature.manifest_hash(snapshot)
+        with pytest.raises(ValueError): batch_disclosure.record_result(db,intent,1,results[0])
+        validate = scene_disclosure.validate_result
+        def test_identity(s, binding, result):
+            assert result['transport'] == 'test'
+            return validate(s,binding,{**result,'transport':'provider'})
+        monkeypatch.setattr(scene_disclosure, 'validate_result', test_identity)
+        monkeypatch.setattr(literature, 'distinct_scene_reviewers', lambda a,b: a['actual_model'] != b['actual_model'])
+        with pytest.raises(ValueError): batch_disclosure.record_result(db,intent,2,results[1])
+        first = batch_disclosure.record_result(db,intent,1,results[0])
+        assert batch_disclosure.record_result(db,intent,1,results[0]).id == first.id
+        assert batch_disclosure.record_result(db,intent,2,results[1]).ordinal == 2
+        assert len(db.scalars(select(batch_disclosure.BatchDisclosureResult)).all()) == 2
+        other = jobs.Run(id='target-run-2',project_id=project,scene_id=target['id'],kind='write',body_hash='c'*64,
+                         status='queued',stage=0,source=copy.deepcopy(current),steps=[],routing={})
+        db.add(other); db.flush()
+        failed_intent = batch_disclosure.BatchDisclosureIntent(id='failed-intent',project_id=project,
+            run_id=other.id,source_run_id=old.id,snapshot=copy.deepcopy(snapshot),
+            snapshot_sha256=literature.manifest_hash(snapshot))
+        db.add(failed_intent); db.flush()
+        failed = copy.deepcopy(results[0]); failed['output']['status']='FAIL'
+        failed['output']['sections'][0]['status']='FAIL'
+        assert batch_disclosure.record_result(db,failed_intent,1,failed).result['output']['status'] == 'FAIL'
+        with pytest.raises(ValueError): batch_disclosure.record_result(db,failed_intent,2,results[1])
     assert client.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code == 409
 
 
@@ -126,3 +161,63 @@ def test_intent_migration_refuses_mutation_and_nonempty_downgrade(monkeypatch):
         with pytest.raises(RuntimeError, match='Cannot discard'):
             module.downgrade()
     engine.dispose()
+
+
+def test_result_migration_refuses_mutation_and_nonempty_downgrade(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.exc import DBAPIError
+    path = Path(__file__).parents[1]/'alembic'/'versions'/'0069_batch_disclosure_results.py'
+    spec = importlib.util.spec_from_file_location('batch_disclosure_result_migration_test', path)
+    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    engine = create_engine('sqlite://')
+    with engine.begin() as conn:
+        conn.execute(text('CREATE TABLE literature_projects (id VARCHAR(36) PRIMARY KEY)'))
+        conn.execute(text('CREATE TABLE batch_disclosure_intents (id VARCHAR(36) PRIMARY KEY)'))
+        monkeypatch.setattr(module, 'op', Operations(MigrationContext.configure(conn)))
+        module.upgrade()
+        conn.execute(text("INSERT INTO batch_disclosure_results VALUES ('i','p','intent',1,'{}','hash')"))
+    for sql in ("UPDATE batch_disclosure_results SET result_sha256='changed'", 'DELETE FROM batch_disclosure_results'):
+        with pytest.raises(DBAPIError):
+            with engine.begin() as conn: conn.execute(text(sql))
+    with engine.begin() as conn:
+        monkeypatch.setattr(module, 'op', Operations(MigrationContext.configure(conn)))
+        with pytest.raises(RuntimeError, match='Cannot discard'):
+            module.downgrade()
+    engine.dispose()
+
+
+def test_portable_batch_disclosure_is_inert_and_tamper_evident(monkeypatch):
+    from types import SimpleNamespace
+    from bookfactory import portable_batch_disclosure
+    snapshot, results = sample()
+    snapshot['previous_pin']['run_id'] = 'old-run'
+    for result in results: result['snapshot_hash'] = literature.manifest_hash(snapshot)
+    intent = SimpleNamespace(id='intent',project_id='p',run_id='new-run',source_run_id='old-run',
+        snapshot=snapshot,snapshot_sha256=literature.manifest_hash(snapshot))
+    rows = [SimpleNamespace(id=f'result-{i}',project_id='p',intent_id=intent.id,ordinal=i,
+                            result=result,result_sha256=literature.manifest_hash(result))
+            for i,result in enumerate(results,1)]
+    revisions={'r1':SimpleNamespace(id='r1',scene_id='s1',text=snapshot['previous_text'],
+                                    sha256=literature.digest(snapshot['previous_text'])),
+               'r2':SimpleNamespace(id='r2',scene_id='s2',text='',sha256=literature.digest(''))}
+    bundle=portable_batch_disclosure.capture(intent,rows)
+    with pytest.raises(ValueError): portable_batch_disclosure.verify(bundle,'p',revisions)
+    validate=scene_disclosure.validate_result
+    def test_identity(s, binding, result):
+        assert result['transport'] == 'test'
+        return validate(s,binding,{**result,'transport':'provider'})
+    monkeypatch.setattr(scene_disclosure, 'validate_result', test_identity)
+    monkeypatch.setattr(literature, 'distinct_scene_reviewers', lambda a,b: a['actual_model'] != b['actual_model'])
+    assert portable_batch_disclosure.verify(bundle,'p',revisions)['can_disclose'] is False
+    forged=copy.deepcopy(bundle)
+    forged['value']['snapshot']['previous_text'] += '!'
+    forged['value']['snapshot_sha256']=literature.manifest_hash(forged['value']['snapshot'])
+    forged['sha256']=literature.manifest_hash(forged['value'])
+    with pytest.raises(ValueError): portable_batch_disclosure.verify(forged,'p',revisions)
+    forged=copy.deepcopy(bundle); forged['value']['results'][0]['ordinal']=2
+    forged['sha256']=literature.manifest_hash(forged['value'])
+    with pytest.raises(ValueError): portable_batch_disclosure.verify(forged,'p',revisions)

@@ -1,0 +1,53 @@
+"""Historical resume intents: never executable after archive restore."""
+import copy
+from . import archive_evidence, literature, scene_resume
+from .jobs import Run
+
+
+def build(db,row):
+    current=db.get(Run,row.run_id)
+    if not current or not scene_resume.valid(db,current,row,require_enabled=False,require_current_config=False):
+        raise ValueError('Не подтверждено намерение возобновления')
+    value={'format':'scene-resume-history-v1','id':row.id,'project_id':row.project_id,
+           'run_id':row.run_id,'origin_run_id':row.origin_run_id,'target_stage':row.target_stage,
+           'intent':copy.deepcopy(row.intent),'intent_hash':row.intent_hash,
+           'source':copy.deepcopy(current.source),'routing':copy.deepcopy(current.routing)}
+    verify(value)
+    return value
+
+
+def verify(value, project_id=None, revision=None):
+    fields={'format','id','project_id','run_id','origin_run_id','target_stage','intent','intent_hash','source','routing'}
+    if not isinstance(value,dict) or set(value)!=fields or value.get('format')!='scene-resume-history-v1':
+        raise ValueError('Повреждена история возобновления')
+    archive_evidence.check_sensitive(value)
+    intent,source,routing=value['intent'],value['source'],value['routing']
+    expected={'version','project_id','scene_id','origin_run_id','run_id','target_stage',
+              'source_hash','routing_hash','origin_steps_hash','body_hash','instructions_hash','prefix','key_hash'}
+    if (not isinstance(intent,dict) or set(intent)!=expected or not isinstance(source,dict) or not isinstance(routing,dict)
+        or intent.get('version')!='scene-resume-v1' or literature.manifest_hash(intent)!=value['intent_hash']
+        or intent.get('project_id')!=value['project_id'] or intent.get('run_id')!=value['run_id']
+        or intent.get('origin_run_id')!=value['origin_run_id'] or intent.get('scene_id')!=source.get('scene_id')
+        or type(value['target_stage']) is not int or value['target_stage'] not in range(4)
+        or intent.get('target_stage')!=value['target_stage'] or value['run_id']==value['origin_run_id']
+        or intent.get('source_hash')!=literature.manifest_hash(source)
+        or intent.get('routing_hash')!=literature.manifest_hash(routing)
+        or not isinstance(intent.get('prefix'),list)
+        or len(intent['prefix'])!=(0 if value['target_stage']==0 else 1)
+        or not scene_resume.review_reuse.non_google_routes(routing)
+        or (project_id is not None and value['project_id']!=project_id)):
+        raise ValueError('История возобновления не соответствует снимку')
+    for key in ('source_hash','routing_hash','origin_steps_hash','body_hash','instructions_hash','key_hash'):
+        digest=intent.get(key)
+        if not isinstance(digest,str) or len(digest)!=64 or any(c not in '0123456789abcdef' for c in digest):
+            raise ValueError('Некорректный хеш возобновления')
+    if intent['prefix']:
+        step=intent['prefix'][0]
+        if (not isinstance(step,dict) or step.get('role')!='extractor' or step.get('status')!='reused'
+            or step.get('origin_run_id')!=value['origin_run_id']
+            or step.get('reused_for_manifest_hash')!=intent['source_hash']):
+            raise ValueError('Некорректный префикс возобновления')
+    if revision is not None and (revision.id!=source.get('scene_revision_id') or revision.scene_id!=source.get('scene_id')
+        or revision.text!=source.get('text') or revision.sha256!=literature.digest(revision.text)):
+        raise ValueError('История возобновления не соответствует ревизии')
+    return True

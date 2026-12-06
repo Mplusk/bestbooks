@@ -2736,6 +2736,16 @@ def execute(id):
         r = locked(db, id)
         if not r or r.status != "queued":
             return
+        from . import scene_resume
+        resume_intent=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
+        if resume_intent is not None:
+            project_lock=_lock_review_reuse_project(db,r)
+            if project_lock is None:
+                return
+            if project_lock.status!='active' or not scene_resume.valid(db,r,resume_intent):
+                r.status,r.error,r.lease='paused_review','Не подтверждены зависимости возобновления',0
+                log(db,r)
+                return
         pipeline_intent = db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
             scene_pipeline_intent.ScenePipelineIntent.run_id == r.id))
         if pipeline_intent is not None or (isinstance(r.routing,dict) and 'scene_pipeline' in r.routing):
@@ -3108,7 +3118,7 @@ def execute(id):
                 r.lease = 0
                 log(db,r)
                 return
-            if role in {'writer', *PAIRS}:
+            if role in {'writer', *PAIRS} or (r.routing.get('provisional_base') and role in {'extractor','continuity_reviewer','style_reviewer'}):
                 # save_ai_draft/provisional otherwise wait for scene/head
                 # under Run+Project while an author path can hold those rows
                 # in the opposite order. Do not write anything on contention.
@@ -3120,6 +3130,39 @@ def execute(id):
                         .with_for_update(skip_locked=True).execution_options(populate_existing=True)) if branch else None)
                 if scene is None or head is None:
                     return
+                if r.routing.get('provisional_base') and role in {'extractor','continuity_reviewer','style_reviewer'}:
+                    from . import scene_edit_provenance
+                    if scene_stage_evidence.ENABLED and scene_edit_provenance.ENABLED:
+                        starts=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+                            scene_stage_evidence.SceneStageEvidence.run_id==r.id,
+                            scene_stage_evidence.SceneStageEvidence.fence==fence,
+                            scene_stage_evidence.SceneStageEvidence.kind=='start')).all()
+                        accepted=(starts[0].data.get('accepted_revision_id') if len(starts)==1
+                                  and isinstance(starts[0].data,dict) else object())
+                        # The accepted head is not part of current_run_source.
+                        # Hold both rows until the response transaction commits.
+                        if scene.accepted_revision_id!=accepted or head.accepted_revision_id!=accepted:
+                            r.status,r.error,r.lease='paused_stale','Принятая версия изменилась до применения ответа',0
+                            log(db,r)
+                            return
+                        if role in {'continuity_reviewer','style_reviewer'}:
+                            extracted=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+                                scene_stage_evidence.SceneStageEvidence.run_id==r.id,
+                                scene_stage_evidence.SceneStageEvidence.kind=='extract_result')).all()
+                            ids=([fact.get('id') for fact in extracted[0].data.get('facts',[])]
+                                 if len(extracted)==1 and isinstance(extracted[0].data,dict) else [])
+                            if ids:
+                                locked_facts=db.scalars(select(literature.Fact).where(literature.Fact.id.in_(ids))
+                                    .with_for_update(skip_locked=True).execution_options(populate_existing=True)).all()
+                                if len(locked_facts)!=len(ids):
+                                    return
+                        check={'extractor':scene_edit_provenance.valid_extractor_after_edit,
+                               'continuity_reviewer':scene_edit_provenance.valid_extraction_predecessor,
+                               'style_reviewer':scene_edit_provenance.valid_continuity_predecessor}[role]
+                        if not check(db,r,r.source,r.stage,fence,require_current=True):
+                            r.status,r.error,r.lease='paused_stale','Зависимости этапа изменились до применения ответа',0
+                            log(db,r)
+                            return
         pending = r.status
         if error == "local_capacity":
             r.status = (
