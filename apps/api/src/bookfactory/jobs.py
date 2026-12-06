@@ -2173,6 +2173,11 @@ def reusable_extractor_identity(original, step):
 
 def reusable_extraction(db, original, current):
     """Return a verified original step only when its actual model input is identical."""
+    return _reusable_extraction(db,original,current,allow_story_event=False)
+
+
+def _reusable_extraction(db, original, current, *, allow_story_event):
+    """Internal verifier; story-event authorization requires portable proof."""
     if (
         not original or original.id == current.id or original.project_id != current.project_id
         or original.scene_id != current.scene_id or original.kind != "review"
@@ -2204,7 +2209,7 @@ def reusable_extraction(db, original, current):
     # Story-event archival proof currently binds an actual extractor step to
     # this review run. Reuse has a separate origin run and needs its own
     # portable provenance contract; reject it before any reviewer is called.
-    if isinstance(facts, list) and any(
+    if not allow_story_event and isinstance(facts, list) and any(
         isinstance(item, dict) and isinstance(item.get("predicate"), str)
         and item["predicate"].strip().casefold() == "story_event" for item in facts
     ):
