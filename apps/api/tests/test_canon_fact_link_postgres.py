@@ -4,12 +4,60 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from threading import Event
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import create_engine, select, text
 
 from bookfactory import literature, jobs, lqe_independent, semantic_diff_guard
 from bookfactory.branches import BranchHead, main_branch
 from bookfactory.canon_fact_link import CanonFactLink
 from test_postgres_integration import postgres  # noqa:F401
+
+
+def test_link_migration_postgres_immutable_and_downgrade_guard(monkeypatch):
+    import importlib.util
+    import os
+    from pathlib import Path
+    from uuid import uuid4
+    import pytest
+    import sqlalchemy as sa
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    address = os.getenv('BOOKFACTORY_TEST_POSTGRES')
+    if not address:
+        pytest.skip('Требуется отдельная тестовая PostgreSQL')
+    schema = 'bf_link_' + uuid4().hex
+    admin = create_engine(address)
+    with admin.begin() as conn:
+        conn.execute(sa.schema.CreateSchema(schema))
+    engine = create_engine(address, connect_args={'options':'-csearch_path='+schema+',public'})
+    try:
+        path = Path(__file__).parents[1] / 'alembic' / 'versions' / '0065_canon_fact_revision_links.py'
+        spec = importlib.util.spec_from_file_location('canon_link_pg_migration', path)
+        migration = importlib.util.module_from_spec(spec); spec.loader.exec_module(migration)
+        with engine.begin() as conn:
+            for name in ('literature_projects','literature_scenes','literature_revisions','literature_validations'):
+                conn.execute(text(f'CREATE TABLE {name} (id VARCHAR(36) PRIMARY KEY)'))
+            for name, ids in [('literature_projects',['project']),('literature_scenes',['scene']),
+                              ('literature_revisions',['before','after']),
+                              ('literature_validations',['old-report','new-report'])]:
+                for identifier in ids:
+                    conn.execute(text(f'INSERT INTO {name}(id) VALUES (:id)'), {'id':identifier})
+            monkeypatch.setattr(migration,'op',Operations(MigrationContext.configure(conn)))
+            migration.upgrade()
+            conn.execute(text("INSERT INTO canon_fact_revision_links VALUES "
+                "('id','project','scene','before','after','old-report','new-report','{}','hash')"))
+            for statement in ("UPDATE canon_fact_revision_links SET evidence_sha256='changed'",
+                              'DELETE FROM canon_fact_revision_links'):
+                with pytest.raises(sa.exc.DBAPIError,match='immutable'):
+                    with conn.begin_nested():
+                        conn.execute(text(statement))
+            with pytest.raises(RuntimeError,match='Cannot discard'):
+                migration.downgrade()
+    finally:
+        engine.dispose()
+        with admin.begin() as conn:
+            conn.execute(sa.schema.DropSchema(schema,cascade=True))
+        admin.dispose()
 
 
 def test_link_waits_for_acceptance_and_reloads_previously_cached_scene(postgres, monkeypatch):

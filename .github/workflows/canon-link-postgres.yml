@@ -1,0 +1,31 @@
+name: Canon link PostgreSQL verification
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: bookfactory
+          POSTGRES_PASSWORD: local-test-only
+          POSTGRES_DB: bookfactory
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bookfactory"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: sqlite://
+      BOOKFACTORY_BLOCK_GOOGLE_API: 'true'
+      BOOKFACTORY_TEST_POSTGRES: postgresql+psycopg://bookfactory:local-test-only@localhost:5432/bookfactory
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - run: pip install -e 'apps/api[test]'
+      - run: python -m pytest apps/api/tests/test_canon_fact_link_postgres.py apps/api/tests/test_canon_fact_link_archive.py -q
