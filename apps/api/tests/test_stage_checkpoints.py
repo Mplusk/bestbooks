@@ -240,9 +240,11 @@ def test_worker_saves_review_and_checkpoint_together(site, monkeypatch, case):
         assert s.get(literature.Validation, cp.commitment['validation_id'])
         assert run.stage == 2
         shown = list_checkpoints(run_id, s)
+        assert shown['resume_enabled'] is False
         assert shown['checkpoints'][0]['transport'] == 'test'
         assert len(shown['checkpoints'][0]['content_key']) == 64
         assert shown['checkpoints'][0]['reusable'] is False
+        assert shown['checkpoints'][0]['resume_candidate'] is False
 
 
 @pytest.mark.parametrize('held', ['project', 'run'])

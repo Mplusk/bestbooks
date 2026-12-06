@@ -24,6 +24,7 @@
 | POST | `/api/v1/jobs/{id}/{action}` | Action |
 | POST | `/api/v1/jobs/{run_id}/resume-review-from/{stage_index}` | Resume Review |
 | GET | `/api/v1/jobs/{run_id}/shadow-dag` | Get Shadow Dag |
+| GET | `/api/v1/jobs/{run_id}/stage-checkpoints` | List Checkpoints |
 | GET | `/api/v1/jobs/{run_id}/stage-graph` | Get Stage Graph |
 | GET | `/api/v1/projects` | List Projects |
 | POST | `/api/v1/projects` | Create Project |

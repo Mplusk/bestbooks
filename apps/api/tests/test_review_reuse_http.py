@@ -43,6 +43,7 @@ def test_resume_route_requires_owner_and_csrf_without_side_effects(site, monkeyp
                 len(s.scalars(select(stage_checkpoints.StageReuseDecision)).all()),len(s.scalars(select(jobs.Event)).all()),
                 len(s.scalars(select(literature.Validation)).all()))
     assert client.post(path,headers={'Idempotency-Key':'key'}).status_code == 401
+    assert client.get(P + '/jobs/nonexistent/stage-checkpoints').status_code == 401
     login(client,mailbox)
     assert client.post(path,headers={'Idempotency-Key':'key','X-CSRF-Token':'wrong'}).status_code == 403
     assert client.post(path,headers={'Idempotency-Key':'key','Origin':'https://other.example'}).status_code == 403
@@ -83,12 +84,20 @@ def test_http_resume_reuses_review_without_provider_delivery(trace_job, monkeypa
         validation = s.get(literature.Validation,validation_id)
         original_coverage = validation.coverage
         validation.coverage = {**validation.coverage,'summary':'tampered'}
+    info = client.get(P + f'/jobs/{old_id}/stage-checkpoints').json()
+    assert info['resume_enabled'] is True
+    assert info['checkpoints'][0]['resume_candidate'] is False
     deliveries.clear()
     invalid = client.post(P + f'/jobs/{old_id}/resume-review-from/1', headers={'Idempotency-Key':'invalid'})
     assert invalid.status_code == 409 and not deliveries
     with factory.begin() as s:
         assert not s.scalar(select(stage_checkpoints.StageReuseIntent.id))
         s.get(literature.Validation,validation_id).coverage = original_coverage
+    info = client.get(P + f'/jobs/{old_id}/stage-checkpoints').json()
+    checkpoint = info['checkpoints'][0]
+    assert info['resume_enabled'] is True and checkpoint['resume_candidate'] is True
+    assert checkpoint['reusable'] is None and checkpoint['reuse_requires_preflight'] is True
+    assert 'проверены перед запуском' in checkpoint['reuse_reason']
     diagnostics = {}
     original_start = jobs.start
     def instrument(session, *args, **kwargs):
