@@ -78,9 +78,10 @@ def verify(bundle,intent,revision):
     wire=kinds.get('wire')
     if wire:
         w=wire['data']
-        if (set(w)!={'method','plan_id','plan_hash','dispatch_id','dispatch_hash','wire'}
+        if (set(w)!={'method','plan_id','plan_hash','dispatch_id','dispatch_hash','verification','wire'}
             or w['method']!='scene-stage-wire-v1' or w['plan_id']!=plan['id'] or w['plan_hash']!=plan['data_hash']
-            or w['dispatch_id']!=dispatch['id'] or w['dispatch_hash']!=dispatch['data_hash']):
+            or w['dispatch_id']!=dispatch['id'] or w['dispatch_hash']!=dispatch['data_hash']
+            or w['verification']!='unverified_adapter_metadata'):
             raise ValueError('Повреждена информация о запросе провайдера')
         mapping={'route':binding,'source_hash':p['request_hash'],'prompt_sha256':p['prompt_hash'],'schema_sha256':p['schema_hash']}
         verify_wire(w['wire'],literature.manifest_hash(w['wire']),mapping)
@@ -102,6 +103,9 @@ def verify(bundle,intent,revision):
     if raw['transport']=='provider':
         if not wire or r['wire_id']!=wire['id'] or r['wire_hash']!=wire['data_hash'] or not wire['data']['wire']['within_limit']:
             raise ValueError('Не найден запрос провайдера')
+    elif wire:
+        if r['wire_id']!=wire['id'] or r['wire_hash']!=wire['data_hash']:
+            raise ValueError('Не найдена связь с тестовым запросом')
     elif r['wire_id'] is not None or r['wire_hash'] is not None:
-        raise ValueError('Тестовый ответ не должен выдавать себя за ответ провайдера')
+        raise ValueError('Не найден тестовый запрос')
     return True

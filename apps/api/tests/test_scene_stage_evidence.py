@@ -67,17 +67,19 @@ def test_changed_source_refuses_plan_before_delivery(trace_job,monkeypatch):
         assert not list(s.scalars(select(proof.SceneStageEvidence)))
 
 
-def test_synthetic_provider_receipt_requires_matching_wire_record(trace_job,monkeypatch):
+def test_synthetic_receipt_requires_matching_wire_record(trace_job,monkeypatch,tmp_path):
     client,factory,project,_,_,_=trace_job
     monkeypatch.setattr(jobs,'SessionLocal',factory)
     run_id,binding=seed(trace_job)
     proof.prepare(run_id,1,'editor',binding,'payload','prompt',None)
     proof.dispatch(run_id,1,'payload','prompt',None)
     hashes=proof._hashes('payload','prompt',None)
-    raw={'role':'editor','provider':'ollama','model':'synthetic','transport':'provider',
+    raw={'role':'editor','provider':'ollama','model':'synthetic','transport':'test',
          'actual_model':'synthetic','response_id':'fixture','raw_response':'{}',
          'source_hash':hashes['request_hash'],'prompt_sha256':hashes['prompt_hash'],'schema_sha256':None}
-    with pytest.raises(ValueError): proof.receipt(run_id,1,raw)
+    negative=copy.deepcopy(raw); negative['transport']='provider'
+    # This value never persists; it tests the real-transport guard only.
+    with pytest.raises(ValueError): proof.receipt(run_id,1,negative)
     with factory() as s:
         plan=s.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.kind=='plan'))
         builder=plan.data['request_builder_sha256']
@@ -91,8 +93,88 @@ def test_synthetic_provider_receipt_requires_matching_wire_record(trace_job,monk
     with pytest.raises(ValueError): proof.wire(run_id,1,wrong)
     assert proof.wire(run_id,1,wire)
     assert proof.receipt(run_id,1,raw)
+    with factory() as s:
+        receipt=s.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.kind=='receipt'))
+        assert receipt.data['response']['transport']=='test'
     response=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert response.status_code==200,response.text
+    with zipfile.ZipFile(io.BytesIO(response.content)) as z:
+        files={name:z.read(name) for name in z.namelist()}
+    data=json.loads(files['project.json'])
+    package=next(h['data']['archived_scene_stage_evidence'] for h in data['history'] if h['kind']=='scene_stage_evidence')
+    wire_row=next(row for row in package['entries'] if row['kind']=='wire')
+    assert wire_row['data']['verification']=='unverified_adapter_metadata'
+    wire_row['data']['wire']['options_sha256']='c'*64
+    wire_row['data_hash']=literature.manifest_hash(wire_row['data'])
+    from bookfactory.archive_full import Archive, content_hash
+    payload=Archive.model_validate(data).model_dump_json().encode()
+    manifest=json.loads(files['manifest.json']); manifest['sha256']=hashlib.sha256(payload).hexdigest()
+    manifest['content_sha256']=content_hash(Archive.model_validate(data))
+    archive=io.BytesIO()
+    with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as z:
+        for name,value in files.items(): z.writestr(name,payload if name=='project.json' else json.dumps(manifest).encode() if name=='manifest.json' else value)
+    restored,engine=client_for(tmp_path/'bad-wire.db')
+    try: assert post_archive(restored,archive.getvalue()).status_code in {400,409,422}
+    finally: restored.close(); engine.dispose()
+
+
+@pytest.mark.parametrize('damage',['unknown_run','foreign_project'])
+def test_forged_hash_consistent_plan_cannot_create_wire_or_receipt(trace_job,monkeypatch,damage):
+    _,factory,project,_,_,_=trace_job
+    monkeypatch.setattr(jobs,'SessionLocal',factory)
+    run_id,binding=seed(trace_job)
+    proof.prepare(run_id,1,'editor',binding,'payload','prompt',None)
+    with factory.begin() as s:
+        original=s.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.kind=='plan'))
+        p=copy.deepcopy(original.data); fake_run='missing-run' if damage=='unknown_run' else run_id
+        fake_project='foreign-project' if damage=='foreign_project' else project
+        p.update(run_id=fake_run,project_id=fake_project,fence=9)
+        forged=proof._append(s,fake_project,fake_run,9,'plan',p)
+        proof._append(s,fake_project,fake_run,9,'dispatch',{'method':'scene-stage-dispatch-v1',
+            'plan_id':forged.id,'plan_hash':forged.data_hash,'request_hash':p['request_hash'],
+            'prompt_hash':p['prompt_hash'],'schema_hash':p['schema_hash']})
+    with pytest.raises(ValueError): proof.wire(fake_run,9,{})
+    with pytest.raises(ValueError): proof.receipt(fake_run,9,{})
+    with factory() as s:
+        assert {r.kind for r in s.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==fake_run,
+                proof.SceneStageEvidence.fence==9))}=={'plan','dispatch'}
+
+
+def test_late_valid_response_is_kept_inert_after_fence_advances(trace_job,monkeypatch):
+    _,factory,_,_,_,_=trace_job
+    monkeypatch.setattr(jobs,'SessionLocal',factory)
+    run_id,binding=seed(trace_job)
+    proof.prepare(run_id,1,'editor',binding,'payload','prompt',None)
+    proof.dispatch(run_id,1,'payload','prompt',None)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id); run.status='unknown_remote_outcome'; run.fence=2
+    hashes=proof._hashes('payload','prompt',None)
+    raw={'role':'editor','provider':'ollama','model':'synthetic','transport':'test',
+         'actual_model':'synthetic','response_id':'fixture','raw_response':'{}',
+         'source_hash':hashes['request_hash'],'prompt_sha256':hashes['prompt_hash'],'schema_sha256':None}
+    assert proof.receipt(run_id,1,raw)
+    with factory() as s:
+        assert s.get(jobs.Run,run_id).status=='unknown_remote_outcome'
+        assert s.get(jobs.Run,run_id).fence==2
+
+
+@pytest.mark.parametrize('damage',['project_archived','fence_changed','source_changed'])
+def test_wire_rechecks_live_state_after_dispatch(trace_job,monkeypatch,damage):
+    _,factory,project,_,_,_=trace_job
+    monkeypatch.setattr(jobs,'SessionLocal',factory)
+    run_id,binding=seed(trace_job)
+    proof.prepare(run_id,1,'editor',binding,'payload','prompt',None)
+    proof.dispatch(run_id,1,'payload','prompt',None)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id)
+        if damage=='project_archived': s.get(literature.Project,project).status='archived'
+        elif damage=='fence_changed': run.fence=2
+        else: run.source={**run.source,'text':'Изменено.'}
+    with pytest.raises(ValueError,match='source changed before transport'):
+        proof.wire(run_id,1,{})
+    with factory() as s:
+        assert {r.kind for r in s.scalars(select(proof.SceneStageEvidence).where(
+            proof.SceneStageEvidence.run_id==run_id))}=={'plan','dispatch'}
 
 
 def test_experimental_scope_records_before_and_after_synthetic_delivery(trace_job,monkeypatch):
