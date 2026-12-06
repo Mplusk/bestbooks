@@ -148,6 +148,18 @@ class CommitRecord(BaseModel):
     created_at: datetime
 
 
+class CanonFactLinkRecord(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: str
+    scene_id: str
+    before_revision_id: str
+    after_revision_id: str
+    before_report_id: str
+    after_report_id: str
+    evidence: dict
+    evidence_sha256: str = Field(pattern=r'^[0-9a-f]{64}$')
+
+
 class ReleaseRecord(BaseModel):
     id: str
     book_id: str
@@ -401,6 +413,7 @@ class Archive(BaseModel):
     branches: list[BranchRecord] = Field(default_factory=list, max_length=5000)
     branch_heads: list[BranchHeadRecord] = Field(default_factory=list, max_length=200000)
     canon_commits: list[CommitRecord] = Field(default_factory=list, max_length=100000)
+    canon_fact_revision_links: list[CanonFactLinkRecord] = Field(default_factory=list, max_length=100000)
     releases: list[ReleaseRecord] = Field(default_factory=list, max_length=100000)
     chapters: list[ChapterRecord] = Field(default_factory=list, max_length=50000)
     chapter_scenes: list[ChapterSceneRecord] = Field(default_factory=list, max_length=50000)
@@ -618,6 +631,9 @@ def _stored_content_hash(data: Archive) -> str:
         "files": data.files,
         "style_cards": data.style_cards,
     }
+    if data.canon_fact_revision_links:
+        # These proofs require a version 3 archive with original IDs.
+        fields['canon_fact_revision_links'] = data.canon_fact_revision_links
     if data.storyline_deadlines:
         fields["storyline_deadlines"] = data.storyline_deadlines
     if data.assertion_time_anchors:
@@ -1113,6 +1129,10 @@ def export_archive(
         .where(CanonCommit.project_id == project_id)
         .order_by(CanonCommit.created_at, CanonCommit.id)
     ).all()
+    from .canon_fact_link import CanonFactLink
+    canon_fact_links = db.scalars(select(CanonFactLink).where(CanonFactLink.project_id == project_id)).all()
+    if canon_fact_links and not include_evidence:
+        raise HTTPException(409, 'Для связей фактов необходим архив с доказательствами')
     releases = db.scalars(
         select(BookRelease)
         .where(BookRelease.project_id == project_id)
@@ -1574,6 +1594,9 @@ def export_archive(
             )
             for x in commits
         ],
+        canon_fact_revision_links=[values(x, ('id', 'scene_id', 'before_revision_id',
+            'after_revision_id', 'before_report_id', 'after_report_id', 'evidence', 'evidence_sha256'))
+            for x in canon_fact_links],
         releases=[
             values(
                 x, ("id", "book_id", "canon_commit_id", "manifest", "manifest_sha256", "created_at")
@@ -1728,7 +1751,7 @@ def export_archive(
             for x in historical_books
         ],
     )
-    if data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "chapter_audit_evidence", "review_reuse_chain_intent"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("approved_decision_ids") for r in data.validations):
+    if data.canon_fact_revision_links or data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "chapter_audit_evidence", "review_reuse_chain_intent"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("approved_decision_ids") for r in data.validations):
         try:
             validate_archive(data, allow_original_canon=include_evidence)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -1808,6 +1831,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
         data.world_events,
         data.assertion_time_anchors,
         data.canon_commits,
+        data.canon_fact_revision_links,
         data.releases,
         data.chapters,
         data.audits,
@@ -1873,6 +1897,12 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
     styles = {x.id: x for x in data.style_cards}
     fact_ids = {x.id for x in data.facts}
     facts_by_id = {x.id: x for x in data.facts}
+    if data.canon_fact_revision_links and not allow_original_canon:
+        raise ValueError('Связи фактов требуют восстановления с исходными ID и доказательствами')
+    if data.canon_fact_revision_links:
+        from .canon_fact_link import verify_archive_record
+        for link in data.canon_fact_revision_links:
+            verify_archive_record(link, data, revs, reports, commits, facts_by_id)
     from .omission_proposals import validate_portable_evidence
     omission_groups, canonical_counts = {}, {}
     for archived in data.archived_omission_proposals:
@@ -3328,6 +3358,7 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
                 data.world_events,
                 data.assertion_time_anchors,
                 data.canon_commits,
+                data.canon_fact_revision_links,
                 data.releases,
                 data.chapters,
                 data.audits,
@@ -3509,6 +3540,13 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
                     created_at=x.created_at,
                 )
             )
+        db.flush()
+        from .canon_fact_link import CanonFactLink
+        for x in data.canon_fact_revision_links:
+            db.add(CanonFactLink(id=ids[x.id], project_id=p.id, scene_id=ids[x.scene_id],
+                before_revision_id=ids[x.before_revision_id], after_revision_id=ids[x.after_revision_id],
+                before_report_id=ids[x.before_report_id], after_report_id=ids[x.after_report_id],
+                evidence=x.evidence, evidence_sha256=x.evidence_sha256))
         db.flush()
         for x in data.chapters:
             db.add(

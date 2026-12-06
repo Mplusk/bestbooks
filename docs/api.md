@@ -123,6 +123,7 @@
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/candidate-resolution-history` | Imported History |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/canon-append` | Append To Canon |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/canon-fact-correspondence` | Fact Correspondence |
+| POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/canon-fact-correspondence` | Record Fact Correspondence |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/checks` | List Checks |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/checks` | Check Scene |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/correction-snapshot-reviews` | Queue Snapshot Review |
