@@ -22,7 +22,8 @@ def test_continue_after_proven_writer_without_rewriting(trace_job, monkeypatch, 
         book = db.get(literature.Scene, db.get(jobs.Run, old_id).scene_id).book_id
     scene = client.post(P + f'/projects/{project}/books/{book}/scenes', json={'title': 'Новая', 'text': ''}).json()
     binding = {'provider':'ollama', 'model':'synthetic', 'family':'test', 'fallbacks':[]}
-    reviewer = {'provider':'ollama', 'model':'synthetic-reviewer', 'family':'test', 'fallbacks':[]}
+    reviewer = {'provider':'ollama', 'model':'synthetic-reviewer', 'resolved_model':'synthetic-reviewer',
+                'family':'test', 'fallbacks':[]}
     with factory.begin() as db:
         source = jobs.scene_context(db, project, scene['id'])
         routing = {'scene_pipeline':'local-preflight-v1',
@@ -75,6 +76,16 @@ def test_continue_after_proven_writer_without_rewriting(trace_job, monkeypatch, 
         assert run.routing['sequence'][0]=='scene_local_preflight'
         assert run.source['scene_revision_id']!=source['scene_revision_id']
         from bookfactory import writer_resume
+        assert writer_resume.reviewers_resolved_independent(db,db.get(jobs.Run,origin_id),run.routing)
+        same=copy.deepcopy(run.routing)
+        same['bindings']['continuity_reviewer']['resolved_model']='synthetic'
+        assert not writer_resume.reviewers_resolved_independent(db,db.get(jobs.Run,origin_id),same)
+        missing=copy.deepcopy(run.routing)
+        missing['bindings']['style_reviewer'].pop('resolved_model')
+        assert not writer_resume.reviewers_resolved_independent(db,db.get(jobs.Run,origin_id),missing)
+        fallback=copy.deepcopy(run.routing)
+        fallback['bindings']['style_reviewer']['fallbacks']=[{'provider':'ollama','model':'alias','resolved_model':'synthetic'}]
+        assert not writer_resume.reviewers_resolved_independent(db,db.get(jobs.Run,origin_id),fallback)
         replacement=SimpleNamespace(**{key:getattr(run,key) for key in ('id','kind','project_id','scene_id',
             'retry_of','source','instructions','body_hash','stage','steps')},
             routing={**copy.deepcopy(run.routing),'configuration':{'tampered':True}})
