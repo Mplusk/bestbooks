@@ -45,7 +45,13 @@ def build(postgres, monkeypatch):
         'extractor':{'provider':'deepseek','model':'fake-extractor'},
         'continuity_reviewer':{'provider':'ollama','model':'fake','family':'test','credential_generation':1,'fallbacks':[]}}}
     old_id, plan_id, cp_id, dispatch_id, report_id=(literature.uid() for _ in range(5))
-    plan={'role':'continuity_reviewer','source_snapshot':source,'routing_snapshot':routing,'revision_id':scene['revision_id']}
+    plan={'method':'review-stage-plan-v1','project_id':project,'run_id':old_id,'scene_id':scene['id'],
+          'revision_id':scene['revision_id'],'stage_index':1,'fence':1,'role':'continuity_reviewer',
+          'source_snapshot':source,'routing_snapshot':routing,
+          'source_manifest_hash':literature.manifest_hash(source),'routing_hash':literature.manifest_hash(routing),
+          'binding_hash':literature.manifest_hash(routing['bindings']['continuity_reviewer']),
+          'request_hash':None,'prompt_hash':None,'schema_hash':None,'predecessor_hashes':[],
+          'request_builder_sha256':'0'*64}
     plan_hash=literature.manifest_hash(plan)
     dispatch={'method':'review-stage-dispatch-v1','plan_id':plan_id,'plan_hash':plan_hash,
               'request_hash':None,'prompt_hash':None,'schema_hash':None}

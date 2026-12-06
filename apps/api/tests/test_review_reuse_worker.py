@@ -92,6 +92,12 @@ def test_review_resume_avoids_even_token_counter_and_preserves_provenance(site, 
         assert step['origin_run_id'] == old_id and step['reuse_decision_id']
         assert review_reuse.valid_materialized(s,run,'continuity_reviewer',step)
         assert s.get(literature.Validation,step['validation_id'])
+        run.steps = [*run.steps, style]
+        assert jobs.recent_verified_reviews(s, run) == [step, style]
+        damaged = {**step, 'output': {'findings':[{'quote':'подмена'}]}}
+        run.steps = [run.steps[0], damaged, style]
+        assert jobs.recent_verified_reviews(s, run) == [style]
+        run.steps = [run.steps[0], step]
         revision = s.get(literature.Revision, source['scene_revision_id'])
         selected = {'extractor':run.steps[0], 'continuity_reviewer':step, 'style_reviewer':style}
         assert literature.independent_scene_review(s,run,revision,selected,run.steps)
