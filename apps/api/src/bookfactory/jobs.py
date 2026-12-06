@@ -1931,6 +1931,11 @@ def action(
         )
     if action == "pause" and status in {"queued", "running", "waiting_retry"}:
         r.status = "pause_requested" if status == "running" else "paused_user"
+    elif action == "resume" and reuse and status == "paused_review":
+        from .review_reuse import safe_initial_resume
+        if not safe_initial_resume(db,r):
+            raise HTTPException(409, "Продолжение доступно только до первой отправки при неизменном подтверждённом источнике")
+        r.status, r.error, r.due = "queued", None, 0
     elif action == "resume" and status in {"paused_user", "paused_provider"}:
         # Preserve provider cooldown and consumed attempts after an owner pause.
         if status == "paused_provider" and r.error in {

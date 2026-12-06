@@ -66,6 +66,39 @@ def test_resume_route_requires_owner_and_csrf_without_side_effects(site, monkeyp
     assert before == after and not calls
 
 
+def test_test_transport_is_rejected_before_reuse_intent(trace_job, monkeypatch):
+    client, factory, _, _, old_id, _ = trace_job
+    monkeypatch.setattr(stage_checkpoints, 'REVIEW_CHECKPOINTS_AVAILABLE', True)
+    monkeypatch.setattr(review_reuse, 'REVIEW_REUSE_ENABLED', True)
+    deliveries = []
+    class TestAdapter:
+        attempt_log = []
+        def count_tokens(self,*_): deliveries.append('count'); return 1
+        def generate(self, model, family, *args, **kwargs):
+            deliveries.append('generate')
+            output = {'facts':[]} if model == 'selected' else {
+                'findings':[], 'summary':'ok', 'extraction_coverage':{'status':'PASS','reason':'ok'},
+                'plan_compliance':{'status':'PASS','reason':'ok','quote':'Рассвет.'},
+                'extraction_span_assessments':[]}
+            return Result(json.dumps(output), 'version-' + model, 'test-response', {})
+        def close(self): pass
+    monkeypatch.setattr(jobs, 'adapter', lambda _connection: TestAdapter())
+    jobs.execute.run(old_id); jobs.execute.run(old_id)
+    with factory.begin() as s:
+        old = s.get(jobs.Run,old_id)
+        assert old.stage == 2 and old.steps[-1]['transport'] == 'test'
+        old.status = 'succeeded'; old.error = None
+        before = set(s.scalars(select(jobs.Run.id)))
+    deliveries.clear()
+    info = client.get(P + f'/jobs/{old_id}/stage-checkpoints').json()
+    assert info['resume_enabled'] is True and info['checkpoints'][0]['resume_candidate'] is False
+    response = client.post(P + f'/jobs/{old_id}/resume-review-from/1', headers={'Idempotency-Key':'no-test-origin'})
+    assert response.status_code == 409 and not deliveries
+    with factory() as s:
+        assert set(s.scalars(select(jobs.Run.id))) == before
+        assert not s.scalar(select(stage_checkpoints.StageReuseIntent.id))
+
+
 def test_http_resume_reuses_review_without_provider_delivery(trace_job, monkeypatch, tmp_path):
     client, factory, project, _, old_id, _ = trace_job
     monkeypatch.setattr(stage_checkpoints, 'REVIEW_CHECKPOINTS_AVAILABLE', True)
@@ -129,6 +162,27 @@ def test_http_resume_reuses_review_without_provider_delivery(trace_job, monkeypa
     new_id = response.json()['id']
     repeated = client.post(P + f'/jobs/{old_id}/resume-review-from/1', headers={'Idempotency-Key':'review-resume'})
     assert repeated.status_code == 202 and repeated.json()['id'] == new_id
+    # A lost response can be recovered without creating a job even if reuse is
+    # later switched off or the original Validation becomes unavailable.
+    monkeypatch.setattr(review_reuse, 'REVIEW_REUSE_ENABLED', False)
+    with factory.begin() as s:
+        s.get(literature.Validation,validation_id).coverage = {**original_coverage,'summary':'changed'}
+    repeated = client.post(P + f'/jobs/{old_id}/resume-review-from/1', headers={'Idempotency-Key':'review-resume'})
+    assert repeated.status_code == 202 and repeated.json()['id'] == new_id and not deliveries
+    jobs.execute.run(new_id)
+    with factory() as s:
+        assert s.get(jobs.Run,new_id).status == 'paused_review' and s.get(jobs.Run,new_id).fence == 0
+    assert client.post(P + f'/jobs/{new_id}/resume').status_code == 409
+    with factory.begin() as s:
+        s.get(literature.Validation,validation_id).coverage = original_coverage
+    monkeypatch.setattr(review_reuse, 'REVIEW_REUSE_ENABLED', True)
+    with factory.begin() as s:
+        s.get(jobs.Run,new_id).fence = 1
+    assert client.post(P + f'/jobs/{new_id}/resume').status_code == 409
+    with factory.begin() as s:
+        s.get(jobs.Run,new_id).fence = 0
+    continued = client.post(P + f'/jobs/{new_id}/resume')
+    assert continued.status_code == 200 and continued.json()['status'] == 'queued' and not deliveries
     duplicate = client.post(P + f'/jobs/{old_id}/resume-review-from/1', headers={'Idempotency-Key':'another-key'})
     assert duplicate.status_code == 409 and not deliveries
     path=P+f'/projects/{project}/archive-export'

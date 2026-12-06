@@ -302,6 +302,8 @@ def list_checkpoints(run_id: str, db: Session = Depends(get_db)):
             try:
                 from .portable_stage_checkpoint import build
                 build(run, plan, dispatch, row, validation)
+                if not review_reuse.origin_identity(run, value.get('role'), records[0]):
+                    supported = False
             except (ValueError,TypeError,KeyError,AttributeError):
                 supported = False
         if not REVIEW_CHECKPOINTS_AVAILABLE or not review_reuse.REVIEW_REUSE_ENABLED:
