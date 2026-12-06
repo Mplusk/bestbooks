@@ -178,3 +178,36 @@ def test_result_migration_refuses_mutation_and_nonempty_downgrade(monkeypatch):
         with pytest.raises(RuntimeError, match='Cannot discard'):
             module.downgrade()
     engine.dispose()
+
+
+def test_portable_batch_disclosure_is_inert_and_tamper_evident(monkeypatch):
+    from types import SimpleNamespace
+    from bookfactory import portable_batch_disclosure
+    snapshot, results = sample()
+    snapshot['previous_pin']['run_id'] = 'old-run'
+    for result in results: result['snapshot_hash'] = literature.manifest_hash(snapshot)
+    intent = SimpleNamespace(id='intent',project_id='p',run_id='new-run',source_run_id='old-run',
+        snapshot=snapshot,snapshot_sha256=literature.manifest_hash(snapshot))
+    rows = [SimpleNamespace(id=f'result-{i}',project_id='p',intent_id=intent.id,ordinal=i,
+                            result=result,result_sha256=literature.manifest_hash(result))
+            for i,result in enumerate(results,1)]
+    revisions={'r1':SimpleNamespace(id='r1',scene_id='s1',text=snapshot['previous_text'],
+                                    sha256=literature.digest(snapshot['previous_text'])),
+               'r2':SimpleNamespace(id='r2',scene_id='s2',text='',sha256=literature.digest(''))}
+    bundle=portable_batch_disclosure.capture(intent,rows)
+    with pytest.raises(ValueError): portable_batch_disclosure.verify(bundle,'p',revisions)
+    validate=scene_disclosure.validate_result
+    def test_identity(s, binding, result):
+        assert result['transport'] == 'test'
+        return validate(s,binding,{**result,'transport':'provider'})
+    monkeypatch.setattr(scene_disclosure, 'validate_result', test_identity)
+    monkeypatch.setattr(literature, 'distinct_scene_reviewers', lambda a,b: a['actual_model'] != b['actual_model'])
+    assert portable_batch_disclosure.verify(bundle,'p',revisions)['can_disclose'] is False
+    forged=copy.deepcopy(bundle)
+    forged['value']['snapshot']['previous_text'] += '!'
+    forged['value']['snapshot_sha256']=literature.manifest_hash(forged['value']['snapshot'])
+    forged['sha256']=literature.manifest_hash(forged['value'])
+    with pytest.raises(ValueError): portable_batch_disclosure.verify(forged,'p',revisions)
+    forged=copy.deepcopy(bundle); forged['value']['results'][0]['ordinal']=2
+    forged['sha256']=literature.manifest_hash(forged['value'])
+    with pytest.raises(ValueError): portable_batch_disclosure.verify(forged,'p',revisions)
