@@ -1940,6 +1940,10 @@ def action(
         from .campaigns import uncertain_campaign_run
         if uncertain_campaign_run(r):
             raise HTTPException(409, 'История запуска содержит неизвестный исход или исчерпанный лимит попыток')
+        from .batch_draft_guard import validate_completed_stages
+        try: validate_completed_stages(r)
+        except (ValueError,TypeError,KeyError,AttributeError) as exc:
+            raise HTTPException(409, 'История выполненных этапов не подтверждена') from exc
     if reuse or pipeline:
         if (r.fence, r.status, r.routing) != original:
             raise HTTPException(409, "Задание изменилось; повторите команду позже")
@@ -2775,6 +2779,12 @@ def execute(id):
                     for step in (r.steps if isinstance(r.steps,list) else []))
                 r.status,r.error,r.lease = ('unknown_remote_outcome' if unknown else 'paused_review'), \
                     ('unknown_remote_outcome' if unknown else 'История запуска не допускает повтор'),0
+                log(db,r)
+                return
+            from .batch_draft_guard import validate_completed_stages
+            try: validate_completed_stages(r)
+            except (ValueError,TypeError,KeyError,AttributeError):
+                r.status,r.error,r.lease = 'paused_review','История выполненных этапов не подтверждена',0
                 log(db,r)
                 return
         from . import scene_resume

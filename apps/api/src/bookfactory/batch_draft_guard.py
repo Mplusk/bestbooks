@@ -278,6 +278,42 @@ def warning_snapshot(db, campaign):
     return warnings, True
 
 
+def validate_completed_stages(run):
+    """Reject a resumed cursor that skips or duplicates successful stages.
+
+    This verifies the structural prefix and each saved model identity. It is
+    not a portable immutable checkpoint and does not authorize disclosure.
+    """
+    from . import literature
+    routing = run.routing if isinstance(run.routing,dict) else {}
+    sequence = routing.get('sequence')
+    if (not isinstance(sequence,list) or not sequence or sequence[0] != 'writer'
+        or any(not isinstance(role,str) or not role for role in sequence)
+        or type(run.stage) is not int or run.stage < 0 or run.stage >= len(sequence)
+        or not isinstance(run.steps,list) or any(not isinstance(step,dict) for step in run.steps)):
+        raise ValueError('Не подтверждена последовательность этапов')
+    for step in run.steps:
+        if step.get('role') in sequence and step.get('status') in ('succeeded','reused'):
+            if type(step.get('stage_index')) is not int or not 0 <= step['stage_index'] <= run.stage:
+                raise ValueError('Нарушена история выполненных этапов')
+    for index in range(run.stage + 1):
+        finished = [step for step in run.steps if step.get('stage_index') == index
+                    and step.get('status') in ('succeeded','reused')]
+        if index == run.stage:
+            if finished: raise ValueError('Текущий этап уже выполнен')
+            continue
+        if len(finished) != 1 or finished[0].get('role') != sequence[index]:
+            raise ValueError('Нарушена история выполненных этапов')
+        role = sequence[index]
+        if role == 'quality_verifier': role = routing.get('quality_verifier_role')
+        if role == 'quality' and finished[0].get('reviewer_role'): role = finished[0]['reviewer_role']
+        if role in {'regression_previous','regression_original'}:
+            bindings = routing.get('bindings',{})
+            role = 'regression_reviewer' if isinstance(bindings,dict) and 'regression_reviewer' in bindings else 'style_reviewer'
+        if not isinstance(role,str) or not literature.scene_step_identity(run,role,finished[0]):
+            raise ValueError('Не подтверждена модель выполненного этапа')
+
+
 def validate_campaign_pins(db, run):
     """Re-read every frozen prior draft while holding nonblocking row locks."""
     from sqlalchemy import select

@@ -728,6 +728,11 @@ def campaign_action(
                 raise HTTPException(409, "Этот запуск нельзя продолжить автоматически")
             if obj.config_snapshot.get("campaign_workflow_mode") == "batch_draft" and uncertain_campaign_run(run):
                 raise HTTPException(409, "История запуска содержит неизвестный исход или исчерпанный лимит попыток")
+            if obj.config_snapshot.get("campaign_workflow_mode") == "batch_draft":
+                from .batch_draft_guard import validate_completed_stages
+                try: validate_completed_stages(run)
+                except (ValueError,TypeError,KeyError,AttributeError) as exc:
+                    raise HTTPException(409, "История выполненных этапов не подтверждена") from exc
             if obj.config_snapshot.get("campaign_workflow_mode") and run.error == "unknown_remote_outcome":
                 raise HTTPException(409, "Исход предыдущего запроса неизвестен; автоматический повтор остановлен")
             if run.error in {"attempt_budget_exhausted", "retry_after_unrepresentable"}:
