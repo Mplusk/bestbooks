@@ -87,6 +87,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import literature, semantic, lqe_edits, lqe_regression, lqe_quality, stage_checkpoints
+from . import scene_pipeline_intent
 from . import lqe_specialists as specialists
 from .adapters import (
     DeepSeekAdapter,
@@ -527,6 +528,7 @@ class TaskInput(BaseModel):
     reuse_expected_revision_id: str | None = Field(default=None, min_length=1, max_length=36)
     expected_book_id: str | None = Field(default=None, min_length=1, max_length=36)
     expected_revision_id: str | None = Field(default=None, min_length=1, max_length=36)
+    scene_pipeline: Literal['local-preflight-v1'] | None = None
 
 
 class SnapshotReviewItem(BaseModel):
@@ -1135,10 +1137,15 @@ def start(db, data, key=None, retry_of=None, commit=True):
         )
         if previous and previous.body_hash != h:
             raise HTTPException(409, "Ключ запроса уже использован для другой задачи")
+        if previous and data.scene_pipeline and not scene_pipeline_intent.valid(db,previous):
+            raise HTTPException(409, 'Не подтверждён снимок конвейера')
         return previous
 
     if key and (old := existing()):
         return old
+    if data.scene_pipeline and (data.kind not in {'review','write'} or data.branch_id is not None
+                                or data.reuse_extraction_run_id or data.comparison):
+        raise HTTPException(422, 'Локальная проверка доступна для новой сценовой задачи основной ветки')
     # Lock every source, including API callers without a revision precondition.
     # Revalidation may already hold the project lock, whereas retry holds the
     # run first; skip a busy row instead of creating a project/run deadlock.
@@ -1458,6 +1465,13 @@ def start(db, data, key=None, retry_of=None, commit=True):
             routing["bindings"][role]["provider"] in authors for role in roles if role in (*REVIEWERS, *specialists.ROLES)
         ):
             raise HTTPException(409, "Профиль требует другого провайдера для проверки этого текста")
+    if data.scene_pipeline:
+        from .review_reuse import non_google_routes
+        from .scene_pipeline_preflight import ROLE
+        if not non_google_routes(routing):
+            raise HTTPException(409, 'Для этого конвейера нужны модели без Google, включая резервные')
+        routing['scene_pipeline'] = data.scene_pipeline
+        routing['sequence'] = [item for role in routing['sequence'] for item in ((ROLE, role) if role == 'extractor' else (role,))]
     r = Run(
         id=uid(),
         project_id=data.project_id,
@@ -1500,6 +1514,9 @@ def start(db, data, key=None, retry_of=None, commit=True):
             with db.begin_nested():
                 db.add(r)
                 db.flush()
+                if data.scene_pipeline:
+                    try: scene_pipeline_intent.attach(db,r)
+                    except (ValueError,TypeError) as exc: raise HTTPException(409,'Не удалось зафиксировать источник конвейера') from exc
                 log(db, r)
                 db.flush()
         except IntegrityError:
@@ -1510,6 +1527,9 @@ def start(db, data, key=None, retry_of=None, commit=True):
     db.add(r)
     try:
         db.flush()
+        if data.scene_pipeline:
+            try: scene_pipeline_intent.attach(db,r)
+            except (ValueError,TypeError) as exc: raise HTTPException(409,'Не удалось зафиксировать источник конвейера') from exc
         log(db, r)
         db.commit()
     except IntegrityError:
@@ -1860,6 +1880,17 @@ def action(
         "paused_provider",
         "succeeded",
     } or (status == "paused_review" and r.kind == "review")):
+        intent = db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+            scene_pipeline_intent.ScenePipelineIntent.run_id == r.id
+        ))
+        marker = r.routing.get("scene_pipeline")
+        if intent or marker:
+            if not scene_pipeline_intent.valid(db, r, intent):
+                raise HTTPException(409, "История конвейера повреждена; повтор заблокирован")
+            if (status == "unknown_remote_outcome" or r.error == "unknown_remote_outcome"
+                or any(step.get("status") == "unknown_remote_outcome" or step.get("error") == "unknown_remote_outcome"
+                       for step in r.steps if isinstance(step, dict))):
+                raise HTTPException(409, "Исход вызова неизвестен; автоматический повтор заблокирован")
         return show(
             start(
                 db,
@@ -1871,6 +1902,7 @@ def action(
                     branch_id=r.source.get("branch_id"),
                     routing_override=r.routing.get("run_override"),
                     comparison=r.routing.get("comparison"),
+                    scene_pipeline=marker,
                 ),
                 retry_of=r.id,
             ),
@@ -2594,6 +2626,13 @@ def execute(id):
         r = locked(db, id)
         if not r or r.status != "queued":
             return
+        pipeline_intent = db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+            scene_pipeline_intent.ScenePipelineIntent.run_id == r.id))
+        if pipeline_intent is not None or (isinstance(r.routing,dict) and 'scene_pipeline' in r.routing):
+            if not scene_pipeline_intent.valid(db,r,pipeline_intent):
+                r.status,r.error,r.lease = 'paused_stale','Не подтверждён снимок сценового конвейера',0
+                log(db,r)
+                return
         reuse_intent = db.scalar(select(stage_checkpoints.StageReuseIntent).where(stage_checkpoints.StageReuseIntent.run_id == r.id))
         if reuse_intent is not None or (isinstance(r.routing,dict) and 'review_reuse' in r.routing):
             from . import review_reuse
@@ -2627,6 +2666,20 @@ def execute(id):
             r.due = now() + 5
             return
         role = r.routing.get("sequence", PIPELINES[r.kind])[r.stage]
+        if r.routing.get('scene_pipeline') == 'local-preflight-v1':
+            from .scene_pipeline_preflight import ROLE, extraction_allowed, run_local
+            if role == ROLE:
+                run_local(db,r)
+                return
+            if role == 'extractor':
+                allowed = extraction_allowed(db,r)
+                if allowed is not True:
+                    if allowed is None:
+                        r.status,r.error,r.lease,r.due = 'queued',None,0,now()+5
+                    else:
+                        r.status,r.error,r.lease = 'paused_stale','Нет актуальной локальной проверки перед извлечением',0
+                    log(db,r)
+                    return
         if role == "editor" and (reason := lqe_edits.repair_limit_reason(r)):
             r.status, r.error, r.lease = "paused_review", reason, 0
             log(db, r)
@@ -3017,6 +3070,9 @@ def execute(id):
                                 r.steps = [*r.steps[:-1], dict(record)]
                                 r.source = scene_context(db, r.project_id, r.scene_id, branch_id)
                                 more = [*PIPELINES["review"], *specialists.passes(r.routing["bindings"]), "quality", "quality_verifier"]
+                                if r.routing.get('scene_pipeline') == 'local-preflight-v1':
+                                    from .scene_pipeline_preflight import ROLE
+                                    more.insert(0,ROLE)
                             else:
                                 more = ["regression_previous" if role == "editor" else "regression_original"]
                             r.routing = {**r.routing, "sequence": [*r.routing["sequence"], *more]}

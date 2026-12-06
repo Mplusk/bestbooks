@@ -176,6 +176,7 @@ def test_expiry_and_throttle(site, monkeypatch):
         ("openai_gemini", 0, "legacy_quality"),
         ("openai_gemini", 0, "legacy_unblind"),
         ("openai_gemini", 0, "independent_blocker"),
+        ("openai_deepseek", 1, "local_pipeline"),
     ],
 )
 def test_catalog_routing_and_durable_jobs(
@@ -378,7 +379,7 @@ def test_catalog_routing_and_durable_jobs(
     if specialists:
         for role in ("dialogue_expert","literary_critic","final_reviewer"):
             bindings[role] = bindings["style_reviewer"]
-    result = client.put(P + "/routing", json={"preset": preset, "bindings": bindings})
+    result = client.put(P + "/routing", json={"preset": "custom" if scenario == "local_pipeline" else preset, "bindings": bindings})
     assert result.status_code == 200, result.text
     project = client.post(P + "/projects", json={"title": "Архив"}).json()["id"]
     book = client.post(
@@ -410,6 +411,7 @@ def test_catalog_routing_and_durable_jobs(
         == 200
     )
     data = {"project_id": project, "scene_id": scene, "kind": "write"}
+    if scenario == "local_pipeline": data['scene_pipeline'] = 'local-preflight-v1'
     req = lambda data: client.post(
         P + "/jobs", json=data, headers={"Idempotency-Key": "test-run"}
     )
@@ -499,10 +501,25 @@ def test_catalog_routing_and_durable_jobs(
     # fact extraction from the version before the edit.
     for index, step in enumerate(steps):
         if step.get("role") in {"regression_previous", "regression_original"} and step.get("result_revision_id"):
-            following = steps[index + 1:index + 4]
+            following = steps[index + 1:index + (5 if scenario == 'local_pipeline' else 4)]
+            if scenario == 'local_pipeline':
+                assert following[0]['role'] == 'scene_local_preflight'
+                assert following[0]['revision_id'] == step['result_revision_id']
+                following = following[1:]
             assert [item["role"] for item in following] == ["extractor", "continuity_reviewer", "style_reviewer"]
             assert all(item.get("target_revision_id") == step["result_revision_id"] for item in following)
     assert roles[-1] == "final_validate"
+    if scenario == 'local_pipeline':
+        assert roles.count('scene_local_preflight') == applied + 1
+        import io, zipfile
+        exported = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
+        assert exported.status_code == 200, exported.text
+        with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
+            data = json.loads(archive.read('project.json'))
+        local_history = [h['data']['archived_scene_preflight']['record'] for h in data['history'] if h['kind'] == 'scene_preflight']
+        assert len(local_history) == 2
+        assert local_history[0]['revision_id'] != local_history[1]['revision_id']
+        assert local_history[0]['source_snapshot']['text'] != local_history[1]['source_snapshot']['text']
     if scenario == "normal":
         assert steps[-1]["status"] == "INCONCLUSIVE"
         assert "independent_review" in steps[-1]["output"]["coverage"]["not_run"]

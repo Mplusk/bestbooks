@@ -1,0 +1,186 @@
+"""Synthetic workers and transports only; no external AI or Google API."""
+import copy
+import json
+import io
+import hashlib
+import zipfile
+import pytest
+from sqlalchemy import select
+from bookfactory import jobs, literature, scene_pipeline_intent, scene_pipeline_preflight as local
+from bookfactory.adapters import Result
+from test_private_workspace import P, site  # noqa:F401
+from test_job_model_trace import trace_job  # noqa:F401
+from test_restore_original_ids import client_for, post_archive
+
+
+def start_local(client, factory, old_id, project):
+    with factory() as s:
+        old=s.get(jobs.Run,old_id); scene=old.scene_id
+    result=client.post(P+'/jobs',json={'project_id':project,'scene_id':scene,'kind':'review',
+                                    'scene_pipeline':'local-preflight-v1'},headers={'Idempotency-Key':'local-run'})
+    assert result.status_code==202, result.text
+    return result.json()['id'],scene
+
+
+def test_local_stage_runs_before_extraction_without_network(trace_job,monkeypatch):
+    client,factory,project,_,old_id,_=trace_job
+    run_id,_=start_local(client,factory,old_id,project)
+    calls=[]
+    class Transport:
+        attempt_log=[]
+        def count_tokens(self,*a): calls.append('count'); return 1
+        def generate(self,model,family,*a,**k): calls.append('generate'); return Result(json.dumps({'facts':[]}), 'version-'+model,'fixture',{})
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _c:Transport())
+    jobs.execute.run(run_id)
+    assert calls==[]
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.stage==1 and run.status=='queued'
+        assert run.routing['sequence'][:2]==[local.ROLE,'extractor']
+        step=run.steps[0]
+        assert step['transport']=='local' and step['output']['word_count']==1
+        assert 'PASS' not in str(step['output'])
+        assert local.verify(step,run.source,run.project_id,run.scene_id,0,s.get(literature.Revision,step['revision_id']))
+        assert s.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run_id))
+    jobs.execute.run(run_id)
+    assert calls==['count','generate']
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.stage==2 and run.steps[-1]['role']=='extractor' and run.steps[-1]['transport']=='test'
+
+
+@pytest.mark.parametrize('damage',['source','record','marker','unknown'])
+def test_stale_or_unknown_never_delivers_an_extractor_request(trace_job,monkeypatch,damage):
+    client,factory,project,_,old_id,_=trace_job
+    run_id,scene=start_local(client,factory,old_id,project)
+    calls=[]; monkeypatch.setattr(jobs,'adapter',lambda _c: calls.append('network'))
+    jobs.execute.run(run_id)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id)
+        if damage=='record':
+            steps=copy.deepcopy(run.steps); steps[0]['output']['word_count']=999; run.steps=steps
+        elif damage=='marker':
+            run.routing={k:v for k,v in run.routing.items() if k != 'scene_pipeline'}
+        elif damage=='unknown':
+            run.status='unknown_remote_outcome'; run.error='unknown_remote_outcome'
+        revision=run.source['scene_revision_id']
+    if damage=='source':
+        changed=client.put(P+f'/projects/{project}/scenes/{scene}',json={'expected_revision_id':revision,'text':'Новый текст.'})
+        assert changed.status_code==200
+    if damage=='unknown':
+        assert client.post(P+f'/jobs/{run_id}/resume').status_code==409
+        assert client.post(P+f'/jobs/{run_id}/retry').status_code==409
+    if damage=='marker':
+        with factory.begin() as s:
+            s.get(jobs.Run,run_id).status='failed'
+        assert client.post(P+f'/jobs/{run_id}/retry').status_code==409
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status in {'paused_stale','unknown_remote_outcome','failed'} and run.stage==1
+    assert not calls
+
+
+@pytest.mark.parametrize('status',['queued','unknown_remote_outcome'])
+def test_unfinished_intent_archived_without_reactivation(trace_job,tmp_path,status):
+    client,factory,project,_,old_id,_=trace_job
+    run_id,_=start_local(client,factory,old_id,project)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id); run.status=status
+        if status=='unknown_remote_outcome': run.error=status
+    archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+    assert archive.status_code==200,archive.text
+    with zipfile.ZipFile(io.BytesIO(archive.content)) as z:
+        history=json.loads(z.read('project.json'))['history']
+    assert len([h for h in history if h['kind']=='scene_pipeline_intent'])==1
+    restored,engine=client_for(tmp_path/(status+'.db'))
+    try:
+        result=post_archive(restored,archive.content)
+        assert result.status_code==201,result.text
+        from sqlalchemy.orm import Session
+        with Session(engine) as s:
+            assert s.scalar(select(jobs.Run.id)) is None
+            assert s.scalar(select(scene_pipeline_intent.ScenePipelineIntent.id)) is None
+    finally:
+        restored.close(); engine.dispose()
+
+
+def test_protected_fragment_failure_is_not_a_quality_pass():
+    source={'project_id':'p','scene_id':'s','scene_revision_id':'r','text':'Сцена.',
+            'protected':[{'quote':'Отсутствует'}]}
+    record=local.build(source,'p','s',0)
+    assert record['status']=='failed' and not record['output']['protected_ok']
+    assert record['transport']=='local' and 'PASS' not in str(record['output'])
+
+
+def test_local_evidence_is_inert_through_two_archive_restores(trace_job,tmp_path):
+    client,factory,project,_,old_id,_=trace_job
+    run_id,_=start_local(client,factory,old_id,project)
+    jobs.execute.run(run_id)
+    path=P+f'/projects/{project}/archive-export'
+    assert client.get(path).status_code==409
+    archive=client.get(path+'?include_evidence=true')
+    assert archive.status_code==200,archive.text
+    with zipfile.ZipFile(io.BytesIO(archive.content)) as z:
+        entries={name:z.read(name) for name in z.namelist()}
+    data=json.loads(entries['project.json'])
+    evidence=[h for h in data['history'] if h['kind'] in {'scene_pipeline_intent','scene_preflight'}]
+    assert len(evidence)==2
+    # Recomputing the outer checksum does not hide a changed observation.
+    bad=copy.deepcopy(data)
+    node=next(h for h in bad['history'] if h['kind']=='scene_preflight')
+    node['data']['archived_scene_preflight']['record']['output']['word_count']=999
+    from bookfactory.archive_full import Archive
+    payload=Archive.model_validate(bad).model_dump_json().encode()
+    manifest=json.loads(entries['manifest.json']); manifest['sha256']=hashlib.sha256(payload).hexdigest()
+    damaged=io.BytesIO()
+    with zipfile.ZipFile(damaged,'w',zipfile.ZIP_DEFLATED) as z:
+        for name,value in entries.items(): z.writestr(name,payload if name=='project.json' else json.dumps(manifest).encode() if name=='manifest.json' else value)
+    first,engine1=client_for(tmp_path/'pipeline-first.db')
+    second,engine2=client_for(tmp_path/'pipeline-second.db')
+    try:
+        assert post_archive(first,damaged.getvalue()).status_code in {400,409,422}
+        restored=post_archive(first,archive.content)
+        assert restored.status_code==201,restored.text
+        from sqlalchemy.orm import Session
+        with Session(engine1) as s:
+            assert s.scalar(select(jobs.Run.id)) is None
+            assert s.scalar(select(scene_pipeline_intent.ScenePipelineIntent.id)) is None
+        repeated=first.get(path+'?include_evidence=true')
+        assert repeated.status_code==200,repeated.text
+        restored2=post_archive(second,repeated.content)
+        assert restored2.status_code==201,restored2.text
+        repeated2=second.get(path+'?include_evidence=true')
+        assert repeated2.status_code==200,repeated2.text
+        with zipfile.ZipFile(io.BytesIO(repeated2.content)) as z: final=json.loads(z.read('project.json'))
+        assert [h for h in final['history'] if h['kind'] in {'scene_pipeline_intent','scene_preflight'}] == evidence
+    finally:
+        first.close(); second.close(); engine1.dispose(); engine2.dispose()
+
+
+def test_sqlite_migration_blocks_mutation_and_nonempty_downgrade(trace_job,monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    client,factory,project,_,old_id,_=trace_job
+    engine=factory.kw['bind']
+    if engine.dialect.name != 'sqlite': pytest.skip('SQLite-specific migration check')
+    path=Path(__file__).parents[1]/'alembic'/'versions'/'0061_scene_pipeline_intent.py'
+    spec=importlib.util.spec_from_file_location('pipeline_migration_sqlite_test',path)
+    migration=importlib.util.module_from_spec(spec); spec.loader.exec_module(migration)
+    with engine.begin() as connection:
+        scene_pipeline_intent.ScenePipelineIntent.__table__.drop(connection)
+        monkeypatch.setattr(migration,'op',Operations(MigrationContext.configure(connection)))
+        migration.upgrade()
+    start_local(client,factory,old_id,project)
+    for sql in ("UPDATE scene_pipeline_intents SET intent_hash='broken'",'DELETE FROM scene_pipeline_intents'):
+        with pytest.raises(DBAPIError):
+            with engine.begin() as connection: connection.execute(text(sql))
+    with engine.begin() as connection:
+        monkeypatch.setattr(migration,'op',Operations(MigrationContext.configure(connection)))
+        with pytest.raises(RuntimeError,match='Cannot discard'):
+            migration.downgrade()

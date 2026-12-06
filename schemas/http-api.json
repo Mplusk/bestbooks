@@ -3790,6 +3790,18 @@
               }
             ],
             "title": "Scene Id"
+          },
+          "scene_pipeline": {
+            "anyOf": [
+              {
+                "const": "local-preflight-v1",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scene Pipeline"
           }
         },
         "required": [

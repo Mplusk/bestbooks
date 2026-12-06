@@ -1008,6 +1008,7 @@ export function RunsPage() {
   const [runOverride, setRunOverride] = useState<Record<string, Binding> | null>(null);
   const [overridePending, setOverridePending] = useState(false);
   const [instructions, setInstructions] = useState('');
+  const [localPreflight, setLocalPreflight] = useState(false);
   const [error, setError] = useState<unknown>(null);
   useEffect(() => {
     if (selected) return;
@@ -1257,6 +1258,7 @@ export function RunsPage() {
                 kind,
                 instructions,
                 routing_override: runOverride,
+                ...((kind === 'write' || kind === 'review') && localPreflight ? {scene_pipeline:'local-preflight-v1'} : {}),
                 ...(kind === 'compare' ? {comparison: {
                   expected_revision_id: comparisonDraft?.revision || scenes.data?.find(s => s.id === scene)?.revision_id,
                   original: fields.get('original'), replacement: fields.get('replacement'),
@@ -1340,6 +1342,11 @@ export function RunsPage() {
                 Результаты сравнения и независимой проверки появятся в истории запуска.
               </p>
             )}
+            {(kind === 'write' || kind === 'review') && <label>
+              <input type="checkbox" checked={localPreflight} onChange={(e) => setLocalPreflight(e.target.checked)} />
+              Проверять текст локально перед извлечением фактов
+              <span className="muted">После правки проверка повторится на новой версии. Для этого запуска Google и резервные модели Google недоступны.</span>
+            </label>}
             {kind === 'quality' && (
               <p className="muted">
                 Две разные модели оценят текущую сцену по десяти критериям. Текст сохранится без изменений.

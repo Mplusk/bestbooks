@@ -10,13 +10,14 @@ from .jobs import PIPELINES, PROMPTS, PAIRS, Run
 from .lqe_specialists import ROLES as SPECIALIST_ROLES
 
 router = APIRouter(tags=["stage graph"])
-_ROLES = frozenset(PROMPTS) | frozenset(PAIRS) | frozenset(SPECIALIST_ROLES)
+_ROLES = frozenset(PROMPTS) | frozenset(PAIRS) | frozenset(SPECIALIST_ROLES) | {'scene_local_preflight'}
 _IDENTIFIER = re.compile(r"^[a-zA-Z0-9._:/-]{1,120}$")
 _PROVIDERS = frozenset({"openai", "deepseek", "gigachat", "ollama", "gemini"})
 _ACTIVE = {"running", "pause_requested", "cancel_requested"}
 _PAUSED = {"paused_user", "paused_provider", "paused_stale", "paused_review"}
 _STEP_STATES = {"succeeded", "reused", "failed", "deferred", "invalid_quote", "model_version_changed", "checkpoint_invalid"}
 _PHASES = {
+    'scene_local_preflight': 'deterministic',
     "writer": "draft", "extractor": "facts", "continuity_reviewer": "canon",
     "style_reviewer": "style", "quality": "style", "quality_verifier": "style",
     "editor": "edit", "regression_previous": "edit", "regression_original": "edit",
@@ -85,7 +86,7 @@ def describe(run):
 
         result = None
         if state == "recorded" and last:
-            transport = last.get("transport") if last.get("transport") in {"provider", "test"} else "unknown"
+            transport = last.get("transport") if last.get("transport") in {"provider", "test", "local"} else "unknown"
             provider = last.get("provider") if last.get("provider") in _PROVIDERS else None
             result = {"source": "reused" if last["status"] == "reused" else "recorded",
                       "origin_run_id": _safe(last.get("origin_run_id")) if last["status"] == "reused" else None,

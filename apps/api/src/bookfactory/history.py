@@ -60,6 +60,14 @@ def safe_data(kind, data, include_payload):
         return {"archived_semantic_guard": data["archived_semantic_guard"]} if (
             include_payload and isinstance(data, dict) and set(data) == {"archived_semantic_guard"}
         ) else {}
+    if kind == 'scene_preflight':
+        return {'archived_scene_preflight':data['archived_scene_preflight']} if (
+            include_payload and isinstance(data,dict) and set(data) == {'archived_scene_preflight'}
+        ) else {}
+    if kind == 'scene_pipeline_intent':
+        return {'archived_scene_pipeline_intent':data['archived_scene_pipeline_intent']} if (
+            include_payload and isinstance(data,dict) and set(data) == {'archived_scene_pipeline_intent'}
+        ) else {}
     if kind == "stage_attempt":
         return {"archived_stage_attempt": data["archived_stage_attempt"]} if (
             include_payload and isinstance(data, dict) and set(data) == {"archived_stage_attempt"}
