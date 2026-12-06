@@ -788,6 +788,11 @@ def export_archive(
 ):
     # Serialize the complete snapshot with project-scoped author writes.
     p = project(db, project_id, lock=True)
+    # Do not silently drop batch-disclosure history before its portable format
+    # is implemented. No worker creates these intents yet.
+    from .batch_disclosure import BatchDisclosureIntent
+    if db.scalar(select(BatchDisclosureIntent.id).where(BatchDisclosureIntent.project_id == project_id).limit(1)):
+        raise HTTPException(409, 'Экспорт намерений раскрытия пакетного черновика ещё не поддерживается')
     from .omission_canon import OmissionCanonProvenance
     if not include_evidence and db.scalar(select(OmissionCanonProvenance.id).where(OmissionCanonProvenance.project_id == project_id).limit(1)):
         raise HTTPException(409, "Экспорт происхождения канонических пропусков пока не поддерживается")

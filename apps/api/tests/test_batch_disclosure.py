@@ -6,6 +6,7 @@ import hashlib
 import pytest
 
 from bookfactory import batch_disclosure, literature, scene_disclosure
+from test_private_workspace import P, login, site  # noqa:F401
 
 
 def sample():
@@ -62,3 +63,66 @@ def test_snapshot_rejects_changed_inputs(field):
     if field == 'google': snapshot['bindings'][0]['provider'] = 'gemini'
     if field == 'sections': snapshot['sections'][0]['end'] -= 1
     with pytest.raises(ValueError): batch_disclosure.verify_snapshot(snapshot)
+
+
+def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypatch):
+    from sqlalchemy import select
+    from bookfactory import batch_draft_guard, jobs
+    client, mailbox, factory = site
+    login(client, mailbox)
+    project = client.post(P+'/projects', json={'title':'Тест'}).json()['id']
+    book = client.post(P+f'/projects/{project}/books', json={'title':'Книга'}).json()['id']
+    prior = client.post(P+f'/projects/{project}/books/{book}/scenes', json={'title':'Один','text':'Письмо лежало у окна.'}).json()
+    target = client.post(P+f'/projects/{project}/books/{book}/scenes', json={'title':'Два','text':''}).json()
+    branch = client.post(P+f'/projects/{project}/branches', json={'title':'Работа'}).json()['id']
+    snapshot, _ = sample()
+    snapshot.update(project_id=project, branch_id=branch)
+    previous, current, pin, steps = (snapshot[k] for k in ('previous_source','target_source','previous_pin','previous_steps'))
+    previous.update(project_id=project,branch_id=branch,scene_id=prior['id'],scene_revision_id=prior['revision_id'])
+    current.update(project_id=project,branch_id=branch,scene_id=target['id'],scene_revision_id=target['revision_id'])
+    steps[0]['result_revision_id'] = prior['revision_id']
+    pin.update(project_id=project,branch_id=branch,scene_id=prior['id'],revision_id=prior['revision_id'],
+               source_sha256=literature.manifest_hash(previous),steps_sha256=literature.manifest_hash(steps),run_id='prior-run')
+    with factory.begin() as db:
+        old = jobs.Run(id='prior-run',project_id=project,scene_id=prior['id'],kind='write',body_hash='a'*64,
+                       status='succeeded',source=copy.deepcopy(previous),routing={},steps=copy.deepcopy(steps))
+        run = jobs.Run(id='target-run',project_id=project,scene_id=target['id'],kind='write',body_hash='b'*64,
+                       status='queued',stage=0,source=copy.deepcopy(current),steps=[],routing={'batch_draft':{
+                           'cursor':1,'campaign_id':'c','pins':[copy.deepcopy(pin)]}})
+        db.add_all([old,run]); db.flush()
+        # Isolate intent binding/idempotency; campaign pin verification is not
+        # simulated as a successful real review or a provider response.
+        monkeypatch.setattr(batch_draft_guard, 'validate_campaign_pins', lambda *_: None)
+        intent = batch_disclosure.record_intent(db,run,snapshot)
+        assert batch_disclosure.record_intent(db,run,copy.deepcopy(snapshot)).id == intent.id
+        changed = copy.deepcopy(snapshot); changed['target_source']['text'] = 'изменено'
+        with pytest.raises(ValueError): batch_disclosure.record_intent(db,run,changed)
+        assert len(db.scalars(select(batch_disclosure.BatchDisclosureIntent)).all()) == 1
+    assert client.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code == 409
+
+
+def test_intent_migration_refuses_mutation_and_nonempty_downgrade(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.exc import DBAPIError
+    path = Path(__file__).parents[1]/'alembic'/'versions'/'0067_batch_disclosure_intents.py'
+    spec = importlib.util.spec_from_file_location('batch_disclosure_migration_test', path)
+    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    engine = create_engine('sqlite://')
+    with engine.begin() as conn:
+        conn.execute(text('CREATE TABLE literature_projects (id VARCHAR(36) PRIMARY KEY)'))
+        conn.execute(text('CREATE TABLE editorial_runs (id VARCHAR(36) PRIMARY KEY)'))
+        monkeypatch.setattr(module, 'op', Operations(MigrationContext.configure(conn)))
+        module.upgrade()
+        conn.execute(text("INSERT INTO batch_disclosure_intents VALUES ('i','p','r','s','{}','hash')"))
+    for sql in ("UPDATE batch_disclosure_intents SET snapshot_sha256='changed'", 'DELETE FROM batch_disclosure_intents'):
+        with pytest.raises(DBAPIError):
+            with engine.begin() as conn: conn.execute(text(sql))
+    with engine.begin() as conn:
+        monkeypatch.setattr(module, 'op', Operations(MigrationContext.configure(conn)))
+        with pytest.raises(RuntimeError, match='Cannot discard'):
+            module.downgrade()
+    engine.dispose()
