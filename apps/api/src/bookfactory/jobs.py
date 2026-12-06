@@ -2730,6 +2730,7 @@ class PreviewBuffer:
 
 @celery.task(name="bookfactory.execute", acks_late=True)
 def execute(id):
+    accepted_at_dispatch = None
     with SessionLocal.begin() as db, ExitStack() as scope:
         if db.get_bind().dialect.name == "postgresql":
             db.execute(sql_text("SELECT pg_advisory_xact_lock(681654112)"))
@@ -2913,6 +2914,31 @@ def execute(id):
                 r.status, r.error = "paused_stale", "Исходные данные изменились"
                 log(db, r)
                 return
+            if r.scene_id:
+                # The content snapshot does not necessarily include accepted
+                # heads. Keep both pointers for the response-side guard.
+                from .branches import Branch, BranchHead
+                project_guard=db.scalar(select(literature.Project).where(literature.Project.id==r.project_id)
+                    .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+                if project_guard is None:
+                    return
+                if project_guard.status!='active':
+                    r.status,r.error,r.lease='paused_stale','Проект архивирован',0
+                    log(db,r)
+                    return
+                branch=db.scalar(select(Branch).where(Branch.project_id==r.project_id,
+                    Branch.id==branch_id if branch_id else Branch.is_main.is_(True)))
+                scene_guard=db.scalar(select(literature.Scene).where(literature.Scene.id==r.scene_id,
+                    literature.Scene.project_id==r.project_id).with_for_update(skip_locked=True).execution_options(populate_existing=True))
+                head_guard=(db.scalar(select(BranchHead).where(BranchHead.branch_id==branch.id,BranchHead.scene_id==r.scene_id)
+                    .with_for_update(skip_locked=True).execution_options(populate_existing=True)) if branch else None)
+                if scene_guard is None or head_guard is None:
+                    return
+                if current_run_source(db,r)!=r.source:
+                    r.status,r.error,r.lease='paused_stale','Исходные данные изменились',0
+                    log(db,r)
+                    return
+                accepted_at_dispatch=(branch.id,scene_guard.accepted_revision_id,head_guard.accepted_revision_id)
             from .voice_signals import frozen_reference_current, reference_source, previous_examples_current
             if not frozen_reference_current(db, r) or not previous_examples_current(db, r):
                 r.status, r.error = "paused_stale", "Принятые образцы голоса изменились"
@@ -3096,6 +3122,24 @@ def execute(id):
                         .with_for_update(skip_locked=True).execution_options(populate_existing=True)) if branch else None)
                 if scene is None or head is None:
                     return
+        if accepted_at_dispatch is not None:
+            from .branches import BranchHead
+            project_guard=db.scalar(select(literature.Project).where(literature.Project.id==r.project_id)
+                .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+            if project_guard is None:
+                return
+            scene_guard=db.scalar(select(literature.Scene).where(literature.Scene.id==r.scene_id,
+                literature.Scene.project_id==r.project_id).with_for_update(skip_locked=True).execution_options(populate_existing=True))
+            head_guard=db.scalar(select(BranchHead).where(BranchHead.branch_id==accepted_at_dispatch[0],
+                BranchHead.scene_id==r.scene_id).with_for_update(skip_locked=True).execution_options(populate_existing=True))
+            if scene_guard is None or head_guard is None:
+                return
+            if (project_guard.status!='active' or scene_guard.accepted_revision_id!=accepted_at_dispatch[1]
+                or head_guard.accepted_revision_id!=accepted_at_dispatch[2]):
+                r.status='unknown_remote_outcome' if error=='unknown_remote_outcome' else 'paused_stale'
+                r.error,r.lease='Принятая версия изменилась до применения ответа',0
+                log(db,r)
+                return
         pending = r.status
         if error == "local_capacity":
             r.status = (
