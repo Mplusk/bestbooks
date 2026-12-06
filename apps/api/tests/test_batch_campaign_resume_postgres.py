@@ -26,7 +26,7 @@ def test_batch_resume_is_single_transition_and_unknown_never_requeues(postgres,m
             config_snapshot={'campaign_workflow_mode':'batch_draft','batch_pins':[]},cursor=0,
             job_id=run_id,status='paused_user'))
         db.add(jobs.Run(id=run_id,project_id=project,scene_id=scene['id'],kind='write',body_hash='test',
-            status='paused_user',stage=2,error=None,source={},routing={},
+            status='paused_user',stage=2,error=None,source={},routing={'batch_draft':{}},
             steps=[{'role':'writer','status':'unknown_remote_outcome' if unknown else 'succeeded','transport':'test'}]))
     ready=Barrier(2,timeout=10)
     def resume():
@@ -41,4 +41,9 @@ def test_batch_resume_is_single_transition_and_unknown_never_requeues(postgres,m
         run=db.get(jobs.Run,run_id); campaign=db.get(campaigns.Campaign,campaign_id)
         assert run.stage == 2 and campaign.cursor == 0 and campaign.job_id == run_id
         assert run.status == ('paused_user' if unknown else 'queued')
+    assert not calls
+    with postgres() as db:
+        with pytest.raises(HTTPException): jobs.action(run_id,'retry',db)
+        if unknown:
+            with pytest.raises(HTTPException): jobs.action(run_id,'resume',db)
     assert not calls

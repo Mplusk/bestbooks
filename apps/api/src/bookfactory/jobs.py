@@ -1933,6 +1933,13 @@ def action(
     pipeline_intent = db.scalar(select(scene_pipeline_intent.ScenePipelineIntent.id).where(scene_pipeline_intent.ScenePipelineIntent.run_id == id))
     pipeline = pipeline_intent is not None or (isinstance(r.routing,dict) and 'scene_pipeline' in r.routing)
     status = r.status
+    batch = isinstance(r.routing,dict) and 'batch_draft' in r.routing
+    if batch and action == 'retry':
+        raise HTTPException(409, 'Пакетный запуск нельзя повторить как новую задачу; проверьте историю кампании')
+    if batch and action == 'resume':
+        from .campaigns import uncertain_campaign_run
+        if uncertain_campaign_run(r):
+            raise HTTPException(409, 'История запуска содержит неизвестный исход или исчерпанный лимит попыток')
     if reuse or pipeline:
         if (r.fence, r.status, r.routing) != original:
             raise HTTPException(409, "Задание изменилось; повторите команду позже")
@@ -2737,6 +2744,17 @@ def execute(id):
         r = locked(db, id)
         if not r or r.status != "queued":
             return
+        if isinstance(r.routing,dict) and 'batch_draft' in r.routing:
+            from .campaigns import uncertain_campaign_run
+            if uncertain_campaign_run(r):
+                unknown = r.error == 'unknown_remote_outcome' or any(
+                    isinstance(step,dict) and (step.get('status') == 'unknown_remote_outcome'
+                                                or step.get('error') == 'unknown_remote_outcome')
+                    for step in (r.steps if isinstance(r.steps,list) else []))
+                r.status,r.error,r.lease = ('unknown_remote_outcome' if unknown else 'paused_review'), \
+                    ('unknown_remote_outcome' if unknown else 'История запуска не допускает повтор'),0
+                log(db,r)
+                return
         from . import scene_resume
         resume_intent=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
         if resume_intent is not None:
