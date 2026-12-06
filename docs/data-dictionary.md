@@ -22,6 +22,8 @@ erDiagram
     auto_fact_state_origins
     batch_disclosure_intents
     batch_disclosure_results
+    batch_disclosure_tasks
+    batch_disclosure_wires
     canon_change_requests
     canon_fact_revision_links
     canon_revalidations
@@ -154,6 +156,10 @@ erDiagram
     editorial_runs ||--o{ batch_disclosure_intents : "source_run_id"
     batch_disclosure_intents ||--o{ batch_disclosure_results : "intent_id"
     literature_projects ||--o{ batch_disclosure_results : "project_id"
+    batch_disclosure_intents ||--o{ batch_disclosure_tasks : "intent_id"
+    literature_projects ||--o{ batch_disclosure_tasks : "project_id"
+    literature_projects ||--o{ batch_disclosure_wires : "project_id"
+    batch_disclosure_tasks ||--o{ batch_disclosure_wires : "task_id"
     literature_facts |o--o{ canon_change_requests : "old_id"
     literature_projects ||--o{ canon_change_requests : "project_id"
     literature_facts |o--o{ canon_change_requests : "proposed_id"
@@ -521,6 +527,32 @@ erDiagram
 | `ordinal` | INTEGER | нет | — |
 | `result` | JSON | нет | — |
 | `result_sha256` | VARCHAR(64) | нет | — |
+
+## batch_disclosure_tasks
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `intent_id` | VARCHAR(36) | нет | batch_disclosure_intents.id |
+| `status` | VARCHAR(32) | нет | — |
+| `ordinal` | INTEGER | нет | — |
+| `fence` | INTEGER | нет | — |
+| `lease` | INTEGER | нет | — |
+| `error` | VARCHAR(500) | да | — |
+
+## batch_disclosure_wires
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `task_id` | VARCHAR(36) | нет | batch_disclosure_tasks.id |
+| `ordinal` | INTEGER | нет | — |
+| `fence` | INTEGER | нет | — |
+| `kind` | VARCHAR(16) | нет | — |
+| `data` | JSON | нет | — |
+| `data_sha256` | VARCHAR(64) | нет | — |
 
 ## canon_change_requests
 

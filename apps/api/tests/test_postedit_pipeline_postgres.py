@@ -95,3 +95,121 @@ def test_late_postedit_response_is_only_history(trace_job,monkeypatch,change,tar
                        proof.SceneStageEvidence.fence==expected_stage)).all()
         assert {r.kind for r in rows}=={'start','plan','dispatch','receipt'}
         assert next(r for r in rows if r.kind=='receipt').data['response']['transport']=='test'
+
+
+def test_legacy_provisional_response_stops_when_accepted_head_changes(trace_job,monkeypatch):
+    """Use a test transport; no pipeline feature flags or real provider."""
+    import copy
+    from bookfactory import capabilities, permits, providers
+    client,factory,project,_,old_id,_=trace_job
+    with factory() as s:
+        book=s.get(literature.Scene,s.get(jobs.Run,old_id).scene_id).book_id
+    original='Рассвет. На полке лежало письмо и рядом стоял маленький фонарь.'
+    scene=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Правка','text':original}).json()
+    run_id,_=seed(trace_job,with_issue=True,create_start=False,scene_id=scene['id'],real_config=True)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id); run.status='queued'; run.fence=0
+    monkeypatch.setattr(jobs,'SessionLocal',factory)
+    monkeypatch.setattr(proof,'ENABLED',True)
+    monkeypatch.setattr(scene_edit_provenance,'ENABLED',True)
+    monkeypatch.setattr(scene_writer_provenance,'ENABLED',True)
+    monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:receipt.get('transport')=='test')
+    monkeypatch.setattr(jobs,'heartbeat',lambda *_:nullcontext())
+    monkeypatch.setattr(permits,'permit',lambda *_:nullcontext())
+    monkeypatch.setattr(providers,'require_operation',lambda *_a,**_k:None)
+    monkeypatch.setattr(capabilities,'observe',lambda *_a,**_k:None)
+    monkeypatch.setattr(jobs,'get_binding',lambda _db,b:(SimpleNamespace(id='synthetic',provider=b['provider'],generation=1),None,'test'))
+    calls=[]; edited=original.replace('свет','цвет')
+    class Transport:
+        attempt_log=[]
+        def count_tokens(self,*_): return 1
+        def generate(self,model,family,instruction,payload,*args,**kwargs):
+            calls.append(model); n=len(calls)
+            if n==1: output={'edits':[{'original':'свет','replacement':'цвет'}]}
+            elif n==2:
+                pair=json.loads(payload); label='A' if pair['versions']['A']==edited else 'B'
+                output=passing_review(pair,label)
+            else:
+                with factory.begin() as s:
+                    branch=main_branch(s,project); head=s.get(BranchHead,(branch.id,scene['id']))
+                    head.accepted_revision_id=base; s.get(literature.Scene,scene['id']).accepted_revision_id=base
+                output={'facts':[{'subject':'письмо','predicate':'location','value':'полка',
+                                  'quote':'На полке лежало письмо','modality':'narrated_observation'}]}
+            return Result(json.dumps(output,ensure_ascii=False),model,'test-result')
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _c:Transport())
+    jobs.execute.run(run_id); jobs.execute.run(run_id); jobs.execute.run(run_id)
+    with factory.begin() as s:
+        original_run=s.get(jobs.Run,run_id); assert original_run.stage==3
+        base=original_run.routing['provisional_base']
+        routing=copy.deepcopy(original_run.routing); routing.pop('scene_pipeline')
+        legacy=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene['id'],kind='review',
+            body_hash='9'*64,status='queued',stage=3,source=copy.deepcopy(original_run.source),
+            routing=routing,steps=copy.deepcopy(original_run.steps),fence=0)
+        s.add(legacy); legacy_id=legacy.id
+    monkeypatch.setattr(proof,'ENABLED',False)
+    monkeypatch.setattr(scene_edit_provenance,'ENABLED',False)
+    monkeypatch.setattr(scene_writer_provenance,'ENABLED',False)
+    jobs.execute.run(legacy_id)
+    with factory() as s:
+        run=s.get(jobs.Run,legacy_id)
+        assert len(calls)==3
+        assert run.stage==3 and run.status=='paused_stale'
+        assert not any(step.get('extraction') for step in run.steps)
+
+
+@pytest.mark.parametrize('target',['writer','editor','regression_previous'])
+def test_first_model_response_stops_when_accepted_head_changes(trace_job,monkeypatch,target):
+    """The accepted pointers guard applies before a provisional revision exists."""
+    import copy
+    from bookfactory import capabilities, permits, providers
+    client,factory,project,_,old_id,_=trace_job
+    with factory() as s:
+        book=s.get(literature.Scene,s.get(jobs.Run,old_id).scene_id).book_id
+    original='' if target=='writer' else 'Рассвет. На полке лежало письмо и рядом стоял маленький фонарь.'
+    scene=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Правка','text':original}).json()
+    run_id,_=seed(trace_job,with_issue=True,create_start=False,scene_id=scene['id'],real_config=True)
+    with factory.begin() as s:
+        source_run=s.get(jobs.Run,run_id)
+        source_run.status='paused_user'
+        routing=copy.deepcopy(source_run.routing); routing.pop('scene_pipeline')
+        if target=='writer':
+            routing['sequence']=['writer']; routing['bindings']['writer']=routing['bindings']['editor']
+        elif target=='regression_previous': routing['sequence']=['editor','regression_previous']
+        legacy=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene['id'],kind='write' if target=='writer' else 'review',
+            body_hash='8'*64,status='queued',stage=0,source=copy.deepcopy(source_run.source),
+            routing=routing,steps=copy.deepcopy(source_run.steps),fence=0)
+        s.add(legacy); legacy_id=legacy.id; base=legacy.source['scene_revision_id']
+    monkeypatch.setattr(jobs,'SessionLocal',factory)
+    monkeypatch.setattr(proof,'ENABLED',False)
+    monkeypatch.setattr(scene_edit_provenance,'ENABLED',False)
+    monkeypatch.setattr(jobs,'heartbeat',lambda *_:nullcontext())
+    monkeypatch.setattr(permits,'permit',lambda *_:nullcontext())
+    monkeypatch.setattr(providers,'require_operation',lambda *_a,**_k:None)
+    monkeypatch.setattr(capabilities,'observe',lambda *_a,**_k:None)
+    monkeypatch.setattr(jobs,'get_binding',lambda _db,b:(SimpleNamespace(id='synthetic',provider=b['provider'],generation=1),None,'test'))
+    calls=[]; edited=original.replace('свет','цвет')
+    class Transport:
+        attempt_log=[]
+        def count_tokens(self,*_): return 1
+        def generate(self,model,family,instruction,payload,*args,**kwargs):
+            calls.append(model)
+            if target!='regression_previous' or len(calls)==2:
+                with factory.begin() as s:
+                    branch=main_branch(s,project); head=s.get(BranchHead,(branch.id,scene['id']))
+                    head.accepted_revision_id=base; s.get(literature.Scene,scene['id']).accepted_revision_id=base
+            if model=='synthetic': output={'edits':[{'original':'свет','replacement':'цвет'}]}
+            else:
+                pair=json.loads(payload); label='A' if pair['versions']['A']==edited else 'B'
+                output=passing_review(pair,label)
+            return Result('Тим увидел письмо.' if target=='writer' else json.dumps(output,ensure_ascii=False),model,'test-result')
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _c:Transport())
+    jobs.execute.run(legacy_id)
+    if target=='regression_previous': jobs.execute.run(legacy_id)
+    with factory() as s:
+        run=s.get(jobs.Run,legacy_id)
+        assert len(calls)==(2 if target=='regression_previous' else 1),(run.status,run.error,run.steps)
+        assert run.status=='paused_stale' and run.stage==(1 if target=='regression_previous' else 0)
+        assert s.get(literature.Scene,scene['id']).revision_id==base
+        assert not any(step.get('result_revision_id') for step in run.steps)

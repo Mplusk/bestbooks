@@ -60,7 +60,15 @@ def valid(db, current, row, *, require_enabled=True, require_current_config=True
     from . import jobs, revalidation, review_reuse_chain
     try:
         value=row.intent
-        origin=db.get(jobs.Run,row.origin_run_id)
+        # A previous query can leave an obsolete origin in the identity map.
+        # Never overwrite pending edits or wait on another transaction while
+        # holding the current Run and Project locks.
+        if any(isinstance(item,jobs.Run) and item.id in {row.origin_run_id,current.id}
+               for collection in (db.dirty,db.new,db.deleted) for item in collection):
+            return False
+        with db.no_autoflush:
+            origin=db.scalar(select(jobs.Run).where(jobs.Run.id==row.origin_run_id)
+                .with_for_update(skip_locked=True).execution_options(populate_existing=True))
         if ((require_enabled and not ENABLED) or not origin or not isinstance(value,dict)
             or set(value)!={'version','project_id','scene_id','origin_run_id','run_id','target_stage',
                 'source_hash','routing_hash','origin_steps_hash','body_hash','instructions_hash','prefix','key_hash'}
