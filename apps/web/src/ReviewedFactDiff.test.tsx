@@ -1,0 +1,41 @@
+// @vitest-environment jsdom
+import {afterEach, expect, it, vi} from 'vitest';
+import {cleanup, fireEvent, render, screen} from '@testing-library/react';
+import {ReviewedFactDiff} from './ReviewedFactDiff';
+
+const before='Тим решил показать письмо.', after='Тим показал письмо.';
+const checks=[{id:'one',scene_id:'s',revision_id:'a',status:'PASS'},{id:'two',scene_id:'s',revision_id:'b',status:'PASS'}];
+const assertion=(quote:string,modality:string)=>({subject:'Тим',predicate:'action',value:'показать письмо',modality,holder:null,quote});
+const response=()=>({method:'semantic-diff-guard-preview-v1',can_reuse_checks:false,before_revision_id:'a',after_revision_id:'b',
+  fact_difference:{method:'reviewed-fact-diff-v1',observation:'changed',added_count:1,removed_count:1,truncated:false,
+    removed:[assertion(before,'narrated_intention')],added:[assertion(after,'narrated_observation')]}});
+function show(){return render(<ReviewedFactDiff projectId="p" sceneId="s" beforeId="a" afterId="b" beforeText={before} afterText={after} disabled={false}/>);}
+afterEach(()=>{cleanup();vi.unstubAllGlobals();});
+it('shows verified changes and their quotes without starting an AI task',async()=>{
+  const paths:string[]=[];
+  vi.stubGlobal('fetch',vi.fn(async (url:string)=>{paths.push(url);return Response.json(url.endsWith('/checks')?checks:url.includes('/semantic-diff-guard?')?response():{id:'s',revision_id:'b',text:after});}));
+  show();fireEvent.click(screen.getByText('Сравнить проверенные факты'));
+  expect(await screen.findByText('Исчезло: 1; добавлено: 1.')).toBeTruthy();
+  expect(screen.getByText('Тип: намерение')).toBeTruthy();
+  expect(screen.getByText('Тип: событие')).toBeTruthy();
+  expect(screen.getByText(before)).toBeTruthy();expect(screen.getByText(after)).toBeTruthy();
+  expect(paths).toHaveLength(3);expect(paths.every(x=>!x.includes('/semantic-pair'))).toBe(true);
+});
+it('does not present a fabricated quotation as checked evidence',async()=>{
+  const bad=response();bad.fact_difference.added[0].quote='выдуманная цитата';
+  vi.stubGlobal('fetch',vi.fn(async (url:string)=>Response.json(url.endsWith('/checks')?checks:bad)));
+  show();fireEvent.click(screen.getByText('Сравнить проверенные факты'));
+  expect((await screen.findByRole('alert')).textContent).toContain('источников не подтверждена');
+  expect(screen.queryByText('Исчезло: 1; добавлено: 1.')).toBeNull();
+});
+it('requires a passing report on both versions',async()=>{
+  vi.stubGlobal('fetch',vi.fn(async ()=>Response.json([checks[0]])));
+  show();fireEvent.click(screen.getByText('Сравнить проверенные факты'));
+  expect((await screen.findByRole('alert')).textContent).toContain('обеих версий нужны завершённые проверки');
+});
+it('hides results when a newer revision has been saved',async()=>{
+  vi.stubGlobal('fetch',vi.fn(async (url:string)=>Response.json(url.endsWith('/checks')?checks:url.includes('/semantic-diff-guard?')?response():{id:'s',revision_id:'c',text:'другой текст'})));
+  show();fireEvent.click(screen.getByText('Сравнить проверенные факты'));
+  expect((await screen.findByRole('alert')).textContent).toContain('Версия сцены изменилась');
+  expect(screen.queryByText('Исчезло: 1; добавлено: 1.')).toBeNull();
+});

@@ -1,0 +1,75 @@
+import { useEffect, useRef, useState } from 'react';
+import { api } from './api';
+
+type Fact = {subject:string; predicate:string; value:string; modality:string; holder:string|null; quote:string};
+type Difference = {observation:'changed'|'no_difference_detected'; added:Fact[]; removed:Fact[]; added_count:number; removed_count:number; truncated:boolean};
+const object=(value:unknown):value is Record<string,unknown> => !!value && typeof value==='object' && !Array.isArray(value);
+const count=(value:unknown):value is number => typeof value==='number' && Number.isSafeInteger(value) && value>=0;
+const modalities:Record<string,string>={narrated_observation:'событие',narrated_intention:'намерение',belief:'мнение или предположение',dialogue:'слова персонажа',plan:'план',uncertain_memory:'неточное воспоминание',author_declaration:'решение автора'};
+function fact(value:unknown, text:string):value is Fact {
+  if (!object(value) || !['subject','predicate','value','modality','quote'].every(k=>typeof value[k]==='string' && !!(value[k] as string).trim())
+    || !(value.holder===null || typeof value.holder==='string')) return false;
+  const quote=value.quote as string, at=text.indexOf(quote);
+  return at>=0 && text.indexOf(quote,at+1)<0;
+}
+function parse(value:unknown, beforeId:string, afterId:string, beforeText:string, afterText:string):Difference|null {
+  if (!object(value) || value.method!=='semantic-diff-guard-preview-v1' || value.can_reuse_checks!==false
+    || value.before_revision_id!==beforeId || value.after_revision_id!==afterId || !object(value.fact_difference)) return null;
+  const d=value.fact_difference;
+  if (d.method!=='reviewed-fact-diff-v1' || (d.observation!=='changed' && d.observation!=='no_difference_detected')
+    || !count(d.added_count) || !count(d.removed_count) || typeof d.truncated!=='boolean'
+    || !Array.isArray(d.added) || !Array.isArray(d.removed) || d.added.length>50 || d.removed.length>50
+    || d.added.length>d.added_count || d.removed.length>d.removed_count
+    || !d.added.every(item=>fact(item,afterText)) || !d.removed.every(item=>fact(item,beforeText))
+    || (d.observation==='no_difference_detected' && (d.added_count!==0 || d.removed_count!==0))
+    || (d.observation==='changed' && d.added_count+d.removed_count===0)
+    || d.truncated!==(d.added_count>50 || d.removed_count>50)
+    || d.added.length!==Math.min(d.added_count,50) || d.removed.length!==Math.min(d.removed_count,50)) return null;
+  return d as Difference;
+}
+
+export function ReviewedFactDiff({projectId,sceneId,beforeId,afterId,beforeText,afterText,disabled}:
+  {projectId:string;sceneId:string;beforeId:string;afterId:string;beforeText:string;afterText:string;disabled:boolean}) {
+  const [result,setResult]=useState<Difference|null>(null),[message,setMessage]=useState(''),[busy,setBusy]=useState(false);
+  const generation=useRef(0);
+  useEffect(()=>{generation.current++;setResult(null);setMessage('');setBusy(false);},[projectId,sceneId,beforeId,afterId,beforeText,afterText,disabled]);
+  useEffect(()=>()=>{generation.current++;},[]);
+  async function check() {
+    const token=++generation.current;
+    setResult(null);setMessage('');setBusy(true);
+    const path=`/projects/${encodeURIComponent(projectId)}/scenes/${encodeURIComponent(sceneId)}`;
+    try {
+      const checks=await api<unknown>(path+'/checks');
+      if (!Array.isArray(checks)) throw new Error('История проверок недоступна.');
+      const find=(id:string)=>checks.find(x=>object(x) && x.scene_id===sceneId && x.revision_id===id && x.status==='PASS' && typeof x.id==='string' && x.id);
+      const old=find(beforeId), current=find(afterId);
+      if (!object(old) || !object(current)) throw new Error('Для обеих версий нужны завершённые проверки сцены.');
+      const query=new URLSearchParams({before_revision_id:beforeId,after_revision_id:afterId,before_report_id:String(old.id),after_report_id:String(current.id)});
+      const response=await api<unknown>(path+'/semantic-diff-guard?'+query);
+      const parsed=parse(response,beforeId,afterId,beforeText,afterText);
+      if (!parsed) throw new Error('Сравнение недоступно: проверка версий, контекста или источников не подтверждена.');
+      const latest=await api<unknown>(path);
+      if (!object(latest) || latest.id!==sceneId || latest.revision_id!==afterId || latest.text!==afterText)
+        throw new Error('Версия сцены изменилась. Обновите редактор.');
+      if(token===generation.current)setResult(parsed);
+    } catch (error) {if(token===generation.current)setMessage(error instanceof Error?error.message:'Не удалось сравнить факты.');}
+    finally {if(token===generation.current)setBusy(false);}
+  }
+  const list=(items:Fact[])=><ul>{items.map((item,index)=><li key={index}><strong>{item.subject}: {item.value}</strong>
+    <p>Тип: {modalities[item.modality] || item.modality}{item.holder ? `; носитель знания: ${item.holder}` : ''}</p><p><q>{item.quote}</q></p></li>)}</ul>;
+  return <section aria-label="Сравнение проверенных фактов">
+    <h4>Факты до и после правки</h4>
+    <p>Сравниваются только результаты существующих проверок; новых вызовов ИИ нет.</p>
+    <button className="button" type="button" disabled={disabled||busy} onClick={()=>void check()}>{busy?'Сравниваем…':'Сравнить проверенные факты'}</button>
+    {message && <p role="alert">{message}</p>}
+    {result && !disabled && <div role="status">
+      <p>Результат относится к сохранённой версии и контексту на момент сравнения. Разница может быть результатом пропуска при извлечении. Совпадение не доказывает неизменность смысла; старые проверки не переносятся.</p>
+      {result.observation==='no_difference_detected' ? <p>Различий в извлечённых фактах не найдено.</p> : <>
+        <p>Исчезло: {result.removed_count}; добавлено: {result.added_count}.</p>
+        {result.removed.length>0 && <><h5>В предыдущей версии</h5>{list(result.removed)}</>}
+        {result.added.length>0 && <><h5>В текущей версии</h5>{list(result.added)}</>}
+        {result.truncated && <p>Показаны первые 50 фактов каждой группы. Полные результаты доступны в отчётах проверок.</p>}
+      </>}
+    </div>}
+  </section>;
+}

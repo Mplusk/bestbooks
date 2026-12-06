@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { SemanticPairCheck } from './SemanticPairCheck';
+import { ReviewedFactDiff } from './ReviewedFactDiff';
 
 type Quote = { start:number; end:number; quote:string };
 type Signal = {kind:string; observation:'changed'|'not_observed'; before_count:number; after_count:number; before_evidence:Quote[]; after_evidence:Quote[]};
@@ -84,6 +85,7 @@ export function RevisionSignals({projectId, sceneId, revisionId, savedText, disa
         {x.after_evidence.length>0 && <p>После: {x.after_evidence.map((q,i)=><q key={i}>{q.quote} </q>)}</p>}
       </li>)}</ul>}
     </div>}
-    {comparison && !disabled && <SemanticPairCheck projectId={projectId} sceneId={sceneId} beforeId={comparison.beforeId} afterId={revisionId} beforeText={comparison.beforeText} afterText={savedText} disabled={disabled}/>}
+    {comparison && !disabled && <><ReviewedFactDiff projectId={projectId} sceneId={sceneId} beforeId={comparison.beforeId} afterId={revisionId} beforeText={comparison.beforeText} afterText={savedText} disabled={disabled}/>
+      <SemanticPairCheck projectId={projectId} sceneId={sceneId} beforeId={comparison.beforeId} afterId={revisionId} beforeText={comparison.beforeText} afterText={savedText} disabled={disabled}/></>}
   </section>;
 }
