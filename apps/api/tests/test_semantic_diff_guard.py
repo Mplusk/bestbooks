@@ -330,6 +330,11 @@ def test_reviewed_semantic_changes_explain_modality_without_reuse(scenario):
     result=guard.assess_semantic_changes(None,'p','s',old,new,'old-report','new-report')
     assert result['status']=='observed' and result['can_reuse_checks'] is False
     assert result['canon_changed'] is False
+    stages={entry['stage']:entry for entry in result['stage_impact']}
+    assert stages['extractor']['state']=='fresh_evidence_on_after_revision'
+    assert stages['quality']['state']=='not_established'
+    assert stages['publication_gate']['state']=='not_established'
+    assert all(not stage['reuse_from_before'] for stage in stages.values())
     observations=result['fact_difference']['interpretation']['paired_changes']
     assert len(observations)==1 and observations[0]['changed_fields']==['modality']
     assert observations[0]['before']['modality']=='narrated_intention'
