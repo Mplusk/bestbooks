@@ -1572,6 +1572,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/canon-fact-correspondence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fact Correspondence
+         * @description Explain exact reviewed fact/quote matches without changing accepted canon.
+         */
+        get: operations["fact_correspondence_api_v1_projects__project_id__scenes__scene_id__canon_fact_correspondence_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/scenes/{scene_id}/checks": {
         parameters: {
             query?: never;
@@ -7988,6 +8008,43 @@ export interface operations {
                 "application/json": components["schemas"]["CanonAppend"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    fact_correspondence_api_v1_projects__project_id__scenes__scene_id__canon_fact_correspondence_get: {
+        parameters: {
+            query: {
+                before_revision_id: string;
+                after_revision_id: string;
+                before_report_id: string;
+                after_report_id: string;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
