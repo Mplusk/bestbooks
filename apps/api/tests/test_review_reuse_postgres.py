@@ -1,12 +1,12 @@
 """PostgreSQL idempotency and lock-order checks, without provider calls."""
 import hashlib
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from threading import Barrier
 from contextlib import nullcontext
 from types import SimpleNamespace
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import event, select
 from bookfactory import jobs, literature, review_reuse, stage_checkpoints
 from bookfactory.db import get_db
 from test_postgres_integration import postgres  # noqa:F401
@@ -14,6 +14,20 @@ from test_postgres_integration import postgres  # noqa:F401
 
 def build(postgres, monkeypatch):
     from bookfactory import portable_stage_checkpoint
+    engine = postgres.kw['bind']
+    if engine.dialect.name == 'postgresql':
+        # Put a bound on *each* test connection, including pooled connections.
+        # SET in autocommit mode persists across the transaction being tested.
+        def set_test_timeouts(connection, *_):
+            previous = connection.autocommit
+            try:
+                connection.autocommit = True
+                with connection.cursor() as cursor:
+                    cursor.execute("SET lock_timeout = '2s'")
+                    cursor.execute("SET statement_timeout = '4s'")
+            finally:
+                connection.autocommit = previous
+        event.listen(engine, 'checkout', set_test_timeouts)
     app=FastAPI()
     app.include_router(literature.router,prefix='/api/v1')
     app.include_router(review_reuse.router,prefix='/api/v1')
@@ -67,6 +81,13 @@ def build(postgres, monkeypatch):
     return client,app,project,old_id,starts
 
 
+def bounded_result(future, label, timeout=5):
+    try:
+        return future.result(timeout=timeout)
+    except FutureTimeout as exc:
+        raise AssertionError(f'{label}: worker did not finish in {timeout}s; holder will be released') from exc
+
+
 def test_concurrent_same_key_returns_same_run_and_different_key_never_duplicates(postgres,monkeypatch):
     client,app,project,old_id,starts=build(postgres,monkeypatch)
     barrier=Barrier(2,timeout=10)
@@ -77,7 +98,8 @@ def test_concurrent_same_key_returns_same_run_and_different_key_never_duplicates
             response=other.post(path,headers={'Idempotency-Key':'same'})
             return response.status_code,response.json()
     with ThreadPoolExecutor(2) as pool:
-        values=list(pool.map(lambda _: submit(), range(2)))
+        futures = [pool.submit(submit) for _ in range(2)]
+        values = [bounded_result(future, 'Concurrent resume', timeout=15) for future in futures]
     assert [v[0] for v in values] == [202,202]
     assert values[0][1]['id'] == values[1][1]['id'] and starts == ['same']
     assert client.post(path,headers={'Idempotency-Key':'different'}).status_code == 409
@@ -93,10 +115,11 @@ def test_concurrent_same_key_returns_same_run_and_different_key_never_duplicates
 def test_busy_origin_run_fails_without_waiting_under_project_lock(postgres,monkeypatch):
     client,app,_,old_id,_=build(postgres,monkeypatch)
     path=f'/api/v1/jobs/{old_id}/resume-review-from/1'
-    with postgres.begin() as holder:
-        holder.scalar(select(jobs.Run).where(jobs.Run.id==old_id).with_for_update())
-        with ThreadPoolExecutor(1) as pool:
-            result=pool.submit(client.post,path,headers={'Idempotency-Key':'locked'}).result(timeout=5)
+    with ThreadPoolExecutor(1) as pool:
+        with postgres.begin() as holder:
+            holder.scalar(select(jobs.Run).where(jobs.Run.id==old_id).with_for_update())
+            result=bounded_result(pool.submit(client.post,path,headers={'Idempotency-Key':'locked'}),
+                                  'Resume with locked origin')
             assert result.status_code == 409
     client.close()
 
@@ -115,10 +138,10 @@ def test_reuse_materialization_does_not_wait_for_busy_origin(postgres,monkeypatc
                 review_reuse.materialize(s,run,plan_id,'continuity_reviewer',{},'{}','system',{},0)
         except ValueError:
             return 'rejected'
-    with postgres.begin() as holder:
-        holder.scalar(select(jobs.Run).where(jobs.Run.id==old_id).with_for_update())
-        with ThreadPoolExecutor(1) as pool:
-            assert pool.submit(attempt).result(timeout=5) == 'rejected'
+    with ThreadPoolExecutor(1) as pool:
+        with postgres.begin() as holder:
+            holder.scalar(select(jobs.Run).where(jobs.Run.id==old_id).with_for_update())
+            assert bounded_result(pool.submit(attempt), 'Materialization with locked origin') == 'rejected'
     with postgres() as s:
         assert s.scalar(select(stage_checkpoints.StageReuseDecision.id)) is None
     client.close()
@@ -144,10 +167,10 @@ def test_worker_reuse_does_not_commit_while_project_is_locked(postgres,monkeypat
         return {'role':'continuity_reviewer','status':'reuse_candidate','provider':'ollama','model':'fake',
                 '_private_review_inputs':{'payload':'{}','prompt':'system','schema':{}}}
     monkeypatch.setattr(jobs,'call',fake_call)
-    with postgres.begin() as holder:
-        literature.project(holder,project,writable=True)
-        with ThreadPoolExecutor(1) as pool:
-            pool.submit(jobs.execute.run,new_id).result(timeout=5)
+    with ThreadPoolExecutor(1) as pool:
+        with postgres.begin() as holder:
+            literature.project(holder,project,writable=True)
+            bounded_result(pool.submit(jobs.execute.run,new_id), 'Worker with locked project')
     with postgres() as s:
         run=s.get(jobs.Run,new_id)
         assert calls == ['synthetic'] and run.status == 'paused_review'
