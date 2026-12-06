@@ -43,6 +43,8 @@ def test_intent_binds_source_route_prefix_and_origin(site,monkeypatch):
         s.add(row);s.flush(); old_id,new_id,row_id=old.id,new.id,row.id
     monkeypatch.setattr(scene_resume,'ENABLED',True)
     monkeypatch.setattr(jobs,'valid_reused_extraction',lambda *_:True)
+    from bookfactory import revalidation
+    monkeypatch.setattr(revalidation,'_routing_is_current',lambda *_:True)
     with factory() as s:
         old,new,row=s.get(jobs.Run,old_id),s.get(jobs.Run,new_id),s.get(scene_resume.SceneResumeIntent,row_id)
         assert scene_resume.valid(s,new,row)
@@ -119,7 +121,7 @@ def test_review_resume_materializes_checkpoint_without_model_call(trace_job,monk
     from bookfactory import review_reuse, review_reuse_chain, stage_checkpoints
     from bookfactory.adapters import Result
     from semantic_test_identity import permit_test_identities
-    client,factory,project,_,old_id,_=trace_job
+    client,factory,project,connection_id,old_id,_=trace_job
     monkeypatch.setattr(scene_resume,'ENABLED',True)
     monkeypatch.setattr(stage_checkpoints,'REVIEW_CHECKPOINTS_AVAILABLE',True)
     monkeypatch.setattr(review_reuse,'REVIEW_REUSE_ENABLED',True)
@@ -160,6 +162,16 @@ def test_review_resume_materializes_checkpoint_without_model_call(trace_job,monk
     repeat=client.post(P+f'/jobs/{old_id}/resume-from/{target}',headers={'Idempotency-Key':'new-resume'})
     assert repeat.status_code==202 and repeat.json()['id']==new_id
     assert not calls
+    if target==2:
+        from bookfactory import providers
+        with factory.begin() as s:
+            s.get(providers.Connection,connection_id).generation+=1
+        jobs.execute.run(new_id)
+        with factory.begin() as s:
+            current=s.get(jobs.Run,new_id)
+            assert current.status=='paused_review' and current.stage==1 and not calls
+            s.get(providers.Connection,connection_id).generation-=1
+            current.status='queued';current.error=None
     if target in (2,3): jobs.execute.run(new_id)
     if target==3: jobs.execute.run(new_id)
     with factory() as s:

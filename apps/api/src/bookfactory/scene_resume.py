@@ -57,7 +57,7 @@ def _snapshot(origin, current, target, key):
 
 def valid(db, current, row, *, require_enabled=True):
     """Recheck immutable input and each materialised dependency before work."""
-    from . import jobs, review_reuse_chain
+    from . import jobs, revalidation, review_reuse_chain
     try:
         value=row.intent
         origin=db.get(jobs.Run,row.origin_run_id)
@@ -86,6 +86,8 @@ def valid(db, current, row, *, require_enabled=True):
             return False
         if row.target_stage:
             if len(value['prefix'])!=1 or not jobs.valid_reused_extraction(db,current,value['prefix'][0]): return False
+            scene=db.get(literature.Scene,current.scene_id)
+            if not scene or not revalidation._routing_is_current(db,current.project_id,scene,origin,current.source): return False
         elif value['prefix']:
             return False
         if row.target_stage in (2,3) and not review_reuse.valid_intent(db,current): return False
@@ -129,6 +131,11 @@ def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_leng
         intent=_snapshot(origin,current,stage_index,idempotency_key)
         if stage_index and not jobs.valid_reused_extraction(db,current,current.steps[0]):
             raise ValueError('Не подтверждено исходное извлечение')
+        if stage_index:
+            from . import revalidation
+            scene=db.get(literature.Scene,current.scene_id)
+            if not scene or not revalidation._routing_is_current(db,current.project_id,scene,origin,current.source):
+                raise ValueError('Настройки модели изменились')
         db.add(SceneResumeIntent(project_id=current.project_id,run_id=current.id,origin_run_id=origin.id,
             target_stage=stage_index,intent=intent,intent_hash=literature.manifest_hash(intent)))
         db.flush()
