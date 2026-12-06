@@ -233,6 +233,49 @@ def preview(project_id: str, scene_id: str,
     return assess(db, project_id, scene_id, before, after, before_report_id, after_report_id)
 
 
+@router.get('/projects/{project_id}/scenes/{scene_id}/canon-fact-correspondence')
+def fact_correspondence(project_id: str, scene_id: str,
+                        before_revision_id: str = Query(min_length=1, max_length=36),
+                        after_revision_id: str = Query(min_length=1, max_length=36),
+                        before_report_id: str = Query(min_length=1, max_length=36),
+                        after_report_id: str = Query(min_length=1, max_length=36),
+                        db: Session = Depends(get_db)):
+    """Explain exact reviewed fact/quote matches without changing accepted canon."""
+    from .canon_fact_correspondence import match
+    scene = literature.scene(db, project_id, scene_id)
+    before = db.get(literature.Revision, before_revision_id)
+    after = db.get(literature.Revision, after_revision_id)
+    if not before or not after or before.scene_id != scene_id or after.scene_id != scene_id:
+        raise HTTPException(404, 'Ревизия этой сцены не найдена')
+    if scene.accepted_revision_id != before.id:
+        raise HTTPException(409, 'Исходная ревизия больше не принята')
+    compared = assess(db, project_id, scene_id, before, after, before_report_id, after_report_id)
+    if compared.get('observation') != 'matching_reviewed_extractions':
+        raise HTTPException(409, {'message': 'Не подтверждены проверки обеих ревизий',
+                                  'reason': compared.get('reason')})
+    old_report = db.get(literature.Validation, before_report_id)
+    new_report = db.get(literature.Validation, after_report_id)
+    old_ids, new_ids = old_report.coverage.get('canon_fact_ids'), new_report.coverage.get('canon_fact_ids')
+    if not isinstance(old_ids, list) or not isinstance(new_ids, list):
+        raise HTTPException(409, 'В проверке отсутствует перечень фактов')
+    old = db.scalars(select(literature.Fact).where(literature.Fact.project_id == project_id,
+        literature.Fact.source_revision_id == before.id, literature.Fact.status == 'accepted')).all()
+    new = db.scalars(select(literature.Fact).where(literature.Fact.project_id == project_id,
+        literature.Fact.id.in_(new_ids))).all()
+    if len(set(old_ids)) != len(old_ids) or {fact.id for fact in old} != set(old_ids):
+        raise HTTPException(409, 'Принятые факты не совпадают с проверкой')
+    if len(set(new_ids)) != len(new_ids) or {fact.id for fact in new} != set(new_ids):
+        raise HTTPException(409, 'Предложения не совпадают с проверкой')
+    try:
+        pairs = match(project_id, before, after, old, new)
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise HTTPException(409, 'Не удалось однозначно сопоставить факты и цитаты') from exc
+    return {'method': 'exact-fact-correspondence-preview-v1', 'pairs': pairs,
+            'can_reuse_checks': False, 'canon_changed': False,
+            'limitations': ['Сопоставление не доказывает полноту извлечения и не переносит канон.',
+                            'Проверки сцены и главы остаются обязательными.']}
+
+
 @router.get('/projects/{project_id}/scenes/{scene_id}/semantic-guard-evidence-compare')
 def compare_recorded(project_id: str, scene_id: str,
                      before_evidence_id: str = Query(min_length=1,max_length=36),

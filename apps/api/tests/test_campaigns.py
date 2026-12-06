@@ -592,6 +592,29 @@ def test_chapter_acceptance_promotes_all_only_after_audits(client, monkeypatch):
         assert client.get(base + "/scenes/" + s["id"]).json()["revision_id"] == s["revision_id"]
     rejected = client.post(url, json=body)
     assert rejected.status_code == 409 and "удалённые факты" in rejected.json()["detail"]
+    # Even a matching synthetic proposal is not evidence that the earlier
+    # accepted citation can be carried across revisions. The whole chapter
+    # must stay unchanged, not only the first scene.
+    with client.factory.begin() as db:
+        proposal = literature.Fact(id=literature.uid(), project_id=p['id'], subject='Марк',
+            predicate='holder', value='ключ', status='proposal', source_type='model_extraction',
+            modality='narrated_observation', source_revision_id=edited[0]['revision_id'])
+        db.add(proposal)
+        proposal_id = proposal.id
+        report = db.get(literature.Validation, reports[scenes[0]['id']])
+        old_coverage = dict(report.coverage)
+        report.coverage = {**old_coverage, 'canon_fact_ids': [proposal_id]}
+    with monkeypatch.context() as isolated:
+        isolated.setattr(literature, 'require_current_scene_review_method', lambda *_: None)
+        blocked = client.post(url, json=body)
+        assert blocked.status_code == 409, blocked.text
+        assert 'Принятые факты сохранены' in blocked.json()['detail']
+    with client.factory.begin() as db:
+        assert db.get(literature.Fact, old_fact_id).status == 'accepted'
+        assert db.get(literature.Fact, proposal_id).status == 'proposal'
+        assert all(db.get(literature.Scene, s['id']).revision_id == s['revision_id'] for s in scenes)
+        db.get(literature.Validation, reports[scenes[0]['id']]).coverage = old_coverage
+        db.delete(db.get(literature.Fact, proposal_id))
     with client.factory.begin() as db:
         assert db.get(literature.Fact, old_fact_id).status == "accepted"
         db.get(

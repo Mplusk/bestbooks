@@ -104,3 +104,46 @@ def test_missing_old_fact_blocks_acceptance_and_preserves_canon(site, monkeypatc
         fact=db.get(literature.Fact,'existing-fact')
         assert fact.status=='accepted' and fact.source_revision_id==scene['revision_id']
         assert db.get(literature.Scene,scene['id']).accepted_revision_id==scene['revision_id']
+
+
+def test_matching_proposal_cannot_replace_accepted_fact_without_portable_link(site, monkeypatch):
+    client, mailbox, factory = site
+    login(client, mailbox)
+    project = client.post(P+'/projects', json={'title': 'Мир'}).json()['id']
+    book = client.post(P+f'/projects/{project}/books', json={'title': 'Книга'}).json()['id']
+    text = 'Письмо лежало на столе. ' + 'x'*100
+    scene = client.post(P+f'/projects/{project}/books/{book}/scenes', json={
+        'title': 'Сцена', 'text': text}).json()
+    with factory.begin() as db:
+        branch = branches.main_branch(db, project)
+        row = db.get(literature.Scene, scene['id'])
+        row.accepted_revision_id = row.revision_id
+        db.get(branches.BranchHead, (branch.id, row.id)).accepted_revision_id = row.revision_id
+        db.add(literature.Fact(id='existing-fact', project_id=project, source_revision_id=row.revision_id,
+            subject='Письмо', predicate='location', value='стол', source_type='model_extraction',
+            status='accepted', quote='Письмо лежало на столе.', modality='narrated_observation'))
+    updated = client.put(P+f'/projects/{project}/scenes/{scene["id"]}', json={
+        'text': text[:-1]+'y', 'expected_revision_id': scene['revision_id']}).json()
+    with factory.begin() as db:
+        source = jobs.scene_context(db, project, scene['id'])
+        db.add(literature.Fact(id='matching-proposal', project_id=project,
+            source_revision_id=updated['revision_id'], subject='Письмо', predicate='location',
+            value='стол', source_type='model_extraction', status='proposal',
+            quote='Письмо лежало на столе.', modality='narrated_observation'))
+        db.add(literature.Validation(id='synthetic-matching', project_id=project,
+            scene_id=scene['id'], revision_id=updated['revision_id'], status='PASS', issues=[],
+            coverage={'kind':'final_validation', 'branch_id':None, 'not_run':[],
+                'canon_fact_ids':['matching-proposal'], 'base_canon_head_id':None,
+                'source_manifest_hash':literature.manifest_hash(source)}))
+    # Test records only; no provider verification is claimed.
+    monkeypatch.setattr(literature, 'require_current_scene_review_method', lambda *_: None)
+    monkeypatch.setattr(lqe_independent, 'require_latest_for_acceptance', lambda *_: None)
+    response = client.post(P+f'/projects/{project}/scenes/{scene["id"]}/accept', json={
+        'expected_revision_id':updated['revision_id'], 'check_id':'synthetic-matching',
+        'expected_canon_head_id':None})
+    assert response.status_code == 409
+    assert 'Принятые факты сохранены' in response.json()['detail']
+    with factory() as db:
+        assert db.get(literature.Fact, 'existing-fact').status == 'accepted'
+        assert db.get(literature.Fact, 'matching-proposal').status == 'proposal'
+        assert db.get(literature.Scene, scene['id']).accepted_revision_id == scene['revision_id']
