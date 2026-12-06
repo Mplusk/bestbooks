@@ -12237,6 +12237,171 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/semantic-diff-guard": {
+      "get": {
+        "operationId": "preview_api_v1_projects__project_id__scenes__scene_id__semantic_diff_guard_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before_revision_id",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "minLength": 1,
+              "title": "Before Revision Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after_revision_id",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "minLength": 1,
+              "title": "After Revision Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before_report_id",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "minLength": 1,
+              "title": "Before Report Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after_report_id",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "minLength": 1,
+              "title": "After Report Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview",
+        "tags": [
+          "semantic-diff-guard"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/semantic-guard-evidence-compare": {
+      "get": {
+        "description": "Recheck inert recorded inputs, never the current validity of a scene.",
+        "operationId": "compare_recorded_api_v1_projects__project_id__scenes__scene_id__semantic_guard_evidence_compare_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before_evidence_id",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "minLength": 1,
+              "title": "Before Evidence Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after_evidence_id",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "minLength": 1,
+              "title": "After Evidence Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Compare Recorded",
+        "tags": [
+          "semantic-diff-guard"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/scenes/{scene_id}/semantic-pair": {
       "post": {
         "operationId": "start_api_v1_projects__project_id__scenes__scene_id__semantic_pair_post",
