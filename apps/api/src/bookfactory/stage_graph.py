@@ -16,6 +16,12 @@ _PROVIDERS = frozenset({"openai", "deepseek", "gigachat", "ollama", "gemini"})
 _ACTIVE = {"running", "pause_requested", "cancel_requested"}
 _PAUSED = {"paused_user", "paused_provider", "paused_stale", "paused_review"}
 _STEP_STATES = {"succeeded", "reused", "failed", "deferred", "invalid_quote", "model_version_changed", "checkpoint_invalid"}
+_PHASES = {
+    "writer": "draft", "extractor": "facts", "continuity_reviewer": "canon",
+    "style_reviewer": "style", "quality": "style", "quality_verifier": "style",
+    "editor": "edit", "regression_previous": "edit", "regression_original": "edit",
+}
+_PHASES.update(dict.fromkeys(SPECIALIST_ROLES, "style"))
 
 
 def _safe(value):
@@ -88,9 +94,36 @@ def describe(run):
         stages.append({"index": index, "role": role if role in _ROLES else None,
                        "sequence_predecessor": index - 1 if index else None,
                        "state": state, "record_count": len(records), "result": result})
+    # This is the observed sequential executor, not a declaration that all
+    # potential branches were planned or that stored results are reusable.
+    nodes = [{"id": f"stage:{s['index']}", "type": "stage", "index": s["index"],
+              "phase": _PHASES.get(s["role"]), "state": s["state"],
+              "result_recorded": bool(indexed[s["index"]] and indexed[s["index"]][-1].get("output") is not None)}
+             for s in stages]
+    edges = [{"from": f"stage:{i-1}", "to": f"stage:{i}", "kind": "execution_order"}
+             for i in range(1, len(stages))]
+    # Final validation is a local server step stored without a stage_index.
+    # Attach it only to an actually preceding indexed record, not the current
+    # end of a potentially extended dynamic sequence.
+    previous_index = None
+    for history_index, step in enumerate(run.steps):
+        if not isinstance(step, dict):
+            continue
+        index = step.get("stage_index")
+        if type(index) is int and 0 <= index < len(sequence) and step.get("role") == sequence[index]:
+            previous_index = index
+        if step.get("role") == "final_validate" and index is None:
+            node_id = f"final:{history_index}"
+            status = step.get("status") if step.get("status") in {"PASS", "FAIL", "INCONCLUSIVE"} else None
+            nodes.append({"id": node_id, "type": "server_validation", "index": None,
+                          "phase": "final", "state": "recorded" if status else "unknown",
+                          "result_recorded": isinstance(step.get("output"), dict), "recorded_status": status})
+            if previous_index is not None:
+                edges.append({"from": f"stage:{previous_index}", "to": node_id, "kind": "recorded_after"})
     return {"run_id": run.id, "run_status": run.status, "sequence_source": sequence_source,
             "current_index": run.stage if run.stage < len(sequence) else None,
             "stage_count": len(sequence), "stages": stages, "unindexed_record_count": unindexed,
+            "execution_graph": {"nodes": nodes, "edges": edges, "future_branches_known": False},
             "limitations": ["Показан сохранённый порядок запуска, а не полный граф зависимостей.",
                             "Состояния и метаданные не подтверждают актуальность источников, качество результата или возможность возобновления.",
                             "Проверки, не привязанные к позиции этапа, в список не входят."]}

@@ -12,6 +12,7 @@ import { SceneScope } from './SceneScope';
 import { AnchorDisclosure } from './AnchorDisclosure';
 import { StyleMetrics } from './StyleMetrics';
 import { jobStatus } from './jobStatus';
+import { RevisionSignals } from './RevisionSignals';
 
 export const blockIds = Extension.create({
   name: 'blockIds',
@@ -563,6 +564,7 @@ export function RichScene({ projectId, initial }: { projectId: string; initial: 
             ) : (
               <p>Загрузка…</p>
             ))}
+          <RevisionSignals key={'signals-'+scene.revision_id} projectId={projectId} sceneId={initial.id} revisionId={scene.revision_id} savedText={scene.text} disabled={dirty || saving} />
           <SceneScope projectId={projectId} sceneId={initial.id} />
           {scene.accepted_revision_id === scene.revision_id && !dirty && !saving &&
             <AnchorDisclosure key={scene.revision_id} project={projectId} scene={initial.id} />}

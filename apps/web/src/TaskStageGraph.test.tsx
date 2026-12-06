@@ -97,6 +97,15 @@ it('handles an empty saved sequence without declaring completion', async () => {
   expect(screen.queryByText('Результат записан')).toBeNull();
 });
 
+it('shows a recorded server validation without treating it as a current publication gate', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => json(response('one', {execution_graph:{nodes:[
+    {type:'server_validation', recorded_status:'PASS', result_recorded:true}
+  ], edges:[], future_branches_known:false}}))));
+  show();
+  expect(await screen.findByText('Итоговая проверка сервера')).toBeTruthy();
+  expect(screen.getByText(/В истории записано: пройдена/).textContent).toContain('Актуальность результата нужно проверять отдельно');
+});
+
 it('hides an earlier snapshot after an update failure', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json(response('one'))).mockResolvedValueOnce(json({detail:'failed'}, 500)));
   const client = new QueryClient({defaultOptions:{queries:{retry:false}}});

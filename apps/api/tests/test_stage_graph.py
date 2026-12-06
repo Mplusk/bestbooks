@@ -38,6 +38,21 @@ def test_dynamic_sequence_and_unindexed_final_validation_are_shown_honestly():
     assert data['stages'][3]['role'] == 'editor' and data['stages'][3]['state'] == 'queued'
     assert data['unindexed_record_count'] == 1
     assert data['stages'][1]['result']['transport'] == 'unknown'
+    graph = data['execution_graph']
+    assert [n['phase'] for n in graph['nodes']] == ['facts', 'canon', 'style', 'edit', 'final']
+    assert graph['nodes'][-1]['recorded_status'] == 'PASS'
+    assert graph['nodes'][-1]['result_recorded'] is False
+    assert graph['nodes'][1]['state'] == 'recorded' and graph['nodes'][1]['result_recorded'] is False
+    assert graph['edges'][-1] == {'from':'stage:2', 'to':'final:3', 'kind':'recorded_after'}
+    assert graph['future_branches_known'] is False
+
+
+def test_final_validation_never_gains_a_guessed_predecessor():
+    value = run(); value.steps = [{'role':'final_validate', 'status':'PASS', 'output':{}}]
+    graph = describe(value)['execution_graph']
+    assert graph['nodes'][-1]['type'] == 'server_validation'
+    assert graph['nodes'][-1]['result_recorded'] is True
+    assert not any(e['to'].startswith('final:') for e in graph['edges'])
 
 
 def test_all_configured_specialist_roles_are_recognized():

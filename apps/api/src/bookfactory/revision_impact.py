@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from . import literature
 from .db import get_db
 from .literature import digest, normalized
+from . import semantic_signals
 
 METHOD = "revision-impact-v1"
 router = APIRouter(tags=["revision-impact"])
@@ -71,6 +72,7 @@ def analyze(before, after):
             "enclosing_fraction_of_before": changed / max(len(old), 1),
         },
         "semantic_impact": "not_checked",
+        "semantic_signals": semantic_signals.analyze(old, new),
         "can_reuse_checks": False,
         "limitations": ["Различие текста не определяет, изменились ли факты, намерения или смысл.",
                         "Диапазон охватывает все изменения и может включать неизменённый текст.",

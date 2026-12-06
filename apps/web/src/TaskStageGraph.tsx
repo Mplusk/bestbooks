@@ -9,7 +9,7 @@ type SavedResult = { source: string; origin_run_id: string | null; transport: st
 type Stage = { index: number; role: string | null; sequence_predecessor: number | null;
   state: string; record_count: number; result: SavedResult | null };
 type StageGraph = { run_id: string; run_status: string; sequence_source: string; current_index: number | null;
-  stage_count: number; stages: Stage[]; unindexed_record_count: number; limitations: string[] };
+  stage_count: number; stages: Stage[]; unindexed_record_count: number; limitations: string[]; execution_graph?: unknown };
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const nullableString = (v: unknown) => v === null || typeof v === 'string';
 const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
@@ -42,6 +42,9 @@ export function TaskStageGraph({ runId }: { runId: string }) {
   const q = useQuery({ queryKey: ['job-stage-graph', runId], enabled: !!runId, retry: false,
     queryFn: () => api<unknown>('/jobs/' + encodeURIComponent(runId) + '/stage-graph'), refetchInterval: 5000 });
   const graph = isGraph(q.data, runId) ? q.data : null;
+  const execution = graph && object(graph.execution_graph) ? graph.execution_graph : null;
+  const finalChecks = execution && Array.isArray(execution.nodes)
+    ? execution.nodes.filter((v: unknown): v is Record<string, unknown> => object(v) && v.type === 'server_validation') : [];
   return <section aria-label="Последовательность этапов задачи" className="task-stage-graph">
     <h2>Последовательность этапов</h2>
     <p>Показан сохранённый порядок, не полный граф зависимостей. Произвольное возобновление и актуальность результатов здесь не подтверждаются.</p>
@@ -72,6 +75,16 @@ export function TaskStageGraph({ runId }: { runId: string }) {
             </>}
           </li>)}
         </ol>}
+        {finalChecks.length > 0 && <div><h3>Итоговая проверка сервера</h3>
+          {finalChecks.map((check, index) => <p key={index}>
+            {check.result_recorded !== true ? 'Запись проверки неполная.'
+              : check.recorded_status === 'PASS' ? 'В истории записано: пройдена.'
+              : check.recorded_status === 'FAIL' ? 'В истории записано: не пройдена.'
+              : check.recorded_status === 'INCONCLUSIVE' ? 'В истории записано: недостаточно данных.'
+              : 'Результат в истории не распознан.'}
+            {' '}Актуальность результата нужно проверять отдельно.
+          </p>)}
+        </div>}
         <p>Идентификаторы моделей и транспорт показаны по сохранённым метаданным и не являются независимым подтверждением вызова.</p>
       </>}
   </section>;
