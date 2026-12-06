@@ -27,6 +27,8 @@ def verify(value, project_id=None, revision=None):
     if not isinstance(i,dict) or not isinstance(source,dict) or not isinstance(routing,dict):
         raise ValueError('Повреждён снимок намерения')
     marker={'origin_run_id':value['origin_run_id'],'plan_id':value['plan_id'],'stage_index':value['stage_index']}
+    if i.get('target_stage') == 2:
+        marker['target_stage'] = 2
     expected={'method':'review-reuse-intent-v1','project_id':value['project_id'],'run_id':value['run_id'],
               **marker,'body_hash':i.get('body_hash'),'key_sha256':i.get('key_sha256'),
               'source_hash':literature.manifest_hash(source),'routing_hash':literature.manifest_hash(routing)}

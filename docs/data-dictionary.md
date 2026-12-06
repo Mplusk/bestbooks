@@ -75,6 +75,7 @@ erDiagram
     stage_attempt_dispatches
     stage_attempt_plans
     stage_checkpoints
+    stage_reuse_chain_intents
     stage_reuse_decisions
     stage_reuse_intents
     storyline_deadlines
@@ -263,6 +264,10 @@ erDiagram
     editorial_runs ||--o{ stage_attempt_plans : "run_id"
     literature_projects ||--o{ stage_checkpoints : "project_id"
     editorial_runs ||--o{ stage_checkpoints : "run_id"
+    stage_reuse_intents ||--o{ stage_reuse_chain_intents : "parent_intent_id"
+    stage_attempt_plans ||--o{ stage_reuse_chain_intents : "plan_id"
+    literature_projects ||--o{ stage_reuse_chain_intents : "project_id"
+    editorial_runs ||--o{ stage_reuse_chain_intents : "run_id"
     literature_projects ||--o{ stage_reuse_decisions : "project_id"
     editorial_runs ||--o{ stage_reuse_decisions : "run_id"
     editorial_runs ||--o{ stage_reuse_intents : "origin_run_id"
@@ -1231,6 +1236,19 @@ erDiagram
 | `stage_index` | INTEGER | нет | — |
 | `commitment` | JSON | нет | — |
 | `commitment_hash` | VARCHAR(64) | нет | — |
+
+## stage_reuse_chain_intents
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `parent_intent_id` | VARCHAR(36) | нет | stage_reuse_intents.id |
+| `plan_id` | VARCHAR(36) | нет | stage_attempt_plans.id |
+| `stage_index` | INTEGER | нет | — |
+| `intent` | JSON | нет | — |
+| `intent_hash` | VARCHAR(64) | нет | — |
 
 ## stage_reuse_decisions
 

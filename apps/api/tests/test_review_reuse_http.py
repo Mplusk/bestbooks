@@ -43,6 +43,17 @@ def test_review_checkpoint_and_resume_share_explicit_opt_in(value, expected):
     assert result.stdout.strip() == expected
 
 
+@pytest.mark.parametrize(('base','chain','expected'), [
+    ('false','false','False'), ('false','true','False'), ('true','false','False'), ('true','true','True')])
+def test_style_reuse_requires_both_explicit_opt_ins(base,chain,expected):
+    environment = os.environ.copy()
+    environment.update(DATABASE_URL='sqlite://',BOOKFACTORY_REVIEW_REUSE_ENABLED=base,
+                       BOOKFACTORY_REVIEW_REUSE_CHAIN_ENABLED=chain)
+    code = 'from bookfactory import review_reuse_chain; print(review_reuse_chain.ENABLED)'
+    result = subprocess.run([sys.executable,'-c',code],env=environment,capture_output=True,text=True,check=True)
+    assert result.stdout.strip() == expected
+
+
 def test_resume_route_requires_owner_and_csrf_without_side_effects(site, monkeypatch):
     client,mailbox,factory=site
     monkeypatch.setattr(review_reuse,'REVIEW_REUSE_ENABLED',True)
