@@ -376,3 +376,14 @@ def test_reviewed_semantic_changes_reject_unverified_reports(scenario,monkeypatc
     result=guard.assess_semantic_changes(None,'p','s',old,new,'old-report','new-report')
     assert result['status']=='stale' and result['reason']=='invalid_or_unverified_evidence'
     assert result['can_reuse_checks'] is False
+
+
+def test_unchanged_assertion_with_changed_quote_surfaces_evidence():
+    old=extraction(); new=extraction()
+    new['output']['facts'][0]['quote']='Соня услышала решение Тима.'
+    result=guard._fact_difference(old,new)
+    assert result['observation']=='no_difference_detected'
+    assert result['changed_evidence_count']==1
+    assert result['changed_evidence'][0]['before_quote']=='Тим решил показать письмо'
+    assert result['changed_evidence'][0]['after_quote']=='Соня услышала решение Тима.'
+    assert result['interpretation']['can_reuse_checks'] is False

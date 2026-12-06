@@ -72,6 +72,14 @@ def _fact_difference(before, after):
 
     removed = items(before, old.keys() - new.keys())
     added = items(after, new.keys() - old.keys())
+    old_items=items(before,old.keys() & new.keys())
+    new_items=items(after,old.keys() & new.keys())
+    def assertion_key(item):
+        return json.dumps([item.get(field) for field in FACT_FIELDS],ensure_ascii=False,separators=(',',':'))
+    new_by_key={assertion_key(item):item for item in new_items}
+    changed_quotes=[{'assertion':{field:item.get(field) for field in FACT_FIELDS},
+                     'before_quote':item.get('quote'),'after_quote':new_by_key[assertion_key(item)].get('quote')}
+                    for item in old_items if item.get('quote')!=new_by_key[assertion_key(item)].get('quote')]
     # Keep responses bounded while still returning the total and acknowledging
     # truncation. The underlying reviews remain the authoritative evidence.
     limit = 50
@@ -81,7 +89,8 @@ def _fact_difference(before, after):
             "removed_count": len(removed), "added_count": len(added),
             "removed": removed[:limit], "added": added[:limit],
             "interpretation": _interpret_changes(removed, added, limit),
-            "truncated": len(removed) > limit or len(added) > limit,
+            "changed_evidence_count":len(changed_quotes),"changed_evidence":changed_quotes[:limit],
+            "truncated": len(removed) > limit or len(added) > limit or len(changed_quotes)>limit,
             "limitations": ["Различие извлечений может быть связано с пропущенным фактом.",
                             "Совпадение извлечений не доказывает неизменность смысла."]}
 
