@@ -144,9 +144,11 @@ def test_changed_scene_after_delivery_does_not_apply_old_answer(postgres,monkeyp
         assert not any(step.get('extraction') for step in run.steps)
 
 
-@pytest.mark.parametrize('change',['revision','archive'])
-def test_extractor_after_writer_keeps_late_receipt_without_applying(postgres,monkeypatch,change):
+@pytest.mark.parametrize('change',['revision','archive','fact'])
+@pytest.mark.parametrize('target',['extractor','continuity_reviewer'])
+def test_extractor_after_writer_keeps_late_receipt_without_applying(postgres,monkeypatch,change,target):
     """The provider response is synthetic; concurrent edits use real PG rows."""
+    if target=='extractor' and change=='fact': pytest.skip('proposal exists only after extraction')
     import json
     from bookfactory import capabilities, permits, providers, scene_writer_provenance
     from bookfactory.adapters import Result
@@ -156,9 +158,10 @@ def test_extractor_after_writer_keeps_late_receipt_without_applying(postgres,mon
         scene=literature.create_scene(project,book,literature.SceneCreate(title='Сцена',text=''),s)
         source=jobs.scene_context(s,project,scene['id'])
         binding={'provider':'ollama','model':'model-a','family':'test','fallbacks':[]}
+        reviewer={'provider':'ollama','model':'model-b','family':'test','fallbacks':[]}
         routing={'scene_pipeline':'local-preflight-v1',
-                 'sequence':['writer',scene_pipeline_preflight.ROLE,'extractor'],
-                 'bindings':{'writer':binding,'extractor':binding},'configuration':{}}
+                 'sequence':['writer',scene_pipeline_preflight.ROLE,'extractor','continuity_reviewer'],
+                 'bindings':{'writer':binding,'extractor':binding,'continuity_reviewer':reviewer},'configuration':{}}
         run=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene['id'],kind='write',
                      body_hash='c'*64,status='queued',fence=0,stage=0,source=source,routing=routing,steps=[])
         s.add(run); s.flush(); scene_pipeline_intent.attach(s,run); run_id=run.id; s.commit()
@@ -178,16 +181,23 @@ def test_extractor_after_writer_keeps_late_receipt_without_applying(postgres,mon
         def generate(self,model,family,*args,**kwargs):
             calls.append(model)
             if len(args)>3 and args[3]:
-                sent.set()
-                assert release.wait(10)
-                return Result(json.dumps({'facts':[]}),model,'synthetic-extractor')
+                if (model=='model-a' and target=='extractor') or (model=='model-b' and target=='continuity_reviewer'):
+                    sent.set()
+                    assert release.wait(10)
+                output=({'facts':[{'subject':'Тим','predicate':'sees','value':'рассвет',
+                    'quote':'Тим увидел рассвет.','modality':'narrated_observation'}]} if model=='model-a' else {'findings':[],'summary':'Тест',
+                    'extraction_coverage':{'status':'PASS','reason':'Тест'},
+                    'plan_compliance':{'status':'PASS','reason':'Тест','quote':'Тим увидел рассвет.'}})
+                return Result(json.dumps(output,ensure_ascii=False),model,'synthetic-review')
             return Result('Тим увидел рассвет.',model,'synthetic-writer')
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _c:Transport())
     jobs.execute.run(run_id); jobs.execute.run(run_id)
+    if target=='continuity_reviewer': jobs.execute.run(run_id)
     with postgres() as s:
         run=s.get(jobs.Run,run_id)
-        assert run.status=='queued' and run.stage==2
+        expected_stage=2 if target=='extractor' else 3
+        assert run.status=='queued' and run.stage==expected_stage
         draft=run.source['scene_revision_id']
         accepted=s.get(literature.Scene,scene['id']).accepted_revision_id
     with ThreadPoolExecutor(1) as pool:
@@ -198,21 +208,27 @@ def test_extractor_after_writer_keeps_late_receipt_without_applying(postgres,mon
                 if change=='revision':
                     literature.update_scene(project,scene['id'],literature.SceneUpdate(
                         text='Новая версия.',expected_revision_id=draft),s)
-                else:
+                elif change=='archive':
                     literature.archive_project(project,s)
+                else:
+                    fact=s.scalar(select(literature.Fact).where(literature.Fact.project_id==project))
+                    assert fact is not None
+                    fact.value='Изменённый факт'
+                    s.commit()
         finally:
             release.set()
         future.result(timeout=10)
     with postgres() as s:
         run=s.get(jobs.Run,run_id)
-        assert run.stage==2 and run.status in {'paused_stale','paused_review','cancelled'}
+        assert run.stage==expected_stage and run.status in {'paused_stale','paused_review','cancelled'}
         assert s.get(literature.Scene,scene['id']).accepted_revision_id==accepted
         rows=s.scalars(select(proof.SceneStageEvidence).where(
-            proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.fence==2)).all()
+            proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.fence==expected_stage)).all()
         assert {row.kind for row in rows}=={'start','plan','dispatch','receipt'}
         assert next(row for row in rows if row.kind=='receipt').data['response']['transport']=='test'
-        assert not any(step.get('extraction') for step in run.steps)
-    assert calls==['model-a','model-a']
+        if target=='extractor': assert not any(step.get('extraction') for step in run.steps)
+        else: assert not any(step.get('validation_id') for step in run.steps)
+    assert calls==(['model-a','model-a'] if target=='extractor' else ['model-a','model-a','model-b'])
 
 
 def test_busy_project_after_response_never_waits_or_applies(postgres,monkeypatch):

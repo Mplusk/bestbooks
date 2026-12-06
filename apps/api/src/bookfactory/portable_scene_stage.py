@@ -29,6 +29,17 @@ def capture_extractor_after_writer(rows,intent,revision,writer,original_revision
     return bundle
 
 
+def capture_continuity_after_writer(rows,intent,revision,extractor,writer,original_revision,accepted_revision=None):
+    entries=[{'id':row.id,'project_id':row.project_id,'run_id':row.run_id,'fence':row.fence,
+              'kind':row.kind,'data':copy.deepcopy(row.data),'data_hash':row.data_hash} for row in rows]
+    start=next((x for x in entries if x['kind']=='start'),None)
+    if not start: raise ValueError('Не найден старт проверки')
+    bundle={'method':'scene-stage-evidence-history-v1','id':start['id'],'project_id':start['project_id'],
+            'run_id':start['run_id'],'fence':start['fence'],'entries':entries}
+    verify_continuity_after_writer(bundle,intent,revision,extractor,writer,original_revision,accepted_revision)
+    return bundle
+
+
 def verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepted_revision=None):
     return _verify(bundle,intent,revision,after_revision,editor_entry,accepted_revision)
 
@@ -62,6 +73,38 @@ def verify_extractor_after_writer(bundle,intent,revision,writer,original_revisio
         raise ValueError('Не найден результат написания в предыдущих этапах')
     verify(writer,intent,original_revision,revision,accepted_revision=accepted_revision)
     return _verify(bundle,intent,revision,accepted_revision=accepted_revision,authorized_source=prior['after_source'])
+
+
+def verify_continuity_after_writer(bundle,intent,revision,extractor,writer,original_revision,accepted_revision=None):
+    verify_extractor_after_writer(extractor,intent,revision,writer,original_revision,accepted_revision)
+    extracted=[e.get('data') for e in extractor['entries'] if e.get('kind')=='extract_result']
+    extract_start=[e.get('data') for e in extractor['entries'] if e.get('kind')=='start']
+    starts=[e.get('data') for e in bundle.get('entries',[]) if isinstance(e,dict) and e.get('kind')=='start']
+    if (len(extracted)!=1 or len(extract_start)!=1 or len(starts)!=1
+        or not all(isinstance(x,dict) for x in (extracted[0],extract_start[0],starts[0]))):
+        raise ValueError('Не найдены зависимости проверки')
+    result,first,last=extracted[0],extract_start[0],starts[0]
+    record=result.get('record'); extraction=record.get('extraction') if isinstance(record,dict) else None
+    if (bundle.get('run_id')!=extractor.get('run_id') or bundle.get('project_id')!=extractor.get('project_id')
+        or type(bundle.get('fence')) is not int or extractor['fence']>=bundle['fence']
+        or last.get('role')!='continuity_reviewer' or last.get('source')!=first.get('source')
+        or type(last.get('stage_index')) is not int or type(first.get('stage_index')) is not int
+        or first['stage_index']>=last['stage_index'] or last.get('accepted_revision_id')!=first.get('accepted_revision_id')
+        or not isinstance(extraction,dict) or extraction.get('status')!='PROPOSED' or extraction.get('rejected')
+        or not isinstance(last.get('predecessor_snapshot'),list)
+        or sum(step==record for step in last['predecessor_snapshot'])!=1):
+        raise ValueError('Проверка не связана с подтверждённым извлечением')
+    writer_responses=[e['data'].get('response') for e in writer['entries'] if e.get('kind')=='receipt']
+    review_responses=[e['data'].get('response') for e in bundle['entries'] if e.get('kind')=='receipt']
+    if review_responses:
+        from .jobs import quality_identity_overlap
+        if (len(writer_responses)!=1 or len(review_responses)!=1
+            or not isinstance(writer_responses[0],dict) or not isinstance(review_responses[0],dict)
+            or not writer_responses[0].get('actual_model') or not review_responses[0].get('actual_model')
+            or quality_identity_overlap({'model':writer_responses[0]['actual_model']},
+                                        {'model':review_responses[0]['actual_model']})):
+            raise ValueError('Проверку выполнила модель автора')
+    return _verify(bundle,intent,revision,accepted_revision=accepted_revision,authorized_source=first['source'])
 
 
 def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepted_revision=None,*,authorized_source=None):
@@ -114,9 +157,9 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
     if 'plan' not in kinds:
         if len(kinds)!=1: raise ValueError('Неполная история попытки')
         return True
-    if ('wire' in kinds or 'receipt' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'transition' in kinds or 'extract_result' in kinds) and 'dispatch' not in kinds:
+    if ('wire' in kinds or 'receipt' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'transition' in kinds or 'extract_result' in kinds or 'review_result' in kinds) and 'dispatch' not in kinds:
         raise ValueError('Нет подтверждения отправки')
-    if ('transition' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'extract_result' in kinds) and 'receipt' not in kinds:
+    if ('transition' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'extract_result' in kinds or 'review_result' in kinds) and 'receipt' not in kinds:
         raise ValueError('Нет исходного ответа для истории перехода')
     plan=kinds['plan']; p=plan['data']; source=p.get('source'); routing=p.get('routing'); binding=p.get('binding')
     if any(p.get(key)!=start.get(key) for key in ('project_id','run_id','scene_id','fence','stage_index','role',
@@ -201,6 +244,15 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
             or value.get('receipt_hash')!=kinds['receipt']['data_hash']):
             raise ValueError('Результат извлечения не соответствует ответу')
         scene_stage_evidence.verify_extractor_result(p,raw,value['record'],value['facts'],revision)
+    reviewed=kinds.get('review_result')
+    if reviewed:
+        value=reviewed['data']
+        if (set(value)!={'method','plan_id','plan_hash','receipt_id','receipt_hash','record','validation'}
+            or value.get('method')!='scene-continuity-result-v1' or value.get('plan_id')!=plan['id']
+            or value.get('plan_hash')!=plan['data_hash'] or value.get('receipt_id')!=kinds['receipt']['id']
+            or value.get('receipt_hash')!=kinds['receipt']['data_hash']):
+            raise ValueError('Результат проверки не соответствует ответу')
+        scene_stage_evidence.verify_continuity_result(p,raw,value['record'],value['validation'],revision)
     candidate=kinds.get('edit_candidate')
     if candidate:
         value=candidate['data']

@@ -2757,12 +2757,16 @@ def execute(id):
             # changed snapshot has no authority to make another model call.
             if r.source != pipeline_intent.intent.get('initial_source'):
                 from . import scene_writer_provenance
+                from . import scene_review_provenance
                 from .scene_pipeline_preflight import ROLE as PREFLIGHT_ROLE
                 sequence=r.routing.get('sequence',[])
                 permitted=(scene_stage_evidence.ENABLED and scene_writer_provenance.ENABLED
                     and isinstance(sequence,list) and type(r.stage) is int and 0<=r.stage<len(sequence)
-                    and sequence[r.stage] in {PREFLIGHT_ROLE,'extractor'}
-                    and scene_writer_provenance.valid_single_writer_transition(db,r))
+                    and ((sequence[r.stage] in {PREFLIGHT_ROLE,'extractor'}
+                          and scene_writer_provenance.valid_single_writer_transition(db,r))
+                         or (sequence[r.stage]=='continuity_reviewer'
+                             and scene_review_provenance.valid_extractor_predecessor(
+                                 db,r,r.source,r.stage,r.fence+1,require_current=True))))
                 if not permitted:
                     r.status,r.error,r.lease = 'paused_stale','Нет подтверждённой цепочки смены снимка сцены',0
                     log(db,r)
@@ -2843,6 +2847,13 @@ def execute(id):
         # route. The next_fallback field authorizes a switch only when set.
         next_index = prior[-1].get("next_fallback", prior[-1].get("fallback_index")) if prior else None
         binding = primary["fallbacks"][next_index] if next_index is not None else primary
+        if (role=='continuity_reviewer' and pipeline_intent is not None
+            and r.source!=pipeline_intent.intent.get('initial_source')):
+            from .scene_review_provenance import different_writer_model
+            if not different_writer_model(db,r,binding):
+                r.status,r.error,r.lease='paused_review','Для проверки нужна другая модель, чем автор текста',0
+                log(db,r)
+                return
         if role == "proposal_reviewer":
             candidates = [s for s in r.steps if s.get("role") in {"architect", "planner", "summarizer"} and s.get("status") == "succeeded"]
             if len(candidates) != 1 or known_identity_overlap(
@@ -3360,6 +3371,12 @@ def execute(id):
                                 db, r.project_id, r.scene_id, rev, role, record["output"], branch_id
                             )
                             r.steps = [*r.steps[:-1], dict(record)]
+                            if (scene_stage_evidence.ENABLED and role=='continuity_reviewer'
+                                and r.routing.get('scene_pipeline')==scene_pipeline_intent.METHOD):
+                                try:
+                                    scene_stage_evidence.capture_continuity_result(db,r,fence,record)
+                                except (ValueError,TypeError,KeyError,AttributeError) as exc:
+                                    raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
                         if private_reuse is None and r.kind == "review" and stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE:
                             from .stage_checkpoints import finish_review_attempt
                             from sqlalchemy.exc import SQLAlchemyError
