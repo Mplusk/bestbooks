@@ -1,8 +1,8 @@
-"""Conservative, non-executable commitments to already completed job stages.
+"""Review-stage commitments used by the guarded continuity reuse path.
 
-This ledger does not restore effects, bypass current-source checks or authorise
-publication. A future executor must validate its own materialised side effects.
+Records alone never authorise publication or bypass current-source checks.
 """
+import os
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import JSON, ForeignKey, Integer, String, UniqueConstraint, event, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
@@ -11,9 +11,25 @@ from .db import Base, get_db
 from . import literature
 
 router = APIRouter(tags=["stage checkpoints"])
-# Automatic creation remains disabled until portable archive round-trip retains
-# these records as inert evidence; full database backup is a separate mechanism.
-REVIEW_CHECKPOINTS_AVAILABLE = False
+# An explicit opt-in enables the narrow review checkpoint protocol in both the
+# API and the worker. Deployments must keep it off until their PostgreSQL and
+# provider checks pass; imported archive histories never enable reuse.
+REVIEW_CHECKPOINTS_AVAILABLE = os.getenv('BOOKFACTORY_REVIEW_REUSE_ENABLED', 'false').strip().casefold() == 'true'
+
+
+def review_content_key(plan):
+    """Stable stage-input key; run ID and attempt fence are deliberately excluded.
+
+    Matching this key is necessary, not sufficient: callers must also verify
+    origin, immutable checkpoint, predecessor and materialised effects.
+    """
+    fields = ('project_id', 'scene_id', 'revision_id', 'stage_index', 'role',
+              'source_manifest_hash', 'routing_hash', 'binding_hash', 'request_hash',
+              'prompt_hash', 'schema_hash', 'predecessor_hashes', 'request_builder_sha256')
+    if not isinstance(plan, dict) or plan.get('method') != 'review-stage-plan-v1' or any(k not in plan for k in fields):
+        raise ValueError('Неполный план этапа')
+    return literature.manifest_hash({'method':'review-content-key-v1', **{k:plan[k] for k in fields}})
+
 
 class StageCheckpoint(Base):
     __tablename__ = "stage_checkpoints"
@@ -272,7 +288,12 @@ def list_checkpoints(run_id: str, db: Session = Depends(get_db)):
             or validation.scene_id != run.scene_id or validation.revision_id != plan.plan.get("revision_id")
             or len(records) != 1 or literature.manifest_hash(records[0].get("output")) != value.get("output_hash")):
             raise HTTPException(409, "Сохранённая история этапов повреждена")
+        try:
+            content_key = review_content_key(plan.plan)
+        except (ValueError,TypeError) as exc:
+            raise HTTPException(409, "Сохранённая история этапов повреждена") from exc
         entries.append({"stage_index": row.stage_index, "role": value.get("role"),
-                        "hash": row.commitment_hash, "transport": value.get("transport"), "reusable": False})
+                        "hash": row.commitment_hash, "content_key": content_key,
+                        "transport": value.get("transport"), "reusable": False})
     return {"method": "review-stage-checkpoint-v1", "run_id": run.id, "checkpoints": entries,
             "limitations": ["Фиксация истории не восстанавливает побочные эффекты и не запускает этапы."]}

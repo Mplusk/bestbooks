@@ -241,6 +241,7 @@ def test_worker_saves_review_and_checkpoint_together(site, monkeypatch, case):
         assert run.stage == 2
         shown = list_checkpoints(run_id, s)
         assert shown['checkpoints'][0]['transport'] == 'test'
+        assert len(shown['checkpoints'][0]['content_key']) == 64
         assert shown['checkpoints'][0]['reusable'] is False
 
 

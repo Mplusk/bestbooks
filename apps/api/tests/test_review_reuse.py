@@ -8,6 +8,21 @@ from bookfactory.stage_checkpoints import StageAttemptPlan, StageAttemptDispatch
 from test_stage_checkpoints import setup_run
 from test_private_workspace import site  # noqa: F401
 from semantic_test_identity import permit_test_identities
+from bookfactory.stage_checkpoints import review_content_key
+
+
+def test_review_content_key_tracks_inputs_without_attempt_identity():
+    plan = {'method':'review-stage-plan-v1', 'project_id':'p', 'scene_id':'s', 'revision_id':'r',
+            'stage_index':1, 'role':'continuity_reviewer', 'source_manifest_hash':'source',
+            'routing_hash':'routing', 'binding_hash':'binding', 'request_hash':'request',
+            'prompt_hash':'prompt', 'schema_hash':None, 'predecessor_hashes':['previous'],
+            'request_builder_sha256':'builder', 'run_id':'first', 'fence':1}
+    key = review_content_key(plan)
+    assert key == review_content_key({**plan, 'run_id':'second', 'fence':99})
+    for field in ('project_id','scene_id','revision_id','stage_index','role','source_manifest_hash',
+                  'routing_hash','binding_hash','request_hash','prompt_hash','schema_hash',
+                  'predecessor_hashes','request_builder_sha256'):
+        assert review_content_key({**plan, field:'changed'}) != key
 
 
 def test_candidate_requires_exact_request_and_live_origin(site, monkeypatch):

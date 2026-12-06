@@ -1,4 +1,4 @@
-"""Conservative verification of candidate reviewer evidence; no execution path yet."""
+"""Guarded continuity reviewer reuse with verifiable materialised effects."""
 import hashlib
 import json
 import copy
@@ -11,9 +11,9 @@ from .jobs import Run
 from .db import get_db
 
 router = APIRouter(tags=['review-reuse'])
-# Keep disabled until external-provider, PostgreSQL and portable provenance
-# tests pass. No automatic fallback sends a new paid request when reuse fails.
-REVIEW_REUSE_ENABLED = False
+# The same explicit opt-in controls both checkpoint creation and reuse. No
+# automatic fallback sends a new paid request when reuse fails.
+REVIEW_REUSE_ENABLED = stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE
 
 
 def _intent_value(run, marker):
@@ -216,6 +216,24 @@ def _candidate_for_hashes(db, current, plan_id, role, binding, hashes, require_b
         return None
     if not _verified_predecessor(db, current, old, p):
         return None
+    # Compare a content key built independently from this attempt's inputs.
+    # Provenance metadata on the reused extractor is validated above, then
+    # normalised to the original successful predecessor for input hashing.
+    previous = []
+    for step in current.steps:
+        normalized = {k:v for k,v in step.items() if k not in {'origin_run_id','reused_for_manifest_hash'}}
+        normalized['status'] = 'succeeded'
+        previous.append(literature.manifest_hash(normalized))
+    actual_plan = {**p, 'project_id':current.project_id, 'scene_id':current.scene_id,
+                   'revision_id':current.source.get('scene_revision_id'), 'stage_index':current.stage,
+                   'role':role, 'source_manifest_hash':literature.manifest_hash(current.source),
+                   'routing_hash':literature.manifest_hash(routing), 'binding_hash':literature.manifest_hash(binding),
+                   'predecessor_hashes':previous, **hashes}
+    try:
+        if stage_checkpoints.review_content_key(p) != stage_checkpoints.review_content_key(actual_plan):
+            return None
+    except (ValueError,TypeError):
+        return None
     dispatches = db.scalars(select(stage_checkpoints.StageAttemptDispatch).where(
         stage_checkpoints.StageAttemptDispatch.project_id == current.project_id,
         stage_checkpoints.StageAttemptDispatch.run_id == old.id)).all()
@@ -249,8 +267,8 @@ def _candidate_for_hashes(db, current, plan_id, role, binding, hashes, require_b
 def materialize(db, current, plan_id, role, binding, payload, prompt, schema, fence):
     """Prepare reused output and fresh Validation in the caller's transaction.
 
-    This function is not connected to a worker or HTTP route.  The caller
-    must hold the run lock and append the returned record in this transaction.
+    The worker holds the run lock and appends the returned record in the same
+    transaction; the HTTP route only schedules the guarded attempt.
     """
     plan = db.get(stage_checkpoints.StageAttemptPlan, plan_id)
     # Caller holds the current Run and project. A busy origin must not create
