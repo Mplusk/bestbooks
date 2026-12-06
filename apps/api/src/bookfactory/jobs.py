@@ -3233,7 +3233,7 @@ def execute(id):
         if not error and private_reuse is None:
             from .capabilities import observe
 
-            observed_model = observe(db, c.id, binding["model"], binding["family"], record.get("actual_model"))
+            observed_model = observe(db, c.id, binding["model"], binding["family"], record.get("actual_model")) is not False
         expected_model, actual_model = binding.get("resolved_model"), record.get("actual_model")
         changed_model = not error and expected_model and actual_model and not quality_identity_overlap(
             {"model": expected_model}, {"model": actual_model},
