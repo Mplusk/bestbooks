@@ -20,7 +20,8 @@ type Campaign = {
   job_id: string | null;
   workflow_mode?: string;
   soft_warnings?: { scene_id: string; revision_id: string; run_id: string; report_id: string;
-    severity: string; category: string; quote: string; message: string; suggestion: string }[];
+    severity: string; category: string; quote: string; message: string; suggestion: string;
+    reviewer_role?: 'quality' | 'quality_verifier' }[];
   soft_warnings_state?: 'recorded' | 'unavailable' | null;
 };
 type Audit = {
@@ -360,6 +361,7 @@ export function Chapters() {
                   <p>Замечания сохранены для указанных версий сцен. После изменений их нужно проверить заново.</p>
                   {c.soft_warnings.map((warning, index) => (
                     <article key={warning.report_id + ':' + index}>
+                      {warning.reviewer_role && <p>{warning.reviewer_role === 'quality' ? 'Литературный критик' : 'Независимый литературный проверяющий'}</p>}
                       <blockquote>{warning.quote}</blockquote>
                       <p>{warning.message}</p>
                       {warning.suggestion && <p>Предложение: {warning.suggestion}</p>}

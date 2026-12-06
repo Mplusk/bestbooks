@@ -110,7 +110,51 @@ def validate_routes(run):
         raise ValueError("Независимые проверяющие не назначены")
 
 
-def capture(project_id, branch_id, scene_id, head, revision, run, report, current_source):
+def _literary_warnings(run, text):
+    """Rebuild both independent literary assessments without losing findings.
+
+    A low score penalty is not proof that a plot/character observation is safe.
+    Only explicitly stylistic findings with exact citations can be deferred.
+    """
+    from types import SimpleNamespace
+    from . import lqe_independent
+    from .review_triage import HARD_MARKERS
+
+    positions = [i for i, step in enumerate(run.steps)
+                 if isinstance(step, dict) and step.get("role") == "quality_verifier"]
+    if len(positions) != 1:
+        raise ValueError("Литературные оценки не подтверждены")
+    index = positions[0]
+    checker = run.steps[index]
+    if (any(not isinstance(step, dict) or step.get("role") != "final_validate"
+            for step in run.steps[index + 1:])
+        or checker.get("status") != "succeeded"
+        or checker.get("target_revision_id") != run.source.get("scene_revision_id")
+        or checker.get("source_manifest_hash") != manifest_hash(run.source)):
+        raise ValueError("Литературная проверка относится к другой версии")
+    scoped = SimpleNamespace(steps=run.steps[:index + 1], source=run.source, routing=run.routing)
+    primary, first, second = lqe_independent.assess(scoped, checker)
+    if (checker.get("verified_quality_hash") != manifest_hash(primary)
+        or checker.get("verification_quality") != second or first.get("blockers") or second.get("blockers")):
+        raise ValueError("Независимые литературные оценки не подтверждены")
+    warnings = []
+    for role, quality in (("quality", first), ("quality_verifier", second)):
+        for finding in quality["evidence"]:
+            quote = finding["quote"]
+            explanation = finding["explanation"]
+            recommendation = finding["recommendation"]
+            if (finding["criterion"] not in {"style", "vocabulary", "cliches"}
+                or finding["severity"] not in {"INFO", "LOW", "MEDIUM"}
+                or not quote or text.find(quote) < 0 or text.find(quote) != text.rfind(quote)
+                or any(marker in (explanation + " " + recommendation).upper() for marker in HARD_MARKERS)):
+                raise ValueError("Литературное замечание требует отдельного рассмотрения")
+            warnings.append({"severity": finding["severity"].lower(), "category": finding["criterion"],
+                             "quote": quote, "message": explanation, "suggestion": recommendation,
+                             "reviewer_role": role})
+    return warnings
+
+
+def capture(project_id, branch_id, scene_id, head, revision, run, report, current_source, *, method="batch-draft-pin-v1"):
     """Return a bounded fingerprint; never mutate objects or accept a scene.
 
     Database rows and all upstream state used to construct current_source must
@@ -166,7 +210,11 @@ def capture(project_id, branch_id, scene_id, head, revision, run, report, curren
     warnings = verified_warnings(coverage, issues, revision.text)
     safe_warnings = [{key: warning.get(key) for key in ("severity", "category", "quote", "message", "suggestion")}
                      for warning in warnings]
-    return {"method": "batch-draft-pin-v1", "project_id": project_id, "branch_id": branch_id,
+    if method == "batch-draft-pin-v2":
+        safe_warnings.extend(_literary_warnings(run, revision.text))
+    elif method != "batch-draft-pin-v1":
+        bad()
+    return {"method": method, "project_id": project_id, "branch_id": branch_id,
             "scene_id": scene_id, "run_id": run.id, "revision_id": revision.id, "report_id": report.id,
             "accepted_revision_id": head.accepted_revision_id, "revision_sha256": revision.sha256,
             "raw_text_sha256": hashlib.sha256(revision.text.encode("utf-8")).hexdigest(),
@@ -180,8 +228,8 @@ def unchanged(expected, *args):
     if not isinstance(expected, dict):
         return False
     try:
-        return expected == capture(*args)
-    except (ValueError, AttributeError, TypeError):
+        return expected == capture(*args, method=expected.get("method"))
+    except (ValueError, AttributeError, TypeError, KeyError, IndexError):
         return False
 
 
@@ -327,4 +375,4 @@ def completed_draft_pin(db, campaign, run):
     if quality.get("blockers") or checkers[0].get("verification_quality") != quality:
         reject()
     return capture(campaign.project_id, campaign.branch_id, run.scene_id, head, revision, run, report,
-                   jobs.current_run_source(db, run))
+                   jobs.current_run_source(db, run), method="batch-draft-pin-v2")

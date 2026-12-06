@@ -95,7 +95,7 @@ it('shows linked batch warnings and clearly marks unverifiable history', async (
     {id:'1', chapter_id:'c', scene_ids:['s1'], cursor:1, status:'needs_audit', reason:null, job_id:null,
       workflow_mode:'batch_draft', soft_warnings_state:'recorded', soft_warnings:[{scene_id:'s1', revision_id:'revision',
         run_id:'run-1', report_id:'report', severity:'minor', category:'STYLE', quote:'Старая цитата.',
-        message:'Повтор ритма', suggestion:'Изменить ритм'}]},
+        message:'Повтор ритма', suggestion:'Изменить ритм', reviewer_role:'quality_verifier'}]},
     {id:'2', chapter_id:'c', scene_ids:['s2'], cursor:1, status:'paused_review', reason:null, job_id:null,
       workflow_mode:'batch_draft', soft_warnings_state:'unavailable', soft_warnings:[]},
   ]);
@@ -103,6 +103,7 @@ it('shows linked batch warnings and clearly marks unverifiable history', async (
   fireEvent.click(screen.getByText('Предупреждения для рассмотрения: 1'));
   expect(screen.getByText('Старая цитата.')).toBeTruthy();
   expect(screen.getByText('Повтор ритма')).toBeTruthy();
+  expect(screen.getByText('Независимый литературный проверяющий')).toBeTruthy();
   expect(screen.getByRole('link', {name:'Открыть проверку →'}).getAttribute('href')).toContain('run=run-1');
   expect(screen.getByRole('alert').textContent).toContain('Не удалось подтвердить сохранённые предупреждения');
 });

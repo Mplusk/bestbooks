@@ -13,7 +13,7 @@ from bookfactory.lqe_metrics import KEYS
 from test_campaigns import client  # noqa: F401
 
 
-@pytest.mark.parametrize('scenario', ['clean', 'soft', 'hard', 'stale', 'tampered'])
+@pytest.mark.parametrize('scenario', ['clean', 'soft', 'hard', 'stale', 'tampered', 'quality_soft', 'quality_unsafe'])
 def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkeypatch, tmp_path, scenario):
     monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', True)
     monkeypatch.setattr(jobs, 'SessionLocal', client.factory)
@@ -57,9 +57,14 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
             elif 'facts' in schema['properties']:
                 result = json.dumps({'facts': []})
             elif 'coverage' in schema['properties']:
+                findings = []
+                if scenario in {'quality_soft', 'quality_unsafe'}:
+                    findings = [{'criterion': 'plot' if scenario == 'quality_unsafe' else 'style',
+                                 'severity': 'LOW', 'quote': text, 'explanation': 'Проверить нюанс',
+                                 'recommendation': 'Рассмотреть формулировку'}]
                 result = json.dumps({'spelling': 'CLEAR', 'punctuation': 'CLEAR', 'contradictions': 'CLEAR',
                     'coverage': [{'criterion': k, 'status': 'CHECKED', 'quote': text, 'reason': 'Тест'} for k in KEYS],
-                    'findings': []}, ensure_ascii=False)
+                    'findings': findings}, ensure_ascii=False)
             else:
                 value = {'findings': [], 'summary': 'Тест'}
                 if model == 'synthetic-style_reviewer' and scenario in {'soft', 'hard', 'stale', 'tampered'}:
@@ -144,7 +149,11 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
                 assert not campaigns.provider_steps_verified(run)
                 with pytest.raises(ValueError):
                     completed_draft_pin(db, db.get(campaigns.Campaign, response.json()['id']), run)
-            completed_draft_pin(db, db.get(campaigns.Campaign, response.json()['id']), run)
+            if scenario == 'quality_unsafe':
+                with pytest.raises(ValueError, match='отдельного рассмотрения'):
+                    completed_draft_pin(db, db.get(campaigns.Campaign, response.json()['id']), run)
+            else:
+                completed_draft_pin(db, db.get(campaigns.Campaign, response.json()['id']), run)
             if index == 0:
                 original_steps = copy.deepcopy(run.steps)
                 previous = copy.deepcopy(next(s for s in original_steps if s.get('role') == 'quality_verifier'))
@@ -161,6 +170,13 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
         with client.factory() as db:
             campaigns.tick_campaigns(db)
         campaign = client.get('/api/v1/campaigns/' + response.json()['id']).json()
+        if scenario == 'quality_unsafe':
+            assert campaign['status'] == 'paused_review' and campaign['cursor'] == 0
+            assert not campaign['soft_warnings']
+            with client.factory() as db:
+                assert db.scalar(select(func.count()).select_from(branches.CanonCommit)) == before_commits
+                assert [db.get(branches.BranchHead, (branch['id'], s['id'])).accepted_revision_id for s in scenes] == before_accepted
+            return
         assert campaign['cursor'] == index + 1, campaign
         assert campaign['soft_warnings_state'] == 'recorded'
         if index == 0 and scenario in {'stale', 'tampered'}:
@@ -201,14 +217,50 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
     else:
         assert campaign['status'] == 'needs_audit'
         warnings = campaign['soft_warnings']
-        assert len(warnings) == (2 if scenario == 'soft' else 0)
+        assert len(warnings) == (2 if scenario == 'soft' else 4 if scenario == 'quality_soft' else 0)
         if warnings:
-            assert [w['scene_id'] for w in warnings] == [s['id'] for s in scenes]
-            assert all(w['quote'] == text and w['message'] == 'Проверить ритм' for w in warnings)
+            if scenario == 'quality_soft':
+                assert [w['scene_id'] for w in warnings] == [s['id'] for s in scenes for _ in range(2)]
+                assert [w['reviewer_role'] for w in warnings] == ['quality', 'quality_verifier'] * 2
+                assert all(w['quote'] == text and w['message'] == 'Проверить нюанс' for w in warnings)
+            else:
+                assert [w['scene_id'] for w in warnings] == [s['id'] for s in scenes]
+                assert all(w['quote'] == text and w['message'] == 'Проверить ритм' for w in warnings)
     assert calls
     with client.factory() as db:
         assert db.scalar(select(func.count()).select_from(branches.CanonCommit)) == before_commits
         assert [db.get(branches.BranchHead, (branch['id'], s['id'])).accepted_revision_id for s in scenes] == before_accepted
+    if scenario == 'quality_soft':
+        # Preserve both independent literary findings across archival restore.
+        import io, zipfile
+        from test_restore_original_ids import client_for, post_archive
+        from bookfactory.history import ArchiveHistory
+        archive = client.get(base + '/archive-export?include_evidence=true')
+        assert archive.status_code == 200, archive.text
+        with zipfile.ZipFile(io.BytesIO(archive.content)) as z:
+            data = json.loads(z.read('project.json'))
+        historical = next(h for h in data['history'] if h['kind'] == 'batch_warning')
+        bundle = historical['data']['archived_batch_warning']
+        assert bundle['value']['warnings'] == warnings
+        from bookfactory.portable_batch_warnings import verify
+        revisions = {r['id']: SimpleNamespace(**r) for r in data['revisions']}
+        forged = copy.deepcopy(bundle)
+        forged['value']['entries'][0]['pin']['soft_warnings'][0]['reviewer_role'] = 'quality_verifier'
+        forged['value']['warnings'][0]['reviewer_role'] = 'quality_verifier'
+        forged['sha256'] = literature.manifest_hash(forged['value'])
+        with pytest.raises(ValueError):
+            verify(forged, project['id'], revisions)
+        restored, engine = client_for(tmp_path / 'quality-warnings.db')
+        try:
+            response = post_archive(restored, archive.content)
+            assert response.status_code == 201, response.text
+            from sqlalchemy.orm import Session
+            with Session(engine) as db:
+                assert db.scalar(select(ArchiveHistory.id).where(ArchiveHistory.kind == 'batch_warning'))
+                assert db.scalar(select(jobs.Run.id)) is None
+        finally:
+            restored.close()
+            engine.dispose()
     if scenario == 'soft':
         # Two restores preserve inert evidence; fake identities remain marked test.
         import io, zipfile
@@ -300,7 +352,7 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
         next(step for step in entry['run']['steps'] if step.get('role') == 'quality_verifier')['output'] = {'forged': True}
         entry['pin']['steps_sha256'] = _hash(entry['run']['steps'])
         broken['sha256'] = literature.manifest_hash(broken['value'])
-        with pytest.raises(ValueError, match='литературная проверка'): verify(broken, project['id'], revs)
+        with pytest.raises(ValueError): verify(broken, project['id'], revs)
         for field, value in (('target_revision_id', 'wrong-version'),
                              ('source_manifest_hash', '0' * 64),
                              ('verified_quality_hash', '0' * 64),
