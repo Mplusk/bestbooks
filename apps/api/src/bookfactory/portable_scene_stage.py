@@ -40,6 +40,17 @@ def capture_continuity_after_writer(rows,intent,revision,extractor,writer,origin
     return bundle
 
 
+def capture_style_after_writer(rows,intent,revision,continuity,extractor,writer,original_revision,accepted_revision=None):
+    entries=[{'id':row.id,'project_id':row.project_id,'run_id':row.run_id,'fence':row.fence,
+              'kind':row.kind,'data':copy.deepcopy(row.data),'data_hash':row.data_hash} for row in rows]
+    start=next((x for x in entries if x['kind']=='start'),None)
+    if not start: raise ValueError('Не найден старт проверки стиля')
+    bundle={'method':'scene-stage-evidence-history-v1','id':start['id'],'project_id':start['project_id'],
+            'run_id':start['run_id'],'fence':start['fence'],'entries':entries}
+    verify_style_after_writer(bundle,intent,revision,continuity,extractor,writer,original_revision,accepted_revision)
+    return bundle
+
+
 def verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepted_revision=None):
     return _verify(bundle,intent,revision,after_revision,editor_entry,accepted_revision)
 
@@ -105,6 +116,39 @@ def verify_continuity_after_writer(bundle,intent,revision,extractor,writer,origi
                                         {'model':review_responses[0]['actual_model']})):
             raise ValueError('Проверку выполнила модель автора')
     return _verify(bundle,intent,revision,accepted_revision=accepted_revision,authorized_source=first['source'])
+
+
+def verify_style_after_writer(bundle,intent,revision,continuity,extractor,writer,original_revision,accepted_revision=None):
+    """Verify style against the complete, independently checked predecessor chain."""
+    verify_continuity_after_writer(continuity,intent,revision,extractor,writer,original_revision,accepted_revision)
+    def entries(group,kind):
+        return [e.get('data') for e in group.get('entries',[]) if isinstance(e,dict) and e.get('kind')==kind]
+    prior,first,last=entries(continuity,'review_result'),entries(continuity,'start'),entries(bundle,'start')
+    if (len(prior)!=1 or len(first)!=1 or len(last)!=1
+        or not all(isinstance(x,dict) for x in (prior[0],first[0],last[0]))):
+        raise ValueError('Не найдены зависимости проверки стиля')
+    record=prior[0].get('record')
+    if (bundle.get('run_id')!=continuity.get('run_id') or bundle.get('project_id')!=continuity.get('project_id')
+        or type(bundle.get('fence')) is not int or type(continuity.get('fence')) is not int
+        or continuity['fence']>=bundle['fence'] or last[0].get('role')!='style_reviewer'
+        or last[0].get('source')!=first[0].get('source')
+        or type(last[0].get('stage_index')) is not int or type(first[0].get('stage_index')) is not int
+        or first[0]['stage_index']>=last[0]['stage_index']
+        or first[0].get('accepted_revision_id')!=last[0].get('accepted_revision_id')
+        or not isinstance(record,dict) or record.get('status')!='succeeded'
+        or not isinstance(last[0].get('predecessor_snapshot'),list)
+        or sum(step==record for step in last[0]['predecessor_snapshot'])!=1):
+        raise ValueError('Проверка стиля не связана с проверкой канона')
+    writer_responses=entries(writer,'receipt'); style_responses=entries(bundle,'receipt')
+    if style_responses:
+        from .jobs import quality_identity_overlap
+        author=writer_responses[0].get('response') if len(writer_responses)==1 else None
+        style=style_responses[0].get('response') if len(style_responses)==1 else None
+        if (not isinstance(author,dict) or not isinstance(style,dict)
+            or not author.get('actual_model') or not style.get('actual_model')
+            or quality_identity_overlap({'model':author['actual_model']},{'model':style['actual_model']})):
+            raise ValueError('Проверку стиля выполнила модель автора')
+    return _verify(bundle,intent,revision,accepted_revision=accepted_revision,authorized_source=first[0]['source'])
 
 
 def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepted_revision=None,*,authorized_source=None):
@@ -248,11 +292,14 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
     if reviewed:
         value=reviewed['data']
         if (set(value)!={'method','plan_id','plan_hash','receipt_id','receipt_hash','record','validation'}
-            or value.get('method')!='scene-continuity-result-v1' or value.get('plan_id')!=plan['id']
+            or value.get('method') not in {'scene-continuity-result-v1','scene-style-result-v1'} or value.get('plan_id')!=plan['id']
             or value.get('plan_hash')!=plan['data_hash'] or value.get('receipt_id')!=kinds['receipt']['id']
             or value.get('receipt_hash')!=kinds['receipt']['data_hash']):
             raise ValueError('Результат проверки не соответствует ответу')
-        scene_stage_evidence.verify_continuity_result(p,raw,value['record'],value['validation'],revision)
+        if value['method']=='scene-continuity-result-v1':
+            scene_stage_evidence.verify_continuity_result(p,raw,value['record'],value['validation'],revision)
+        else:
+            scene_stage_evidence.verify_style_result(p,raw,value['record'],value['validation'],revision)
     candidate=kinds.get('edit_candidate')
     if candidate:
         value=candidate['data']
