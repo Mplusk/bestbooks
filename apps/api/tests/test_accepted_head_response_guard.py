@@ -1,5 +1,6 @@
 """Concurrent accepted-head changes for the ordinary, unflagged worker path."""
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from threading import Event
@@ -8,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 
+os.environ.setdefault('DATABASE_URL', 'sqlite://')
 from bookfactory import jobs, literature, permits, providers, settings
 from bookfactory.adapters import Result
 from bookfactory.branches import BranchHead, main_branch
