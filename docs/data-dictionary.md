@@ -22,6 +22,7 @@ erDiagram
     canon_change_requests
     canon_revalidations
     capability_revisions
+    chapter_audit_evidence
     chapter_finding_reviews
     decision_canon_events
     decision_canon_provenance
@@ -145,6 +146,8 @@ erDiagram
     editorial_runs |o--o{ canon_revalidations : "run_id"
     literature_scenes ||--o{ canon_revalidations : "scene_id"
     provider_connections ||--o{ capability_revisions : "connection_id"
+    literature_chapter_audits ||--o{ chapter_audit_evidence : "audit_id"
+    literature_projects ||--o{ chapter_audit_evidence : "project_id"
     literature_chapter_audits ||--o{ chapter_finding_reviews : "audit_id"
     literature_projects ||--o{ chapter_finding_reviews : "project_id"
     world_entities ||--o{ decision_canon_events : "actor_entity_id"
@@ -497,6 +500,18 @@ erDiagram
 | `flags` | JSON | нет | — |
 | `note` | VARCHAR(1000) | нет | — |
 | `at` | INTEGER | нет | — |
+
+## chapter_audit_evidence
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `audit_id` | VARCHAR(36) | нет | literature_chapter_audits.id |
+| `fence` | INTEGER | нет | — |
+| `kind` | VARCHAR(16) | нет | — |
+| `evidence` | JSON | нет | — |
+| `evidence_sha256` | VARCHAR(64) | нет | — |
 
 ## chapter_finding_reviews
 
