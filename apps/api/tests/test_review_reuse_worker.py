@@ -92,6 +92,15 @@ def test_review_resume_avoids_even_token_counter_and_preserves_provenance(site, 
         assert step['origin_run_id'] == old_id and step['reuse_decision_id']
         assert review_reuse.valid_materialized(s,run,'continuity_reviewer',step)
         assert s.get(literature.Validation,step['validation_id'])
+        # A future style checkpoint may depend on both predecessors, but only
+        # after the continuity reuse decision is independently verified.
+        origin = s.get(jobs.Run,old_id)
+        style_plan = {'role':'style_reviewer', 'predecessor_snapshot':copy.deepcopy(origin.steps[:2])}
+        assert review_reuse._verified_predecessor(s,run,origin,style_plan)
+        changed = {**step, 'origin_record_hash':'0'*64}
+        run.steps = [run.steps[0], changed]
+        assert not review_reuse._verified_predecessor(s,run,origin,style_plan)
+        run.steps = [run.steps[0], step]
         run.steps = [*run.steps, style]
         assert jobs.recent_verified_reviews(s, run) == [step, style]
         damaged = {**step, 'output': {'findings':[{'quote':'подмена'}]}}

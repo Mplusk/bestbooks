@@ -268,20 +268,33 @@ def resume_review(run_id: str, stage_index: int, idempotency_key: str = Header(m
 
 
 def _verified_predecessor(db, current, old, plan):
-    """For now support only one extractor, independently verified as reused."""
+    """Verify extractor and, for a style candidate, the reused continuity review."""
     from .jobs import valid_reused_extraction
     previous = plan.get('predecessor_snapshot')
-    if not isinstance(previous, list) or len(previous) != 1 or len(current.steps) != 1:
+    expected_count = 2 if plan.get('role') == 'style_reviewer' else 1
+    if (not isinstance(previous, list) or len(previous) != expected_count
+        or len(current.steps) != expected_count or not isinstance(old.steps,list)
+        or old.steps[:expected_count] != previous):
         return False
     original, copied = previous[0], current.steps[0]
     if (not isinstance(original, dict) or not isinstance(copied, dict)
         or original.get('role') != 'extractor' or original.get('status') != 'succeeded'
         or copied.get('role') != 'extractor' or copied.get('status') != 'reused'
-        or copied.get('origin_run_id') != old.id or old.steps[:1] != previous):
+        or copied.get('origin_run_id') != old.id):
         return False
     normalized = {k:v for k,v in copied.items() if k not in {'origin_run_id', 'reused_for_manifest_hash'}}
     normalized['status'] = 'succeeded'
-    return normalized == original and valid_reused_extraction(db, current, copied)
+    if normalized != original or not valid_reused_extraction(db, current, copied):
+        return False
+    if expected_count == 1:
+        return True
+    original_review, copied_review = previous[1], current.steps[1]
+    return bool(isinstance(original_review,dict) and isinstance(copied_review,dict)
+                and original_review.get('role') == copied_review.get('role') == 'continuity_reviewer'
+                and original_review.get('status') == 'succeeded' and copied_review.get('status') == 'reused'
+                and copied_review.get('origin_run_id') == old.id
+                and copied_review.get('origin_record_hash') == literature.manifest_hash(original_review)
+                and valid_materialized(db,current,'continuity_reviewer',copied_review))
 
 
 def verified_candidate(db, current, plan_id, role, binding, payload, prompt, schema):
@@ -340,11 +353,9 @@ def _candidate_for_hashes(db, current, plan_id, role, binding, hashes, require_b
     # Compare a content key built independently from this attempt's inputs.
     # Provenance metadata on the reused extractor is validated above, then
     # normalised to the original successful predecessor for input hashing.
-    previous = []
-    for step in current.steps:
-        normalized = {k:v for k,v in step.items() if k not in {'origin_run_id','reused_for_manifest_hash'}}
-        normalized['status'] = 'succeeded'
-        previous.append(literature.manifest_hash(normalized))
+    # _verified_predecessor has already checked each materialised dependency
+    # against this exact original prefix, including its reuse provenance.
+    previous = [literature.manifest_hash(step) for step in old.steps[:len(current.steps)]]
     actual_plan = {**p, 'project_id':current.project_id, 'scene_id':current.scene_id,
                    'revision_id':current.source.get('scene_revision_id'), 'stage_index':current.stage,
                    'role':role, 'source_manifest_hash':literature.manifest_hash(current.source),
