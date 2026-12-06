@@ -3,6 +3,7 @@ on:
   push:
     branches-ignore:
       - deploy-ready
+      - codex/pipeline-semantic-pg
   pull_request:
   workflow_dispatch:
 permissions:
@@ -195,3 +196,4 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: Confirm the live revision, readiness and private access
         run: python3 scripts/check-deployment.py
+
