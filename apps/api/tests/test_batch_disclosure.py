@@ -69,6 +69,60 @@ def test_portable_dispatch_replays_inputs_and_receipts_only_as_inert_history():
         with pytest.raises(ValueError): portable_batch_dispatch.verify(bad,intent,result_rows)
 
 
+def test_disabled_batch_disclosure_worker_never_contacts_model(monkeypatch):
+    from bookfactory import batch_disclosure_worker, providers
+    monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',False)
+    monkeypatch.setattr(providers,'adapter',lambda *_: pytest.fail('Доступ к модели запрещён'))
+    assert batch_disclosure_worker.run('task') is None
+
+
+@pytest.mark.parametrize('remote_error',[False,True])
+def test_batch_disclosure_worker_dispatches_after_commit_and_preserves_receipt(monkeypatch, remote_error):
+    import json
+    from contextlib import contextmanager, nullcontext
+    from types import SimpleNamespace
+    from bookfactory import batch_disclosure_worker, capabilities, db as db_module, jobs, permits, providers
+    snapshot, results = sample()
+    events=[]; captured=[]
+    work={'fence':1,'binding':snapshot['bindings'][0], 'snapshot':snapshot,'payload':'synthetic payload'}
+    task=SimpleNamespace(status='running',fence=1,intent_id='intent')
+    intent=SimpleNamespace(run_id='run')
+    class FakeDB:
+        def get(self,model,_):
+            return {batch_disclosure.BatchDisclosureTask:task,batch_disclosure.BatchDisclosureIntent:intent,
+                    jobs.Run:object()}[model]
+    class FakeSession:
+        @staticmethod
+        @contextmanager
+        def begin():
+            events.append('begin')
+            yield FakeDB()
+            events.append('commit')
+    class FakeAdapter:
+        def generate(self,*args):
+            assert events.count('commit') == 2
+            events.append('generate')
+            if remote_error: raise ConnectionError('synthetic')
+            return SimpleNamespace(text=json.dumps(results[0]['output']),model='a',response_id='synthetic')
+        def close(self): events.append('close')
+    monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',True)
+    monkeypatch.setattr(batch_disclosure,'claim',lambda *_: work)
+    monkeypatch.setattr(batch_disclosure,'assert_current',lambda *_: True)
+    monkeypatch.setattr(batch_disclosure,'finish',lambda *args,**kwargs: captured.append(kwargs))
+    monkeypatch.setattr(db_module,'SessionLocal',FakeSession)
+    monkeypatch.setattr(providers,'get_binding',lambda *_: (SimpleNamespace(provider='ollama',generation=1),
+                                                            SimpleNamespace(model='a'),'chat'))
+    monkeypatch.setattr(providers,'adapter',lambda *_: FakeAdapter())
+    monkeypatch.setattr(capabilities,'generation_limits',lambda *args,**kwargs: (64000,8000))
+    monkeypatch.setattr(permits,'permit',lambda: nullcontext())
+    batch_disclosure_worker.run('task')
+    assert captured[0]['error'] is remote_error
+    if not remote_error:
+        assert captured[0]['raw_response'] == json.dumps(results[0]['output'])
+        assert captured[0]['result']['transport'] == 'test'
+    assert 'close' in events
+
+
 def test_history_replays_two_answers_but_never_grants_live_disclosure(monkeypatch):
     snapshot, results = sample()
     with pytest.raises(ValueError):
