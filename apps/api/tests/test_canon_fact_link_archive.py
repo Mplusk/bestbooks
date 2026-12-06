@@ -194,12 +194,30 @@ def test_link_preserves_fact_and_archive_restores_inert_evidence(site, monkeypat
         'expected_revision_id':repeat['revision_id'],'check_id':repeat_report_id,
         'expected_canon_head_id':latest_head})
     assert repeat_accept.status_code == 409 and 'отдельное сохранение связей' in repeat_accept.json()['detail']
+    # A separate scene adds a synthetic auto-state origin to the very same
+    # archive. Only test-labelled model identities/transport are substituted.
+    from combined_archive_fixture import add_state_origin, add_checkpoint, add_reused_extractor
+    state_extra=add_state_origin(client,factory,project,book,monkeypatch)
+    with factory() as db:
+        state_fact=db.get(literature.Fact,state_extra['fact_id'])
+        with pytest.raises(ValueError,match='Перенос автоматически принятого состояния'):
+            acceptance_facts(db,project,state_extra['scene_id'],None,None,None,None,[state_fact.id])
+        assert state_fact.status=='accepted'
+        assert db.get(branches.CanonCommit,state_extra['commit_id']).auto_state_fact_ids==[state_fact.id]
+    checkpoint_run=add_checkpoint(factory,project,following['id'],monkeypatch)
+    reused=add_reused_extractor(client,factory,project,book,monkeypatch)
     export = P+f'/projects/{project}/archive-export'
     assert client.get(export).status_code == 409
     archive = client.get(export+'?include_evidence=true')
     assert archive.status_code == 200, archive.text
     with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
         imported = archive_full.Archive.model_validate_json(zipped.read('project.json'))
+    assert any(h.kind=='auto_fact_state_origin' for h in imported.history)
+    assert any(h.kind=='stage_attempt' for h in imported.history)
+    reused_report=next(r for r in imported.validations if r.id==reused['report_id'])
+    reused_bundle=reused_report.coverage['archived_story_event_bundle']
+    assert reused_bundle['format']=='story-event-reused-extractor-v2'
+    assert reused_bundle['extractor_reuse']['record']['transport']=='test'
     forged = imported.model_copy(deep=True)
     forged_link = forged.canon_fact_revision_links[0]
     forged_link.evidence['pairs'][0]['after']['quote'] = 'Подменённая цитата'
@@ -210,6 +228,18 @@ def test_link_preserves_fact_and_archive_restores_inert_evidence(site, monkeypat
     removed.canon_fact_revision_links = []
     with pytest.raises(ValueError,match='нет подтверждённой связи'):
         archive_full.validate_archive(removed, allow_original_canon=True)
+    missing_state=imported.model_copy(deep=True)
+    missing_state.history=[h for h in missing_state.history if h.kind!='auto_fact_state_origin']
+    with pytest.raises(ValueError,match='Неполная история автопринятия'):
+        archive_full.validate_archive(missing_state,allow_original_canon=True)
+    forged_stage=imported.model_copy(deep=True)
+    stage=next(h.data['archived_stage_attempt'] for h in forged_stage.history if h.kind=='stage_attempt')
+    stage['completed']['record']['output']['summary']='forged'
+    with pytest.raises(ValueError): archive_full.validate_archive(forged_stage,allow_original_canon=True)
+    forged_reuse=imported.model_copy(deep=True)
+    proof=next(r for r in forged_reuse.validations if r.id==reused['report_id']).coverage['archived_story_event_bundle']
+    proof['extractor_reuse']['record']['source_hash']='0'*64
+    with pytest.raises(ValueError): archive_full.validate_archive(forged_reuse,allow_original_canon=True)
     with pytest.raises(ValueError,match='исходными ID'):
         archive_full.validate_archive(imported, allow_original_canon=False)
     restored, engine = client_for(tmp_path/'link-restored.db')
@@ -222,11 +252,17 @@ def test_link_preserves_fact_and_archive_restores_inert_evidence(site, monkeypat
             assert link.evidence['pairs'][0]['fact_id'] == old_ids[0]
             assert link.evidence['pairs'][0]['proposal_id'] == new_ids[0]
             assert db.scalars(select(jobs.Run.id)).all() == []
+            from bookfactory.auto_fact_state_origin import AutoFactStateOrigin
+            assert db.scalars(select(AutoFactStateOrigin.id)).all() == []
+            from bookfactory.stage_checkpoints import StageCheckpoint
+            assert db.scalars(select(StageCheckpoint.id)).all() == []
             assert db.get(literature.Scene,scene['id']).accepted_revision_id == updated['revision_id']
         with Session(engine) as db, db.begin():
             db.get(literature.Project,project).restored_unverified = False
         with Session(engine) as db:
+            # The state is at time 3, after this scene at time 2.
             assert [f['id'] for f in jobs.scene_context(db,project,following['id'])['canon']] == old_ids
+            assert db.get(literature.Fact,state_extra['fact_id']).status == 'accepted'
         with pytest.raises(ValueError,match='immutable'):
             with Session(engine) as db, db.begin():
                 db.get(CanonFactLink,saved.json()['id']).evidence_sha256 = '0'*64
