@@ -56,6 +56,7 @@ export function TaskStageGraph({ runId }: { runId: string }) {
       {showPhases && <ShadowDagPhases key={runId} runId={runId}/>}
     </details>
     <ReviewCheckpointResume key={runId} runId={runId}/>
+    <ReviewCheckpointResume key={runId+'-style'} runId={runId} stage={2}/>
     <p>Показан сохранённый порядок, не полный граф зависимостей. Произвольное возобновление и актуальность результатов здесь не подтверждаются.</p>
     {q.isLoading && <p role="status">Загружаем этапы…</p>}
     {q.isFetching && !q.isLoading && graph && <p role="status">Обновляем последовательность; пока показаны последние полученные данные.</p>}

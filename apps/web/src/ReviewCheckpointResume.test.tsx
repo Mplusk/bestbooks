@@ -77,3 +77,14 @@ it('rejects a response pointing to an unrelated run',async()=>{
   expect((await screen.findByRole('alert')).textContent).toContain('не подтверждён');
   expect(screen.queryByRole('link',{name:'Открыть созданную задачу'})).toBeNull();
 });
+it('resumes the style checkpoint with its own stage and idempotency key',async()=>{
+  vi.spyOn(crypto,'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000002');
+  const value={...available(),style_resume_enabled:true,checkpoints:[{...available().checkpoints[0],stage_index:2,role:'style_reviewer'}]};
+  const fetcher=vi.fn(async (url:string, init?:RequestInit)=>{void init;return Response.json(url.endsWith('/stage-checkpoints')?value:{id:'style-new',retry_of:'old',kind:'review'});});
+  vi.stubGlobal('fetch',fetcher);render(<MemoryRouter><ReviewCheckpointResume runId="old" stage={2}/></MemoryRouter>);
+  fireEvent.click(screen.getByText('Контрольная точка стиля'));
+  fireEvent.click(await screen.findByRole('button',{name:'Продолжить после проверки стиля'}));
+  await screen.findByRole('link',{name:'Открыть созданную задачу'});
+  expect(fetcher.mock.calls[1][0]).toContain('/resume-review-from/2');
+  expect(sessionStorage.getItem('bookfactory.review-resume.v1:old:style')).toContain('style-new');
+});
