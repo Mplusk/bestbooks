@@ -54,3 +54,6 @@ def test_stale_identity_map_does_not_hide_credential_rotation(postgres, monkeypa
         assert cached.generation==1  # Demonstrate the original stale identity map.
         assert revalidation._routing_is_current(candidate,'project',scene,run,{}) is False
         assert cached.generation==2  # The guard refreshed the locked database row.
+        cached.generation=3
+        assert revalidation._routing_is_current(candidate,'project',scene,run,{}) is False
+        assert cached.generation==3 and cached in candidate.dirty  # No unsaved change was discarded.

@@ -119,6 +119,47 @@ def test_actual_revision_change_never_suppresses_revalidation(site):
         assert len(pending) == 1 and pending[0].revision_id == scene['revision_id']
 
 
+def test_small_edit_to_other_scene_with_no_visible_facts_preserves_identical_input(site, monkeypatch):
+    """Only exact input equality is reused, not semantic equivalence of the edit."""
+    from bookfactory import branches
+    client, mailbox, factory = site
+    login(client, mailbox)
+    project = client.post(P + '/projects', json={'title': 'Мир'}).json()['id']
+    book = client.post(P + f'/projects/{project}/books', json={'title': 'Книга'}).json()['id']
+    first = client.post(P + f'/projects/{project}/books/{book}/scenes', json={'title': 'Первая', 'text': 'Утро.'}).json()
+    second_text='Письмо лежало на столе. ' + 'x'*100
+    second = client.post(P + f'/projects/{project}/books/{book}/scenes', json={'title': 'Вторая', 'text': second_text}).json()
+    with factory.begin() as db:
+        branch=branches.main_branch(db, project)
+        for item in (first,second):
+            row=db.get(literature.Scene,item['id']);row.accepted_revision_id=row.revision_id
+            db.get(branches.BranchHead,(branch.id,row.id)).accepted_revision_id=row.revision_id
+        db.flush()
+        source=jobs.scene_context(db,project,first['id'])
+        db.add(literature.Validation(id='synthetic-prior',project_id=project,scene_id=first['id'],
+            revision_id=first['revision_id'],status='PASS',issues=[],coverage={'source_manifest_hash':literature.manifest_hash(source)}))
+    updated=client.put(P+f'/projects/{project}/scenes/{second["id"]}',json={'text':second_text[:-1]+'y',
+        'expected_revision_id':second['revision_id']})
+    assert updated.status_code==200
+    with factory.begin() as db:
+        branch=branches.main_branch(db,project);other=db.get(literature.Scene,second['id'])
+        other.accepted_revision_id=other.revision_id
+        db.get(branches.BranchHead,(branch.id,other.id)).accepted_revision_id=other.revision_id
+        new_report=literature.Validation(id='synthetic-new',project_id=project,scene_id=other.id,
+            revision_id=other.revision_id,status='PASS',issues=[],coverage={})
+        db.add(new_report);db.flush()
+        commit=branches.CanonCommit(id='synthetic-edit',project_id=project,branch_id=branch.id,scene_id=other.id,
+            revision_id=other.revision_id,validation_id=new_report.id,snapshot={},fact_ids=[])
+        db.add(commit);branch.canon_head_id=commit.id;db.flush()
+        assert jobs.scene_context(db,project,first['id'])==source
+        run=SimpleNamespace(kind='review',project_id=project,scene_id=first['id'],source=deepcopy(source))
+        monkeypatch.setattr(semantic_diff_guard,'_review',lambda *_:(run,{}))
+        monkeypatch.setattr(revalidation,'_routing_is_current',lambda *_:True)
+        revalidation.enqueue_snapshot_change(db,project,'commit:synthetic-edit','canon_commit')
+        pending=db.scalars(select(revalidation.Revalidation)).all()
+        assert [row.scene_id for row in pending]==[other.id]
+
+
 def test_production_identity_rejects_synthetic_and_google_routes():
     """No provider response is imitated or relabelled in this test."""
     from copy import deepcopy
@@ -162,6 +203,7 @@ def test_frozen_routing_and_settings_must_match_current(monkeypatch):
     from contextlib import nullcontext
     class DB:
         no_autoflush = nullcontext()
+        dirty = new = deleted = ()
         def get_bind(self): return SimpleNamespace(dialect=SimpleNamespace(name='sqlite'))
         def scalar(self, *_): return object()
     db=DB()
@@ -182,3 +224,8 @@ def test_frozen_routing_and_settings_must_match_current(monkeypatch):
     class BusyCatalog(DB):
         def scalar(self, *_): return None
     assert not revalidation._routing_is_current(BusyCatalog(),'p',scene,run,{})
+    dirty_connection=providers.Connection(id='dirty',provider='ollama',name='x',secret='',generation=1,enabled=True)
+    class DirtyDB(DB):
+        dirty=(dirty_connection,)
+    assert not revalidation._routing_is_current(DirtyDB(),'p',scene,run,{})
+    assert dirty_connection.generation==1

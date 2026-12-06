@@ -61,6 +61,11 @@ def _routing_is_current(db, project_id, scene, run, source):
     from .capabilities import manual, smallest_limit
     from .voice_signals import accepted_reference, build_review_voice_context
     try:
+        # Check before any query, which could autoflush unsaved edits; a later
+        # populate_existing must never overwrite or persist them implicitly.
+        if any(isinstance(item, (providers.Connection, providers.Catalog))
+               for collection in (db.dirty, db.new, db.deleted) for item in collection):
+            return False
         # The caller already owns Project. Never wait here for the global
         # configuration lock: writers take that lock before Project.
         if db.get_bind().dialect.name == 'postgresql':
