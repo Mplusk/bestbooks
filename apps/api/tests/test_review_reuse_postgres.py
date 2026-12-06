@@ -488,11 +488,14 @@ def test_migration_makes_reuse_intent_immutable_postgresql(postgres,monkeypatch)
     module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     engine=postgres.kw['bind']
     with engine.begin() as connection:
-        for model in (stage_checkpoints.StageReuseDecision,stage_checkpoints.StageReuseIntent,
+        for model in (stage_checkpoints.StageReuseChainIntent,stage_checkpoints.StageReuseDecision,stage_checkpoints.StageReuseIntent,
                       stage_checkpoints.StageCheckpoint,stage_checkpoints.StageAttemptDispatch,stage_checkpoints.StageAttemptPlan):
             model.__table__.drop(connection)
         monkeypatch.setattr(module,'op',Operations(MigrationContext.configure(connection)))
         module.upgrade()
+        # The current API reads this later table while this test exercises the
+        # older 0058 migration in isolation.
+        stage_checkpoints.StageReuseChainIntent.__table__.create(connection)
     client,_,_,old_id,_=build(postgres,monkeypatch)
     response=client.post(f'/api/v1/jobs/{old_id}/resume-review-from/1',headers={'Idempotency-Key':'new'})
     assert response.status_code == 202
