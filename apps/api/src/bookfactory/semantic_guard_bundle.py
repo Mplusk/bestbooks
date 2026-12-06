@@ -49,6 +49,8 @@ def verify(bundle, project_id, revision, report=None):
         or saved['coverage'].get('scene_review_method') != 'two-actual-reviewers-v1'
         or saved['coverage'].get('story_events') or saved['coverage'].get('branch_id') is not None
         or saved['coverage'].get('source_manifest_hash') != literature.manifest_hash(source)): reject()
+    if any(key in saved['coverage'] for key in ('fact_states','fact_state_run_id','archived_fact_state_bundle')):
+        raise ValueError('Перенос проверенных состояний пока не поддерживает архив доказательств')
     if report is not None and any(saved.get(key) != getattr(report,key,project_id if key == 'project_id' else None)
                                   for key in ('id','project_id','scene_id','revision_id','status','coverage','issues')): reject()
     run=SimpleNamespace(id=bundle['run_id'],source=source,routing=routing,steps=steps,instructions=bundle['instructions'])

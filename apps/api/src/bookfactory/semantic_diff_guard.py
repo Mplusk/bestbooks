@@ -256,6 +256,11 @@ def fact_correspondence(project_id: str, scene_id: str,
                                   'reason': compared.get('reason')})
     old_report = db.get(literature.Validation, before_report_id)
     new_report = db.get(literature.Validation, after_report_id)
+    # State assertions carry a separate two-reviewer evidence bundle. Its
+    # archive replay must be integrated before a revision link may use it.
+    if any(any(key in report.coverage for key in ('fact_states','fact_state_run_id','archived_fact_state_bundle'))
+           for report in (old_report, new_report)):
+        raise HTTPException(409, 'Перенос проверенных состояний пока не поддерживает архив доказательств')
     old_ids, new_ids = old_report.coverage.get('canon_fact_ids'), new_report.coverage.get('canon_fact_ids')
     if not isinstance(old_ids, list) or not isinstance(new_ids, list):
         raise HTTPException(409, 'В проверке отсутствует перечень фактов')
