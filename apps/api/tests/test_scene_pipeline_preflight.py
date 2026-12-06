@@ -115,7 +115,7 @@ def test_experimental_ledger_records_extraction_and_both_reviewers(trace_job,mon
             group=[row for row in rows if row.fence==fence]
             role=next(row for row in group if row.kind=='start').data['role']
             expected=({'start','plan','dispatch','receipt'} | ({'extract_result'} if role=='extractor' else set())
-                      | ({'review_result'} if role=='continuity_reviewer' else set()))
+                      | ({'review_result'} if role in {'continuity_reviewer','style_reviewer'} else set()))
             assert {row.kind for row in group}==expected
             assert next(row for row in group if row.kind=='receipt').data['response']['transport']=='test'
         assert all(step.get('transport') in (None,'local','test') for step in run.steps)
