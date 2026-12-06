@@ -276,6 +276,80 @@ def fact_correspondence(project_id: str, scene_id: str,
                             'Проверки сцены и главы остаются обязательными.']}
 
 
+@router.post('/projects/{project_id}/scenes/{scene_id}/canon-fact-correspondence', status_code=201)
+def record_fact_correspondence(project_id: str, scene_id: str,
+                               before_revision_id: str = Query(min_length=1, max_length=36),
+                               after_revision_id: str = Query(min_length=1, max_length=36),
+                               before_report_id: str = Query(min_length=1, max_length=36),
+                               after_report_id: str = Query(min_length=1, max_length=36),
+                               db: Session = Depends(get_db)):
+    """Record reviewed correspondence without accepting or changing canon."""
+    from .branches import BranchHead, CanonCommit, main_branch
+    from .canon_fact_link import CanonFactLink
+    from .semantic_guard_bundle import capture
+
+    # Do not let autoflush or refresh overwrite a caller's pending changes.
+    # A caller may already have loaded a scene before waiting on the project
+    # lock, so refresh the clean identity map once the lock has been acquired.
+    with db.no_autoflush:
+        if db.new or db.dirty or db.deleted:
+            raise HTTPException(409, 'Перед сохранением связи завершите текущие изменения')
+        project = literature.project(db, project_id, True)
+    db.expire_all()
+    if project.status != 'active' or project.restored_unverified:
+        raise HTTPException(409, 'Для восстановленного проекта нужна новая проверка')
+    correspondence = fact_correspondence(project_id, scene_id, before_revision_id,
+                                         after_revision_id, before_report_id, after_report_id, db)
+    branch = main_branch(db, project_id)
+    head = db.get(BranchHead, (branch.id, scene_id))
+    if not head or head.accepted_revision_id != before_revision_id or head.draft_revision_id != after_revision_id:
+        raise HTTPException(409, 'Ревизии сцены изменились')
+    expected_facts = {row['fact_id'] for row in correspondence['pairs']}
+    cursor, visited, source_commit = branch.canon_head_id, set(), None
+    while cursor:
+        if cursor in visited:
+            raise HTTPException(409, 'Повреждена история канона')
+        visited.add(cursor)
+        commit = db.get(CanonCommit, cursor)
+        if not commit or commit.project_id != project_id or commit.branch_id != branch.id:
+            raise HTTPException(409, 'Повреждена история канона')
+        if commit.scene_id == scene_id:
+            source_commit = commit
+            break
+        cursor = commit.parent_id
+    if (not source_commit or source_commit.revision_id != before_revision_id
+        or source_commit.validation_id != before_report_id
+        or len(source_commit.fact_ids or []) != len(expected_facts)
+        or set(source_commit.fact_ids or []) != expected_facts):
+        raise HTTPException(409, 'Принятые факты не совпадают с историей канона')
+    before = db.get(literature.Revision, before_revision_id)
+    after = db.get(literature.Revision, after_revision_id)
+    try:
+        old_run, _ = _review(db, project_id, scene_id, before, before_report_id)
+        new_run, _ = _review(db, project_id, scene_id, after, after_report_id)
+        evidence = {'version': 'canon-fact-correspondence-v1', 'project_id': project_id,
+                    'scene_id': scene_id, 'source_commit_id': source_commit.id,
+                    'pairs': correspondence['pairs'],
+                    'before_review': capture(db, old_run, db.get(literature.Validation, before_report_id)),
+                    'after_review': capture(db, new_run, db.get(literature.Validation, after_report_id))}
+        checksum = literature.manifest_hash(evidence)
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise HTTPException(409, 'История проверок не может быть сохранена без потери доказательств') from exc
+    existing = db.scalar(select(CanonFactLink).where(CanonFactLink.project_id == project_id,
+        CanonFactLink.before_report_id == before_report_id, CanonFactLink.after_report_id == after_report_id))
+    if existing:
+        if existing.evidence_sha256 != checksum or existing.evidence != evidence:
+            raise HTTPException(409, 'Сохранённая связь отличается от текущих доказательств')
+        return {'id': existing.id, 'status': 'recorded', 'can_reuse_checks': False}
+    row = CanonFactLink(id=literature.uid(), project_id=project_id, scene_id=scene_id,
+        before_revision_id=before_revision_id, after_revision_id=after_revision_id,
+        before_report_id=before_report_id, after_report_id=after_report_id,
+        evidence=evidence, evidence_sha256=checksum)
+    db.add(row)
+    db.commit()
+    return {'id': row.id, 'status': 'recorded', 'can_reuse_checks': False}
+
+
 @router.get('/projects/{project_id}/scenes/{scene_id}/semantic-guard-evidence-compare')
 def compare_recorded(project_id: str, scene_id: str,
                      before_evidence_id: str = Query(min_length=1,max_length=36),

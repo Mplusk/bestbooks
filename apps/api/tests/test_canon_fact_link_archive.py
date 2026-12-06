@@ -1,0 +1,160 @@
+"""Synthetic end-to-end archive path: model provenance is deliberately mocked."""
+
+from copy import deepcopy
+import io
+import importlib.util
+from pathlib import Path
+from types import SimpleNamespace
+import zipfile
+
+import pytest
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.orm import Session
+
+from bookfactory import literature, branches, jobs, semantic_diff_guard, semantic_guard_bundle, archive_full
+from bookfactory.canon_fact_link import CanonFactLink
+from test_private_workspace import site, login, P  # noqa:F401
+from test_restore_original_ids import client_for, post_archive
+
+
+def test_real_review_gate_rejects_test_transport():
+    source = {'project_id':'project','scene_id':'scene','scene_revision_id':'revision','text':'Текст'}
+    bindings = {role:{'provider':provider,'model':role} for role,provider in
+                [('extractor','ollama'),('continuity_reviewer','deepseek'),('style_reviewer','openai')]}
+    steps = [{'role':role,'status':'succeeded','target_revision_id':'revision',
+              'source_manifest_hash':literature.manifest_hash(source),'transport':'test',
+              'provider':route['provider'],'model':route['model'],'actual_model':route['model']}
+             for role,route in bindings.items()]
+    run = SimpleNamespace(source=source,steps=steps,routing={'bindings':bindings})
+    # No identity or review verifier is replaced here; this is never a real call.
+    with pytest.raises(ValueError,match='unverified_model'):
+        semantic_diff_guard._selected(run,'revision')
+
+
+def test_link_migration_protects_rows_at_database_level(tmp_path, monkeypatch):
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    path = Path(__file__).parents[1] / 'alembic' / 'versions' / '0065_canon_fact_revision_links.py'
+    spec = importlib.util.spec_from_file_location('canon_fact_link_migration', path)
+    migration = importlib.util.module_from_spec(spec); spec.loader.exec_module(migration)
+    assert migration.down_revision == '0064_review_reuse_chain'
+    engine = create_engine(f'sqlite:///{tmp_path / "migration.db"}')
+    try:
+        with engine.begin() as conn:
+            for name in ('literature_projects','literature_scenes','literature_revisions','literature_validations'):
+                conn.execute(text(f'CREATE TABLE {name} (id VARCHAR(36) PRIMARY KEY)'))
+            monkeypatch.setattr(migration, 'op', Operations(MigrationContext.configure(conn)))
+            migration.upgrade()
+            conn.execute(text("INSERT INTO canon_fact_revision_links VALUES "
+                "('id','project','scene','before','after','old-report','new-report','{}','hash')"))
+            from sqlalchemy.exc import IntegrityError
+            with pytest.raises(IntegrityError, match='immutable'):
+                conn.execute(text("UPDATE canon_fact_revision_links SET evidence_sha256='changed'"))
+            with pytest.raises(IntegrityError, match='immutable'):
+                conn.execute(text('DELETE FROM canon_fact_revision_links'))
+            with pytest.raises(RuntimeError, match='Cannot discard'):
+                migration.downgrade()
+    finally:
+        engine.dispose()
+
+
+def test_link_preserves_fact_and_archive_restores_inert_evidence(site, monkeypatch, tmp_path):
+    client, mailbox, factory = site
+    login(client, mailbox)
+    project = client.post(P+'/projects', json={'title':'Мир'}).json()['id']
+    book = client.post(P+f'/projects/{project}/books', json={'title':'Книга'}).json()['id']
+    quote = 'Письмо лежало на столе.'
+    text = quote + ' ' + 'x'*100
+    scene = client.post(P+f'/projects/{project}/books/{book}/scenes', json={'title':'Сцена','text':text}).json()
+    item = {'subject':'Письмо', 'predicate':'location', 'value':'стол', 'quote':quote,
+            'modality':'narrated_observation', 'holder':None, 'basis_event_id':None}
+    with factory.begin() as db:
+        branch = branches.main_branch(db, project)
+        old_ids = literature.save_ai_extractions(db, project, scene['id'], scene['revision_id'], [item])['ids']
+        db.get(literature.Fact, old_ids[0]).status = 'accepted'
+        row = db.get(literature.Scene, scene['id']); row.accepted_revision_id = row.revision_id
+        db.get(branches.BranchHead, (branch.id, scene['id'])).accepted_revision_id = row.revision_id
+        old_report = literature.Validation(id=literature.uid(), project_id=project, scene_id=scene['id'],
+            revision_id=row.revision_id, status='PASS', issues=[], coverage={'canon_fact_ids':old_ids})
+        db.add(old_report); db.flush()
+        commit = branches.CanonCommit(id=literature.uid(), project_id=project, branch_id=branch.id,
+            scene_id=scene['id'], revision_id=row.revision_id, validation_id=old_report.id,
+            snapshot={}, fact_ids=old_ids)
+        db.add(commit); branch.canon_head_id=commit.id
+        old_report_id=old_report.id
+    updated = client.put(P+f'/projects/{project}/scenes/{scene["id"]}', json={
+        'text':text[:-1]+'y', 'expected_revision_id':scene['revision_id']}).json()
+    with factory.begin() as db:
+        new_ids = literature.save_ai_extractions(db, project, scene['id'], updated['revision_id'], [item])['ids']
+        report = literature.Validation(id=literature.uid(), project_id=project, scene_id=scene['id'],
+            revision_id=updated['revision_id'], status='PASS', issues=[], coverage={'canon_fact_ids':new_ids})
+        db.add(report); db.flush(); new_report_id=report.id
+    monkeypatch.setattr(semantic_diff_guard, 'assess', lambda *args: {'observation':'matching_reviewed_extractions'})
+    monkeypatch.setattr(semantic_diff_guard, '_review', lambda db,p,s,rev,rid: (SimpleNamespace(id=rid), {}))
+    def fake_capture(db, run, report):
+        fact = db.get(literature.Fact, report.coverage['canon_fact_ids'][0])
+        return {'transport':'test', 'proposals':[{key:deepcopy(getattr(fact,key))
+            for key in semantic_guard_bundle.FACT_FIELDS}]}
+    monkeypatch.setattr(semantic_guard_bundle, 'capture', fake_capture)
+    monkeypatch.setattr(semantic_guard_bundle, 'verify', lambda *args: {'status':'stale'})
+    monkeypatch.setattr(semantic_guard_bundle, 'compare', lambda *args: {
+        'extracted_fact_values_match':True,'context_bytes_match':True,'within_five_percent':True})
+    url = P+f'/projects/{project}/scenes/{scene["id"]}/canon-fact-correspondence'
+    params = {'before_revision_id':scene['revision_id'],'after_revision_id':updated['revision_id'],
+              'before_report_id':old_report_id,'after_report_id':new_report_id}
+    original_commit = Session.commit
+    def fail_after_link_flush(db):
+        if any(isinstance(obj, CanonFactLink) for obj in db.new):
+            db.flush()
+            raise RuntimeError('synthetic failure after link insert')
+        return original_commit(db)
+    with monkeypatch.context() as fault:
+        fault.setattr(Session, 'commit', fail_after_link_flush)
+        with pytest.raises(RuntimeError, match='synthetic failure'):
+            client.post(url, params=params)
+    with factory() as db:
+        assert db.scalars(select(CanonFactLink)).all() == []
+        assert db.get(literature.Fact,old_ids[0]).status == 'accepted'
+        assert db.get(literature.Fact,new_ids[0]).status == 'proposal'
+        assert db.get(literature.Scene,scene['id']).accepted_revision_id == scene['revision_id']
+    saved = client.post(url, params=params)
+    assert saved.status_code == 201, saved.text
+    assert saved.json()['can_reuse_checks'] is False
+    with factory() as db:
+        link = db.get(CanonFactLink, saved.json()['id'])
+        assert link.evidence['before_review']['transport'] == 'test'
+        assert link.evidence['after_review']['transport'] == 'test'
+        assert db.get(literature.Fact,old_ids[0]).status == 'accepted'
+        assert db.get(literature.Fact,new_ids[0]).status == 'proposal'
+        assert db.get(literature.Scene,scene['id']).accepted_revision_id == scene['revision_id']
+    export = P+f'/projects/{project}/archive-export'
+    assert client.get(export).status_code == 409
+    archive = client.get(export+'?include_evidence=true')
+    assert archive.status_code == 200, archive.text
+    with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+        imported = archive_full.Archive.model_validate_json(zipped.read('project.json'))
+    forged = imported.model_copy(deep=True)
+    forged_link = forged.canon_fact_revision_links[0]
+    forged_link.evidence['pairs'][0]['after']['quote'] = 'Подменённая цитата'
+    forged_link.evidence_sha256 = literature.manifest_hash(forged_link.evidence)
+    with pytest.raises(ValueError,match='Цитаты не соответствуют'):
+        archive_full.validate_archive(forged, allow_original_canon=True)
+    with pytest.raises(ValueError,match='исходными ID'):
+        archive_full.validate_archive(imported, allow_original_canon=False)
+    restored, engine = client_for(tmp_path/'link-restored.db')
+    try:
+        response = post_archive(restored, archive.content)
+        assert response.status_code == 201, response.text
+        with Session(engine) as db:
+            assert db.get(literature.Project,project).restored_unverified is True
+            link = db.get(CanonFactLink,saved.json()['id'])
+            assert link.evidence['pairs'][0]['fact_id'] == old_ids[0]
+            assert link.evidence['pairs'][0]['proposal_id'] == new_ids[0]
+            assert db.scalars(select(jobs.Run.id)).all() == []
+        with pytest.raises(ValueError,match='immutable'):
+            with Session(engine) as db, db.begin():
+                db.get(CanonFactLink,saved.json()['id']).evidence_sha256 = '0'*64
+        repeated = restored.get(export+'?include_evidence=true')
+        assert repeated.status_code == 200, repeated.text
+    finally:
+        restored.close(); engine.dispose()
