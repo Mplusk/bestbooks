@@ -112,6 +112,17 @@ def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypa
         assert batch_disclosure.record_result(db,intent,1,results[0]).id == first.id
         assert batch_disclosure.record_result(db,intent,2,results[1]).ordinal == 2
         assert len(db.scalars(select(batch_disclosure.BatchDisclosureResult)).all()) == 2
+        other = jobs.Run(id='target-run-2',project_id=project,scene_id=target['id'],kind='write',body_hash='c'*64,
+                         status='queued',stage=0,source=copy.deepcopy(current),steps=[],routing={})
+        db.add(other); db.flush()
+        failed_intent = batch_disclosure.BatchDisclosureIntent(id='failed-intent',project_id=project,
+            run_id=other.id,source_run_id=old.id,snapshot=copy.deepcopy(snapshot),
+            snapshot_sha256=literature.manifest_hash(snapshot))
+        db.add(failed_intent); db.flush()
+        failed = copy.deepcopy(results[0]); failed['output']['status']='FAIL'
+        failed['output']['sections'][0]['status']='FAIL'
+        assert batch_disclosure.record_result(db,failed_intent,1,failed).result['output']['status'] == 'FAIL'
+        with pytest.raises(ValueError): batch_disclosure.record_result(db,failed_intent,2,results[1])
     assert client.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code == 409
 
 

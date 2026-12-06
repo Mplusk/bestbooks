@@ -113,8 +113,6 @@ def record_result(db, intent, ordinal, result):
         raise ValueError('Снимок раскрытия изменился')
     verify_snapshot(intent.snapshot)
     review = scene_disclosure.validate_result(intent.snapshot, intent.snapshot['bindings'][ordinal-1], result)
-    if review.status != 'PASS' or any(section.status != 'PASS' for section in review.sections):
-        raise ValueError('Не подтверждены все участки черновика')
     author = next(step for step in intent.snapshot['previous_steps'] if isinstance(step, dict)
                   and step.get('role') == 'writer' and step.get('status') == 'succeeded'
                   and step.get('result_revision_id') == intent.snapshot['previous_pin']['revision_id']
@@ -127,7 +125,12 @@ def record_result(db, intent, ordinal, result):
         if (not prior or prior.project_id != intent.project_id
             or prior.result_sha256 != literature.manifest_hash(prior.result)):
             raise ValueError('Не подтверждён первый результат')
-        verify_history(intent.snapshot, prior.result, result)
+        prior_review = scene_disclosure.validate_result(intent.snapshot, intent.snapshot['bindings'][0], prior.result)
+        if (prior_review.status != 'PASS' or any(section.status != 'PASS' for section in prior_review.sections)
+            or not literature.distinct_scene_reviewers(prior.result, result)):
+            raise ValueError('Первый результат или независимость проверки не подтверждены')
+        if review.status == 'PASS':
+            verify_history(intent.snapshot, prior.result, result)
     existing = prior if ordinal == 1 else db.scalar(select(BatchDisclosureResult).where(
         BatchDisclosureResult.intent_id == intent.id, BatchDisclosureResult.ordinal == ordinal))
     digest = literature.manifest_hash(result)
