@@ -151,6 +151,7 @@ def test_frozen_routing_and_settings_must_match_current(monkeypatch):
     scene = SimpleNamespace(id='s',book_id='b')
     monkeypatch.setenv('APP_VERSION','development')
     monkeypatch.setattr(providers,'effective',lambda *_:profile)
+    monkeypatch.setattr(providers,'lock_model_catalogs',lambda *_:None,raising=False)
     monkeypatch.setattr(settings,'snapshot',lambda *_:configuration)
     connection=SimpleNamespace(provider='ollama',generation=1,id='c')
     monkeypatch.setattr(providers,'get_binding',lambda _db,target:(connection,SimpleNamespace(model=target['model'],input_limit=100,output_limit=100,probes={'resolved/f':target['model']}),'f'))
