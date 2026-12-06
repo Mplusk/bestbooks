@@ -28,6 +28,23 @@ def check(request, response, **overrides):
     return adjudication.validate(request, response, **(context | overrides))
 
 
+def seed_audit(db, project_id, audit_id):
+    """Use actual parent rows so FK enforcement remains enabled on both engines."""
+    from bookfactory import campaigns, chapter_audits, literature
+    from bookfactory.branches import Branch
+
+    db.add(literature.Project(id=project_id, title="Тест"))
+    db.flush()
+    db.add_all([literature.Book(id="book", project_id=project_id, title="Книга"),
+                Branch(id="branch", project_id=project_id, title="main", is_main=True)])
+    db.flush()
+    db.add(campaigns.Chapter(id="chapter", project_id=project_id, book_id="book", title="Глава"))
+    db.flush()
+    db.add(chapter_audits.ChapterAudit(id=audit_id, project_id=project_id, chapter_id="chapter",
+                                     branch_id="branch", binding={}, manifest={}, manifest_sha256="fixture"))
+    db.flush()
+
+
 def test_precise_independent_opinion_and_uncertainty_are_preserved():
     request, response = examples()
     assert check(request, response)["decisions"][0]["verdict"] == "UNSUPPORTED"
@@ -97,14 +114,12 @@ def test_new_speech_after_author_period_requires_full_paragraph_and_independent_
 
 def test_fenced_delivery_is_idempotent_and_marks_stale(isolated_engine, monkeypatch):
     request, response = examples()
-    connection = isolated_engine.connect()
-    connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
-    connection.commit()
-    factory = sessionmaker(connection, expire_on_commit=False)
+    factory = sessionmaker(isolated_engine, expire_on_commit=False)
     snapshot = {"request": request, "binding": {"model": "deepseek-v4-pro"},
                 "author_model": "glm-5.3", "reviewer_model": "deepseek-v4-pro"}
     monkeypatch.setattr(adjudication, "current", lambda *_: True)
     with factory.begin() as db:
+        seed_audit(db, "p", "a")
         db.add(adjudication.FindingReview(id="fixture", project_id="p", audit_id="a", side="verification",
             status="queued", snapshot=snapshot, snapshot_sha256="hash", created_at=1, fence=0, lease=0, due=0))
     with factory.begin() as db:
@@ -144,18 +159,15 @@ def test_fenced_delivery_is_idempotent_and_marks_stale(isolated_engine, monkeypa
         assert db.get(adjudication.FindingReview, "stale").status == "paused_stale"
         task = adjudication.complete(db, "stale_during", 1, output=response, actual_model="deepseek-v4-pro")
         assert task.status == "paused_stale" and task.result is None
-    connection.close()
 
 
 def test_versioned_snapshot_creates_new_task_without_changing_old_outcome(isolated_engine, monkeypatch):
-    connection = isolated_engine.connect()
-    connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
-    connection.commit()
-    factory = sessionmaker(connection, expire_on_commit=False)
+    factory = sessionmaker(isolated_engine, expire_on_commit=False)
     version = {"value": adjudication.VALIDATOR_V1}
     monkeypatch.setattr(adjudication, "freeze", lambda *_: {"validator_version": version["value"]})
     audit = SimpleNamespace(id="audit", project_id="project")
     with factory.begin() as db:
+        seed_audit(db, audit.project_id, audit.id)
         old = adjudication.create(db, audit, "verification")
         old.status, old.error = "INCONCLUSIVE", "historical"
         old_id = old.id
@@ -166,7 +178,6 @@ def test_versioned_snapshot_creates_new_task_without_changing_old_outcome(isolat
         assert adjudication.create(db, audit, "verification").id == new.id
         old = db.get(adjudication.FindingReview, old_id)
         assert old.status == "INCONCLUSIVE" and old.error == "historical"
-    connection.close()
 
 
 def test_frozen_real_audit_uses_opposite_model_and_is_idempotent(client, monkeypatch, tmp_path):  # noqa: F811
