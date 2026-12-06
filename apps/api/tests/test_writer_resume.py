@@ -1,6 +1,7 @@
 """Synthetic writer continuation; no provider call or production authority."""
 import copy
 import io
+import json
 import zipfile
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -48,7 +49,11 @@ def test_continue_after_proven_writer_without_rewriting(trace_job, monkeypatch, 
         attempt_log=[]
         def count_tokens(self,*_): return 1
         def generate(self,model,*args,**kwargs):
-            calls.append(model); return Result('Тим увидел рассвет.', model, 'fixture')
+            calls.append(model)
+            result=('Тим увидел рассвет.' if len(calls)==1 else json.dumps({'facts':[
+                {'subject':'Тим','predicate':'sees','value':'рассвет',
+                 'quote':'Тим увидел рассвет.','modality':'narrated_observation'}]},ensure_ascii=False))
+            return Result(result, model, 'fixture')
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
     jobs.execute.run(origin_id)
@@ -116,8 +121,19 @@ def test_continue_after_proven_writer_without_rewriting(trace_job, monkeypatch, 
     jobs.execute.run(new_id)
     with factory() as db:
         run=db.get(jobs.Run,new_id)
-        assert run.stage==1 and run.status=='paused_review' and 'Независимость' in run.error
-    assert calls==['synthetic']
+        assert run.stage==2,(run.status,run.error)
+        assert run.steps[1]['role']=='extractor' and run.steps[1]['transport']=='test'
+        assert run.steps[1]['extraction']['status']=='PROPOSED'
+        proposed=db.scalars(select(literature.Fact).where(literature.Fact.id.in_(run.steps[1]['extraction']['ids']))).all()
+        assert len(proposed)==1 and proposed[0].status!='accepted' and proposed[0].quote=='Тим увидел рассвет.'
+        evidence=db.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==new_id)).all()
+        assert {'start','plan','dispatch','receipt','extract_result'} <= {row.kind for row in evidence}
+    assert calls==['synthetic','synthetic']
+    jobs.execute.run(new_id)
+    with factory() as db:
+        run=db.get(jobs.Run,new_id)
+        assert run.stage==2 and run.status=='paused_review' and 'Независимость' in run.error
+    assert calls==['synthetic','synthetic']
     archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert archive.status_code==200,archive.text
     from bookfactory.archive_full import Archive, validate_archive
