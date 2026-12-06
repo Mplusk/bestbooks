@@ -56,7 +56,7 @@ def build(postgres, monkeypatch):
     dispatch={'method':'review-stage-dispatch-v1','plan_id':plan_id,'plan_hash':plan_hash,
               'request_hash':None,'prompt_hash':None,'schema_hash':None}
     dispatch_hash=literature.manifest_hash(dispatch)
-    record={'role':'continuity_reviewer','status':'succeeded','stage_index':1,'output':{'findings':[]}}
+    record={'role':'continuity_reviewer','status':'succeeded','stage_index':1,'transport':'test','output':{'findings':[]}}
     commitment={'method':'review-stage-checkpoint-v1','plan_id':plan_id,'plan_hash':plan_hash,
                 'dispatch_id':dispatch_id,'dispatch_hash':dispatch_hash,'validation_id':report_id,
                 'record_hash':literature.manifest_hash(record),'output_hash':literature.manifest_hash(record['output']),
@@ -78,6 +78,9 @@ def build(postgres, monkeypatch):
     # This PostgreSQL fixture isolates row locking/idempotency; complete stage
     # evidence validation is exercised by the SQLite HTTP+archive test.
     monkeypatch.setattr(portable_stage_checkpoint,'build',lambda *a,**k:{})
+    # This fixture isolates database locks, not model identity. Its record is
+    # explicitly test transport and never gains production authority.
+    monkeypatch.setattr(review_reuse,'origin_identity',lambda *_: {'transport':'test'})
     starts=[]
     def fake_start(db,data,key=None,retry_of=None,commit=True):
         starts.append(key)

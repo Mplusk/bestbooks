@@ -16,6 +16,11 @@ router = APIRouter(tags=['review-reuse'])
 REVIEW_REUSE_ENABLED = stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE
 
 
+def origin_identity(run, role, record):
+    """Use the production identity guard before allocating a reuse Run."""
+    return literature.scene_step_identity(run, role, record)
+
+
 def _intent_value(run, marker):
     if (not isinstance(marker,dict) or set(marker) != {'origin_run_id','plan_id','stage_index'}
         or not isinstance(run.request_key,str) or not run.request_key or not isinstance(run.body_hash,str)
@@ -54,6 +59,42 @@ def valid_intent(db, run):
         return False
 
 
+def valid_existing_lookup(db, run, origin_id, stage_index):
+    """Authenticate a read-only idempotency lookup without relying on the old checkpoint."""
+    try:
+        row = db.scalar(select(stage_checkpoints.StageReuseIntent).where(stage_checkpoints.StageReuseIntent.run_id == run.id))
+        marker = run.routing.get('review_reuse') if isinstance(run.routing,dict) else None
+        return bool(row and row.project_id == run.project_id and row.run_id == run.id
+                    and row.origin_run_id == origin_id and row.stage_index == stage_index
+                    and row.plan_id == marker.get('plan_id') and marker.get('origin_run_id') == origin_id
+                    and marker.get('stage_index') == stage_index and run.retry_of == origin_id
+                    and row.intent == _intent_value(run,marker) and row.intent_hash == literature.manifest_hash(row.intent))
+    except (AttributeError,KeyError,TypeError,ValueError):
+        return False
+
+
+def safe_initial_resume(db, run):
+    """Only a disabled-before-first-attempt run may resume without new delivery."""
+    from . import jobs
+    try:
+        marker = run.routing.get('review_reuse') if isinstance(run.routing,dict) else None
+        project = db.get(literature.Project,run.project_id)
+        return bool(REVIEW_REUSE_ENABLED and stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE
+            and run.kind == 'review' and run.status == 'paused_review'
+            and run.error == 'Повторная проверка недоступна или назначена модель Google'
+            and run.fence == 0 and run.stage == 1 and isinstance(marker,dict)
+            and marker.get('stage_index') == 1 and valid_intent(db,run)
+            and project and project.status == 'active' and non_google_routes(run.routing)
+            and isinstance(run.steps,list) and len(run.steps) == 1
+            and jobs.valid_reused_extraction(db,run,run.steps[0])
+            and jobs.current_run_source(db,run) == run.source
+            and not db.scalar(select(stage_checkpoints.StageAttemptPlan.id).where(stage_checkpoints.StageAttemptPlan.run_id == run.id))
+            and not db.scalar(select(stage_checkpoints.StageAttemptDispatch.id).where(stage_checkpoints.StageAttemptDispatch.run_id == run.id))
+            and not db.scalar(select(stage_checkpoints.StageReuseDecision.id).where(stage_checkpoints.StageReuseDecision.run_id == run.id)))
+    except (AttributeError,KeyError,TypeError,ValueError,HTTPException):
+        return False
+
+
 def non_google_routes(routing):
     """All potentially executed stages and every fallback must be non-Google."""
     if not isinstance(routing,dict) or not isinstance(routing.get('sequence'),list) or not isinstance(routing.get('bindings'),dict):
@@ -72,11 +113,16 @@ def non_google_routes(routing):
 @router.post('/jobs/{run_id}/resume-review-from/{stage_index}', status_code=202)
 def resume_review(run_id: str, stage_index: int, idempotency_key: str = Header(min_length=1, max_length=128), db=Depends(get_db)):
     from . import jobs
-    if not REVIEW_REUSE_ENABLED:
-        raise HTTPException(409, 'Повторное использование проверяющего пока недоступно')
     old = db.get(Run, run_id)
     if not old:
         raise HTTPException(404, 'Задание не найдено')
+    existing_run = db.scalar(select(Run).where(Run.project_id == old.project_id, Run.request_key == idempotency_key))
+    if existing_run:
+        if not valid_existing_lookup(db,existing_run,run_id,stage_index):
+            raise HTTPException(409, 'Ключ запроса уже связан с другой задачей')
+        return jobs.show(existing_run, True)
+    if not REVIEW_REUSE_ENABLED:
+        raise HTTPException(409, 'Повторное использование проверяющего пока недоступно')
     # Serialise different keys for one project before acquiring any Run lock.
     # Other paths may lock Run first, so that second lock must not wait.
     literature.project(db, old.project_id, writable=True)
@@ -112,6 +158,11 @@ def resume_review(run_id: str, stage_index: int, idempotency_key: str = Header(m
         if not dispatch or not validation:
             raise ValueError('Неполная история проверки')
         build_stage_evidence(old,plan,dispatch,cp,validation)
+        records = [step for step in old.steps if isinstance(step,dict)
+                   and step.get('stage_index') == stage_index and step.get('role') == 'continuity_reviewer'
+                   and literature.manifest_hash(step) == cp.commitment.get('record_hash')]
+        if len(records) != 1 or not origin_identity(old, 'continuity_reviewer', records[0]):
+            raise ValueError('Исходная модель или транспорт не подтверждены')
     except (ValueError,TypeError,KeyError,AttributeError) as exc:
         raise HTTPException(409, 'Не подтверждён исходный отчёт проверяющего') from exc
     body = jobs.TaskInput(project_id=old.project_id, scene_id=old.scene_id, kind='review',
