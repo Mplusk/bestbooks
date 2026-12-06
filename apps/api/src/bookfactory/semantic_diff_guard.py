@@ -52,6 +52,39 @@ def _facts(extractor):
     return Counter(result)
 
 
+def _fact_difference(before, after):
+    """Explain differences in already-verified extractions, including evidence.
+
+    This compares the extracted assertions, not the meaning of arbitrary prose.
+    In particular, a missing assertion may also be an extraction omission.
+    """
+    old, new = _facts(before), _facts(after)
+
+    def items(extractor, wanted):
+        result = []
+        for fact in extractor["output"]["facts"]:
+            key = json.dumps([fact.get(field) for field in FACT_FIELDS], ensure_ascii=False,
+                             separators=(",", ":"))
+            if key in wanted:
+                result.append({**{field: fact.get(field) for field in FACT_FIELDS},
+                               "quote": fact.get("quote")})
+        return result
+
+    removed = items(before, old.keys() - new.keys())
+    added = items(after, new.keys() - old.keys())
+    # Keep responses bounded while still returning the total and acknowledging
+    # truncation. The underlying reviews remain the authoritative evidence.
+    limit = 50
+    return {"method": "reviewed-fact-diff-v1",
+            "observation": "changed" if removed or added else "no_difference_detected",
+            "before_count": sum(old.values()), "after_count": sum(new.values()),
+            "removed_count": len(removed), "added_count": len(added),
+            "removed": removed[:limit], "added": added[:limit],
+            "truncated": len(removed) > limit or len(added) > limit,
+            "limitations": ["Различие извлечений может быть связано с пропущенным фактом.",
+                            "Совпадение извлечений не доказывает неизменность смысла."]}
+
+
 def _selected(run, revision_id):
     if not isinstance(run.steps, list) or not isinstance(run.source, dict):
         raise ValueError("invalid_run")
@@ -147,14 +180,18 @@ def assess(db, project_id, scene_id, before, after, before_report_id, after_repo
         new_context = {k: v for k, v in new_run.source.items() if k not in {"text", "scene_revision_id"}}
         if old_context != new_context:
             return _reason("context_changed")
-        if _facts(old_extractor) != _facts(new_extractor):
-            return _reason("facts_changed")
+        fact_difference = _fact_difference(old_extractor, new_extractor)
+        if fact_difference["observation"] == "changed":
+            return {**_reason("facts_changed"), "fact_difference": fact_difference,
+                    "before_revision_id": before.id, "after_revision_id": after.id,
+                    "before_report_id": before_report_id, "after_report_id": after_report_id}
         # A checked extraction can still miss a fact, and historical review
         # runs/proposals cannot yet be fully revalidated after archive import.
         # Keep the actual invalidation decision stale, while exposing a bounded
         # fingerprint of the compared evidence for diagnosis only.
         return {"method": METHOD, "status": "stale", "reason": "portable_complete_evidence_unavailable",
                 "observation": "matching_reviewed_extractions",
+                "fact_difference": fact_difference,
                 "before_revision_id": before.id, "after_revision_id": after.id,
                 "before_report_id": before_report_id, "after_report_id": after_report_id,
                 "before_run_id": old_run.id, "after_run_id": new_run.id,

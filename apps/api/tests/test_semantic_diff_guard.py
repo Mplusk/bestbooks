@@ -61,9 +61,37 @@ def test_five_percent_is_strict(scenario, count, reason):
 def test_change_of_intention_or_fact_is_stale(scenario):
     _, _, data, run = scenario
     data["new"][1] = extraction(modality="narrated_observation")
-    assert run()["reason"] == "facts_changed"
+    result = run()
+    assert result["reason"] == "facts_changed"
+    diff = result["fact_difference"]
+    assert diff["observation"] == "changed"
+    assert diff["removed"][0]["modality"] == "narrated_intention"
+    assert diff["added"][0]["modality"] == "narrated_observation"
+    assert diff["removed"][0]["quote"] == "Тим решил показать письмо"
+    assert diff["added_count"] == diff["removed_count"] == 1
+    assert result["can_reuse_checks"] is False
     data["new"][1] = extraction(value="не показывать письмо")
     assert run()["reason"] == "facts_changed"
+
+
+def test_extraction_difference_is_bounded_and_includes_exact_counts():
+    old = {"output": {"facts": []}}
+    new = {"output": {"facts": [
+        {"subject": "Тим", "predicate": "event", "value": str(i),
+         "modality": "narrated_observation", "quote": str(i)} for i in range(60)]}}
+    result = guard._fact_difference(old, new)
+    assert result["added_count"] == 60 and len(result["added"]) == 50
+    assert result["truncated"] is True
+    assert result["added"][0]["quote"] == "0"
+
+
+def test_same_extracted_facts_are_not_equivalence_proof(scenario):
+    _, _, _, run = scenario
+    result = run()
+    assert result["fact_difference"]["observation"] == "no_difference_detected"
+    assert result["fact_difference"]["added_count"] == 0
+    assert result["fact_difference"]["removed_count"] == 0
+    assert result["can_reuse_checks"] is False
 
 
 def test_diagnostic_fingerprints_are_bound_to_both_reviewed_outputs(scenario):
