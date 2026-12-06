@@ -2005,6 +2005,11 @@ def events(
 
 def _heartbeat_once(id, fence, model=Run):
     with SessionLocal.begin() as db:
+        from .chapter_audits import ChapterAudit, lock_project_and_audit
+        if model is ChapterAudit:
+            audit = lock_project_and_audit(db, id)
+            if not audit or audit.fence != fence or audit.status != 'running':
+                return
         if model is Run:
             run = db.get(Run, id)
             if not run:

@@ -98,12 +98,19 @@ def test_postgres_migration_immutable_and_downgrade_refuses_data(postgres,monkey
     finally: client.close()
 
 
-@pytest.mark.parametrize('operation',['claim','complete'])
+@pytest.mark.parametrize('operation',['claim','complete','manual_complete','heartbeat','dispatcher_expired','dispatcher_queued','local_capacity_lock'])
 def test_finding_start_holding_project_does_not_deadlock_audit_worker(postgres,monkeypatch,operation):
-    from bookfactory import chapter_finding_adjudication as finding
+    from bookfactory import chapter_finding_adjudication as finding, dispatcher, jobs
     client,project,work=build(postgres); engine=postgres.kw['bind']
-    expected_status='queued' if operation=='claim' else 'running'
-    with postgres.begin() as db: db.get(chapter_audits.ChapterAudit,work['id']).status=expected_status
+    expected_status='queued' if operation in {'claim','dispatcher_queued'} else 'running'
+    with postgres.begin() as db:
+        audit=db.get(chapter_audits.ChapterAudit,work['id'])
+        audit.status=expected_status
+        if operation=='dispatcher_expired': audit.lease=0
+    monkeypatch.setattr(jobs,'SessionLocal',postgres)
+    monkeypatch.setattr(dispatcher,'SessionLocal',postgres)
+    scheduled=[]
+    monkeypatch.setattr(chapter_audits.audit_chapter,'apply_async',lambda **kwargs:scheduled.append(kwargs))
     before_audit=Event(); release=Event(); owner={'thread':None}
     def observe(_conn,_cursor,statement,_params,_context,_many):
         if (get_ident()==owner['thread'] and 'literature_chapter_audits' in statement
@@ -119,8 +126,12 @@ def test_finding_start_holding_project_does_not_deadlock_audit_worker(postgres,m
             owner['thread']=get_ident()
             with postgres() as db: return finding.start_review(project,work['id'],'primary',db)
         def claim():
+            if operation=='heartbeat': return jobs._heartbeat_once(work['id'],work['fence'],chapter_audits.ChapterAudit)
+            if operation.startswith('dispatcher'): return dispatcher.dispatch()
             with postgres.begin() as db:
                 if operation=='claim': return chapter_audits.claim(db,work['id'])
+                if operation=='local_capacity_lock': return chapter_audits.lock_project_and_audit(db,work['id'])
+                if operation=='manual_complete': return chapter_audits.complete(db,work['id'],work['fence'],{},None)
                 return chapter_audits.complete(db,work['id'],work['fence'],{},None,automatic_work=work)
         finding_future=pool.submit(start_finding)
         assert before_audit.wait(5), 'finding review never reached audit lock'
@@ -133,5 +144,6 @@ def test_finding_start_holding_project_does_not_deadlock_audit_worker(postgres,m
         assert finding_future.result(timeout=5)=={'status':'synthetic'}
         with postgres() as db:
             assert db.get(chapter_audits.ChapterAudit,work['id']).status==expected_status
+        assert scheduled==[]
     finally:
         release.set(); pool.shutdown(wait=True); event.remove(engine,'before_cursor_execute',observe); client.close()

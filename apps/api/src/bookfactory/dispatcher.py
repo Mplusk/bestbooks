@@ -17,6 +17,15 @@ def _reuse_project_available(db, run):
         return jobs._lock_review_reuse_project(db, run) is not None
 
 
+def _chapter_audit_project_available(db, audit):
+    # Audit is already locked by the dispatch query: never wait for Project or
+    # flush pending audits while another transaction may hold Project → Audit.
+    from .literature import Project
+    with db.no_autoflush:
+        return db.scalar(select(Project).where(Project.id == audit.project_id)
+                         .with_for_update(skip_locked=True)) is not None
+
+
 def dispatch():
     from .audit_worker import audit_book
     from .book_audits import BookAudit
@@ -106,6 +115,8 @@ def dispatch():
             .where(ChapterAudit.status == "running", ChapterAudit.lease < now())
             .with_for_update(skip_locked=True)
         ):
+            if not _chapter_audit_project_available(db, audit):
+                continue
             audit.status, audit.error, audit.fence = (
                 "unknown_remote_outcome",
                 "Потеряна связь с исполнителем",
@@ -118,6 +129,8 @@ def dispatch():
             .limit(4)
             .with_for_update(skip_locked=True)
         ):
+            if not _chapter_audit_project_available(db, audit):
+                continue
             chapter_audits.append(audit.id)
             audit.due = now() + 30
         for task in db.scalars(select(FindingReview).where(

@@ -310,11 +310,8 @@ def automatic_campaign_config(config):
     return policy == "autopilot"
 
 
-def claim(db, audit_id):
-    # Keep the same order as reserve/finalize even for a queued manual audit.
-    # This transaction never contains an external provider request.
-    from .providers import lock_model_configuration
-    lock_model_configuration(db)
+def lock_project_and_audit(db, audit_id):
+    """Never wait with an audit lock for its project, or mutate when busy."""
     # Finding adjudication locks Project before ChapterAudit. Never hold the
     # audit lock while waiting for Project, and never wait on either row here.
     from .literature import Project
@@ -327,7 +324,15 @@ def claim(db, audit_id):
         return None
     row = db.scalar(select(ChapterAudit).where(ChapterAudit.id == audit_id)
         .with_for_update(skip_locked=True).execution_options(populate_existing=True))
-    if not row or row.project_id != project_id or row.status != "queued":
+    return row if row and row.project_id == project_id else None
+
+
+def claim(db, audit_id):
+    # This transaction never contains an external provider request.
+    from .providers import lock_model_configuration
+    lock_model_configuration(db)
+    row = lock_project_and_audit(db, audit_id)
+    if not row or row.status != "queued":
         return None
     try:
         # A previously queued automatic audit must obey the same gate before
@@ -451,19 +456,8 @@ def require_automatic_dispatch(work):
 def complete(db, audit_id, fence, report=None, error=None, automatic_work=None):
     if automatic_work and automatic_work.get('automatic_campaign_id'):
         from .providers import lock_model_configuration
-        from .literature import Project
         lock_model_configuration(db)
-        project_id = db.scalar(select(ChapterAudit.project_id).where(ChapterAudit.id == audit_id))
-        locked_project = db.scalar(select(Project).where(Project.id == project_id)
-            .with_for_update(skip_locked=True).execution_options(populate_existing=True)) if project_id else None
-        if not locked_project:
-            return None
-        row = db.scalar(select(ChapterAudit).where(ChapterAudit.id == audit_id)
-            .with_for_update(skip_locked=True).execution_options(populate_existing=True))
-        if row and row.project_id != project_id:
-            return None
-    else:
-        row = db.scalar(select(ChapterAudit).where(ChapterAudit.id == audit_id).with_for_update())
+    row = lock_project_and_audit(db, audit_id)
     if not row or row.status != "running" or row.fence != fence:
         return None
     if error:
@@ -742,7 +736,7 @@ def audit_chapter(audit_id):
             api.close()
     with SessionLocal.begin() as db:
         if error == "local_capacity":
-            row = db.get(ChapterAudit, audit_id)
+            row = lock_project_and_audit(db, audit_id)
             if row and row.fence == work["fence"] and row.status == "running":
                 row.status, row.lease, row.due = "queued", 0, int(time.time()) + 5
         else:
