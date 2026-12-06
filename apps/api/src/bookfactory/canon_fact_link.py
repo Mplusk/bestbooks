@@ -235,7 +235,21 @@ def visible_carry_facts(db, project_id, branch, revisions):
         CanonFactLink.after_revision_id.in_(revisions))).all()
     if not branch.is_main:
         if links:
-            raise HTTPException(409, 'Рабочая ветка пока не поддерживает перенос фактов между ревизиями')
+            from .branches import BranchHead, main_branch
+            parent = main_branch(db, project_id)
+            if (branch.parent_id != parent.id or not branch.canon_head_id
+                or branch.canon_head_id != parent.canon_head_id or not isinstance(branch.parent_snapshot, dict)):
+                raise HTTPException(409, 'Снимок рабочей ветки отличается от проверенного канона')
+            for link in links:
+                work_head = db.get(BranchHead, (branch.id, link.scene_id))
+                main_head = db.get(BranchHead, (parent.id, link.scene_id))
+                baseline = branch.parent_snapshot.get(link.scene_id)
+                if (not work_head or not main_head or not isinstance(baseline, dict)
+                    or baseline.get('accepted_revision_id') != link.after_revision_id
+                    or work_head.accepted_revision_id != link.after_revision_id
+                    or main_head.accepted_revision_id != link.after_revision_id):
+                    raise HTTPException(409, 'Снимок рабочей ветки отличается от проверенного канона')
+            return visible_carry_facts(db, project_id, parent, revisions)
         return []
     wanted = {}
     for identifier in set(revisions):
