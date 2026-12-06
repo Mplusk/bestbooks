@@ -2761,7 +2761,7 @@ def execute(id):
                 sequence=r.routing.get('sequence',[])
                 permitted=(scene_stage_evidence.ENABLED and scene_writer_provenance.ENABLED
                     and isinstance(sequence,list) and type(r.stage) is int and 0<=r.stage<len(sequence)
-                    and sequence[r.stage]==PREFLIGHT_ROLE
+                    and sequence[r.stage] in {PREFLIGHT_ROLE,'extractor'}
                     and scene_writer_provenance.valid_single_writer_transition(db,r))
                 if not permitted:
                     r.status,r.error,r.lease = 'paused_stale','Нет подтверждённой цепочки смены снимка сцены',0
@@ -3330,6 +3330,11 @@ def execute(id):
                         )
                         record["extraction"] = checked
                         r.steps = [*r.steps[:-1], dict(record)]
+                        if (scene_stage_evidence.ENABLED and r.routing.get('scene_pipeline')==scene_pipeline_intent.METHOD):
+                            try:
+                                scene_stage_evidence.capture_extractor_result(db,r,fence,record)
+                            except (ValueError,TypeError,KeyError,AttributeError) as exc:
+                                raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
                         if checked.get("rejected"):
                             r.status, r.error = (
                                 "paused_review",

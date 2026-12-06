@@ -17,6 +17,24 @@ def provider_receipt(record):
 
 
 def valid_single_writer_transition(db,run):
+    return valid_single_writer_history(db,run,run.source,run.stage,run.fence,require_current=True)
+
+
+def valid_extractor_after_writer(db,run,source,stage_index,fence,*,require_current):
+    if not valid_single_writer_history(db,run,source,stage_index,fence,require_current=require_current):
+        return False
+    transitions=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+        scene_stage_evidence.SceneStageEvidence.run_id==run.id,
+        scene_stage_evidence.SceneStageEvidence.kind=='transition')).all()
+    return len(transitions)==1 and type(fence) is int and transitions[0].fence<fence
+
+
+def valid_single_writer_history(db,run,source,stage_index,fence,*,require_current=False):
+    """Verify historical writer output without treating it as a new call.
+
+    Non-current validation is only suitable for linking a late receipt or
+    archive; it never asserts that the current head remains writable.
+    """
     from .portable_scene_pipeline_intent import capture as capture_intent
     from .portable_scene_stage import capture as capture_stage
 
@@ -34,12 +52,13 @@ def valid_single_writer_transition(db,run):
         data=transition.data
         if (transition.project_id!=run.project_id or not isinstance(data,dict)
             or data.get('method')!='scene-writer-transition-candidate-v1'
-            or data.get('after_source')!=run.source or transition.fence>run.fence):
+            or data.get('after_source')!=source or type(fence) is not int or transition.fence>fence
+            or type(stage_index) is not int or (require_current and run.source!=source)):
             return False
         group=[row for row in rows if row.fence==transition.fence]
         starts=[row for row in group if row.kind=='start']
         receipts=[row for row in group if row.kind=='receipt']
-        if (len(starts)!=1 or len(receipts)!=1 or starts[0].data.get('stage_index',run.stage)>=run.stage
+        if (len(starts)!=1 or len(receipts)!=1 or starts[0].data.get('stage_index',stage_index)>=stage_index
             or not provider_receipt(receipts[0].data.get('response'))):
             return False
         before=db.get(literature.Revision,intent.intent['initial_source']['scene_revision_id'])
@@ -48,9 +67,9 @@ def valid_single_writer_transition(db,run):
         accepted=db.get(literature.Revision,accepted_id) if accepted_id else None
         scene=db.get(literature.Scene,run.scene_id)
         head=scene_stage_evidence._main_head(db,run.project_id,run.scene_id)
-        if (not scene or scene.project_id!=run.project_id or not head or not after
-            or scene.revision_id!=after.id or head.draft_revision_id!=after.id
-            or scene.accepted_revision_id!=accepted_id or head.accepted_revision_id!=accepted_id):
+        if (not after or not scene or scene.project_id!=run.project_id or not head
+            or (require_current and (scene.revision_id!=after.id or head.draft_revision_id!=after.id
+                or scene.accepted_revision_id!=accepted_id or head.accepted_revision_id!=accepted_id))):
             return False
         portable=capture_intent(db,intent,run,before)
         capture_stage(group,portable,before,after,accepted_revision=accepted)

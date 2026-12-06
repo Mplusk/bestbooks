@@ -18,7 +18,53 @@ def capture(rows,intent,revision,after_revision=None,editor_entry=None,accepted_
     return bundle
 
 
+def capture_extractor_after_writer(rows,intent,revision,writer,original_revision,accepted_revision=None):
+    entries=[{'id':row.id,'project_id':row.project_id,'run_id':row.run_id,'fence':row.fence,
+              'kind':row.kind,'data':copy.deepcopy(row.data),'data_hash':row.data_hash} for row in rows]
+    start=next((x for x in entries if x['kind']=='start'),None)
+    if not start: raise ValueError('Не найден старт извлечения')
+    bundle={'method':'scene-stage-evidence-history-v1','id':start['id'],'project_id':start['project_id'],
+            'run_id':start['run_id'],'fence':start['fence'],'entries':entries}
+    verify_extractor_after_writer(bundle,intent,revision,writer,original_revision,accepted_revision)
+    return bundle
+
+
 def verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepted_revision=None):
+    return _verify(bundle,intent,revision,after_revision,editor_entry,accepted_revision)
+
+
+def verify_extractor_after_writer(bundle,intent,revision,writer,original_revision,accepted_revision=None):
+    """Verify one extractor against its fully checked writer predecessor."""
+    if not isinstance(writer,dict) or not isinstance(writer.get('entries'),list):
+        raise ValueError('Не найдена история написания сцены')
+    transitions=[x.get('data') for x in writer['entries'] if isinstance(x,dict) and x.get('kind')=='transition']
+    starts=[x.get('data') for x in writer['entries'] if isinstance(x,dict) and x.get('kind')=='start']
+    receipts=[x.get('data') for x in writer['entries'] if isinstance(x,dict) and x.get('kind')=='receipt']
+    new_starts=[x.get('data') for x in bundle.get('entries',[]) if isinstance(x,dict) and x.get('kind')=='start'] if isinstance(bundle,dict) else []
+    if (len(transitions)!=1 or len(starts)!=1 or len(receipts)!=1 or len(new_starts)!=1
+        or not all(isinstance(x,dict) for x in (transitions[0],starts[0],receipts[0],new_starts[0]))):
+        raise ValueError('Неполная цепочка написания и извлечения')
+    prior,first,last=transitions[0],starts[0],new_starts[0]
+    raw=receipts[0].get('response')
+    if (prior.get('method')!='scene-writer-transition-candidate-v1'
+        or writer.get('run_id')!=bundle.get('run_id') or writer.get('project_id')!=bundle.get('project_id')
+        or type(writer.get('fence')) is not int or type(bundle.get('fence')) is not int
+        or writer['fence']>=bundle['fence'] or last.get('role')!='extractor'
+        or type(first.get('stage_index')) is not int or type(last.get('stage_index')) is not int
+        or first['stage_index']>=last['stage_index'] or last.get('source')!=prior.get('after_source')
+        or first.get('accepted_revision_id')!=last.get('accepted_revision_id')
+        or not isinstance(raw,dict) or not isinstance(last.get('predecessor_snapshot'),list)):
+        raise ValueError('Извлечение не связано с написанным черновиком')
+    matching=[x for x in last['predecessor_snapshot'] if isinstance(x,dict) and x.get('role')=='writer'
+              and x.get('status')=='succeeded' and x.get('output')==raw.get('raw_response')
+              and x.get('result_revision_id')==prior.get('after_revision_id')]
+    if len(matching)!=1:
+        raise ValueError('Не найден результат написания в предыдущих этапах')
+    verify(writer,intent,original_revision,revision,accepted_revision=accepted_revision)
+    return _verify(bundle,intent,revision,accepted_revision=accepted_revision,authorized_source=prior['after_source'])
+
+
+def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepted_revision=None,*,authorized_source=None):
     if (not isinstance(bundle,dict) or set(bundle)!={'method','id','project_id','run_id','fence','entries'}
         or bundle['method']!='scene-stage-evidence-history-v1' or not isinstance(bundle['entries'],list)
         or type(bundle['fence']) is not int or bundle['fence']<1 or not isinstance(intent,dict)):
@@ -46,7 +92,7 @@ def verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepted
         or not isinstance(initial,dict) or initial.get('project_id')!=bundle['project_id']
         or initial.get('run_id')!=bundle['run_id'] or initial.get('scene_id')!=start.get('scene_id')
         or start.get('body_hash')!=initial.get('body_hash')
-        or not isinstance(source,dict) or source!=initial.get('initial_source')
+        or not isinstance(source,dict) or source!=(authorized_source if authorized_source is not None else initial.get('initial_source'))
         or not revision or revision.id!=source.get('scene_revision_id') or revision.scene_id!=start.get('scene_id')
         or revision.text!=source.get('text') or revision.sha256!=literature.digest(revision.text)
         or not isinstance(initial_routing,dict) or not isinstance(initial_routing.get('sequence'),list)
@@ -68,9 +114,9 @@ def verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepted
     if 'plan' not in kinds:
         if len(kinds)!=1: raise ValueError('Неполная история попытки')
         return True
-    if ('wire' in kinds or 'receipt' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'transition' in kinds) and 'dispatch' not in kinds:
+    if ('wire' in kinds or 'receipt' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'transition' in kinds or 'extract_result' in kinds) and 'dispatch' not in kinds:
         raise ValueError('Нет подтверждения отправки')
-    if ('transition' in kinds or 'edit_candidate' in kinds or 'regression' in kinds) and 'receipt' not in kinds:
+    if ('transition' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'extract_result' in kinds) and 'receipt' not in kinds:
         raise ValueError('Нет исходного ответа для истории перехода')
     plan=kinds['plan']; p=plan['data']; source=p.get('source'); routing=p.get('routing'); binding=p.get('binding')
     if any(p.get(key)!=start.get(key) for key in ('project_id','run_id','scene_id','fence','stage_index','role',
@@ -83,7 +129,7 @@ def verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepted
         or p['fence']!=bundle['fence'] or p['role'] not in scene_stage_evidence.ROLES
         or p['intent_id']!=intent.get('id') or p['intent_hash']!=intent.get('intent_hash')
         or intent.get('run_id')!=bundle['run_id'] or intent.get('project_id')!=bundle['project_id']
-        or not isinstance(intent.get('intent'),dict) or source!=intent['intent'].get('initial_source')
+        or not isinstance(intent.get('intent'),dict) or source!=(authorized_source if authorized_source is not None else intent['intent'].get('initial_source'))
         or not isinstance(source,dict) or p['scene_id']!=source.get('scene_id') or p['revision_id']!=source.get('scene_revision_id')
         or not revision or revision.id!=p['revision_id'] or revision.scene_id!=p['scene_id']
         or revision.text!=source.get('text') or revision.sha256!=literature.digest(revision.text)
@@ -146,6 +192,15 @@ def verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepted
             raise ValueError('Не найдена связь с тестовым запросом')
     elif r['wire_id'] is not None or r['wire_hash'] is not None:
         raise ValueError('Не найден тестовый запрос')
+    extracted=kinds.get('extract_result')
+    if extracted:
+        value=extracted['data']
+        if (set(value)!={'method','plan_id','plan_hash','receipt_id','receipt_hash','record','facts'}
+            or value.get('method')!='scene-extractor-result-v1' or value.get('plan_id')!=plan['id']
+            or value.get('plan_hash')!=plan['data_hash'] or value.get('receipt_id')!=kinds['receipt']['id']
+            or value.get('receipt_hash')!=kinds['receipt']['data_hash']):
+            raise ValueError('Результат извлечения не соответствует ответу')
+        scene_stage_evidence.verify_extractor_result(p,raw,value['record'],value['facts'],revision)
     candidate=kinds.get('edit_candidate')
     if candidate:
         value=candidate['data']

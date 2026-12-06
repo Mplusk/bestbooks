@@ -331,15 +331,21 @@ def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monk
     monkeypatch.setattr(providers,'require_operation',lambda *_a,**_k:None)
     monkeypatch.setattr(capabilities,'observe',lambda *_a,**_k:None)
     monkeypatch.setattr(jobs,'get_binding',lambda *_:(SimpleNamespace(id='synthetic',provider='ollama',generation=1),None,'test'))
+    calls=[]
     class Transport:
         attempt_log=[]
+        def count_tokens(self,*_): return 1
         def generate(self,model,family,*args,**kwargs):
+            calls.append(model)
             if accept_during_call:
                 # Synthetic concurrent author acceptance; never performed on live data.
                 with factory.begin() as s:
                     s.get(literature.Scene,scene_id).accepted_revision_id=source['scene_revision_id']
                     s.get(BranchHead,(main.id,scene_id)).accepted_revision_id=source['scene_revision_id']
-            return Result('Тестовый черновик.','unexpected-model' if mismatch_model else model,'fixture')
+            output=(json.dumps({'facts':[{'subject':'Тим','predicate':'sees','value':'рассвет',
+                'quote':'Тим увидел рассвет.','modality':'narrated_observation'}]},ensure_ascii=False)
+                if len(args)>3 and args[3] else 'Тим увидел рассвет.')
+            return Result(output,'unexpected-model' if mismatch_model else model,'fixture')
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _c:Transport())
     jobs.execute.run(run_id)
@@ -381,7 +387,7 @@ def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monk
         run=s.get(jobs.Run,run_id)
         assert run.status=='paused_stale' and run.stage==1
     # Opt in only within this test. The next local node runs on the proven
-    # draft, while the subsequent network stage remains fail-closed.
+    # draft. The next extractor uses only test transport and keeps its receipt.
     with factory.begin() as s:
         run=s.get(jobs.Run,run_id); run.status='queued'; run.error=None
     monkeypatch.setattr(scene_writer_provenance,'ENABLED',True)
@@ -391,10 +397,40 @@ def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monk
         run=s.get(jobs.Run,run_id)
         assert run.status=='queued' and run.stage==2,(run.status,run.error)
         assert run.steps[-1]['role']=='scene_local_preflight' and run.steps[-1]['transport']=='local'
+        draft=copy.deepcopy(run.source)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id); run.source={**run.source,'text':'Подменённый текст.'}
+    jobs.execute.run(run_id)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status=='paused_stale' and len(calls)==1
+        run.source=draft; run.status='queued'; run.error=None
     jobs.execute.run(run_id)
     with factory() as s:
         run=s.get(jobs.Run,run_id)
-        assert run.status=='paused_stale' and run.stage==2
+        assert run.stage==3,(run.status,run.error,run.steps)
+        assert run.steps[-1]['role']=='extractor' and run.steps[-1]['transport']=='test'
+        extract=s.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                        proof.SceneStageEvidence.kind=='extract_result'))
+        assert extract and len(extract.data['facts'])==1
+        assert extract.data['facts'][0]['quote']=='Тим увидел рассвет.'
+        plan=s.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                      proof.SceneStageEvidence.fence==extract.fence,proof.SceneStageEvidence.kind=='plan'))
+        receipt=s.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                         proof.SceneStageEvidence.fence==extract.fence,proof.SceneStageEvidence.kind=='receipt'))
+        partial=copy.deepcopy(extract.data['record']); raw=copy.deepcopy(receipt.data['response'])
+        raw_output=json.loads(raw['raw_response']); raw_output['facts'][0]['quote']='Не существующая цитата.'
+        raw['raw_response']=json.dumps(raw_output,ensure_ascii=False)
+        from bookfactory.extraction_quotes import resolve
+        parsed=jobs.Extraction.model_validate_json(raw['raw_response']).model_dump()
+        partial['output']=resolve(draft['text'],parsed)
+        if 'provider_output' in partial: partial['provider_output']=parsed
+        partial['extraction']={'ids':[],'rejected':[{'index':0,'reason':'INVALID_OR_AMBIGUOUS_EVIDENCE'}],
+                               'status':'INCONCLUSIVE'}
+        revision=s.get(literature.Revision,draft['scene_revision_id'])
+        assert proof.verify_extractor_result(plan.data,raw,partial,[],revision)
+        partial['extraction']['rejected'][0]['index']=9
+        with pytest.raises(ValueError): proof.verify_extractor_result(plan.data,raw,partial,[],revision)
     exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert exported.status_code==200,exported.text
     with zipfile.ZipFile(io.BytesIO(exported.content)) as z:
@@ -434,13 +470,35 @@ def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monk
     with zipfile.ZipFile(bad_epoch,'w',zipfile.ZIP_DEFLATED) as z:
         for name,value in files.items(): z.writestr(name,epoch_payload if name=='project.json' else json.dumps(epoch_manifest).encode() if name=='manifest.json' else value)
     no_transition=json.loads(files['project.json'])
-    no_transition['history']=[h for h in no_transition['history'] if h['kind']!='scene_stage_evidence']
+    no_transition['history']=[h for h in no_transition['history'] if h['kind']!='scene_stage_evidence'
+        or not any(e.get('kind')=='transition' for e in h['data']['archived_scene_stage_evidence']['entries'])]
     missing_payload=Archive.model_validate(no_transition).model_dump_json().encode()
     missing_manifest=json.loads(files['manifest.json']); missing_manifest['sha256']=hashlib.sha256(missing_payload).hexdigest()
     missing_manifest['content_sha256']=content_hash(Archive.model_validate(no_transition))
     missing=io.BytesIO()
     with zipfile.ZipFile(missing,'w',zipfile.ZIP_DEFLATED) as z:
         for name,value in files.items(): z.writestr(name,missing_payload if name=='project.json' else json.dumps(missing_manifest).encode() if name=='manifest.json' else value)
+    altered_fact=json.loads(files['project.json'])
+    extracted_bundle=next(h['data']['archived_scene_stage_evidence'] for h in altered_fact['history']
+        if h['kind']=='scene_stage_evidence' and any(e['kind']=='extract_result' for e in h['data']['archived_scene_stage_evidence']['entries']))
+    saved_fact=next(e for e in extracted_bundle['entries'] if e['kind']=='extract_result')['data']['facts'][0]
+    next(f for f in altered_fact['facts'] if f['id']==saved_fact['id'])['value']='подмена'
+    fact_payload=Archive.model_validate(altered_fact).model_dump_json().encode()
+    fact_manifest=json.loads(files['manifest.json']); fact_manifest['sha256']=hashlib.sha256(fact_payload).hexdigest()
+    fact_manifest['content_sha256']=content_hash(Archive.model_validate(altered_fact))
+    bad_fact=io.BytesIO()
+    with zipfile.ZipFile(bad_fact,'w',zipfile.ZIP_DEFLATED) as z:
+        for name,value in files.items(): z.writestr(name,fact_payload if name=='project.json' else json.dumps(fact_manifest).encode() if name=='manifest.json' else value)
+    omitted=json.loads(files['project.json'])
+    omitted_bundle=next(h['data']['archived_scene_stage_evidence'] for h in omitted['history']
+        if h['kind']=='scene_stage_evidence' and any(e['kind']=='extract_result' for e in h['data']['archived_scene_stage_evidence']['entries']))
+    omitted_bundle['entries']=[e for e in omitted_bundle['entries'] if e['kind']!='extract_result']
+    omitted_payload=Archive.model_validate(omitted).model_dump_json().encode()
+    omitted_manifest=json.loads(files['manifest.json']); omitted_manifest['sha256']=hashlib.sha256(omitted_payload).hexdigest()
+    omitted_manifest['content_sha256']=content_hash(Archive.model_validate(omitted))
+    omitted_zip=io.BytesIO()
+    with zipfile.ZipFile(omitted_zip,'w',zipfile.ZIP_DEFLATED) as z:
+        for name,value in files.items(): z.writestr(name,omitted_payload if name=='project.json' else json.dumps(omitted_manifest).encode() if name=='manifest.json' else value)
     restored,engine=client_for(tmp_path/'writer-transition.db')
     second,engine2=client_for(tmp_path/'writer-transition-second.db')
     try:
@@ -448,6 +506,8 @@ def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monk
         assert post_archive(restored,bad_head.getvalue()).status_code in {400,409,422}
         assert post_archive(restored,bad_epoch.getvalue()).status_code in {400,409,422}
         assert post_archive(restored,missing.getvalue()).status_code in {400,409,422}
+        assert post_archive(restored,bad_fact.getvalue()).status_code in {400,409,422}
+        assert post_archive(restored,omitted_zip.getvalue()).status_code in {400,409,422}
         result=post_archive(restored,exported.content)
         assert result.status_code==201,result.text
         repeat=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
