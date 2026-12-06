@@ -50,6 +50,73 @@ def test_local_stage_runs_before_extraction_without_network(trace_job,monkeypatc
         assert run.stage==2 and run.steps[-1]['role']=='extractor' and run.steps[-1]['transport']=='test'
 
 
+def test_experimental_ledger_records_extraction_and_both_reviewers(trace_job,monkeypatch,tmp_path):
+    from bookfactory import scene_stage_evidence as proof
+    client,factory,project,_,old_id,_=trace_job
+    run_id,_=start_local(client,factory,old_id,project)
+    monkeypatch.setattr(proof,'ENABLED',True)
+    calls=[]
+    class Transport:
+        attempt_log=[]
+        def generate(self,model,family,*args,**kwargs):
+            calls.append(model)
+            if model=='selected':
+                output={'facts':[]}
+            else:
+                output={'findings':[],'summary':'Синтетическая проверка',
+                        'extraction_span_assessments':[{'span_id':'S1','status':'NO_SIGNIFICANT_FACTS',
+                           'reason':'В тестовом фрагменте нет утверждений','extracted_quotes':[],'omissions':[]}]}
+                if model=='reviewer':
+                    output.update(extraction_coverage={'status':'PASS','reason':'Тест'},
+                                  plan_compliance={'status':'PASS','reason':'Тест','quote':'Рассвет.'})
+            return Result(json.dumps(output,ensure_ascii=False),'version-'+model,'fixture',{})
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _c:Transport())
+    for _ in range(4): jobs.execute.run(run_id)
+    assert calls==['selected','reviewer','reviewer2']
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        rows=s.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id)).all()
+        assert {row.data['role'] for row in rows if row.kind=='start'}=={'extractor','continuity_reviewer','style_reviewer'}
+        for fence in (1,2,3):
+            group=[row for row in rows if row.fence==fence]
+            assert {row.kind for row in group}=={'start','plan','dispatch','receipt'}
+            assert next(row for row in group if row.kind=='receipt').data['response']['transport']=='test'
+        assert all(step.get('transport') in (None,'local','test') for step in run.steps)
+    exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+    assert exported.status_code==200,exported.text
+    restored,engine=client_for(tmp_path/'review-evidence.db')
+    try:
+        result=post_archive(restored,exported.content)
+        assert result.status_code==201,result.text
+        repeat=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+        assert repeat.status_code==200,repeat.text
+        with zipfile.ZipFile(io.BytesIO(repeat.content)) as archive:
+            data=json.loads(archive.read('project.json'))
+        assert len([h for h in data['history'] if h['kind']=='scene_stage_evidence'])==3
+        from sqlalchemy.orm import Session
+        with Session(engine) as s:
+            assert s.scalar(select(jobs.Run.id)) is None
+            assert s.scalar(select(proof.SceneStageEvidence.id)) is None
+    finally:
+        restored.close(); engine.dispose()
+
+
+def test_incompatible_review_and_pipeline_ledgers_stop_before_network(trace_job,monkeypatch):
+    from bookfactory import scene_stage_evidence as proof, stage_checkpoints
+    from bookfactory.adapters import ProviderError
+    client,factory,project,_,old_id,_=trace_job
+    run_id,_=start_local(client,factory,old_id,project)
+    monkeypatch.setattr(proof,'ENABLED',True)
+    monkeypatch.setattr(stage_checkpoints,'REVIEW_CHECKPOINTS_AVAILABLE',True)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        binding=run.routing['bindings']['continuity_reviewer']
+        with pytest.raises(ProviderError,match='checkpoint_protocol_conflict'):
+            with jobs._review_checkpoint_scope(run,1,'continuity_reviewer',binding):
+                pytest.fail('conflicting ledgers must not send a request')
+
+
 @pytest.mark.parametrize('damage',['source','record','marker','unknown'])
 def test_stale_or_unknown_never_delivers_an_extractor_request(trace_job,monkeypatch,damage):
     client,factory,project,_,old_id,_=trace_job

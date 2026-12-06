@@ -17,7 +17,8 @@ from .archive_evidence import check_sensitive
 from .db import Base
 
 ENABLED = False
-ROLES = frozenset({'writer', 'editor', 'regression_previous', 'regression_original'})
+ROLES = frozenset({'writer', 'extractor', 'continuity_reviewer', 'style_reviewer',
+                   'editor', 'regression_previous', 'regression_original'})
 KINDS = frozenset({'start','plan','dispatch','wire','receipt','edit_candidate','regression','transition'})
 
 

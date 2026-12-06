@@ -7,9 +7,11 @@ from bookfactory import jobs, literature, review_reuse
 from bookfactory.stage_checkpoints import StageAttemptPlan, StageAttemptDispatch, prepare_review_attempt, confirm_review_dispatch, finish_review_attempt
 from test_stage_checkpoints import setup_run
 from test_private_workspace import site  # noqa: F401
+from semantic_test_identity import permit_test_identities
 
 
 def test_candidate_requires_exact_request_and_live_origin(site, monkeypatch):
+    permit_test_identities(monkeypatch)
     factory, old_id, source = setup_run(site, monkeypatch)
     binding = {'provider':'ollama', 'model':'model-a', 'family':'test', 'credential_generation':1}
     extractor = {'role':'extractor', 'status':'succeeded', 'output':{'facts':[]}, 'extraction':{'ids':[], 'rejected':[]}}
@@ -24,7 +26,7 @@ def test_candidate_requires_exact_request_and_live_origin(site, monkeypatch):
         old = s.get(jobs.Run, old_id)
         record = {'role':'continuity_reviewer', 'stage_index':1, 'attempt_fence':4, 'status':'succeeded',
                   'output':{'findings':[], 'summary':'ok'}, 'provider':'ollama', 'model':'model-a',
-                  'actual_model':'model-a', 'transport':'provider',
+                  'actual_model':'model-a', 'transport':'test',
                   'source_hash':hashlib.sha256(payload.encode()).hexdigest(),
                   'prompt_sha256':hashlib.sha256(prompt.encode()).hexdigest(),
                   'schema_sha256':hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest()}
