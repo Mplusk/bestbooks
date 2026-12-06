@@ -18,7 +18,21 @@ REVIEW_REUSE_ENABLED = stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE
 
 def origin_identity(run, role, record):
     """Use the production identity guard before allocating a reuse Run."""
-    return literature.scene_step_identity(run, role, record)
+    from .jobs import quality_identity_overlap
+    identity = literature.scene_step_identity(run, role, record)
+    if not identity:
+        return None
+    try:
+        binding = run.routing['bindings'][role]
+        index = record.get('fallback_index')
+        if index is not None:
+            binding = binding['fallbacks'][index]
+        expected = binding.get('resolved_model') or binding.get('model')
+        if not quality_identity_overlap({'model':expected}, {'model':identity.get('actual_model')}):
+            return None
+        return identity
+    except (AttributeError,KeyError,TypeError,IndexError):
+        return None
 
 
 def _intent_value(run, marker):
