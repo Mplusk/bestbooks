@@ -138,3 +138,36 @@ def test_resume_validation_refreshes_connection_across_sessions(trace_job, monke
         current = db.get(jobs.Run, new_id)
         assert current.status == 'paused_review' and current.stage == 1
     assert calls == []
+
+
+def test_resume_route_rejects_rotated_configuration_without_allocating_run(trace_job, monkeypatch):
+    from bookfactory import providers
+    from bookfactory.adapters import Result
+
+    client, factory, _, connection_id, old_id, _ = trace_job
+    monkeypatch.setattr(scene_resume, 'ENABLED', True)
+    monkeypatch.setattr(jobs, 'reusable_extractor_identity', lambda *_: True)
+    calls = []
+
+    class TestAdapter:
+        attempt_log = []
+        def count_tokens(self, *_): return 1
+        def generate(self, model, family, *args, **kwargs):
+            calls.append(model)
+            return Result(json.dumps({'facts': []}), 'version-' + model, 'test-response', {})
+        def close(self): pass
+
+    monkeypatch.setattr(jobs, 'adapter', lambda _: TestAdapter())
+    jobs.execute.run(old_id)
+    with factory.begin() as db:
+        origin = db.get(jobs.Run, old_id)
+        assert origin.stage == 1 and origin.steps[0]['transport'] == 'test'
+        origin.status = 'succeeded'; origin.error = None
+        db.get(providers.Connection, connection_id).generation = 2
+    calls.clear()
+    response = client.post(P + f'/jobs/{old_id}/resume-from/1', headers={'Idempotency-Key': 'rotated'})
+    assert response.status_code == 409, response.text
+    with factory() as db:
+        assert list(db.scalars(select(jobs.Run.id))) == [old_id]
+        assert db.scalar(select(scene_resume.SceneResumeIntent.id)) is None
+    assert calls == []
