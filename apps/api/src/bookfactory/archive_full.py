@@ -447,7 +447,7 @@ def values(obj, names):
 def remap_refs(value, ids, field=""):
     # Text can itself look like a UUID; only fields that actually carry
     # references and snapshot dictionary keys are eligible for remapping.
-    if field in {"archived_scene_resume_intent", "archived_story_event_bundle", "archived_fact_state_bundle", "archived_auto_fact_state_origin", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_scene_preflight", "archived_scene_pipeline_intent", "archived_scene_stage_evidence", "archived_chapter_audit_evidence", "archived_review_reuse_chain_intent"}:
+    if field in {"archived_scene_resume_intent", "archived_story_event_bundle", "archived_fact_state_bundle", "archived_auto_fact_state_origin", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_batch_disclosure", "archived_scene_preflight", "archived_scene_pipeline_intent", "archived_scene_stage_evidence", "archived_chapter_audit_evidence", "archived_review_reuse_chain_intent"}:
         # Original run IDs and hashes are evidence, not local references.
         return value
     if isinstance(value, str):
@@ -788,11 +788,6 @@ def export_archive(
 ):
     # Serialize the complete snapshot with project-scoped author writes.
     p = project(db, project_id, lock=True)
-    # Do not silently drop batch-disclosure history before its portable format
-    # is implemented. No worker creates these intents yet.
-    from .batch_disclosure import BatchDisclosureIntent
-    if db.scalar(select(BatchDisclosureIntent.id).where(BatchDisclosureIntent.project_id == project_id).limit(1)):
-        raise HTTPException(409, 'Экспорт намерений раскрытия пакетного черновика ещё не поддерживается')
     from .omission_canon import OmissionCanonProvenance
     if not include_evidence and db.scalar(select(OmissionCanonProvenance.id).where(OmissionCanonProvenance.project_id == project_id).limit(1)):
         raise HTTPException(409, "Экспорт происхождения канонических пропусков пока не поддерживается")
@@ -806,6 +801,22 @@ def export_archive(
         AutoFactStateOrigin.commit_id.in_(select(CanonCommit.id).where(CanonCommit.project_id == project_id)),
     ))).all()
     include_evidence = include_evidence or db.get(archive_evidence.RestoredEvidence, project_id) is not None
+    from .batch_disclosure import BatchDisclosureIntent, BatchDisclosureResult
+    from .jobs import Run
+    disclosure_intents = db.scalars(select(BatchDisclosureIntent).where(or_(
+        BatchDisclosureIntent.project_id == project_id,
+        BatchDisclosureIntent.run_id.in_(select(Run.id).where(Run.project_id == project_id)),
+        BatchDisclosureIntent.source_run_id.in_(select(Run.id).where(Run.project_id == project_id)),
+    ))).all()
+    disclosure_ids = {row.id for row in disclosure_intents}
+    disclosure_results = db.scalars(select(BatchDisclosureResult).where(or_(
+        BatchDisclosureResult.project_id == project_id,
+        BatchDisclosureResult.intent_id.in_(disclosure_ids),
+    ))).all()
+    if any(row.project_id != project_id or row.intent_id not in disclosure_ids for row in disclosure_results):
+        raise HTTPException(409, 'История раскрытия относится к другому проекту')
+    if disclosure_intents and not include_evidence:
+        raise HTTPException(409, 'Для истории раскрытия пакетного черновика нужен архив с доказательствами')
     from .batch_draft_archive import require_portable_batch_state
     portable_batches = require_portable_batch_state(db, project_id, include_evidence)
     from .scene_disclosure import SceneDisclosure
@@ -1198,7 +1209,7 @@ def export_archive(
     try:
         history = [
             {"id": x.id, "kind": x.kind, "data": safe_data(x.kind, x.data,
-                include_history_payload or (include_evidence and x.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "chapter_audit_evidence", "semantic_guard", "batch_warning", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"}))}
+                include_history_payload or (include_evidence and x.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "chapter_audit_evidence", "semantic_guard", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"}))}
             for x in db.scalars(
                 select(ArchiveHistory).where(ArchiveHistory.project_id == project_id)
             ).all()
@@ -1529,6 +1540,23 @@ def export_archive(
         history += history_from_live(db, project_id, include_history_payload)
     except ValueError as exc:
         raise HTTPException(409, 'Нельзя сохранить историю аудиторов без потери данных') from exc
+    if disclosure_intents:
+        from .portable_batch_disclosure import capture as capture_batch_disclosure
+        try:
+            for existing in disclosure_intents:
+                intent = db.scalar(select(BatchDisclosureIntent).where(BatchDisclosureIntent.id == existing.id)
+                    .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+                if not intent or intent.project_id != project_id:
+                    raise ValueError('Намерение занято или относится к другому проекту')
+                ids = set(db.scalars(select(BatchDisclosureResult.id).where(BatchDisclosureResult.intent_id == intent.id)))
+                results = list(db.scalars(select(BatchDisclosureResult).where(BatchDisclosureResult.intent_id == intent.id)
+                    .with_for_update(skip_locked=True).execution_options(populate_existing=True)))
+                if ids != {row.id for row in results} or any(row.project_id != project_id for row in results):
+                    raise ValueError('Результаты раскрытия заняты или относятся к другому проекту')
+                bundle = capture_batch_disclosure(intent, results)
+                history.append({'id':intent.id,'kind':'batch_disclosure','data':{'archived_batch_disclosure':bundle}})
+        except (ValueError,TypeError,KeyError,AttributeError) as exc:
+            raise HTTPException(409, 'Нельзя перенести историю раскрытия без подтверждённых данных') from exc
     from .auto_fact_state_origin import archive_record, verify_archived as verify_state_origin
     state_commits=[c for c in commits if c.auto_state_fact_ids is not None]
     prior_origins=[h for h in history if h['kind']=='auto_fact_state_origin']
@@ -1871,7 +1899,7 @@ def export_archive(
             for x in historical_books
         ],
     )
-    if data.canon_fact_revision_links or data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "chapter_audit_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("fact_states") or r.coverage.get("approved_decision_ids") for r in data.validations):
+    if data.canon_fact_revision_links or data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "chapter_audit_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("fact_states") or r.coverage.get("approved_decision_ids") for r in data.validations):
         try:
             validate_archive(data, allow_original_canon=include_evidence)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -2502,6 +2530,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
         "review_reuse_intent": {"archived_review_reuse_intent"},
         "review_reuse_chain_intent": {"archived_review_reuse_chain_intent"},
         "batch_warning": {"archived_batch_warning"},
+        "batch_disclosure": {"archived_batch_disclosure"},
         "scene_preflight": {"archived_scene_preflight"},
         "scene_pipeline_intent": {"archived_scene_pipeline_intent"},
         "scene_stage_evidence": {"archived_scene_stage_evidence"},
@@ -2534,6 +2563,30 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                 chain=[h for h in data.history if h.kind=='review_reuse_chain_intent'
                        and h.data.get('archived_review_reuse_chain_intent',{}).get('run_id')==bundle['run_id']]
                 if len(chain)!=1: raise ValueError('Не найдены зависимости проверки стиля')
+        if history.kind == 'batch_disclosure':
+            from .portable_batch_disclosure import verify as verify_batch_disclosure
+            from .portable_batch_warnings import verify as verify_batch_warnings
+            if not allow_original_canon or set(history.data) != {'archived_batch_disclosure'}:
+                raise ValueError('История раскрытия требует восстановления с исходными ID')
+            bundle = history.data['archived_batch_disclosure']
+            verify_batch_disclosure(bundle, data.source_project_id, revs)
+            value = bundle['value']; snap = value['snapshot']; pin = snap['previous_pin']
+            warnings = [h.data.get('archived_batch_warning') for h in data.history
+                        if h.kind == 'batch_warning' and h.id == snap['campaign_id']]
+            if history.id != value['id'] or len(warnings) != 1 or not isinstance(warnings[0],dict):
+                raise ValueError('Не найдена история пакетной кампании раскрытия')
+            verify_batch_warnings(warnings[0],data.source_project_id,revs)
+            campaign = warnings[0]['value']; cursor = snap['cursor']; entries = campaign['entries']
+            if (campaign.get('branch_id') != snap['branch_id'] or cursor >= len(campaign['scene_ids'])
+                or campaign['scene_ids'][cursor] != snap['target_source']['scene_id']
+                or cursor > len(entries) or entries[cursor-1].get('pin') != pin
+                or entries[cursor-1].get('run',{}).get('source') != snap['previous_source']
+                or entries[cursor-1].get('run',{}).get('steps') != snap['previous_steps']):
+                raise ValueError('Нет связанного подтверждённого черновика')
+            targets = [h.data for h in data.history if h.kind == 'run' and h.data.get('origin_ref') == value['run_id']]
+            if (len(targets) != 1 or targets[0].get('scene_id') != snap['target_source']['scene_id']
+                or targets[0].get('branch_id') != snap['branch_id'] or targets[0].get('operation') != 'write'):
+                raise ValueError('Не найдена история целевого запуска')
         if history.kind == 'batch_warning':
             from .portable_batch_warnings import verify as verify_batch_warnings
             if not allow_original_canon or set(history.data) != {'archived_batch_warning'}:

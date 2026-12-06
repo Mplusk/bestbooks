@@ -16,7 +16,8 @@ from test_campaigns import client  # noqa: F401
 @pytest.mark.parametrize('scenario', ['clean', 'soft', 'hard', 'stale', 'tampered', 'quality_soft',
                                      'quality_unsafe', 'resume_review', 'resume_user', 'resume_process', 'resume_provider',
                                      'archive_cancel', 'archive_cancel_pending', 'archive_stale',
-                                     'archive_cancel_inflight', 'archive_cancel_unknown', 'archive_cancel_lease'])
+                                     'archive_cancel_inflight', 'archive_cancel_unknown', 'archive_cancel_lease',
+                                     'archive_disclosure'])
 def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkeypatch, tmp_path, scenario):
     monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', True)
     monkeypatch.setattr(jobs, 'SessionLocal', client.factory)
@@ -104,9 +105,13 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
         assert client.post(base + '/documents/' + doc['id'] + '/approve').status_code == 200
         docs[kind] = doc['id']
     with client.factory.begin() as db:
+        pov = None
+        if scenario == 'archive_disclosure':
+            pov = semantic.Entity(id=literature.uid(),project_id=project['id'],kind='character',name='Кот',aliases=[])
+            db.add(pov); db.flush()
         for i, scene in enumerate(scenes):
             db.add(semantic.SceneScope(scene_id=scene['id'], project_id=project['id'], at=i, reading_order=i,
-                                       layer='reality', plan_id=docs['plan']))
+                                       layer='reality', plan_id=docs['plan'],pov_id=pov.id if pov else None))
     branch = client.post(base + '/branches', json={'title': 'Черновики'}).json()
     response = client.post('/api/v1/campaigns', headers={'Idempotency-Key': 'batch'}, json={
         'project_id': project['id'], 'chapter_id': chapter['id'], 'branch_id': branch['id'],
@@ -144,6 +149,21 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
         with zipfile.ZipFile(io.BytesIO(archive.content)) as z:
             data = json.loads(z.read('project.json'))
         history = next(h for h in data['history'] if h['kind'] == 'batch_warning')
+        if scenario == 'archive_disclosure':
+            disclosure = next(h for h in data['history'] if h['kind'] == 'batch_disclosure')
+            assert len(disclosure['data']['archived_batch_disclosure']['value']['results']) == 2
+            from bookfactory.archive_full import Archive, validate_archive
+            broken = copy.deepcopy(data)
+            broken['history'] = [h for h in broken['history'] if h['kind'] != 'batch_warning']
+            with pytest.raises(ValueError,match='история пакетной кампании'):
+                validate_archive(Archive.model_validate(broken),allow_original_canon=True)
+            broken = copy.deepcopy(data)
+            proof = next(h for h in broken['history'] if h['kind'] == 'batch_disclosure')['data']['archived_batch_disclosure']
+            proof['value']['snapshot']['target_source']['scene_id'] = 'other'
+            proof['value']['snapshot_sha256'] = literature.manifest_hash(proof['value']['snapshot'])
+            proof['sha256'] = literature.manifest_hash(proof['value'])
+            with pytest.raises(ValueError):
+                validate_archive(Archive.model_validate(broken),allow_original_canon=True)
         archived = history['data']['archived_batch_warning']
         bundle = archived['value']
         assert bundle['method'] == 'batch-warning-history-v2'
@@ -187,6 +207,10 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
             with Session(engine) as db:
                 assert db.scalar(select(ArchiveHistory.id).where(ArchiveHistory.kind == 'batch_warning'))
                 assert db.scalar(select(campaigns.Campaign.id)) is None
+                if scenario == 'archive_disclosure':
+                    from bookfactory.batch_disclosure import BatchDisclosureIntent, BatchDisclosureResult
+                    assert db.scalar(select(BatchDisclosureIntent.id)) is None
+                    assert db.scalar(select(BatchDisclosureResult.id)) is None
                 assert db.scalar(select(jobs.Run.id)) is None
                 assert db.scalar(select(func.count()).select_from(branches.CanonCommit)) == before_commits
             repeated = restored.get(base + '/archive-export?include_evidence=true')
@@ -194,6 +218,8 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
             with zipfile.ZipFile(io.BytesIO(repeated.content)) as z:
                 repeated_data = json.loads(z.read('project.json'))
             assert next(h for h in repeated_data['history'] if h['kind'] == 'batch_warning') == history
+            if scenario == 'archive_disclosure':
+                assert next(h for h in repeated_data['history'] if h['kind'] == 'batch_disclosure') == disclosure
         finally:
             restored.close()
             engine.dispose()
@@ -203,6 +229,33 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
             campaigns.tick_campaigns(db)
         campaign = client.get('/api/v1/campaigns/' + response.json()['id']).json()
         assert campaign['status'] == 'running', campaign
+        if scenario == 'archive_disclosure' and index == 1:
+            from bookfactory import batch_disclosure, scene_disclosure
+            with client.factory.begin() as db:
+                obj=db.get(campaigns.Campaign,response.json()['id']); run=db.get(jobs.Run,campaign['job_id'])
+                pin=copy.deepcopy(obj.config_snapshot['batch_pins'][-1]); prior=db.get(jobs.Run,pin['run_id'])
+                route=[{'connection_id':'x1','provider':'openai','model':'review-a','family':'test','credential_generation':1},
+                       {'connection_id':'x2','provider':'ollama','model':'review-b','family':'test','credential_generation':1}]
+                snapshot={'method':batch_disclosure.METHOD,'project_id':project['id'],'campaign_id':obj.id,'branch_id':branch['id'],
+                    'cursor':1,'previous_pin':pin,'previous_source':copy.deepcopy(prior.source),'previous_steps':copy.deepcopy(prior.steps),
+                    'target_source':copy.deepcopy(run.source),'previous_text':prior.source['text'],
+                    'sections':scene_disclosure.sections(prior.source['text']),'bindings':route,'contract':scene_disclosure.contract()}
+                intent=batch_disclosure.record_intent(db,run,snapshot)
+                real_validate=scene_disclosure.validate_result
+                def test_validate(s,b,r):
+                    assert r['transport']=='test'
+                    return real_validate(s,b,{**r,'transport':'provider'})
+                monkeypatch.setattr(scene_disclosure,'validate_result',test_validate)
+                for ordinal,b in enumerate(route,1):
+                    result={'provider':b['provider'],'model':b['model'],'actual_model':b['model'],'transport':'test',
+                        'response_id':'synthetic','snapshot_hash':literature.manifest_hash(snapshot),
+                        'output':{'status':'PASS','sections':[{'id':section['id'],'status':'PASS','reason':'Тест'}
+                                                             for section in snapshot['sections']]}}
+                    batch_disclosure.record_result(db,intent,ordinal,result)
+            assert client.post('/api/v1/campaigns/' + response.json()['id'] + '/cancel').status_code == 200
+            with client.factory() as db: campaigns.tick_campaigns(db)
+            restore_historical('cancelled',1,True)
+            return
         if scenario in {'archive_cancel_inflight', 'archive_cancel_unknown', 'archive_cancel_lease'}:
             from concurrent.futures import ThreadPoolExecutor
             try:

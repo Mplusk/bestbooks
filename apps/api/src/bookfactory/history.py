@@ -85,6 +85,10 @@ def safe_data(kind, data, include_payload):
         return {'archived_scene_resume_intent':data['archived_scene_resume_intent']} if (
             include_payload and isinstance(data,dict) and set(data)=={'archived_scene_resume_intent'}
         ) else {}
+    if kind == 'batch_disclosure':
+        return {'archived_batch_disclosure':data['archived_batch_disclosure']} if (
+            include_payload and isinstance(data,dict) and set(data) == {'archived_batch_disclosure'}
+        ) else {}
     if kind == 'batch_warning':
         return {'archived_batch_warning':data['archived_batch_warning']} if (
             include_payload and isinstance(data,dict) and set(data) == {'archived_batch_warning'}
