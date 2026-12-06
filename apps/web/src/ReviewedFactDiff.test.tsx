@@ -4,7 +4,8 @@ import {cleanup, fireEvent, render, screen} from '@testing-library/react';
 import {ReviewedFactDiff} from './ReviewedFactDiff';
 
 const before='Тим решил показать письмо.', after='Тим показал письмо.';
-const checks=[{id:'one',scene_id:'s',revision_id:'a',status:'PASS'},{id:'two',scene_id:'s',revision_id:'b',status:'PASS'}];
+const checks=[{id:'one',scene_id:'s',revision_id:'a',status:'PASS',coverage:{kind:'final_validation',branch_id:null}},
+  {id:'two',scene_id:'s',revision_id:'b',status:'PASS',coverage:{kind:'final_validation',branch_id:null}}];
 const assertion=(quote:string,modality:string)=>({subject:'Тим',predicate:'action',value:'показать письмо',modality,holder:null,basis_event_id:null,quote});
 const response=()=>({method:'semantic-diff-guard-preview-v1',status:'stale',canon_changed:false,can_reuse_checks:false,before_revision_id:'a',after_revision_id:'b',before_report_id:'one',after_report_id:'two',
   fact_difference:{method:'reviewed-fact-diff-v1',observation:'changed',added_count:1,removed_count:1,truncated:false,
@@ -32,6 +33,14 @@ it('requires a passing report on both versions',async()=>{
   vi.stubGlobal('fetch',vi.fn(async ()=>Response.json([checks[0]])));
   show();fireEvent.click(screen.getByText('Сравнить проверенные факты'));
   expect((await screen.findByRole('alert')).textContent).toContain('обеих версий нужны завершённые проверки');
+});
+it('ignores a newer passing report for a working branch',async()=>{
+  const paths:string[]=[];
+  const other={...checks[1],id:'other',coverage:{kind:'final_validation',branch_id:'working-branch'}};
+  vi.stubGlobal('fetch',vi.fn(async (url:string)=>{paths.push(url);return Response.json(url.endsWith('/checks')?[other,...checks]:url.includes('/semantic-diff-guard?')?response():{id:'s',revision_id:'b',text:after});}));
+  show();fireEvent.click(screen.getByText('Сравнить проверенные факты'));
+  expect(await screen.findByText('Исчезло: 1; добавлено: 1.')).toBeTruthy();
+  expect(paths.find(x=>x.includes('/semantic-diff-guard?'))).toContain('after_report_id=two');
 });
 it('explains why a large change requires a full review',async()=>{
   vi.stubGlobal('fetch',vi.fn(async (url:string)=>Response.json(url.endsWith('/checks')?checks:{reason:'change_at_least_five_percent'})));

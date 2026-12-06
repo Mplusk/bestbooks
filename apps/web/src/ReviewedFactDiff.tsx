@@ -55,7 +55,9 @@ export function ReviewedFactDiff({projectId,sceneId,beforeId,afterId,beforeText,
     try {
       const checks=await api<unknown>(path+'/checks');
       if (!Array.isArray(checks)) throw new Error('История проверок недоступна.');
-      const find=(id:string)=>checks.find(x=>object(x) && x.scene_id===sceneId && x.revision_id===id && x.status==='PASS' && typeof x.id==='string' && x.id);
+      const find=(id:string)=>checks.find(x=>object(x) && x.scene_id===sceneId && x.revision_id===id && x.status==='PASS'
+        && typeof x.id==='string' && x.id && object(x.coverage) && x.coverage.kind==='final_validation'
+        && (x.coverage.branch_id===null || x.coverage.branch_id===undefined));
       const old=find(beforeId), current=find(afterId);
       if (!object(old) || !object(current)) throw new Error('Для обеих версий нужны завершённые проверки сцены.');
       const query=new URLSearchParams({before_revision_id:beforeId,after_revision_id:afterId,before_report_id:String(old.id),after_report_id:String(current.id)});
