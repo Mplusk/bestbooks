@@ -11,6 +11,14 @@ def visible_facts(db, project_id, scene_id, branch_id=None):
     from .omission_canon import require_historical_support
     verified_omissions = require_historical_support(db, project_id)
     branch = get_branch(db, project_id, branch_id) if branch_id else main_branch(db, project_id)
+    if branch.is_main:
+        # A missing/damaged carry must not disappear merely because the scene
+        # being validated cannot see the earlier scene (or is itself that
+        # scene). In particular, a book-wide audit must fail closed.
+        from .canon_fact_link import visible_carry_facts
+        accepted = db.scalars(select(BranchHead.accepted_revision_id).where(
+            BranchHead.branch_id == branch.id, BranchHead.accepted_revision_id.is_not(None))).all()
+        visible_carry_facts(db, project_id, branch, accepted)
     frame = db.get(SceneScope, scene_id)
     # Subject names are only a display convention. Never resolve an ambiguous
     # name into a secret or character just because a writer used it in prose.
@@ -60,6 +68,8 @@ def visible_facts(db, project_id, scene_id, branch_id=None):
                     )
                 )
             )
+            from .canon_fact_link import visible_carry_facts
+            candidates.extend(visible_carry_facts(db, project_id, branch, valid_revisions))
             if not branch.is_main:
                 # A work branch may use proposals that the previous scene's
                 # local acceptance verified. They remain proposals in main.

@@ -30,6 +30,8 @@ class CanonAppend(BaseModel):
 def append_to_canon(project_id: str, scene_id: str, body: CanonAppend, db: Session = Depends(get_db)):
     literature.project(db, project_id, True)
     obj = literature.scene(db, project_id, scene_id)
+    from .canon_fact_link import require_no_active_carry
+    require_no_active_carry(db, project_id, obj.accepted_revision_id)
     revision = db.get(Revision, obj.revision_id)
     # The accepted revision must be the current one and provably unchanged.
     if (

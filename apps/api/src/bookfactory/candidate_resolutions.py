@@ -123,6 +123,8 @@ def _snapshot(db, project_id, scene_id, run_id, fact_id):
 
     project = literature.project(db, project_id, True)
     scene = literature.scene(db, project_id, scene_id)
+    from .canon_fact_link import require_no_active_carry
+    require_no_active_carry(db, project_id, scene.accepted_revision_id)
     original = db.get(Run, run_id)
     if not original or original.project_id != project_id or original.scene_id != scene_id:
         raise HTTPException(404, "Извлечение не найдено")

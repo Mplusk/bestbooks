@@ -408,6 +408,9 @@ def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptI
             raise HTTPException(409, "Предложения канона требуют рассмотрения")
         scene_row = db.get(Scene, sid)
         previous = []
+        if scene_row and scene_row.accepted_revision_id:
+            from .canon_fact_link import require_no_active_carry
+            require_no_active_carry(db, project_id, scene_row.accepted_revision_id)
         if (
             scene_row
             and scene_row.accepted_revision_id

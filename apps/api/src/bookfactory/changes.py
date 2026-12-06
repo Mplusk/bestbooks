@@ -178,6 +178,9 @@ def decide(project_id: str, id: str, body: Decision, db: Session = Depends(get_d
     if body.decision == "reject":
         change.status = "rejected"
     else:
+        from .canon_fact_link import require_fact_not_carried
+        require_fact_not_carried(db, project_id, change.old_id)
+        require_fact_not_carried(db, project_id, change.proposed_id)
         if change.base_hash != identity(db, project_id) or change.impact != analyze(
             db, project_id, change.new_fact["subject"], change.old_id
         ):
@@ -189,6 +192,10 @@ def decide(project_id: str, id: str, body: Decision, db: Session = Depends(get_d
                 from .extraction_decisions import block_decision_acceptance
                 revision = db.get(Revision, affected.source_revision_id)
                 if revision:
+                    from .canon_fact_link import require_no_active_carry
+                    scene = db.get(Scene, revision.scene_id)
+                    if scene and scene.accepted_revision_id == revision.id:
+                        require_no_active_carry(db, project_id, revision.id)
                     block_anchored_acceptance(db, project_id, revision.scene_id, revision.id)
                     block_decision_acceptance(db, project_id, revision.scene_id, revision.id)
         if change.old_id:
