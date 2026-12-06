@@ -74,9 +74,9 @@ class ChapterAcceptInput(BaseModel):
     validation_ids: dict[str, str]
 
 
-# Keep the experimental worker protocol unavailable until PostgreSQL and full
-# end-to-end provenance checks have passed. Tests may enable it explicitly.
-BATCH_DRAFT_AVAILABLE = False
+# Batch drafts remain isolated from acceptance and require qualified,
+# independent model routes and locked evidence for every step.
+BATCH_DRAFT_AVAILABLE = True
 
 
 class CampaignInput(BaseModel):

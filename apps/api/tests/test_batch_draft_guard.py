@@ -89,7 +89,8 @@ def test_working_branch_only_uses_confirmed_main_facts(client):
         with pytest.raises(ValueError): validate_independent_source(db, run)
 
 
-def test_batch_is_disabled_in_production_by_default(client):
+def test_batch_can_be_disabled_without_restarting_saved_campaigns(client, monkeypatch):
+    monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', False)
     project = client.post('/api/v1/projects', json={'title': 'Мир'}).json()
     base = '/api/v1/projects/' + project['id']
     book = client.post(base + '/books', json={'title': 'Книга'}).json()
@@ -109,6 +110,27 @@ def test_batch_is_disabled_in_production_by_default(client):
     assert client.post('/api/v1/campaigns/' + campaign_id + '/resume').status_code == 409
     with client.factory() as db:
         assert db.get(campaigns.Campaign, campaign_id).status == 'paused_user'
+
+
+def test_batch_can_be_started_for_empty_working_branch_without_accepting(client):
+    assert campaigns.BATCH_DRAFT_AVAILABLE
+    project = client.post('/api/v1/projects', json={'title': 'Мир'}).json()
+    base = '/api/v1/projects/' + project['id']
+    book = client.post(base + '/books', json={'title': 'Книга'}).json()
+    scene = client.post(base + '/books/' + book['id'] + '/scenes', json={'title': 'Сцена', 'text': ''}).json()
+    chapter = client.post(base + '/books/' + book['id'] + '/chapters', json={'title': 'Глава'}).json()
+    assert client.post(base + '/chapters/' + chapter['id'] + '/scenes', json={'scene_id': scene['id']}).status_code == 201
+    branch = client.post(base + '/branches', json={'title': 'Черновики'}).json()
+    with client.factory.begin() as db:
+        db.add(semantic.SceneScope(scene_id=scene['id'], project_id=project['id'], at=0, reading_order=0, layer='reality'))
+    response = client.post('/api/v1/campaigns', headers={'Idempotency-Key': 'available'}, json={
+        'project_id': project['id'], 'chapter_id': chapter['id'], 'branch_id': branch['id'],
+        'scene_ids': [scene['id']], 'kind': 'write', 'workflow_mode': 'batch_draft'})
+    assert response.status_code == 202, response.text
+    assert response.json()['status'] == 'queued' and response.json()['cursor'] == 0
+    with client.factory() as db:
+        head = db.get(branches.BranchHead, (branch['id'], scene['id']))
+        assert head.accepted_revision_id is None and head.draft_revision_id == scene['revision_id']
 
 
 def test_batch_campaign_pins_context_before_any_model_call(client, monkeypatch):

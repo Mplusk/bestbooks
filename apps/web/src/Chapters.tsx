@@ -42,7 +42,7 @@ export function Chapters() {
     [selected, setSelected] = useState(''),
     [chosen, setChosen] = useState<string[]>([]),
     [kind, setKind] = useState('write'),
-    [workflowMode, setWorkflowMode] = useState<'guided' | 'semi_auto'>('guided'),
+    [workflowMode, setWorkflowMode] = useState<'guided' | 'semi_auto' | 'batch_draft'>('guided'),
     [instructions, setInstructions] = useState(''),
     [audit, setAudit] = useState<Audit | null>(null),
     [batch, setBatch] = useState<{chapter_id:string; title:string; status:string; error?:string}[]>([]),
@@ -268,16 +268,18 @@ export function Chapters() {
                 </p>
                 <label>
                   Режим работы
-                  <select value={workflowMode} onChange={(e) => setWorkflowMode(e.target.value as 'guided' | 'semi_auto')}>
+                  <select value={workflowMode} onChange={(e) => setWorkflowMode(e.target.value as 'guided' | 'semi_auto' | 'batch_draft')}>
                     <option value="guided">С участием автора</option>
                     <option value="semi_auto" disabled={!branchId}>Полуавтоматический — рабочая ветка</option>
-                    <option value="batch_draft" disabled>Пакетный черновик — недоступен</option>
+                    <option value="batch_draft" disabled={!branchId}>Пакетный черновик — рабочая ветка</option>
                   </select>
                 </label>
                 <p className="muted">{workflowMode === 'guided'
                   ? 'После успешной сцены кампания остановится и будет ждать вашего подтверждения продолжения.'
-                  : 'В рабочей ветке продолжение возможно автоматически при подходящих настройках и успешных проверках. При неопределённости кампания остановится.'}</p>
-                <p className="muted">Полуавтоматический режим доступен только в рабочей ветке. Пакетный черновик пока не реализован. Правила допуска к публикации не меняются.</p>
+                  : workflowMode === 'semi_auto'
+                    ? 'В рабочей ветке продолжение возможно автоматически при подходящих настройках и успешных проверках. При неопределённости кампания остановится.'
+                    : 'Пустые сцены создаются по очереди в рабочей ветке, мягкие замечания собираются в конце. Черновики не принимаются автоматически.'}</p>
+                {workflowMode === 'batch_draft' && <p className="muted">Предыдущие непринятые черновики не передаются модели: связность главы нужно проверить отдельно. Требуется автоматический профиль с квалифицированными независимыми моделями; экспорт во время незавершённой кампании недоступен.</p>}
                 <p className="muted">Выберите до 20 последовательных сцен. Условия перехода и проверки зависят от выбранной ветки и режима.</p>
                 <p className="muted">Работа использует назначенные модели и может потребовать платных вызовов. При ошибке, изменении данных или неполной проверке процесс остановится.</p>
                 <button type="button" className="button" disabled={!current.scene_ids.length || current.scene_ids.length > 20}
