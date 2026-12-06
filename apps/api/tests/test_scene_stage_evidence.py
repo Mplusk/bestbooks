@@ -299,9 +299,10 @@ def test_experimental_editor_worker_records_and_keeps_source_guard(trace_job,mon
         assert {row.kind for row in s.scalars(select(proof.SceneStageEvidence))}==({'start','plan','dispatch'} if fail_receipt else {'start','plan','dispatch','receipt'}),run.error
 
 
+@pytest.mark.parametrize('enable_style',[False,True])
 @pytest.mark.parametrize('accept_during_call',[False,True])
 @pytest.mark.parametrize('mismatch_model',[False,True])
-def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monkeypatch,tmp_path,accept_during_call,mismatch_model):
+def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monkeypatch,tmp_path,accept_during_call,mismatch_model,enable_style):
     from contextlib import nullcontext
     from bookfactory import capabilities, permits, providers
     from bookfactory.branches import BranchHead, main_branch
@@ -323,7 +324,8 @@ def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monk
         binding={'provider':'ollama','model':'synthetic','family':'test','fallbacks':[]}
         reviewer={'provider':'ollama','model':'synthetic-reviewer','family':'test','fallbacks':[]}
         routing={'scene_pipeline':'local-preflight-v1','sequence':['writer','scene_local_preflight','extractor','continuity_reviewer'],
-                 'bindings':{'writer':binding,'extractor':binding,'continuity_reviewer':reviewer},'configuration':{}}
+                 'bindings':{'writer':binding,'extractor':binding,'continuity_reviewer':reviewer,'style_reviewer':reviewer},'configuration':{}}
+        if enable_style: routing['sequence'].append('style_reviewer')
         run=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene_id,kind='write',
                      body_hash='2'*64,status='queued',fence=0,stage=0,source=source,routing=routing,steps=[])
         s.add(run); s.flush(); scene_pipeline_intent.attach(s,run); run_id=run.id
@@ -346,7 +348,7 @@ def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monk
             output=(json.dumps({'findings':[],'summary':'Тестовая проверка',
                 'extraction_coverage':{'status':'PASS','reason':'Тест'},
                 'plan_compliance':{'status':'PASS','reason':'Тест','quote':'Тим увидел рассвет.'}},ensure_ascii=False)
-                if model=='synthetic-reviewer' else json.dumps({'facts':[{'subject':'Тим','predicate':'sees','value':'рассвет',
+                if model=='synthetic-reviewer' and not enable_style or model=='synthetic-reviewer' and len(calls)==3 else json.dumps({'findings':[],'summary':'Проверка стиля'},ensure_ascii=False) if model=='synthetic-reviewer' else json.dumps({'facts':[{'subject':'Тим','predicate':'sees','value':'рассвет',
                 'quote':'Тим увидел рассвет.','modality':'narrated_observation'}]},ensure_ascii=False)
                 if len(args)>3 and args[3] else 'Тим увидел рассвет.')
             return Result(output,'unexpected-model' if mismatch_model else model,'fixture')
@@ -469,6 +471,24 @@ def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monk
         assert s.get(literature.Scene,scene_id).accepted_revision_id==accepted
         assert not any(v.status=='PASS' for v in s.scalars(select(literature.Validation).where(
             literature.Validation.project_id==project,literature.Validation.scene_id==scene_id)))
+    if enable_style:
+        from bookfactory import scene_review_provenance
+        with factory.begin() as s:
+            run=s.get(jobs.Run,run_id)
+            assert scene_review_provenance.valid_continuity_predecessor(s,run,run.source,4,run.fence+1,require_current=True)
+            result=s.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.kind=='review_result'))
+            validation=s.get(literature.Validation,result.data['validation']['id'])
+            validation.status='PASS'
+            with s.no_autoflush:
+                assert not scene_review_provenance.valid_continuity_predecessor(s,run,run.source,4,run.fence+1,require_current=True)
+            validation.status='INCONCLUSIVE'
+        jobs.execute.run(run_id)
+        with factory() as s:
+            run=s.get(jobs.Run,run_id)
+            assert run.stage==5,(run.status,run.error,run.steps)
+            results=s.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.kind=='review_result')).all()
+            assert {x.data['method'] for x in results}=={'scene-continuity-result-v1','scene-style-result-v1'}
+            assert all(x.data['record']['transport']=='test' and x.data['validation']['status']=='INCONCLUSIVE' for x in results)
     exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert exported.status_code==200,exported.text
     with zipfile.ZipFile(io.BytesIO(exported.content)) as z:
