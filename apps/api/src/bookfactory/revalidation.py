@@ -82,6 +82,13 @@ def _routing_is_current(db, project_id, scene, run, source):
             return False
         if set(current_bindings) != set(saved_bindings):
             return False
+        # Share the ordering used by automatic acceptance: Connection first,
+        # then Catalog, both refreshed under nonblocking locks. Without that
+        # integration the optimization must remain unavailable.
+        lock_catalogs = getattr(providers, 'lock_model_catalogs', None)
+        if not callable(lock_catalogs): return False
+        review_targets = [current_bindings.get(role) for role in jobs.PIPELINES['review']]
+        lock_catalogs(db, review_targets)
         for role, configured in current_bindings.items():
             saved = saved_bindings.get(role)
             if not isinstance(configured, dict) or not isinstance(saved, dict): return False
@@ -95,19 +102,16 @@ def _routing_is_current(db, project_id, scene, run, source):
                     if have.get(key) != value: return False
                 if role not in jobs.PIPELINES['review']:
                     continue
-                # jobs.observe can update Catalog without the global lock.
-                # Lock without waiting because that worker may hold Run first.
-                with db.no_autoflush:
-                    catalog = db.scalar(select(providers.Catalog).where(
-                        providers.Catalog.connection_id == want.get('connection_id'),
-                        providers.Catalog.model == want.get('model'))
-                        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
-                    # Session.get() can otherwise return an identity-map copy
-                    # loaded before a concurrent credential rotation committed.
-                    connection_row = db.scalar(select(providers.Connection).where(
-                        providers.Connection.id == want.get('connection_id'))
-                        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
-                if catalog is None or connection_row is None: return False
+                # The shared helper locks and refreshes these rows on PG. On
+                # SQLite it deliberately does nothing, so refresh cached rows.
+                if db.get_bind().dialect.name != 'postgresql':
+                    with db.no_autoflush:
+                        connection_row = db.scalar(select(providers.Connection).where(
+                            providers.Connection.id == want.get('connection_id')).execution_options(populate_existing=True))
+                        catalog = db.scalar(select(providers.Catalog).where(
+                            providers.Catalog.connection_id == want.get('connection_id'),
+                            providers.Catalog.model == want.get('model')).execution_options(populate_existing=True))
+                    if connection_row is None or catalog is None: return False
                 connection, model, family = providers.get_binding(db, want)
                 capability = manual(db, connection.id, model.model, family)
                 flags = capability.flags if capability else {}
