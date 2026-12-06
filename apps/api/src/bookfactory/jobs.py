@@ -2792,6 +2792,10 @@ def execute(id):
                                  db,r,r.source,r.stage,r.fence+1,require_current=True))
                          or (sequence[r.stage]=='style_reviewer' and scene_edit_provenance.ENABLED
                              and scene_edit_provenance.valid_continuity_predecessor(
+                                 db,r,r.source,r.stage,r.fence+1,require_current=True))
+                         or (sequence[r.stage]=='quality' and scene_edit_provenance.ENABLED
+                             and not r.routing.get('specialists')
+                             and scene_edit_provenance.valid_style_predecessor(
                                  db,r,r.source,r.stage,r.fence+1,require_current=True))))
                 if not permitted:
                     r.status,r.error,r.lease = 'paused_stale','Нет подтверждённой цепочки смены снимка сцены',0
@@ -2873,6 +2877,11 @@ def execute(id):
         # route. The next_fallback field authorizes a switch only when set.
         next_index = prior[-1].get("next_fallback", prior[-1].get("fallback_index")) if prior else None
         binding = primary["fallbacks"][next_index] if next_index is not None else primary
+        if (role=='quality' and pipeline_intent is not None and r.routing.get('provisional_base')
+            and scene_edit_provenance.ENABLED and not scene_edit_provenance.different_editor_model(db,r,binding)):
+            r.status,r.error,r.lease='paused_review','Для литературной проверки нужна другая модель, чем редактор',0
+            log(db,r)
+            return
         if (role in {'continuity_reviewer','style_reviewer'} and pipeline_intent is not None
             and r.source!=pipeline_intent.intent.get('initial_source')):
             from .scene_review_provenance import different_writer_model, valid_extractor_predecessor, valid_continuity_predecessor
@@ -3344,6 +3353,13 @@ def execute(id):
                                         record["specialist_hashes"] = [literature.manifest_hash(s) for s in prior]
                                         record["output"] = specialists.combine(text, record["output"], prior, policy)
                                     record["quality"] = lqe_quality.assess(text, record["output"], policy)
+                                    if (scene_stage_evidence.ENABLED and r.routing.get('provisional_base')
+                                        and r.routing.get('scene_pipeline')==scene_pipeline_intent.METHOD
+                                        and scene_edit_provenance.ENABLED):
+                                        try:
+                                            scene_stage_evidence.capture_quality_result(db,r,fence,record)
+                                        except (ValueError,TypeError,KeyError,AttributeError) as exc:
+                                            raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
                             except ValueError as exc:
                                 invalid = isinstance(exc, lqe_quality.InvalidQuote)
                                 retry = invalid and not any(

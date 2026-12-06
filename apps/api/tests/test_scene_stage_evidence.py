@@ -732,6 +732,10 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
                 elif len(calls)==3:
                     result=json.dumps({'facts':[{'subject':'письмо','predicate':'location','value':'полка',
                         'quote':'На полке лежало письмо','modality':'narrated_observation'}]},ensure_ascii=False)
+                elif len(calls)==6:
+                    from bookfactory.lqe_metrics import KEYS
+                    result=json.dumps({'coverage':[{'criterion':key,'status':'CHECKED','quote':'На полке лежало письмо','reason':'Тест'} for key in KEYS],
+                        'findings':[],'spelling':'CLEAR','punctuation':'CLEAR','contradictions':'CLEAR'},ensure_ascii=False)
                 else:
                     result=json.dumps({'findings':[],'summary':'Проверка',
                         'extraction_coverage':{'status':'PASS','reason':'Тест'},
@@ -839,7 +843,14 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
     jobs.execute.run(run_id)
     with factory() as s:
         run=s.get(jobs.Run,run_id)
-        assert run.stage==6 and run.status=='paused_stale'
+        assert run.stage==7 and run.status=='queued',(run.stage,run.status,run.error)
+        result=s.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                        proof.SceneStageEvidence.kind=='quality_result'))
+        assert result and result.data['record']['transport']=='test'
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.stage==7 and run.status=='paused_stale'
     exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert exported.status_code==200,exported.text
     with zipfile.ZipFile(io.BytesIO(exported.content)) as z:
@@ -847,6 +858,15 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
     altered=json.loads(files['project.json'])
     all_bundles=[h['data']['archived_scene_stage_evidence'] for h in altered['history'] if h['kind']=='scene_stage_evidence']
     altered_fact=copy.deepcopy(altered)
+    altered_quality=copy.deepcopy(altered)
+    quality_bundle=next(h['data']['archived_scene_stage_evidence'] for h in altered_quality['history']
+                        if h['kind']=='scene_stage_evidence' and any(e['kind']=='quality_result' for e in h['data']['archived_scene_stage_evidence']['entries']))
+    quality_entry=next(e for e in quality_bundle['entries'] if e['kind']=='quality_result')
+    quality_entry['data']['record']['quality']['score']=101
+    quality_entry['data_hash']=literature.manifest_hash(quality_entry['data'])
+    from bookfactory.archive_full import Archive, validate_archive
+    with pytest.raises(ValueError):
+        validate_archive(Archive.model_validate(altered_quality),allow_original_canon=True)
     fact_bundle=next(h['data']['archived_scene_stage_evidence'] for h in altered_fact['history']
                      if h['kind']=='scene_stage_evidence' and any(e['kind']=='extract_result' for e in h['data']['archived_scene_stage_evidence']['entries']))
     fact_entry=next(e for e in fact_bundle['entries'] if e['kind']=='extract_result')
@@ -885,9 +905,10 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
         assert again.status_code==200,again.text
         with zipfile.ZipFile(io.BytesIO(again.content)) as z: data=json.loads(z.read('project.json'))
         bundles=[h['data']['archived_scene_stage_evidence'] for h in data['history'] if h['kind']=='scene_stage_evidence']
-        assert len(bundles)==5
+        assert len(bundles)==6
         assert any(row['kind']=='regression' for b in bundles for row in b['entries'])
         assert any(row['kind']=='extract_result' for b in bundles for row in b['entries'])
+        assert any(row['kind']=='quality_result' for b in bundles for row in b['entries'])
         from sqlalchemy.orm import Session
         with Session(engine) as s:
             assert s.scalar(select(jobs.Run.id)) is None

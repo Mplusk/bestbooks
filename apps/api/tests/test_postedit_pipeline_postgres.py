@@ -18,7 +18,7 @@ from test_lqe_regression import passing_review
 
 
 @pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')
-@pytest.mark.parametrize('target',['extractor','continuity_reviewer','style_reviewer'])
+@pytest.mark.parametrize('target',['extractor','continuity_reviewer','style_reviewer','quality'])
 @pytest.mark.parametrize('change',['revision','accepted_head','archive','fact'])
 @pytest.mark.parametrize('unknown',[False,True])
 def test_late_postedit_response_is_only_history(trace_job,monkeypatch,change,target,unknown):
@@ -50,7 +50,7 @@ def test_late_postedit_response_is_only_history(trace_job,monkeypatch,change,tar
         def count_tokens(self,*_): return 1
         def generate(self,model,family,instruction,payload,*args,**kwargs):
             calls.append(model); n=len(calls)
-            if n=={'extractor':3,'continuity_reviewer':4,'style_reviewer':5}[target]:
+            if n=={'extractor':3,'continuity_reviewer':4,'style_reviewer':5,'quality':6}[target]:
                 sent.set(); assert release.wait(10)
                 if unknown:
                     from bookfactory.adapters import ProviderError
@@ -62,6 +62,10 @@ def test_late_postedit_response_is_only_history(trace_job,monkeypatch,change,tar
             elif n==3:
                 output={'facts':[{'subject':'письмо','predicate':'location','value':'полка',
                                   'quote':'На полке лежало письмо','modality':'narrated_observation'}]}
+            elif n==6:
+                from bookfactory.lqe_metrics import KEYS
+                output={'coverage':[{'criterion':key,'status':'CHECKED','quote':'На полке лежало письмо','reason':'Тест'} for key in KEYS],
+                        'findings':[],'spelling':'CLEAR','punctuation':'CLEAR','contradictions':'CLEAR'}
             else:
                 output={'findings':[],'summary':'Проверка','extraction_coverage':{'status':'PASS','reason':'Тест'},
                         'plan_compliance':{'status':'PASS','reason':'Тест','quote':'На полке лежало письмо'}}
@@ -69,11 +73,12 @@ def test_late_postedit_response_is_only_history(trace_job,monkeypatch,change,tar
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _c:Transport())
     jobs.execute.run(run_id); jobs.execute.run(run_id); jobs.execute.run(run_id)
-    if target in {'continuity_reviewer','style_reviewer'}: jobs.execute.run(run_id)
-    if target=='style_reviewer': jobs.execute.run(run_id)
+    if target in {'continuity_reviewer','style_reviewer','quality'}: jobs.execute.run(run_id)
+    if target in {'style_reviewer','quality'}: jobs.execute.run(run_id)
+    if target=='quality': jobs.execute.run(run_id)
     with factory() as s:
         run=s.get(jobs.Run,run_id); expected_stage=run.stage
-        assert expected_stage=={'extractor':3,'continuity_reviewer':4,'style_reviewer':5}[target]
+        assert expected_stage=={'extractor':3,'continuity_reviewer':4,'style_reviewer':5,'quality':6}[target]
         base=run.routing['provisional_base']; revised=run.source['scene_revision_id']
         accepted=s.get(literature.Scene,scene['id']).accepted_revision_id
     with ThreadPoolExecutor(1) as pool:
