@@ -3122,7 +3122,10 @@ def execute(id):
                         .with_for_update(skip_locked=True).execution_options(populate_existing=True)) if branch else None)
                 if scene is None or head is None:
                     return
-        if accepted_at_dispatch is not None:
+        # A failed call with an unknown remote outcome must reach the common
+        # error handler, which records its attempt and forbids automatic retry.
+        # No successful result is applied on this path.
+        if accepted_at_dispatch is not None and error!='unknown_remote_outcome':
             from .branches import BranchHead
             project_guard=db.scalar(select(literature.Project).where(literature.Project.id==r.project_id)
                 .with_for_update(skip_locked=True).execution_options(populate_existing=True))
@@ -3136,8 +3139,7 @@ def execute(id):
                 return
             if (project_guard.status!='active' or scene_guard.accepted_revision_id!=accepted_at_dispatch[1]
                 or head_guard.accepted_revision_id!=accepted_at_dispatch[2]):
-                r.status='unknown_remote_outcome' if error=='unknown_remote_outcome' else 'paused_stale'
-                r.error,r.lease='Принятая версия изменилась до применения ответа',0
+                r.status,r.error,r.lease='paused_stale','Принятая версия изменилась до применения ответа',0
                 log(db,r)
                 return
         pending = r.status
