@@ -40,14 +40,18 @@ export function ExtractionDecisions({
   run,
   ids,
   output,
+  initialFactId,
+  initialMode,
 }: {
   project: string;
   scene: string;
   run: string;
   ids: string[];
   output: unknown;
+  initialFactId?: string;
+  initialMode?: 'correct_assertion' | 'reject_inaccurate';
 }) {
-  const [id, setId] = useState('');
+  const [id, setId] = useState(() => initialFactId && ids.includes(initialFactId) ? initialFactId : '');
   const facts = (output as { facts?: Fact[] })?.facts;
   const base = '/projects/' + encodeURIComponent(project);
   const path =
@@ -73,12 +77,12 @@ export function ExtractionDecisions({
           ))}
         </select>
       </label>
-      {id && <Editor key={path} base={base} path={path} scene={scene} />}
+      {id && <Editor key={path} base={base} path={path} scene={scene} initialMode={id === initialFactId ? initialMode : undefined} />}
     </section>
   );
 }
 
-function Editor({ base, path, scene }: { base: string; path: string; scene: string }) {
+function Editor({ base, path, scene, initialMode }: { base: string; path: string; scene: string; initialMode?: 'correct_assertion' | 'reject_inaccurate' }) {
   const qc = useQueryClient();
   const source = useQuery({
     queryKey: ['extraction-decision', path],
@@ -99,7 +103,7 @@ function Editor({ base, path, scene }: { base: string; path: string; scene: stri
         base + '/timeline',
       ),
   });
-  const [mode, setMode] = useState<Mode>('subject');
+  const [mode, setMode] = useState<Mode>(initialMode || 'subject');
   const [count, setCount] = useState(1);
   const [anchorMessage, setAnchorMessage] = useState('');
   const [busy, setBusy] = useState(false),

@@ -21,6 +21,11 @@
           "expected_revision_id": {
             "title": "Expected Revision Id",
             "type": "string"
+          },
+          "warnings_acknowledged": {
+            "default": false,
+            "title": "Warnings Acknowledged",
+            "type": "boolean"
           }
         },
         "required": [
@@ -843,6 +848,11 @@
             "minItems": 1,
             "title": "Fact Ids",
             "type": "array"
+          },
+          "warnings_acknowledged": {
+            "default": false,
+            "title": "Warnings Acknowledged",
+            "type": "boolean"
           }
         },
         "required": [
@@ -4580,6 +4590,36 @@
         "title": "Decision",
         "type": "object"
       },
+      "bookfactory__scene_disclosure__Request": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_canon_head_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Expected Canon Head Id",
+            "type": "string"
+          },
+          "expected_previous_revision_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Expected Previous Revision Id",
+            "type": "string"
+          },
+          "expected_target_revision_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Expected Target Revision Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_target_revision_id",
+          "expected_previous_revision_id",
+          "expected_canon_head_id"
+        ],
+        "title": "Request",
+        "type": "object"
+      },
       "bookfactory__storylines__Input": {
         "properties": {
           "description": {
@@ -7856,6 +7896,117 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/chapter-audits/{audit_id}/finding-reviews": {
+      "get": {
+        "operationId": "list_reviews_api_v1_projects__project_id__chapter_audits__audit_id__finding_reviews_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "audit_id",
+            "required": true,
+            "schema": {
+              "title": "Audit Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Reviews",
+        "tags": [
+          "chapter-finding-adjudication"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/chapter-audits/{audit_id}/finding-reviews/{side}": {
+      "post": {
+        "operationId": "start_review_api_v1_projects__project_id__chapter_audits__audit_id__finding_reviews__side__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "audit_id",
+            "required": true,
+            "schema": {
+              "title": "Audit Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "side",
+            "required": true,
+            "schema": {
+              "enum": [
+                "primary",
+                "verification"
+              ],
+              "title": "Side",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Review",
+        "tags": [
+          "chapter-finding-adjudication"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/chapters/{chapter_id}": {
       "delete": {
         "operationId": "delete_chapter_api_v1_projects__project_id__chapters__chapter_id__delete",
@@ -11054,6 +11205,181 @@
         "summary": "Imported History",
         "tags": [
           "Предложения пропущенных фактов"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/previous-disclosures": {
+      "get": {
+        "operationId": "list_tasks_api_v1_projects__project_id__scenes__scene_id__previous_disclosures_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Tasks",
+        "tags": [
+          "Раскрытие предыдущей сцены"
+        ]
+      },
+      "post": {
+        "operationId": "start_api_v1_projects__project_id__scenes__scene_id__previous_disclosures_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 8,
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/bookfactory__scene_disclosure__Request"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start",
+        "tags": [
+          "Раскрытие предыдущей сцены"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/previous-disclosures/{task_id}": {
+      "get": {
+        "operationId": "get_task_api_v1_projects__project_id__scenes__scene_id__previous_disclosures__task_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Task",
+        "tags": [
+          "Раскрытие предыдущей сцены"
         ]
       }
     },

@@ -22,8 +22,11 @@ INSTRUCTION = (
     "COVERED означает, что все важные события, состояния, знания, решения и "
     "причинные связи фрагмента присутствуют в извлечениях с подходящим типом; перечисли точные "
     "цитаты соответствующих извлечённых фактов в extracted_quotes. "
-    "Записи scene_occurrence, story_event и unclassified не подтверждают сохранение значимого события в каноне. "
-    "Если важное событие названо бытовым действием или осталось предложением story_event или unclassified, "
+    "Записи scene_occurrence и unclassified не подтверждают сохранение значимого события. "
+    "Предложение story_event можно включить в extracted_quotes для COVERED только если оно "
+    "правильно и полно передаёт все значимые события фрагмента, с субъектом и точной цитатой; "
+    "оно ещё не принято в канон и дополнительно проверяется независимо каждым рецензентом. "
+    "Если важное событие названо бытовым действием или осталось unclassified, "
     "пометь MISSING и объясни точную ошибку и нужное исправление. "
     "NO_SIGNIFICANT_FACTS ставь только если фрагмент не содержит важных фактов; "
     "extracted_quotes и omissions тогда пустые. MISSING означает, что хотя бы "
@@ -98,7 +101,7 @@ def manifest(text):
     return _manifest_hash({"method": METHOD, "spans": spans(text)})
 
 
-def assess(text, extracted_facts, selected, expected_manifest):
+def assess(text, extracted_facts, selected, expected_manifest, confirmed_story_events=()):
     """Return incomplete checks and quote-backed omissions from both reviewers.
 
     A covered span must cite an actual extracted quote within that span. A
@@ -119,6 +122,9 @@ def assess(text, extracted_facts, selected, expected_manifest):
                      and item["predicate"].strip().casefold() not in {"scene_occurrence", "story_event", "unclassified"}
                      and (item.get("modality", "narrated_observation") != "narrated_observation"
                           or item["predicate"].strip().casefold() in FORMAL_PREDICATES)}
+    # Callers may pass only citations whose two original model responses and
+    # actor/revision binding they independently verified for this snapshot.
+    formal_quotes.update(confirmed_story_events)
 
     def linked_to_chunk(quote, chunk, permitted):
         if not isinstance(quote, str) or not quote or quote not in permitted:

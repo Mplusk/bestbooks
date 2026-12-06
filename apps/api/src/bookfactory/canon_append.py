@@ -6,7 +6,7 @@ expected canon head. Any failure aborts the single transaction unchanged.
 """
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -23,6 +23,7 @@ class CanonAppend(BaseModel):
     expected_revision_id: str = Field(min_length=1, max_length=36)
     expected_canon_head_id: str | None = Field(default=None, max_length=36)
     fact_ids: list[str] = Field(min_length=1, max_length=100)
+    warnings_acknowledged: StrictBool = False
 
 
 @router.post("/projects/{project_id}/scenes/{scene_id}/canon-append")
@@ -53,7 +54,21 @@ def append_to_canon(project_id: str, scene_id: str, body: CanonAppend, db: Sessi
         or report.coverage.get("not_run")
     ):
         raise HTTPException(409, "Обязательные проверки не завершены")
+    from .review_triage import verified_warnings
+    try:
+        warnings = verified_warnings(report.coverage, report.issues, revision.text)
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise HTTPException(409, "Не подтверждён список предупреждений") from exc
+    if warnings and not body.warnings_acknowledged:
+        raise HTTPException(409, "Перед принятием рассмотрите предупреждения")
     literature.require_current_scene_review_method(db, project_id, scene_id, report)
+    if report.coverage.get("story_events"):
+        from .portable_story_event import capture
+
+        try:
+            capture(db, report, revision.text)
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise HTTPException(409, "Не подтверждены переносимые доказательства сюжетного события") from exc
     from .lqe_independent import require_latest_for_acceptance
 
     require_latest_for_acceptance(db, project_id, scene_id, obj.revision_id, report.created_at)
@@ -158,6 +173,8 @@ def append_to_canon(project_id: str, scene_id: str, body: CanonAppend, db: Sessi
         }
         for h in heads
     }
+    if warnings:
+        snapshot[scene_id]["acknowledged_warning_digest"] = manifest_hash(warnings)
     # Keep every previously accepted fact of this revision in the commit so
     # chain_to_scene still verifies them through the new head.
     fact_ids = sorted({f.id for f in existing} | {f.id for f in proposed})

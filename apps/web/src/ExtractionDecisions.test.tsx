@@ -9,6 +9,19 @@ afterEach(() => {
   cleanup();
   vi.resetAllMocks();
 });
+it('opens the requested fact and correction mode without saving a decision', async () => {
+  const fact = { id: 'f', subject: 'Тим', predicate: 'status', value: 'дома', quote: 'Тим дома.' };
+  vi.mocked(api).mockImplementation(async (url) => url.endsWith('/decisions')
+    ? { fact, can_set_anchor: false, history: [], predicates: [], revision_id: 'rev', evidence_fingerprint: 'fingerprint' }
+    : []);
+  const client = new QueryClient();
+  render(<QueryClientProvider client={client}><ExtractionDecisions project="p" scene="s" run="r" ids={['f']} output={{ facts: [fact] }} initialFactId="f" initialMode="correct_assertion" /></QueryClientProvider>);
+  expect((await screen.findAllByText('Тим дома.')).length).toBeGreaterThan(0);
+  expect((screen.getByLabelText('Выберите утверждение') as HTMLSelectElement).value).toBe('f');
+  expect(screen.getByText('Исправить утверждение')).toBeTruthy();
+  expect(vi.mocked(api).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+  client.clear();
+});
 it('uses the reviewed source and the latest revoked version when assigning a card', async () => {
   const fact = { subject: 'Он', predicate: 'status', value: 'проснулся', quote: 'Он проснулся.' };
   const path = '/projects/p/scenes/s/extractions/r/f/decisions';

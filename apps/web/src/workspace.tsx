@@ -981,7 +981,7 @@ export function AISettings({ search = '' }: { search?: string }) {
     </div>
   );
 }
-function RunsPage() {
+export function RunsPage() {
   const route = useLocation();
   const navigate = useNavigate();
   const routeParams = new URLSearchParams(route.search);
@@ -999,7 +999,7 @@ function RunsPage() {
   const [book, setBook] = useState(() => routeParams.get('book') ?? '');
   function initialKind(params: URLSearchParams) {
     const requested = params.get('kind');
-    return requested === 'review' || requested === 'quality' ? requested : 'write';
+    return requested === 'review' || requested === 'quality' || requested === 'compare' ? requested : 'write';
   }
   const [kind, setKind] = useState<string>(() => initialKind(routeParams));
   const [runOverride, setRunOverride] = useState<Record<string, Binding> | null>(null);
@@ -1023,6 +1023,7 @@ function RunsPage() {
     }
   }, [route.key, route.hash, selected]);
   const [busy, setBusy] = useState(false);
+  const [decisionFocus, setDecisionFocus] = useState<{ run: string; id: string; mode: 'correct_assertion' | 'reject_inaccurate'; serial: number } | null>(null);
   const jobKey = useRef(crypto.randomUUID());
   const client = useQueryClient();
   const projects = useQuery({ queryKey: ['projects'], queryFn: () => api<Project[]>('/projects'), enabled: !selected });
@@ -1056,7 +1057,17 @@ function RunsPage() {
     }
   }, [route.key, selected]);
   const taskProject = details.data?.project_id || routeParams.get('project') || '';
-  const taskBook = routeParams.get('book') || '';
+  const taskSceneId = details.data?.scene_id || '';
+  const taskScene = useQuery({
+    queryKey: ['task-scene', taskProject, taskSceneId],
+    queryFn: () => api<Scene>(`/projects/${urlId(taskProject)}/scenes/${urlId(taskSceneId)}`),
+    enabled: !!selected && !!taskProject && !!taskSceneId && !details.data?.branch_id,
+  });
+  const taskBook = taskScene.data?.book_id || routeParams.get('book') || '';
+  const draft = (route.state as { comparisonDraft?: { project?: string; book?: string; scene?: string; revision?: string; quote?: string; comment?: string } } | null)?.comparisonDraft;
+  const comparisonDraft = kind === 'compare' && draft && draft.project === project && draft.book === book && draft.scene === scene
+    && typeof draft.revision === 'string' && typeof draft.quote === 'string' && draft.quote ? draft : null;
+  const comparisonStale = !!comparisonDraft && scenes.data?.find(s => s.id === scene)?.revision_id !== comparisonDraft.revision;
   function taskUrl(id: string, projectId: string, bookId?: string | null) {
     const params = new URLSearchParams();
     if (projectId) params.set('project', projectId);
@@ -1118,7 +1129,10 @@ function RunsPage() {
                 {details.data.stage !== 'done' && ` · ${roleLabels[details.data.stage] || details.data.stage}`}
               </p>
               <TaskModelTrace job={details.data} />
-              <TaskGuidance job={details.data} />
+              <TaskGuidance job={details.data} bookId={taskBook} currentRevisionId={taskScene.data?.revision_id} onDecision={taskScene.data ? (id, mode) => {
+                setDecisionFocus(old => ({ run: selected, id, mode, serial: (old?.serial || 0) + 1 }));
+                window.setTimeout(() => document.getElementById('extraction-decisions')?.scrollIntoView?.({ block: 'start' }), 0);
+              } : undefined} />
               {availableJobActions(details.data.status, details.data.error, details.data.kind).length > 0 && (
                 <div className="row-actions task-commands" aria-label="Управление задачей">
                   {availableJobActions(details.data.status, details.data.error, details.data.kind).map(action => (
@@ -1158,7 +1172,10 @@ function RunsPage() {
                   {s.role === 'proposal_reviewer' && s.output && <ProposalReport output={s.output} />}
                   {s.quality && <QualityReport report={s.quality} job={selected} step={i + 1}
                     revision={s.revision_id} provider={s.provider} model={s.actual_model || s.model}
-                    created={details.data?.created_at} review={s.output} />}
+                    created={details.data?.created_at} review={s.output}
+                    authorDecisionContext={taskProject && taskBook && details.data.scene_id && !details.data.branch_id
+                      && ['quality', 'write', 'compare'].includes(details.data.kind)
+                      ? { project: taskProject, book: taskBook, scene: details.data.scene_id } : undefined} />}
                   {s.verification_quality && <QualityReport report={s.verification_quality} job={selected} step={i + 1}
                     revision={s.revision_id} provider={s.provider} model={s.actual_model || s.model}
                     created={details.data?.created_at} review={s.output}
@@ -1169,8 +1186,10 @@ function RunsPage() {
                     ['paused_review','succeeded'].includes(details.data.status) &&
                     details.data.project_id && details.data.scene_id && s.role === 'extractor' &&
                     s.status === 'succeeded' && !!s.extraction?.ids?.length && !s.extraction.rejected?.length &&
-                    <ExtractionDecisions key={selected} project={details.data.project_id}
-                      scene={details.data.scene_id} run={selected} ids={s.extraction.ids} output={s.output}/>}
+                    <div id="extraction-decisions"><ExtractionDecisions key={selected + ':' + (decisionFocus?.run === selected ? decisionFocus.serial : 0)} project={details.data.project_id}
+                      scene={details.data.scene_id} run={selected} ids={s.extraction.ids} output={s.output}
+                      initialFactId={decisionFocus?.run === selected ? decisionFocus.id : undefined}
+                      initialMode={decisionFocus?.run === selected ? decisionFocus.mode : undefined}/></div>}
                   {s.candidate && (
                     <details><summary>Предложенный текст сцены</summary><pre>{s.candidate}</pre></details>
                   )}
@@ -1221,6 +1240,10 @@ function RunsPage() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              if (comparisonStale) {
+                setError(new Error('Версия сцены изменилась или ещё не загружена. Сверьте цитату и откройте актуальный отчёт.'));
+                return;
+              }
               const fields = new FormData(e.currentTarget);
               void command('/jobs', {
                 project_id: project,
@@ -1229,7 +1252,7 @@ function RunsPage() {
                 instructions,
                 routing_override: runOverride,
                 ...(kind === 'compare' ? {comparison: {
-                  expected_revision_id: scenes.data?.find(s => s.id === scene)?.revision_id,
+                  expected_revision_id: comparisonDraft?.revision || scenes.data?.find(s => s.id === scene)?.revision_id,
                   original: fields.get('original'), replacement: fields.get('replacement'),
                   goal: fields.get('goal'),
                 }} : {}),
@@ -1319,12 +1342,14 @@ function RunsPage() {
             )}
             {kind === 'compare' && <div key={scene}>
               <p>Критик увидит два варианта в случайном порядке. Рабочая версия останется прежней при любом результате.</p>
+              {comparisonDraft && <p role="status">Цитата и комментарий перенесены из отчёта. Проверьте их и предложите замену. Отправка не изменяет текст.</p>}
+              {comparisonStale && <p role="alert">Версия сцены изменилась или ещё не загружена. Сверьте цитату и откройте актуальный отчёт.</p>}
               <details><summary>Текущий текст сцены</summary>
                 <p style={{whiteSpace:'pre-wrap'}}>{scenes.data?.find(s => s.id === scene)?.text}</p>
               </details>
-              <label>Точная цитата<textarea name="original" required rows={3}/></label>
-              <label>Предлагаемая замена<textarea name="replacement" rows={3} placeholder="Пустое поле означает удаление"/></label>
-              <label>Что должна исправить правка<textarea name="goal" required minLength={3} maxLength={1500} rows={3}/></label>
+              <label>Точная цитата<textarea name="original" required rows={3} defaultValue={comparisonDraft?.quote}/></label>
+              <label>Предлагаемая замена<textarea name="replacement" rows={3} placeholder="Пустое поле означает удаление" defaultValue={comparisonDraft?.quote}/></label>
+              <label>Что должна исправить правка<textarea name="goal" required minLength={3} maxLength={1500} rows={3} defaultValue={comparisonDraft?.comment?.slice(0, 1500)}/></label>
             </div>}
             {kind !== 'compare' && <label>
               Дополнительные указания
@@ -1339,7 +1364,7 @@ function RunsPage() {
                 setOverridePending(pending);
               }}
             />
-            <Button className="primary" type="submit" disabled={busy || overridePending}>
+            <Button className="primary" type="submit" disabled={busy || overridePending || comparisonStale}>
               {busy ? 'Отправка…' : 'Запустить'}
             </Button>
           </form>

@@ -635,6 +635,9 @@ def accept_local_step(db: Session, obj: Campaign, run: jobs.Run):
     from .literature import Fact, Validation, manifest_hash
     from .qualification import independent_review_evidence
 
+    from .lqe_edits import unsafe_legacy_revision
+    if unsafe_legacy_revision(db, run.project_id, run.scene_id, run.source.get("scene_revision_id")):
+        raise HTTPException(409, "Старое сравнение раскрыло сторону; нужна новая проверка")
     if not independent_review_evidence(run.steps):
         raise HTTPException(409, "Нет независимой проверки другой моделью. Проверьте назначения моделей и запустите новую кампанию.")
 

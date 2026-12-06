@@ -37,6 +37,18 @@ it('offers acceptance only for a current passing final report', async () => {
   expect(accept).toHaveBeenCalledOnce();
   expect(accept.mock.calls[0][0].id).toBe('current');
 });
+it('requires reviewing soft warnings before accepting that exact report', async () => {
+  const accept = show([{ ...report, status:'PASS', coverage:{ kind:'final_validation', not_run:[],
+    triage:{version:'triage-v1', soft_warnings:[{severity:'minor', description:'Спорный ритм', quote:'Письмо у окна'}]} },
+    issues:[{severity:'minor', description:'Спорный ритм', quote:'Письмо у окна'}] }]);
+  fireEvent.click(await screen.findByText(/Проверка пройдена · Текущая версия/));
+  const button = screen.getByRole('button', {name:'Принять сцену по этому отчёту'}) as HTMLButtonElement;
+  expect(button.disabled).toBe(true);
+  fireEvent.click(screen.getByRole('checkbox', {name:/Я рассмотрел предупреждения этого отчёта/}));
+  expect(button.disabled).toBe(false);
+  fireEvent.click(button);
+  expect(accept.mock.calls[0][1]).toBe(true);
+});
 it('labels a scoped intention pass without presenting scene acceptance', async () => {
   show([{ ...report, status: 'PASS', coverage: { kind: 'omission_acceptance_v1', not_run: [] }, issues: [] }]);
   fireEvent.click(await screen.findByText(/Проверены отдельные намерения · Текущая версия/));

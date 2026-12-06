@@ -51,6 +51,7 @@ const missing: Record<string, string> = {
   decision_canon_not_supported: 'Авторское решение ещё не подтверждено проверкой канона.',
   identity_resolution_unverified: 'Не подтверждены связи упоминаний с карточками мира.',
   future_impact_change_request: 'Возможное изменение последующих событий требует отдельного разбора.',
+  unsupported_triage_method: 'Версия правил разбора не поддерживается. Нужна новая проверка.',
 };
 type Issue = {
   category?: string;
@@ -72,6 +73,7 @@ type Report = {
     kind?: string;
     branch_id?: string | null;
     base_canon_head_id?: string | null;
+    triage?: { version?: string; soft_warnings?: Issue[] };
     extraction_snapshot_v1?: { snapshot_hash?: string; status?: string; omissions?: Record<string, unknown>[] };
   };
   issues: Issue[];
@@ -87,10 +89,11 @@ export function SceneReports({
   projectId: string;
   sceneId: string;
   revisionId: string;
-  onAccept?: (report: Report) => void;
+  onAccept?: (report: Report, warningsAcknowledged?: boolean) => void;
   disabled: boolean;
 }) {
   const [opened, setOpened] = useState<Set<string>>(() => new Set());
+  const [reviewedWarnings, setReviewedWarnings] = useState<Set<string>>(() => new Set());
   const q = useQuery({
     queryKey: ['reports', projectId, sceneId],
     queryFn: () =>
@@ -155,7 +158,13 @@ export function SceneReports({
               !r.coverage.not_run?.length && (
                 <>
                   <p>Перед принятием сервер сверит версию, канон и контекст проверки.</p>
-                  <button className="button" disabled={disabled} onClick={() => onAccept(r)}>
+                  {!!r.coverage.triage?.soft_warnings?.length && <label>
+                    <input type="checkbox" checked={reviewedWarnings.has(r.id)} onChange={event => {
+                      const checked = event.currentTarget.checked;
+                      setReviewedWarnings(old => { const next = new Set(old); if (checked) next.add(r.id); else next.delete(r.id); return next; });
+                    }} /> Я рассмотрел предупреждения этого отчёта ({r.coverage.triage.soft_warnings.length})
+                  </label>}
+                  <button className="button" disabled={disabled || (!!r.coverage.triage?.soft_warnings?.length && !reviewedWarnings.has(r.id))} onClick={() => onAccept(r, reviewedWarnings.has(r.id))}>
                     Принять сцену по этому отчёту
                   </button>
                 </>

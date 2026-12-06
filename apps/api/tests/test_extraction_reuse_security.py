@@ -55,7 +55,7 @@ def test_reuse_extractor_needs_confirmed_provider_and_frozen_identity():
         "source_project", "source_scene", "source_revision", "provider", "model",
         "schema", "prompt", "fact_project", "fact_revision", "fallback", "evidence_ids",
         "changed_extractor_instruction", "changed_extractor_template", "changed_extractor_schema",
-        "changed_limits", "changed_credentials", "changed_fallback_binding",
+        "changed_limits", "changed_credentials", "changed_fallback_binding", "story_event_reuse",
     ],
 )
 def test_reuse_rejects_altered_provenance(isolated_engine, tamper):
@@ -134,6 +134,9 @@ def test_reuse_rejects_altered_provenance(isolated_engine, tamper):
             current.routing["bindings"]["extractor"]["credential_generation"] = 2
         elif tamper == "changed_fallback_binding":
             current.routing["bindings"]["extractor"]["fallbacks"] = [{"model": "other"}]
+        elif tamper == "story_event_reuse":
+            step["output"]["facts"][0]["predicate"] = "story_event"
+            fact.predicate = "story_event"
         # Tampering is in-memory only; the database foreign keys remain intact.
         with db.no_autoflush:
             assert jobs.reusable_extraction(db, original, current) is None

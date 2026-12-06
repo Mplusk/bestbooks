@@ -14,6 +14,7 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
     client,  # noqa: F811
     monkeypatch,
     movement,
+    tmp_path,
 ):
     from sqlalchemy import select
 
@@ -619,13 +620,18 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
 
     # Full archives retain both anchors while restoring the project as unverified.
     archive = client.get(base + "/archive-export")
-    assert archive.status_code == 200
-    restored = client.post(
-        "/api/v1/archives/import",
+    assert archive.status_code == 409  # New triage evidence requires v3.
+    archive = client.get(base + "/archive-export?include_evidence=true")
+    assert archive.status_code == 200, archive.text
+    from test_restore_original_ids import client_for
+    target, target_engine = client_for(tmp_path / "restored-anchor.db")
+    restored = target.post(
+        "/api/v1/archives/import?preserve_ids=true",
         files={"file": ("project.zip", archive.content, "application/zip")},
     )
     assert restored.status_code == 201, restored.text
-    with client.factory() as db:
+    from sqlalchemy.orm import Session
+    with Session(target_engine) as db:
         from bookfactory.assertion_anchors import AssertionTimeAnchor
 
         restored_id = restored.json()["id"]
@@ -637,6 +643,8 @@ def test_worker_reuses_extraction_checks_new_context_and_hides_future(
                 )
             ).all()
         ) == len(expected)
+    target.close()
+    target_engine.dispose()
 
     # Book selection pins the exact main draft and never promotes it.
     if not movement:

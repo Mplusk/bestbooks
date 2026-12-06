@@ -60,3 +60,15 @@ it('hides the action on branches and incomplete evidence', () => {
   );
   expect(screen.queryByRole('button')).toBeNull();
 });
+it('explains why story events cannot yet reuse extraction and never submits a retry', () => {
+  render(<RecheckExtraction job={{ ...job, steps: [{ ...step, output: { facts: [{ predicate: 'story_event' }] } }] }} onQueued={vi.fn()} />);
+  expect(screen.getByText(/доказательства пока нельзя безопасно перенести/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Проверить заново с этим извлечением' })).toBeNull();
+  expect(vi.mocked(api)).not.toHaveBeenCalled();
+});
+it('does not offer reuse when any earlier provider result is unknown', () => {
+  render(<RecheckExtraction job={{ ...job, steps: [step, { role: 'style_reviewer', status: 'failed', error: 'unknown_remote_outcome' }] }} onQueued={vi.fn()} />);
+  expect(screen.getByText(/Результат предыдущего обращения неизвестен/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Проверить заново с этим извлечением' })).toBeNull();
+  expect(vi.mocked(api)).not.toHaveBeenCalled();
+});

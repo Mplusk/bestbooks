@@ -296,13 +296,19 @@ def publication(
             result.blockers.append("Текущая версия сцены не принята")
         elif main:
             try:
-                _quality(
-                    db,
-                    result,
-                    jobs.scene_context(db, project_id, scene.id),
-                    config,
-                    profile,
-                )
+                from .lqe_edits import unsafe_legacy_revision
+                revision = db.get(literature.Revision, scene.revision_id)
+                if (revision and revision.source in {"ai", "reviewed_edit"}
+                    and unsafe_legacy_revision(db, project_id, scene.id, scene.revision_id)):
+                    result.blockers.append("Старые образцы раскрывали сторону сравнения; нужна новая независимая проверка")
+                else:
+                    _quality(
+                        db,
+                        result,
+                        jobs.scene_context(db, project_id, scene.id),
+                        config,
+                        profile,
+                    )
             except errors:
                 result.blockers.append(
                     "Не удалось подтвердить настройки или полноту литературной проверки"

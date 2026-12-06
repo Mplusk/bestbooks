@@ -64,6 +64,13 @@ it('withholds old scores and never counts missing or mismatched transitions as p
   expect(chapterRow(c, source, bad).passed).toBe(false);
   bad.reports[0].report.output.transitions = [];
   expect(chapterRow(c, source, bad).passed).toBe(false);
+  const resolved = structuredClone(data);
+  resolved.reports[0].status = 'FAIL';
+  (resolved.reports[0].report.quality.blockers as string[]).push('original finding');
+  expect(chapterRow(c, source, resolved).passed).toBe(true);
+  expect(chapterRow(c, source, resolved).status).toBe('Подтверждена после разбора замечаний');
+  resolved.reports[0].admission_confirmed = false;
+  expect(chapterRow(c, source, resolved).passed).toBe(false);
 });
 it('opens the overview on demand, shows evidence, and navigates to the selected chapter', async () => {
   const fetcher = vi.fn(

@@ -43,6 +43,17 @@ class ArchiveHistory(Base):
 
 def safe_data(kind, data, include_payload):
     """Keep an explicit field allowlist, including every nested object."""
+    if kind in {"scene_disclosure", "scene_triage"}:
+        key = "archived_scene_disclosure_bundle" if kind == "scene_disclosure" else "archived_scene_triage_bundle"
+        return {key: data[key]} if (
+            include_payload and isinstance(data, dict) and set(data) == {key}
+        ) else {}
+    if kind == "chapter_finding_review":
+        # Original IDs and signed-by-hash snapshots are inert historical data.
+        # Their structure is replay-validated by archive_full before import.
+        return {"archived_chapter_finding_bundle": data["archived_chapter_finding_bundle"]} if (
+            include_payload and isinstance(data, dict) and set(data) == {"archived_chapter_finding_bundle"}
+        ) else {}
     fields = {
         "run": {
             "origin_ref",
@@ -76,6 +87,8 @@ def safe_data(kind, data, include_payload):
             "model",
             "audit_phase", "primary_status", "primary_error", "verification_status",
             "verification_provider", "verification_model",
+            "reasoning_effort", "verification_reasoning_effort",
+            "quote_protocol", "verification_quote_protocol",
         },
     }
     if kind not in fields or not isinstance(data, dict):
@@ -84,6 +97,12 @@ def safe_data(kind, data, include_payload):
         value if value is None or isinstance(value, (str, int, float, bool)) else None
     )
     result = {k: scalar(data[k]) for k in fields[kind] if k in data and k != "scene_ids"}
+    for key in ("reasoning_effort", "verification_reasoning_effort"):
+        if key in result and result[key] != "high":
+            del result[key]
+    for key in ("quote_protocol", "verification_quote_protocol"):
+        if key in result and result[key] != "chapter-passage-ids-v1":
+            del result[key]
     if kind == "campaign":
         result["scene_ids"] = (
             [x for x in data.get("scene_ids", []) if isinstance(x, str)]
@@ -217,12 +236,16 @@ def history_from_live(db, project_id, include_payload=False):
             "manifest_sha256": a.manifest_sha256,
             "provider": a.binding.get("provider"),
             "model": a.binding.get("model"),
+            "reasoning_effort": a.binding.get("reasoning_effort"),
+            "quote_protocol": a.binding.get("quote_protocol"),
             "audit_phase": a.audit_phase,
             "primary_status": a.primary_status,
             "primary_error": a.primary_error,
             "verification_status": a.verification_status,
             "verification_provider": (a.verification_binding or {}).get("provider"),
             "verification_model": (a.verification_binding or {}).get("model"),
+            "verification_reasoning_effort": (a.verification_binding or {}).get("reasoning_effort"),
+            "verification_quote_protocol": (a.verification_binding or {}).get("quote_protocol"),
         }
         if include_payload:
             # Report metadata is structured; pick the known content fields only.

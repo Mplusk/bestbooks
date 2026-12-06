@@ -107,6 +107,22 @@ def test_append_adds_fact_without_touching_existing_canon(accepted_scene):
     assert fx.db.get(literature.Revision, fx.scene["revision_id"]).text == TEXT
 
 
+def test_append_rejects_unportable_story_event_before_changing_canon(accepted_scene, monkeypatch):
+    from bookfactory import portable_story_event
+
+    fx = accepted_scene
+    fx.report.coverage = {**fx.report.coverage, "story_events": [{"fact_id": fx.new_fact_id}]}
+    fx.db.commit()
+    def reject_capture(*_):
+        raise ValueError("bad evidence")
+
+    monkeypatch.setattr(portable_story_event, "capture", reject_capture)
+    with pytest.raises(HTTPException, match="переносимые доказательства"):
+        append_to_canon(fx.project, fx.scene["id"], body(fx), fx.db)
+    assert fx.db.get(Fact, fx.new_fact_id).status == "proposal"
+    assert fx.branch.canon_head_id == fx.expected_head
+
+
 def test_reviewed_proposal_cannot_be_substituted_after_review(accepted_scene):
     fx = accepted_scene
     fact = fx.db.get(Fact, fx.new_fact_id)
@@ -233,7 +249,33 @@ def seed_disclosure_archive(fx):
 
 def test_appended_canon_survives_archive_export_import(accepted_scene, tmp_path):
     fx = accepted_scene
-    append_to_canon(fx.project, fx.scene["id"], body(fx), fx.db)
+    from bookfactory.review_triage import build as build_triage
+    finding = {"severity": "minor", "category": "STYLE", "quote": QUOTE_NEW,
+               "message": "Проверить ритм"}
+    issues = [{**finding, "reviewer_role": "style_reviewer", "evidence_status": "verified_quote"}]
+    source = jobs.scene_context(fx.db, fx.project, fx.scene_id)
+    source.update(project_id=fx.project, scene_id=fx.scene_id, scene_revision_id=fx.revision_id)
+    source_hash = literature.manifest_hash(source)
+    fx.report.issues = issues
+    fx.report.coverage = {**fx.report.coverage, "source_manifest_hash": source_hash, "blocked_facts": [],
+                          "triage": build_triage(issues, [], [], TEXT)}
+    bindings = {role: {"provider": "ollama", "model": model} for role, model in
+                (("continuity_reviewer", "first"), ("style_reviewer", "second"))}
+    steps = [{"role": role, "status": "succeeded", "target_revision_id": fx.revision_id,
+              "source_manifest_hash": source_hash, "provider": "ollama", "model": route["model"],
+              "actual_model": route["model"], "transport": "provider",
+              "output": {"findings": [finding] if role == "style_reviewer" else []}}
+             for role, route in bindings.items()]
+    steps.append({"role": "final_validate", "output": {"id": fx.report.id,
+                 "coverage": fx.report.coverage, "issues": issues}})
+    fx.db.add(jobs.Run(id=literature.uid(), project_id=fx.project, scene_id=fx.scene_id, kind="review",
+        body_hash="synthetic", status="succeeded", source=source, instructions="", steps=steps,
+        routing={"triage_method": "triage-v1", "bindings": bindings}))
+    fx.db.commit()
+    with pytest.raises(HTTPException, match="предупреждения"):
+        append_to_canon(fx.project, fx.scene["id"], body(fx), fx.db)
+    assert fx.db.get(Fact, fx.new_fact_id).status == 'proposal'
+    append_to_canon(fx.project, fx.scene["id"], body(fx, warnings_acknowledged=True), fx.db)
     # Как и при обычном принятии, у дополненного факта есть временная привязка.
     from bookfactory.assertion_anchors import AssertionTimeAnchor, assertion_fingerprint
     fact = fx.db.get(Fact, fx.new_fact_id)
@@ -246,12 +288,24 @@ def test_appended_canon_survives_archive_export_import(accepted_scene, tmp_path)
         justification="Синтетическое доказательство", version=1))
     seed_disclosure_archive(fx)
     client, _ = archive_client(fx)
-    archive = client.get(f"/api/v1/projects/{fx.project}/archive-export")
+    archive = client.get(f"/api/v1/projects/{fx.project}/archive-export?include_evidence=true")
     assert archive.status_code == 200, archive.text
+    def alter_ack(project):
+        commit = next(c for c in project['canon_commits'] if c['validation_id'] == fx.report_id)
+        commit['snapshot'][fx.scene_id]['acknowledged_warning_digest'] = '0' * 64
+    from test_disclosure_archive_portability import _edit_zip
+    from test_restore_original_ids import client_for
+    rejected_target, rejected_engine = client_for(tmp_path / 'rejected.db')
+    try:
+        assert rejected_target.post('/api/v1/archives/import?preserve_ids=true', files={
+            'file': ('bad.zip', _edit_zip(archive.content, alter_ack), 'application/zip')}).status_code == 422
+        assert rejected_target.get('/api/v1/projects').json() == []
+    finally:
+        rejected_target.close()
+        rejected_engine.dispose()
     blocked = client.post("/api/v1/archives/import",
                            files={"file": ("project.zip", archive.content, "application/zip")})
-    assert blocked.status_code == 409
-    from test_restore_original_ids import client_for
+    assert blocked.status_code == 422  # Evidence bundles require original IDs.
     target, engine = client_for(tmp_path / "restored.db")
     restored = target.post("/api/v1/archives/import?preserve_ids=true",
                            files={"file": ("project.zip", archive.content, "application/zip")})

@@ -290,6 +290,55 @@
       ],
       "title": "OccurrenceAssessment",
       "type": "object"
+    },
+    "StoryEventAssessment": {
+      "additionalProperties": false,
+      "properties": {
+        "actor_reason": {
+          "title": "Actor Reason",
+          "type": "string"
+        },
+        "consequence_reason": {
+          "title": "Consequence Reason",
+          "type": "string"
+        },
+        "event_reason": {
+          "title": "Event Reason",
+          "type": "string"
+        },
+        "quote": {
+          "title": "Quote",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "PASS",
+            "FAIL",
+            "INCONCLUSIVE"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "subject": {
+          "title": "Subject",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "subject",
+        "quote",
+        "value",
+        "status",
+        "actor_reason",
+        "event_reason",
+        "consequence_reason"
+      ],
+      "title": "StoryEventAssessment",
+      "type": "object"
     }
   },
   "additionalProperties": false,
@@ -335,6 +384,13 @@
     "plan_compliance": {
       "$ref": "#/$defs/Compliance"
     },
+    "story_event_assessments": {
+      "items": {
+        "$ref": "#/$defs/StoryEventAssessment"
+      },
+      "title": "Story Event Assessments",
+      "type": "array"
+    },
     "summary": {
       "title": "Summary",
       "type": "string"
@@ -344,6 +400,7 @@
     "findings",
     "summary",
     "occurrence_assessments",
+    "story_event_assessments",
     "decision_assessments",
     "anchor_assessments",
     "extraction_coverage",

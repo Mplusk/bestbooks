@@ -22,6 +22,7 @@ erDiagram
     canon_change_requests
     canon_revalidations
     capability_revisions
+    chapter_finding_reviews
     decision_canon_events
     decision_canon_provenance
     editorial_events
@@ -67,6 +68,7 @@ erDiagram
     retrieval_chunks
     retrieval_vectors
     routing_revisions
+    scene_disclosure_tasks
     storyline_deadlines
     style_card_revisions
     text_ru_checks
@@ -137,6 +139,8 @@ erDiagram
     editorial_runs |o--o{ canon_revalidations : "run_id"
     literature_scenes ||--o{ canon_revalidations : "scene_id"
     provider_connections ||--o{ capability_revisions : "connection_id"
+    literature_chapter_audits ||--o{ chapter_finding_reviews : "audit_id"
+    literature_projects ||--o{ chapter_finding_reviews : "project_id"
     world_entities ||--o{ decision_canon_events : "actor_entity_id"
     literature_canon_commits ||--o{ decision_canon_events : "commit_id"
     extraction_decisions ||--o{ decision_canon_events : "decision_id"
@@ -238,6 +242,8 @@ erDiagram
     literature_revisions ||--o{ retrieval_chunks : "revision_id"
     literature_scenes ||--o{ retrieval_chunks : "scene_id"
     retrieval_chunks ||--o{ retrieval_vectors : "chunk_id"
+    literature_projects ||--o{ scene_disclosure_tasks : "project_id"
+    literature_scenes ||--o{ scene_disclosure_tasks : "target_scene_id"
     literature_books ||--o{ storyline_deadlines : "due_book_id"
     world_entities ||--o{ storyline_deadlines : "entity_id"
     literature_projects ||--o{ storyline_deadlines : "project_id"
@@ -470,6 +476,24 @@ erDiagram
 | `flags` | JSON | нет | — |
 | `note` | VARCHAR(1000) | нет | — |
 | `at` | INTEGER | нет | — |
+
+## chapter_finding_reviews
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `audit_id` | VARCHAR(36) | нет | literature_chapter_audits.id |
+| `side` | VARCHAR(16) | нет | — |
+| `status` | VARCHAR(32) | нет | — |
+| `snapshot` | JSON | нет | — |
+| `snapshot_sha256` | VARCHAR(64) | нет | — |
+| `result` | JSON | да | — |
+| `error` | VARCHAR(500) | да | — |
+| `fence` | INTEGER | нет | — |
+| `lease` | INTEGER | нет | — |
+| `due` | INTEGER | нет | — |
+| `created_at` | INTEGER | нет | — |
 
 ## decision_canon_events
 
@@ -1081,6 +1105,27 @@ erDiagram
 | `scope` | VARCHAR(50) | нет | — |
 | `preset` | VARCHAR(32) | нет | — |
 | `bindings` | JSON | нет | — |
+| `created_at` | INTEGER | нет | — |
+
+## scene_disclosure_tasks
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `target_scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `status` | VARCHAR(32) | нет | — |
+| `phase` | VARCHAR(16) | нет | — |
+| `request_key` | VARCHAR(128) | нет | — |
+| `body_hash` | VARCHAR(64) | нет | — |
+| `snapshot` | JSON | нет | — |
+| `snapshot_hash` | VARCHAR(64) | нет | — |
+| `first_result` | JSON | да | — |
+| `second_result` | JSON | да | — |
+| `error` | VARCHAR(500) | да | — |
+| `lease` | INTEGER | нет | — |
+| `fence` | INTEGER | нет | — |
+| `due` | INTEGER | нет | — |
 | `created_at` | INTEGER | нет | — |
 
 ## storyline_deadlines

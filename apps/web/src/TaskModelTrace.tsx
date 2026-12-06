@@ -15,6 +15,7 @@ const providerNames: Record<string, string> = { openai: 'OpenAI', gemini: 'Gemin
 const name = (model: string | null | undefined, provider?: string) =>
   model ? [provider && (providerNames[provider] || provider), model].filter(Boolean).join(' · ') : 'Нет данных';
 const normalize = (id: string) => id.trim().toLowerCase().replace(/^models\//, '');
+const tokenCount = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 const finishReasons: Record<string, string> = {
   length: 'Достигнут предел ответа или контекста.',
   content_filter: 'Ответ остановлен фильтром провайдера.',
@@ -98,6 +99,9 @@ export function TaskModelTrace({ job }: { job: Job }) {
           : 'Ответ пока не зафиксирован'}</p>}
         {attempts.map((step, attempt) => {
           const outcome = evidence(step, plan);
+          const input = tokenCount(step.usage?.prompt_tokens);
+          const reportedCached = tokenCount(step.usage?.prompt_tokens_details?.cached_tokens ?? step.usage?.prompt_cache_hit_tokens);
+          const cached = reportedCached != null && (input == null || reportedCached <= input) ? reportedCached : null;
           return <div key={attempt} className="task-model-attempt">
             <div className="task-model-meta">
               <span className="task-model-state" data-tone={outcome.tone}>{outcome.title}</span>
@@ -110,6 +114,14 @@ export function TaskModelTrace({ job }: { job: Job }) {
             </dl>
             {step.requested_output_limit != null && <p>Предел ответа в запросе · {step.requested_output_limit} токенов</p>}
             {step.provider_finish_reason && <p>Причина завершения: {finishReasons[step.provider_finish_reason] || finishReasons.unknown}</p>}
+            {cached != null && <p>Провайдер сообщил о кэше: {cached} входных токенов{input != null ? ` из ${input}` : ''}. Это фактические данные ответа, экономия зависит от тарифа.</p>}
+            {step.voice_precheck?.observations && <details><summary>Предварительные наблюдения о тексте</summary>
+              <p>{step.voice_precheck.observations.limitations || 'Наблюдения не являются ошибками; приёмы могут быть намеренными.'}</p>
+              <p>Предложений: {step.voice_precheck.observations.sentence_count ?? '—'}; длинных предложений: {step.voice_precheck.observations.long_sentences?.length ?? 0}.</p>
+              {!!step.voice_precheck.observations.possible_cliches?.length && <p>Возможные штампы: {step.voice_precheck.observations.possible_cliches.map(x=>x.phrase).join(', ')}.</p>}
+              {!!step.voice_precheck.observations.adjacent_sentence_repetitions?.length && <p>Повторы в соседних предложениях: {step.voice_precheck.observations.adjacent_sentence_repetitions.map(x=>x.word).join(', ')}.</p>}
+              {!!step.voice_precheck.observations.adjacent_repeated_words?.length && <p>Слова подряд: {step.voice_precheck.observations.adjacent_repeated_words.map(x=>x.text).join(', ')}.</p>}
+            </details>}
             {step.usage?.completion_tokens != null && <p>Выходных токенов: {step.usage.completion_tokens}
               {step.usage.completion_tokens_details?.reasoning_tokens != null &&
                 `, из них рассуждение: ${step.usage.completion_tokens_details.reasoning_tokens}`}.</p>}

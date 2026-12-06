@@ -325,7 +325,15 @@ try {
   await expect(historyTask).toHaveAttribute('href', `/runs?project=${syntheticProject}&run=synthetic-review#task-details`);
   await historyTask.click();
   await expect(detailHeading).toBeInViewport();
-  await expect(page.getByRole('link', { name: 'К доске книги' })).toHaveCount(0);
+  // The scene endpoint now supplies its book, even when the history URL does
+  // not carry a book parameter. Verify the destination and actual navigation.
+  const recoveredBoardLink = page.getByRole('link', { name: 'К доске книги' });
+  await expect(recoveredBoardLink).toHaveAttribute('href', `/projects/${syntheticProject}?book=${syntheticBook}#book-progress`);
+  await recoveredBoardLink.click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${syntheticProject}\\?book=${syntheticBook}#book-progress$`));
+  await expect(page.getByRole('region', { name: 'Работа над книгой' })).toBeVisible();
+  await page.goBack();
+  await expect(detailHeading).toBeVisible();
   expect(taskPosts).toEqual([]);
 
   // A later response must not reopen an earlier view after the author navigates away.
@@ -375,8 +383,15 @@ try {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(projectUrl);
   await page.getByRole('heading', { name: 'Песок и море' }).waitFor();
+  const archiveEndpoint = /\/api\/v1\/projects\/[^/]+\/archive-export(?:\?.*)?$/;
+  await page.route(archiveEndpoint, (route) => route.fulfill({ status: 409, json: {
+    detail: 'Для переноса разбора замечаний нужен архив с доказательствами',
+  } }));
+  await page.getByRole('button', { name: 'Скачать архив проекта ↓' }).click();
+  await expect(page.getByRole('alert')).toContainText('Включите «Сохранить историю замечаний');
+  await page.unroute(archiveEndpoint);
   const archiveDownload = page.waitForEvent('download');
-  await page.getByRole('link', { name: 'Скачать архив проекта ↓' }).click();
+  await page.getByRole('button', { name: 'Скачать архив проекта ↓' }).click();
   const archiveBytes = await readFile(await (await archiveDownload).path());
   await page.getByRole('button', { name: 'Сохранить TXT' }).click();
   await page.getByText('Черновой экспорт сохранён в архив файлов.').waitFor();

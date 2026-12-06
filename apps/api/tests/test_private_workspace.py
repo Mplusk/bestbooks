@@ -470,6 +470,13 @@ def test_catalog_routing_and_durable_jobs(
     assert roles.count("quality") == roles.count("extractor") == applied + 1
     assert roles.count("regression_previous") == applied
     assert roles.count("regression_original") == max(0, applied - 1)
+    # A passing regression creates a new revision. Never reuse citations or
+    # fact extraction from the version before the edit.
+    for index, step in enumerate(steps):
+        if step.get("role") in {"regression_previous", "regression_original"} and step.get("result_revision_id"):
+            following = steps[index + 1:index + 4]
+            assert [item["role"] for item in following] == ["extractor", "continuity_reviewer", "style_reviewer"]
+            assert all(item.get("target_revision_id") == step["result_revision_id"] for item in following)
     assert roles[-1] == "final_validate"
     if scenario == "normal":
         assert steps[-1]["status"] == "INCONCLUSIVE"
@@ -496,6 +503,7 @@ def test_catalog_routing_and_durable_jobs(
         assert client.post(P + "/jobs", json=stale).status_code == 409
         check = client.post(P + "/jobs", json=compare)
         assert check.status_code == 202, check.text
+        assert check.json()["routing_snapshot"]["voice_precheck_method"] == "voice-observations-v1"
         jobs.execute.run(check.json()["id"])
         result = client.get(P + "/jobs/" + check.json()["id"]).json()
         assert result["status"] == "succeeded", result["error"]

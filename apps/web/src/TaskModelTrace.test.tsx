@@ -67,3 +67,30 @@ it('explains a completed but incomplete provider response without treating it as
   expect(screen.getByText(/рассуждение: 7900/)).toBeTruthy();
   expect(screen.queryByText('Модель подтверждена ответом')).toBeNull();
 });
+
+it('shows only cache hits reported by the provider, including a zero hit', () => {
+  render(<TaskModelTrace job={{ ...job, steps: [{ role:'extractor', status:'succeeded',
+    model:'m', actual_model:'m', provider:'ollama', usage:{prompt_tokens:120, prompt_tokens_details:{cached_tokens:0}} }] }} />);
+  fireEvent.click(screen.getByText('Модели в задаче'));
+  expect(screen.getByText(/о кэше: 0 входных токенов из 120/)).toBeTruthy();
+  cleanup();
+  render(<TaskModelTrace job={{ ...job, steps: [{ role:'extractor', status:'succeeded', model:'m', actual_model:'m', provider:'ollama' }] }} />);
+  fireEvent.click(screen.getByText('Модели в задаче'));
+  expect(screen.queryByText(/Провайдер сообщил о кэше/)).toBeNull();
+  cleanup();
+  render(<TaskModelTrace job={{ ...job, steps: [{ role:'extractor', status:'succeeded', model:'m', actual_model:'m', provider:'ollama',
+    usage:{prompt_tokens:120, prompt_tokens_details:{cached_tokens:121}} }] }} />);
+  fireEvent.click(screen.getByText('Модели в задаче'));
+  expect(screen.queryByText(/Провайдер сообщил о кэше/)).toBeNull();
+});
+
+it('shows deterministic voice signals as observations rather than errors', () => {
+  render(<TaskModelTrace job={{ ...job, steps: [{ role:'extractor', status:'succeeded', model:'m', actual_model:'m', provider:'ollama',
+    voice_precheck:{observations:{sentence_count:2, long_sentences:[], possible_cliches:[{phrase:'как по волшебству'}],
+      adjacent_sentence_repetitions:[{word:'письмо'}], limitations:'Повтор может быть намеренным.'}} }] }} />);
+  fireEvent.click(screen.getByText('Модели в задаче'));
+  fireEvent.click(screen.getByText('Предварительные наблюдения о тексте'));
+  expect(screen.getByText('Повтор может быть намеренным.')).toBeTruthy();
+  expect(screen.getByText(/Возможные штампы: как по волшебству/)).toBeTruthy();
+  expect(screen.getByText(/Повторы в соседних предложениях: письмо/)).toBeTruthy();
+});

@@ -434,11 +434,10 @@ def set_scope(project_id: str, scene_id: str, body: ScopeBody, db: Session = Dep
     return public_clock(record(row))
 
 
-def scene_memory(db, project_id, scene_id):
+def world_snapshot(db, project_id):
     from .campaigns import Chapter, ChapterScene
     from .literature import Book, Scene
 
-    frame = db.get(SceneScope, scene_id)
     rows = db.scalars(select(WorldEvent).where(WorldEvent.project_id == project_id)).all()
     entity_rows = db.scalars(select(Entity).where(Entity.project_id == project_id)).all()
     # Bind validation to concealed as well as visible source data without
@@ -478,6 +477,14 @@ def scene_memory(db, project_id, scene_id):
         source["anchored_scope_manifest"] = sorted(
             (record(s) for s in scopes), key=lambda s: s["scene_id"]
         )
+    return source
+
+
+def scene_memory(db, project_id, scene_id):
+    frame = db.get(SceneScope, scene_id)
+    rows = db.scalars(select(WorldEvent).where(WorldEvent.project_id == project_id)).all()
+    entity_rows = db.scalars(select(Entity).where(Entity.project_id == project_id)).all()
+    source = world_snapshot(db, project_id)
     source_hash = hashlib.sha256(
         json.dumps(source, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode(
             "utf-8"

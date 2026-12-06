@@ -118,7 +118,15 @@ export type Job = {
     requested_output_limit?: number;
     response_id?: string | null;
     provider_finish_reason?: string;
+    voice_precheck?: { method?: string; observations?: {
+      sentence_count?: number; mean_sentence_words?: number | null;
+      possible_cliches?: { phrase: string }[]; adjacent_repeated_words?: { text: string }[];
+      adjacent_sentence_repetitions?: { word: string }[]; long_sentences?: { words: number }[];
+      limitations?: string;
+    } };
     usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number;
+      prompt_cache_hit_tokens?: number; prompt_cache_miss_tokens?: number;
+      prompt_tokens_details?: { cached_tokens?: number };
       completion_tokens_details?: { reasoning_tokens?: number; safety_tokens?: number } };
     quality?: import('./RegressionReport').Quality;
     verification_quality?: import('./RegressionReport').Quality;

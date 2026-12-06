@@ -1,10 +1,19 @@
 import { Link } from 'react-router-dom';
 import type { Job } from './api';
 import { invalidModelIdentity } from './providerOptions';
+import { extractionHasStoryEvents, hasUnknownExtractionRunOutcome } from './RecheckExtraction';
+import { availableJobActions } from './jobStatus';
 
-type Issue = { severity?: string; description?: string; message?: string; quote?: string; suggestion?: string };
+type Issue = { severity?: string; category?: string; description?: string; message?: string; quote?: string; suggestion?: string; fact_id?: string; source_ids?: string[] };
 type BlockedFact = { fact_id?: string; subject?: string; predicate?: string; quote?: string; reason?: string };
-type Report = { status?: string; issues?: Issue[]; coverage?: { not_run?: string[]; blocked_facts?: BlockedFact[] } };
+type WorldState = { id?: string; entity?: string; predicate?: string; value?: string };
+type TriageItem = Issue & { source?: string };
+type Report = { status?: string; revision_id?: string; issues?: Issue[]; coverage?: {
+  not_run?: string[]; blocked_facts?: BlockedFact[];
+  revision_id?: string;
+  triage?: { version?: string; hard_blockers?: TriageItem[]; soft_warnings?: TriageItem[] };
+  source_manifest?: { world?: { states?: WorldState[] } };
+} };
 
 const missing: Record<string, string> = {
   approved_plan_and_style: 'Нужны утверждённые план и стиль сцены.',
@@ -43,6 +52,10 @@ const missing: Record<string, string> = {
   occurrence_scope: 'Нужно уточнить участника и границы действия в сцене.',
   occurrence_rule_scope: 'Не удалось проверить действие относительно правил мира.',
   occurrence_actor_status: 'Не удалось проверить состояние участника в момент действия.',
+  story_event_scope: 'Не удалось подтвердить участников или границы сюжетного события.',
+  story_event_world_snapshot: 'Не удалось подтвердить снимок мира для сюжетного события.',
+  story_event_actor_status: 'Не удалось подтвердить состояние участника события.',
+  unsupported_triage_method: 'Версия правил разбора не поддерживается. Нужна новая проверка.',
   continuity_reviewer_occurrence_evidence: 'Проверяющий канон не подтвердил действие по этой цитате.',
   style_reviewer_occurrence_evidence: 'Проверяющий стиль не подтвердил действие по этой цитате.',
   continuity_reviewer_occurrence_scope: 'Проверяющий канон не подтвердил границы и последствия действия.',
@@ -61,6 +74,13 @@ const providerProblems: Record<string, string> = {
   incomplete: 'Провайдер вернул незавершённый ответ. Он не использован как результат этапа. Причина и расход показаны в данных этапа, если провайдер их сообщил.',
 };
 
+const issueTitles: Record<string, string> = {
+  FORMAL_CANON: 'Возможное противоречие канону',
+  EXTRACTION_OMISSION: 'Возможный пропуск факта',
+  extraction_completeness: 'Неполное извлечение',
+  FORMAL_RULE: 'Правило мира',
+};
+
 function finalReport(job: Job): Report | null {
   const step = job.steps?.slice().reverse().find((s) => s.role === 'final_validate');
   if (!step?.output) return null;
@@ -70,23 +90,56 @@ function finalReport(job: Job): Report | null {
   } catch { return null; }
 }
 
-export function TaskGuidance({ job }: { job: Job }) {
+export function TaskGuidance({ job, bookId, currentRevisionId, onDecision }: { job: Job; bookId?: string; currentRevisionId?: string; onDecision?: (factId: string, mode: 'correct_assertion' | 'reject_inaccurate') => void }) {
   const report = finalReport(job);
   const issues = Array.isArray(report?.issues) ? report.issues : [];
   const notRun = Array.isArray(report?.coverage?.not_run) ? report.coverage.not_run : [];
   const blockedFacts = Array.isArray(report?.coverage?.blocked_facts) ? report.coverage.blocked_facts : [];
-  const important = issues.filter((i) => i && (i.severity === 'major' || i.severity === 'blocker'));
+  const triage = report?.coverage?.triage;
+  const hasTriage = triage?.version === 'triage-v1' && Array.isArray(triage.hard_blockers) && Array.isArray(triage.soft_warnings);
+  const important = hasTriage
+    ? triage.hard_blockers!.filter((item) => item?.source === 'issue')
+    : issues.filter((i) => i && (i.severity === 'major' || i.severity === 'blocker'));
+  const warnings = hasTriage
+    ? triage.soft_warnings!.filter((item) => item?.source === 'issue')
+    : issues.filter((i) => i && (i.severity === 'minor' || i.severity === 'info'));
+  const states = Array.isArray(report?.coverage?.source_manifest?.world?.states)
+    ? report.coverage.source_manifest.world.states : [];
   const sceneLink = job.project_id && job.scene_id
     ? `/projects/${encodeURIComponent(job.project_id)}/scenes/${encodeURIComponent(job.scene_id)}` : null;
   const extraction = job.steps?.filter((s) => s.role === 'extractor' && ['succeeded', 'reused'].includes(s.status)) ?? [];
   const canRecheck = job.kind === 'review' && !job.branch_id && sceneLink && ['paused_review', 'succeeded'].includes(job.status)
     && extraction.length === 1 && !!extraction[0].target_revision_id && !!extraction[0].extraction?.ids?.length
-    && !extraction[0].extraction?.rejected?.length && (extraction[0].status !== 'reused' || !!extraction[0].origin_run_id);
+    && !extraction[0].extraction?.rejected?.length && !extractionHasStoryEvents(extraction[0]) && !hasUnknownExtractionRunOutcome(job)
+    && (extraction[0].status !== 'reused' || !!extraction[0].origin_run_id);
   const titles: Record<string, string> = {
     PASS: 'Итоговая проверка пройдена', FAIL: 'Есть существенные замечания',
     INCONCLUSIVE: 'Проверка не завершена', STALE: 'Результат устарел',
   };
   const state = report?.status ? titles[report.status] : null;
+  const revision = report?.revision_id || report?.coverage?.revision_id;
+  const source = !!revision && !!currentRevisionId && revision === currentRevisionId && extraction.length === 1 && extraction[0].status === 'succeeded' && !extraction[0].extraction?.rejected?.length
+    && extraction[0].target_revision_id === revision ? extraction[0] : null;
+  const compareParams = new URLSearchParams({ project: job.project_id || '', book: bookId || '', scene: job.scene_id || '', kind: 'compare' });
+  function actions(quote?: string, factId?: string, comment?: string) {
+    const decisionAvailable = !!(onDecision && factId && source?.extraction?.ids?.includes(factId));
+    return <div className="finding-actions">
+      <p><strong>Принятие в канон.</strong> Отдельное принятие этого замечания недоступно. Условия принятия сцены проверяются в её отчёте.</p>
+      {sceneLink && !job.branch_id && <Link to={sceneLink}>Проверить условия принятия сцены</Link>}
+      <p><strong>Художественный приём.</strong> Отдельного действия «игнорировать как художественный приём» пока нет; замечание остаётся в отчёте.</p>
+      {decisionAvailable && <>
+        <p>Если утверждение извлечено неточно, можно открыть авторский разбор. Это не меняет канон и потребует отдельного подтверждения.</p>
+        <button type="button" onClick={() => onDecision!(factId!, 'correct_assertion')}>Разобрать исправление утверждения</button>{' '}
+        <button type="button" onClick={() => onDecision!(factId!, 'reject_inaccurate')}>Разобрать неточное извлечение</button>
+      </>}
+      {quote && revision && currentRevisionId === revision && bookId && sceneLink && !job.branch_id ? <>
+        <p>Для точечной правки сначала предложите замену и сравните варианты; текст не изменится автоматически.</p>
+        <Link to={'/runs?' + compareParams.toString() + '#task-start'} state={{ comparisonDraft: {
+          project: job.project_id, book: bookId, scene: job.scene_id, revision, quote, comment: comment || '',
+        } }}>Подготовить точечную правку</Link>
+      </> : <p>Точечная правка недоступна: нет цитаты, актуальная версия не подтверждена или не найдена книга. Откройте сцену для сверки.</p>}
+    </div>;
+  }
   return (
     <section className="quality-report" aria-label="Что делать с задачей">
       <h4>Что делать дальше</h4>
@@ -96,11 +149,14 @@ export function TaskGuidance({ job }: { job: Job }) {
       {job.status === 'paused_stale' && <p>После запуска изменились исходные данные. Откройте актуальную сцену и при необходимости запустите новую проверку.</p>}
       {job.status === 'paused_provider' && <p>{providerProblems[job.error || ''] || 'Проверка остановилась из-за проблемы с моделью или подключением. Изучите причину ниже и проверьте настройки ИИ. После устранения причины выберите доступное действие задачи.'}</p>}
       {job.status === 'paused_user' && <p>Задача приостановлена. Её можно продолжить или отменить кнопками ниже.</p>}
+      {['paused_user', 'paused_provider'].includes(job.status) && availableJobActions(job.status, job.error, job.kind).includes('resume') &&
+        <p>«Продолжить» повторно запускает остановленный этап, сохраняя завершённые этапы. Сервер проверит исходный снимок; при изменении текста или контекста задача остановится.</p>}
       {job.status === 'failed' && <p>Задача завершилась с ошибкой. Изучите причину ниже перед повторной попыткой.</p>}
       {job.status === 'cancelled' && <p>Задача отменена. Для новой проверки потребуется отдельный запуск.</p>}
       {job.kind === 'review' && ['paused_review', 'succeeded'].includes(job.status) && <>
         <p><strong>{state || 'Итоговый отчёт не подтверждён'}</strong></p>
-        {report && <p>Результат относится к версии текста и контексту на момент проверки.</p>}
+        {report && <p>Результат относится к версии текста и контексту на момент проверки. Откройте сцену, чтобы сверить актуальную версию.</p>}
+        {revision && currentRevisionId && revision !== currentRevisionId && <p role="alert">Текст сцены изменился после проверки. Этот отчёт относится к прежней версии; откройте текущую сцену и проверьте её заново.</p>}
         {!report && <p>Итоговый этап отсутствует. Изучите этапы ниже и запустите новую проверку после устранения причины остановки.</p>}
         {!!notRun.length && <><p>Осталось проверить</p><ul>{[...new Set(notRun.map((code) => missing[code] || 'Нужна дополнительная проверка в отчёте.'))].map((s) => <li key={s}>{s}</li>)}</ul></>}
         {!!blockedFacts.length && <details><summary>Утверждения, которым нужен разбор ({blockedFacts.length})</summary>
@@ -109,14 +165,33 @@ export function TaskGuidance({ job }: { job: Job }) {
             <strong>{fact.subject || 'Утверждение'}{fact.predicate ? ' · ' + fact.predicate : ''}</strong>
             <p>{missing[fact.reason || ''] || 'Нужна дополнительная проверка в отчёте.'}</p>
             {fact.quote && <blockquote>{fact.quote}</blockquote>}
+            {actions(fact.quote, fact.fact_id, missing[fact.reason || ''])}
           </li>)}</ul>
           <p>Подробнее изучите утверждения в разделе «Авторский разбор извлечения» и причины в отчёте. Для некоторых причин может потребоваться дополнительная проверка.</p>
         </details>}
-        {!!important.length && <><p>Существенные замечания</p><ul>{important.slice(0, 5).map((issue, i) => <li key={i}>
+        {!!important.length && <><p>Существенные замечания: {important.length}</p><ul>{important.map((issue, i) => <li key={i}>
+          <details open={i === 0}>
+          <summary>{issueTitles[issue.category || ''] || 'Замечание'} · {i + 1}</summary>
+          {issue.category === 'FORMAL_CANON' && <p><strong>Возможное противоречие канону</strong></p>}
           <p><strong>Что не так: </strong><span>{issue.description || issue.message || 'Проверяющий не объяснил проблему. Изучите полный отчёт.'}</span></p>
           {issue.quote && <><p>Фрагмент текста:</p><blockquote>{issue.quote}</blockquote></>}
+          {issue.category === 'FORMAL_CANON' && (() => {
+            const related = states.filter((state) => typeof state.id === 'string' && issue.source_ids?.includes(state.id));
+            return related.length ? <div><p>Зарегистрированное состояние из снимка проверки:</p><ul>{related.map((state, index) =>
+              <li key={state.id || index}>{[state.entity, state.predicate, state.value].filter(Boolean).join(' · ')}</li>)}</ul></div>
+              : <p>Само состояние канона в этом отчёте не приведено. Откройте мир и хронологию для сверки.</p>;
+          })()}
           {issue.suggestion ? <p><strong>Предложение проверяющего: </strong><span>{issue.suggestion}</span></p> : <p>Проверяющий не указал безопасный способ исправления. Уточните причину перед правкой.</p>}
-        </li>)}</ul>{important.length > 5 && <p>Остальные замечания находятся в полном отчёте ниже.</p>}</>}
+          {actions(issue.quote, issue.fact_id, issue.description || issue.message)}
+          </details>
+        </li>)}</ul></>}
+        {!!warnings.length && <details><summary>Предупреждения, не помеченные как существенные ({warnings.length})</summary>
+          <p>Модель могла ошибиться. Эти замечания не подтверждают готовность сцены.</p>
+          <ul>{warnings.map((issue, i) => <li key={i}>
+            <p>{issue.description || issue.message || 'Изучите полный отчёт.'}</p>
+            {issue.quote && <blockquote>{issue.quote}</blockquote>}
+          </li>)}</ul>
+        </details>}
         {report?.status === 'PASS'
           ? job.branch_id
             ? <p>Проверка относится к варианту в отдельной ветке. Откройте ветку, чтобы проверить дальнейшие действия.</p>

@@ -1,5 +1,6 @@
 """Synthetic responses only, no external model or provider calls."""
 import json
+import copy
 import os
 from types import SimpleNamespace
 
@@ -84,19 +85,46 @@ def test_ollama_glm_chapter_gets_thinking_budget_without_overriding_explicit_lim
     monkeypatch.setattr(providers, "get_binding", lambda *_: binding)
     monkeypatch.setattr(chapter_audits, "get_binding", lambda *_: binding)
     calls = []
+    efforts = []
 
     class Transport:
         def count_tokens(self, *_): return 100
         def generate(self, model, family, system, payload, limit, schema):
             calls.append((model, limit))
-            return SimpleNamespace(text=json.dumps(raw), model=model, response_id="fixture")
+            efforts.append(getattr(self, "structured_glm_reasoning_effort", None))
+            output = copy.deepcopy(raw)
+            passages = json.loads(payload).get("passage_catalog", [])
+            if passages:
+                ids = {x["text"]: x["id"] for x in passages}
+                for item in output["coverage"] + output["findings"]:
+                    item["quote"] = ids[item["quote"]]
+                for item in output["transitions"]:
+                    item["left_quote"] = ids[item["left_quote"]]
+                    item["right_quote"] = ids[item["right_quote"]]
+            return SimpleNamespace(text=json.dumps(output), model=model, response_id="fixture")
         def close(self): pass
 
     monkeypatch.setattr(chapter_audits, "adapter", lambda _: Transport())
     run = client.post(path).json()["id"]
     chapter_audits.audit_chapter.run(run)
     chapter_audits.audit_chapter.run(run)
-    assert calls[-1] == ("glm-5.3", 32000)
+    assert calls[-1] == ("glm-5.3", 64000)
+    assert efforts[-2:] == [None, "high"]
+    with client.factory() as db:
+        audit = db.get(chapter_audits.ChapterAudit, run)
+        assert audit.verification_binding["reasoning_effort"] == "high"
+        from bookfactory import lqe_chapters
+        assert lqe_chapters.ensure_current(db, audit)
+        saved_report = copy.deepcopy(audit.verification_report)
+        without_evidence = copy.deepcopy(saved_report)
+        without_evidence["output"].pop("_passage_method")
+        audit.verification_report = without_evidence
+        assert not lqe_chapters.ensure_current(db, audit)
+        audit.verification_report = saved_report
+        audit.verification_binding = {k: v for k, v in audit.verification_binding.items() if k != "reasoning_effort"}
+        from fastapi import HTTPException
+        with pytest.raises(HTTPException):
+            lqe_chapters.current_manifest(db, audit)
 
     binding[1].output_limit = 16000
     run = client.post(path).json()["id"]
@@ -116,6 +144,12 @@ def test_ollama_glm_chapter_gets_thinking_budget_without_overriding_explicit_lim
     chapter_audits.audit_chapter.run(run)
     chapter_audits.audit_chapter.run(run)
     assert calls[-1] == ("glm-5.3", 32000)
+
+    requested["limit"] = 64000
+    run = client.post(path).json()["id"]
+    chapter_audits.audit_chapter.run(run)
+    chapter_audits.audit_chapter.run(run)
+    assert calls[-1] == ("glm-5.3", 64000)
 
     binding[1].output_limit = 16000
     run = client.post(path).json()["id"]

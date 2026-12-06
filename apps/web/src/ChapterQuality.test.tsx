@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import {afterEach, expect, it} from 'vitest';
+import {afterEach, expect, it, vi} from 'vitest';
 import {cleanup, fireEvent, render, screen} from '@testing-library/react';
 import {ChapterResult} from './ChapterQuality';
 
@@ -30,4 +30,19 @@ it('shows the independent second assessment separately', () => {
   fireEvent.click(screen.getByText('Результат второй модели'));
   expect(screen.getByText('Оценка главы: 80 из 100.')).toBeTruthy();
   expect(screen.getByText('Нарушена логика')).toBeTruthy();
+});
+it('offers a separate review and keeps the original finding visible after admission', () => {
+  const review = vi.fn();
+  render(<ChapterResult title="Дорога" onReview={review} row={{
+    id:'a',current:true,status:'FAIL',admission_confirmed:true,audit_phase:'complete',created_at:'2026-12-03',provider:'one',model:'one',revisions:[],
+    report:{output:{findings:[{}]}},
+    finding_reviews:[{id:'r',side:'verification',status:'succeeded',current:true,model:'other',provider:'ollama',
+      result:{transport:'provider',output:{decisions:[{verdict:'UNSUPPORTED',source_quote:'— Тогда?',reason:'Новая реплика после точки.'}]}}}]
+  }}/>);
+  expect(screen.getByText('Проверка подтверждена после разбора замечаний')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Перепроверить замечания первой модели'}));
+  expect(review).toHaveBeenCalledWith('primary');
+  fireEvent.click(screen.getByText(/Разбор замечаний второй модели/));
+  expect(screen.getByText('Замечание не подтвердилось')).toBeTruthy();
+  expect(screen.getByText('Новая реплика после точки.')).toBeTruthy();
 });

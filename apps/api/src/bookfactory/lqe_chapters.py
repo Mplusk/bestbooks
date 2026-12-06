@@ -90,6 +90,15 @@ def members(db, p, c, lock=False):
     return chapter, rows
 
 
+def chapter_reasoning_binding(binding):
+    """Freeze this chapter-specific provider policy with the model identity."""
+    result = dict(binding)
+    if result.get("provider") == "ollama" and result.get("model", "").casefold().partition(":")[0] == "glm-5.3":
+        result["reasoning_effort"] = "high"
+        result["quote_protocol"] = "chapter-passage-ids-v1"
+    return result
+
+
 def snapshot(db, p, c):
     if literature.project(db, p, True).restored_unverified:
         raise HTTPException(409, "Восстановленный проект требует проверки")
@@ -154,6 +163,7 @@ def snapshot(db, p, c):
         "catalog_output_limit": model.output_limit,
         "credential_generation": conn.generation,
     }
+    binding = chapter_reasoning_binding(binding)
     from .capabilities import manual, smallest_limit
 
     profile_limits = manual(db, selected["connection_id"], selected["model"], family)
@@ -202,6 +212,7 @@ def current_manifest(db, row):
         raise HTTPException(409, "Проверка намерений в главе пока не поддерживается") from exc
     if (
         row.binding != row.manifest.get("binding")
+        or row.verification_binding != chapter_reasoning_binding(row.verification_binding or {})
         or row.branch_id != row.manifest.get("branch_id")
         or literature.manifest_hash(row.manifest) != row.manifest_sha256
     ):
@@ -213,6 +224,10 @@ def assess(manifest, raw):
     from .intention_audit_evidence import require_supported_chapter_manifest
     require_supported_chapter_manifest(manifest)
     scenes = manifest["scenes"]
+    from . import chapter_quotes
+    original = raw
+    if raw.get("_passage_method"):
+        raw = chapter_quotes.validate_resolved(manifest, raw)
     parsed = ChapterQuality.model_validate(
         {k: v for k, v in single_scene_output(scenes, raw).items()
          if k not in ("_actual_model", "_response_id")}
@@ -221,6 +236,9 @@ def assess(manifest, raw):
     review = parsed.model_dump(exclude={"transitions"})
     quality = lqe_quality.assess(text, review, manifest["policy"]["values"])
     quality["scope"] = "chapter"
+    if original.get("_passage_method") and review["findings"]:
+        # An exact passage does not prove the critic's claim about it.
+        quality["blockers"].append("passage_findings_require_review")
     for item in [*review["coverage"], *quality["evidence"]]:
         quote = item["quote"]
         if quote:
@@ -256,7 +274,7 @@ def assess(manifest, raw):
     return {
         "quality": quality,
         "coverage": review["coverage"],
-        "output": raw,
+        "output": original,
         "manifest_sha256": literature.manifest_hash(manifest),
     }
 
@@ -266,7 +284,8 @@ def finish(row, raw):
     try:
         row.report = assess(row.manifest, raw)
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
-        if isinstance(exc, lqe_quality.InvalidQuote) and prior is None:
+        if (isinstance(exc, lqe_quality.InvalidQuote) and prior is None
+            and raw.get("_passage_method") != "chapter-passage-ids-v1"):
             row.status, row.error, row.lease, row.due = (
                 "queued",
                 "Повторная проверка цитат главы",
@@ -311,6 +330,9 @@ def history(db, p, c):
 
 def ensure_current(db, row):
     from .independent_audits import verified as independent_verified
+    if row and row.status == "FAIL":
+        from .chapter_finding_adjudication import admission_evidence
+        return bool(admission_evidence(db, row))
     if (
         not row
         or row.status != "PASS"
@@ -319,16 +341,19 @@ def ensure_current(db, row):
         or not independent_verified(db, row, campaigns.chapter(db, row.project_id, row.chapter_id).book_id)
     ):
         return False
-    def valid(report, primary=None):
+    def valid(report, binding, primary=None):
         report = {k: v for k, v in report.items() if k != "independent_review_method"}
         if "segments" in report:
             from .lqe_segments import combine
             result = combine(row.manifest, report["segments"], report["synthesis"], primary)
             return result == report and not result["quality"]["blockers"]
+        if (binding.get("quote_protocol") == "chapter-passage-ids-v1"
+            and report.get("output", {}).get("_passage_method") != "chapter-passage-ids-v1"):
+            return False
         result = assess(row.manifest, report["output"])
         saved = {k: v for k, v in report.items() if k not in ("first_invalid", "retry_instruction")}
         return result == saved and not result["quality"]["blockers"]
-    return valid(row.report) and valid(row.verification_report, row.primary_report)
+    return valid(row.report, row.binding) and valid(row.verification_report, row.verification_binding, row.primary_report)
 
 
 def publication_blockers(db, p, b, evidence=None):
@@ -349,6 +374,9 @@ def publication_blockers(db, p, b, evidence=None):
                     "report_sha256": literature.manifest_hash(audit.report),
                     "verification_sha256": literature.manifest_hash({"binding": audit.verification_binding, "report": audit.verification_report}),
                 }
+                if audit.status == "FAIL":
+                    from .chapter_finding_adjudication import admission_evidence
+                    evidence[ch.id]["finding_reviews_sha256"] = literature.manifest_hash(admission_evidence(db, audit))
         except (HTTPException, ValueError, TypeError, KeyError, AttributeError):
             passed = False
         if not passed:
@@ -372,7 +400,7 @@ def enqueue(db, p, c):
     ):
         return previous[0]
     from .independent_audits import choose
-    verification_binding = choose(db, p, manifest["book_id"], manifest["binding"])
+    verification_binding = chapter_reasoning_binding(choose(db, p, manifest["book_id"], manifest["binding"]))
     row = ChapterAudit(
         project_id=p,
         chapter_id=c,
@@ -464,7 +492,7 @@ def results(project_id: str, chapter_id: str, db: Database):
     except HTTPException:
         digest = None
     def admission_confirmed(a):
-        if not audits or a.id != audits[0].id or a.status != "PASS" or a.manifest_sha256 != digest:
+        if not audits or a.id != audits[0].id or a.status not in ("PASS", "FAIL") or a.manifest_sha256 != digest:
             return False
         try:
             return bool(ensure_current(db, a))
@@ -502,6 +530,7 @@ def results(project_id: str, chapter_id: str, db: Database):
                 "verification_report": a.verification_report,
                 "verification_model": (a.verification_binding or {}).get("model"),
                 "verification_provider": (a.verification_binding or {}).get("provider"),
+                "finding_reviews": finding_reviews(db, a),
                 "revisions": [
                     {k: s[k] for k in ("scene_id", "title", "revision_id")}
                     for s in a.manifest["scenes"]
@@ -510,6 +539,12 @@ def results(project_id: str, chapter_id: str, db: Database):
             for a in audits
         ],
     }
+
+
+def finding_reviews(db, audit):
+    from .chapter_finding_adjudication import FindingReview, current, public
+    return [{**public(item), "current": current(db, item)} for item in db.scalars(
+        select(FindingReview).where(FindingReview.audit_id == audit.id).order_by(FindingReview.created_at))]
 
 
 class ProtectChapter(BaseModel):

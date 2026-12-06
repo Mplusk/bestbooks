@@ -32,6 +32,18 @@ def generation_limits(binding, context, default_output, *, unknown_output=16000,
         if not binding.get("output_limit") and not limits_version:
             default_output = 32000
         unknown_output = max(unknown_output, 32000)
+    # Ollama GLM reasoning and JSON share the output budget. A conservative
+    # unknown cap must not silently truncate an explicit supported route limit;
+    # known catalog/manual caps below remain authoritative.
+    if structured and provider == "ollama" and model.partition(":")[0] in {"glm-5.3", "glm-5.3-flash"}:
+        unknown_output = max(unknown_output, 64000)
+    # Frozen extractor policy for this exact Ollama model. Explicit role,
+    # workspace and catalog limits remain authoritative.
+    if (structured and provider == "ollama" and model.partition(":")[0] == "glm-5.3-flash"
+        and binding.get("extraction_output_default") == 64000 and binding.get("reasoning_effort") == "high"):
+        if not binding.get("output_limit") and not limits_version:
+            default_output = 64000
+        unknown_output = max(unknown_output, 64000)
     output = min(
         binding.get("output_limit") or default_output,
         binding.get("catalog_output_limit") or unknown_output,

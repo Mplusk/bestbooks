@@ -116,6 +116,15 @@ def test_unknown_narrated_event_does_not_count_as_formal_coverage(predicate):
     assert not issues
 
 
+def test_story_event_only_counts_after_independent_confirmation():
+    quote = "Лиса спрятала ключ."
+    facts = FACTS + [{"predicate": "story_event", "quote": quote, "modality": "narrated_observation"}]
+    assessments = rows()
+    assessments[2].update(status="COVERED", extracted_quotes=[quote], omissions=[])
+    missing, issues, _ = coverage.assess(TEXT, facts, reviewed(assessments), coverage.manifest(TEXT), [quote])
+    assert not missing and not issues
+
+
 def test_spans_cover_unicode_newlines_and_long_words_and_are_bounded():
     text = "Первое!\r\n" + "Ж" * 810 + "  Конец?"
     chunks = coverage.spans(text)

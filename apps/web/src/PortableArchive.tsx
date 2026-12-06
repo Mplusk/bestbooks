@@ -3,10 +3,18 @@ import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from './api';
 type History = { id: string; kind: string; data: unknown; read_only: boolean };
+const evidenceRequired = new Set([
+  'Для переноса проверки раскрытия нужен архив с доказательствами',
+  'Для переноса проверки замечаний нужен архив с доказательствами',
+  'Для сюжетных событий необходим архив с доказательствами',
+  'Для переноса разбора замечаний нужен архив с доказательствами',
+]);
 export function ProjectArchive({ projectId }: { projectId: string }) {
   const [include, setInclude] = useState(false),
     [evidence, setEvidence] = useState(false),
-    [open, setOpen] = useState(false);
+    [open, setOpen] = useState(false),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState('');
   const options = new URLSearchParams();
   if (include) options.set('include_history_payload', 'true');
   if (evidence) options.set('include_evidence', 'true');
@@ -16,6 +24,43 @@ export function ProjectArchive({ projectId }: { projectId: string }) {
     queryFn: () => api<History[]>(path + '/history'),
     enabled: open,
   });
+  async function download() {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const response = await fetch('/api/v1' + path + '/archive-export' + (options.size ? '?' + options : ''), {
+        credentials: 'same-origin',
+      });
+      if (!response.ok) {
+        if (response.status === 409) {
+          const body: unknown = await response.json().catch(() => null);
+          const detail = body && typeof body === 'object' && 'detail' in body ? body.detail : null;
+          setError(!evidence && typeof detail === 'string' && evidenceRequired.has(detail)
+            ? 'Для этого проекта нужен архив с доказательствами. Включите «Сохранить историю замечаний и доказательства проверенных предложений» и скачайте архив снова.'
+            : 'Архив не сформирован: состояние проекта или доказательств требует дополнительной проверки.');
+        } else {
+          setError('Не удалось скачать архив. Проверьте подключение и повторите попытку.');
+        }
+        return;
+      }
+      if (!(response.headers.get('content-type') || '').toLowerCase().startsWith('application/zip')) {
+        setError('Сервер вернул не архив. Проверьте вход в мастерскую и повторите попытку.');
+        return;
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'bookfactory-draft.zip';
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch {
+      setError('Не удалось скачать архив. Проверьте подключение и повторите попытку.');
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <section className="transfer-block">
       <h3>Архив проекта</h3>
@@ -30,14 +75,13 @@ export function ProjectArchive({ projectId }: { projectId: string }) {
         <input type="checkbox" checked={evidence} onChange={(e) => setEvidence(e.target.checked)} />
         Сохранить историю замечаний и доказательства проверенных предложений
       </label>
+      <p className="muted">Для переноса канона после новых проверок может потребоваться архив с доказательствами. Он содержит историю проверок и исходные материалы.</p>
+      <p className="muted">Перед сохранением архив загружается в память браузера; для больших проектов может потребоваться больше свободной памяти.</p>
       {evidence && <p className="muted">Этот архив восстанавливается только в пустой мастерской с сохранением идентификаторов. Старые проверки останутся историей.</p>}
-      <a
-        className="plain-link"
-        href={'/api/v1' + path + '/archive-export' + (options.size ? '?' + options : '')}
-        download
-      >
-        Скачать архив проекта ↓
-      </a>
+      <button type="button" className="button" disabled={busy} onClick={() => void download()}>
+        {busy ? 'Готовим архив…' : 'Скачать архив проекта ↓'}
+      </button>
+      {error && <p role="alert" className="error">{error}</p>}
       <details onToggle={(e) => setOpen(e.currentTarget.open)}>
         <summary>История из восстановленного архива</summary>
         {history.isLoading ? (

@@ -112,10 +112,9 @@ export function chapterRow(
         t.right_revision_id === texts[i + 1]?.revision_id,
     );
   const passed = !!(
-    row?.status === 'PASS' && row.admission_confirmed === true &&
+    row?.admission_confirmed === true &&
     quality &&
     Number.isFinite(quality.total) &&
-    !quality.blockers.length &&
     validPairs &&
     pairs.every((t) => t.status === 'PASS')
   );
@@ -131,6 +130,8 @@ export function chapterRow(
             ? 'Нет проверки'
             : !row
               ? 'Оценка устарела'
+              : passed && row.status === 'FAIL'
+                ? 'Подтверждена после разбора замечаний'
               : row.status === 'PASS' && !passed
                 ? 'Проверка не подтверждена'
                 : (names[row.status] ?? row.status);

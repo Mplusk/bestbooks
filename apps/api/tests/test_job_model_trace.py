@@ -129,6 +129,38 @@ def test_incomplete_diagnostic_is_recorded_on_failed_step(trace_job, monkeypatch
     assert step["actual_model"] == "deepseek-flash" and step["response_id"] == error.bookfactory_result["response_id"]
 
 
+def test_new_flash_extractor_route_freezes_effort_and_budget_without_provider_call(trace_job):
+    client, factory, project, connection_id, _, _ = trace_job
+    with factory.begin() as db:
+        connection = db.get(providers.Connection, connection_id)
+        connection.provider = "ollama"
+        profile = db.query(providers.Profile).filter_by(scope=project, preset="custom").one()
+        profile.bindings = {
+            "extractor": {"connection_id": connection_id, "model": "glm-5.3-flash", "output_limit": 64000},
+            "continuity_reviewer": {"connection_id": connection_id, "model": "reviewer"},
+            "style_reviewer": {"connection_id": connection_id, "model": "glm-5.3", "output_limit": 64000},
+        }
+        for model in ("glm-5.3-flash", "reviewer", "glm-5.3"):
+            row = db.query(providers.Catalog).filter_by(connection_id=connection_id, model=model).first()
+            if not row:
+                row = providers.Catalog(connection_id=connection_id, model=model, name=model, raw={}, methods=[])
+                db.add(row)
+            row.probes = {"chatCompletions/structured": {"result": "supported", "generation": 1},
+                          "resolved/chatCompletions": "version-" + model}
+        book = db.query(jobs.literature.Book).filter_by(project_id=project).one()
+        book_id = book.id
+    scene = client.post(P + f"/projects/{project}/books/{book_id}/scenes", json={"title": "Новая", "text": "Сцена."}).json()["id"]
+    created = client.post(P + "/jobs", json={"project_id": project, "scene_id": scene, "kind": "review"})
+    assert created.status_code == 202, created.text
+    with factory() as db:
+        bindings = db.get(jobs.Run, created.json()["id"]).routing["bindings"]
+        target = bindings["extractor"]
+        assert target["output_limit"] == 64000
+        assert target["reasoning_effort"] == "high" and target["extraction_output_default"] == 64000
+        assert bindings["style_reviewer"]["output_limit"] == 64000
+        assert bindings["style_reviewer"]["reasoning_effort"] == "high"
+
+
 def test_known_identical_reviewer_models_are_rejected_before_provider_calls(trace_job, monkeypatch):
     client, factory, project, connection_id, run_id, bindings = trace_job
     with factory() as db:

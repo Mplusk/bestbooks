@@ -235,6 +235,23 @@ def test_snapshot_queue_freezes_source_and_blocks_google(fixture, monkeypatch):
         reviewed = db.get(jobs.Run, result["id"])
         assert reviewed.status == "succeeded", reviewed.error
         assert all(x["transport"] == "provider" for x in reviewed.steps)
+    # Reopening an identical verified checkpoint reuses the saved two
+    # synthetic responses; it must not enqueue new provider work.
+    reused = client.post(url, json=body)
+    assert reused.status_code == 202, reused.text
+    assert reused.json()['id'] == result['id']
+    with factory.begin() as db:
+        reviewed = db.get(jobs.Run, result['id'])
+        original_steps = copy.deepcopy(reviewed.steps)
+        changed_steps = copy.deepcopy(reviewed.steps)
+        changed_steps[0]['transport'] = 'test'
+        reviewed.steps = changed_steps
+    assert client.post(url, json=body).status_code == 409
+    with factory.begin() as db:
+        db.get(jobs.Run, result['id']).steps = original_steps
+    base['bindings']['style_reviewer']['model'] = 'changed-model'
+    assert client.post(url, json=body).status_code == 409
+    base['bindings']['style_reviewer']['model'] = 'model-b'
     from bookfactory import omission_proposals
     proposal = {"source_omission_hash": literature.manifest_hash(omission),
                 "subject_entity_id": "subject", "predicate": "location", "value": "ставни", "quote": "открыл ставни"}
@@ -258,6 +275,12 @@ def test_snapshot_queue_freezes_source_and_blocks_google(fixture, monkeypatch):
         derived_run = db.get(jobs.Run, derived["id"])
         assert derived_run.status == "succeeded", derived_run.error
         assert all("extraction_span_assessments" in step["output"] for step in derived_run.steps)
+    resumed = client.post(url, json=derived_body)
+    assert resumed.status_code == 202, resumed.text
+    assert resumed.json()['id'] == derived['id']
+    versions[0]['version'] = 2
+    assert client.post(url, json=derived_body).status_code == 409
+    versions[0]['version'] = 1
     with factory.begin() as db:
         derived_run = db.get(jobs.Run, derived["id"])
         derived_run.steps, derived_run.stage, derived_run.status, derived_run.error = [], 0, "queued", None

@@ -433,6 +433,9 @@ def values(obj, names):
 def remap_refs(value, ids, field=""):
     # Text can itself look like a UUID; only fields that actually carry
     # references and snapshot dictionary keys are eligible for remapping.
+    if field in {"archived_story_event_bundle", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle"}:
+        # Original run IDs and hashes are evidence, not local references.
+        return value
     if isinstance(value, str):
         return (
             ids.get(value, value)
@@ -772,6 +775,39 @@ def export_archive(
     if not include_evidence and db.scalar(select(OmissionCanonProvenance.id).where(OmissionCanonProvenance.project_id == project_id).limit(1)):
         raise HTTPException(409, "Экспорт происхождения канонических пропусков пока не поддерживается")
     include_evidence = include_evidence or db.get(archive_evidence.RestoredEvidence, project_id) is not None
+    from .scene_disclosure import SceneDisclosure
+    from .jobs import Run
+    from .history import ArchiveHistory
+    # Do not wait for a worker holding a task/run lock while export holds the
+    # project lock: fail and retry, avoiding both torn proofs and lock inversion.
+    from sqlalchemy.exc import OperationalError
+    try:
+        with db.begin_nested():
+            disclosure_tasks = db.scalars(select(SceneDisclosure).where(
+                SceneDisclosure.project_id == project_id).with_for_update(nowait=True)).all()
+            disclosure_runs = db.scalars(select(Run).where(
+                Run.project_id == project_id, Run.kind == "write").with_for_update(nowait=True)).all()
+    except OperationalError as exc:
+        raise HTTPException(409, "История раскрытия сейчас изменяется; повторите экспорт") from exc
+    archived_disclosures = db.scalars(select(ArchiveHistory).where(
+        ArchiveHistory.project_id == project_id, ArchiveHistory.kind == "scene_disclosure")).all()
+    disclosure_ids = {row.id for row in disclosure_tasks}
+    for run in disclosure_runs:
+        context = (run.routing or {}).get("writer_context")
+        prior = context.get("previous_scene") if isinstance(context, dict) else None
+        proof = prior.get("disclosure_proof") if isinstance(prior, dict) else None
+        if proof is not None and (not isinstance(proof, dict) or proof.get("id") not in disclosure_ids):
+            raise HTTPException(409, "Нет исходной проверки раскрытия для задачи автора")
+    if (disclosure_tasks or archived_disclosures) and not include_evidence:
+        raise HTTPException(409, "Для переноса проверки раскрытия нужен архив с доказательствами")
+    from .chapter_finding_adjudication import FindingReview
+    finding_reviews = db.scalars(select(FindingReview).where(
+        FindingReview.project_id == project_id).with_for_update()).all()
+    from .history import ArchiveHistory
+    archived_finding_reviews = db.scalars(select(ArchiveHistory).where(
+        ArchiveHistory.project_id == project_id, ArchiveHistory.kind == "chapter_finding_review")).all()
+    if (finding_reviews or archived_finding_reviews) and not include_evidence:
+        raise HTTPException(409, "Для переноса проверки замечаний нужен архив с доказательствами")
     from .omission_provenance import OmissionProvenance
     # Reviewed proposals and canonical intentions require isolated history.
     if not include_evidence and db.scalar(select(OmissionProvenance.id).where(OmissionProvenance.project_id == project_id).limit(1)):
@@ -1044,6 +1080,20 @@ def export_archive(
         .where(Validation.project_id == project_id)
         .order_by(Validation.created_at, Validation.id)
     ).all()
+    if any((v.coverage or {}).get("story_events") for v in validations) and not include_evidence:
+        raise HTTPException(409, "Для сюжетных событий необходим архив с доказательствами")
+    from .portable_story_event import capture as capture_story_events
+    event_bundles = {}
+    for report in validations:
+        if not (report.coverage or {}).get("story_events"):
+            continue
+        revision = db.get(Revision, report.revision_id)
+        if not revision or revision.scene_id != report.scene_id:
+            raise HTTPException(409, "Не найдена ревизия сюжетных событий")
+        try:
+            event_bundles[report.id] = capture_story_events(db, report, revision.text)
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise HTTPException(409, "Не удалось подтвердить доказательства сюжетных событий") from exc
     branches = db.scalars(
         select(Branch).where(Branch.project_id == project_id).order_by(Branch.created_at, Branch.id)
     ).all()
@@ -1088,12 +1138,55 @@ def export_archive(
         select(Revalidation).where(Revalidation.project_id == project_id)
     ).all()
     history = [
-        {"id": x.id, "kind": x.kind, "data": safe_data(x.kind, x.data, include_history_payload)}
+        {"id": x.id, "kind": x.kind, "data": safe_data(x.kind, x.data,
+            include_history_payload or (include_evidence and x.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage"}))}
         for x in db.scalars(
             select(ArchiveHistory).where(ArchiveHistory.project_id == project_id)
         ).all()
     ]
     history += history_from_live(db, project_id, include_history_payload)
+    triage_reports = {c.validation_id for c in commits if isinstance((db.get(Validation, c.validation_id).coverage or {}).get("triage"), dict)}
+    if triage_reports and not include_evidence:
+        raise HTTPException(409, "Для переноса разбора замечаний нужен архив с доказательствами")
+    archived_triage_ids = {x["data"].get("archived_scene_triage_bundle", {}).get("report_id")
+                           for x in history if x["kind"] == "scene_triage"}
+    if triage_reports - archived_triage_ids:
+        from .portable_triage import capture as capture_triage
+        all_runs = db.scalars(select(Run).where(Run.project_id == project_id)).all()
+        for report_id in triage_reports - archived_triage_ids:
+            report = db.get(Validation, report_id)
+            matches = [run for run in all_runs for step in (run.steps or [])
+                       if isinstance(step, dict) and step.get("role") == "final_validate"
+                       and isinstance(step.get("output"), dict) and step["output"].get("id") == report_id
+                       and step["output"].get("coverage") == report.coverage
+                       and step["output"].get("issues") == report.issues]
+            try:
+                if len(matches) != 1:
+                    raise ValueError("Нет исходного отчёта проверяющих")
+                bundle = capture_triage(report, matches[0])
+            except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                raise HTTPException(409, "Нельзя перенести историю разбора замечаний") from exc
+            history.append({"id": uid(), "kind": "scene_triage", "data": {"archived_scene_triage_bundle": bundle}})
+    if finding_reviews:
+        from .chapter_audits import ChapterAudit
+        from .portable_chapter_finding import capture
+        revs_by_id = {row.id: row for row in revisions}
+        chapters_by_id = {row.id: row for row in db.scalars(select(Chapter).where(Chapter.project_id == project_id)).all()}
+        for task in finding_reviews:
+            audit = db.get(ChapterAudit, task.audit_id)
+            try:
+                if not audit:
+                    raise ValueError("Нет исходного отчёта главы")
+                bundle = capture(task, audit, revs_by_id, chapters_by_id)
+            except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                raise HTTPException(409, "Нельзя перенести неполную проверку замечаний") from exc
+            history.append({"id": task.id, "kind": "chapter_finding_review",
+                            "data": {"archived_chapter_finding_bundle": bundle}})
+    if disclosure_tasks:
+        from .portable_scene_disclosure import capture
+        for task in disclosure_tasks:
+            history.append({"id": task.id, "kind": "scene_disclosure",
+                            "data": {"archived_scene_disclosure_bundle": capture(task, disclosure_runs)}})
     historical_books = db.scalars(
         select(HistoricalBookSource).where(HistoricalBookSource.project_id == project_id)
     ).all()
@@ -1168,9 +1261,9 @@ def export_archive(
             for x in docs
         ],
         validations=[
-            values(
-                x, ("id", "scene_id", "revision_id", "status", "coverage", "issues", "created_at")
-            )
+            {**values(x, ("id", "scene_id", "revision_id", "status", "coverage", "issues", "created_at")),
+             "coverage": {**x.coverage, "archived_story_event_bundle": event_bundles[x.id]}
+             if x.id in event_bundles else x.coverage}
             for x in validations
         ],
         branches=[
@@ -1243,9 +1336,13 @@ def export_archive(
                     k: v
                     for k, v in x.binding.items()
                     if k in ("provider", "model", "family", "routing_version", "preset")
+                    or (k == "reasoning_effort" and v == "high")
+                    or (k == "quote_protocol" and v == "chapter-passage-ids-v1")
                 },
                 "verification_binding": {k: v for k, v in (x.verification_binding or {}).items()
-                    if k in ("provider", "model", "family", "routing_version")} or None,
+                    if k in ("provider", "model", "family", "routing_version")
+                    or (k == "reasoning_effort" and v == "high")
+                    or (k == "quote_protocol" and v == "chapter-passage-ids-v1")} or None,
             }
             for x in audits
         ],
@@ -1360,7 +1457,7 @@ def export_archive(
             for x in historical_books
         ],
     )
-    if data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("approved_decision_ids") for r in data.validations):
+    if data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("approved_decision_ids") for r in data.validations):
         try:
             validate_archive(data, allow_original_canon=include_evidence)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -1427,6 +1524,7 @@ def export_archive(
 
 
 def validate_archive(data: Archive, *, allow_original_canon=False):
+    from .editor import text_doc
     groups = (
         data.books,
         data.scenes,
@@ -1963,12 +2061,64 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             "verification_status",
             "verification_provider",
             "verification_model",
+            "reasoning_effort",
+            "verification_reasoning_effort",
+            "quote_protocol",
+            "verification_quote_protocol",
             "content",
         },
+        "chapter_finding_review": {"archived_chapter_finding_bundle"},
+        "scene_disclosure": {"archived_scene_disclosure_bundle"},
+        "scene_triage": {"archived_scene_triage_bundle"},
     }
     for history in data.history:
         if history.kind not in allowed_history or set(history.data) - allowed_history[history.kind]:
             raise ValueError("Некорректная историческая запись")
+        if history.kind == "scene_triage":
+            from .portable_triage import verify
+            if not allow_original_canon or set(history.data) != {"archived_scene_triage_bundle"}:
+                raise ValueError("Разбор замечаний требует восстановления с исходными ID")
+            bundle = history.data["archived_scene_triage_bundle"]
+            report = reports.get(bundle.get("report_id"))
+            if not report or bundle.get("project_id") != data.source_project_id:
+                raise ValueError("Нет исходного отчёта разбора замечаний")
+            verify(bundle, report, revs[report.revision_id])
+            parents = [h.data for h in data.history if h.kind == "run" and h.data.get("origin_ref") == bundle["run_id"]]
+            if len(parents) != 1 or parents[0].get("scene_id") != report.scene_id:
+                raise ValueError("Нет исходного запуска разбора замечаний")
+        if history.kind == "scene_disclosure":
+            from .portable_scene_disclosure import verify
+            if not allow_original_canon or set(history.data) != {"archived_scene_disclosure_bundle"}:
+                raise ValueError("Проверки раскрытия требуют восстановления с исходными ID")
+            bundle = history.data["archived_scene_disclosure_bundle"]
+            if not isinstance(bundle, dict) or bundle.get("id") != history.id:
+                raise ValueError("Не совпадает идентификатор проверки раскрытия")
+            verify(bundle, data)
+            for trace in bundle["writers"]:
+                parents = [h.data for h in data.history if h.kind == "run" and h.data.get("origin_ref") == trace["id"]]
+                if (len(parents) != 1 or parents[0].get("scene_id") != trace["scene_id"]
+                    or parents[0].get("operation") != "write" or parents[0].get("status") != trace["status"]):
+                    raise ValueError("Проверка раскрытия не связана с задачей автора")
+        if history.kind == "chapter_finding_review":
+            from .portable_chapter_finding import verify
+            if not allow_original_canon or set(history.data) != {"archived_chapter_finding_bundle"}:
+                raise ValueError("Проверки замечаний требуют восстановления с исходными ID")
+            bundle = history.data["archived_chapter_finding_bundle"]
+            if bundle.get("id") != history.id:
+                raise ValueError("Не совпадает идентификатор проверки замечаний")
+            verify(bundle, data.source_project_id, chapters, revs)
+            parents = [h.data for h in data.history if h.kind == "chapter_audit"
+                       and h.data.get("origin_ref") == bundle["audit_id"]]
+            if (len(parents) != 1 or parents[0].get("chapter_id") != bundle["chapter_id"]
+                or parents[0].get("manifest_sha256") != manifest_hash(bundle["chapter_manifest"])
+                or parents[0].get("provider") != bundle["primary_binding"].get("provider")
+                or parents[0].get("model") != bundle["primary_binding"].get("model")
+                or parents[0].get("verification_provider") != bundle["verification_binding"].get("provider")
+                or parents[0].get("verification_model") != bundle["verification_binding"].get("model")
+                or parents[0].get("audit_phase") != "complete"
+                or parents[0].get("primary_status") != bundle["primary_status"]
+                or parents[0].get("verification_status") != bundle["verification_status"]):
+                raise ValueError("История замечания не связана с исходным отчётом главы")
     if sum(1 for b in data.branches if b.is_main) > 1:
         raise ValueError("Несколько основных веток")
     for s in data.scenes:
@@ -2008,6 +2158,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             d.parent_id not in docs or docs[d.parent_id].kind != d.kind or d.parent_id == d.id
         ):
             raise ValueError("Родитель документа неверен")
+    verified_canonical_story_events = set()
     for report in data.validations:
         if (
             report.scene_id not in scenes
@@ -2015,6 +2166,83 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             or revs[report.revision_id].scene_id != report.scene_id
         ):
             raise ValueError("Отчёт относится к другой сцене")
+        markers = report.coverage.get("story_events")
+        bundle = report.coverage.get("archived_story_event_bundle")
+        if markers:
+            from .portable_story_event import verify as verify_story_events
+            if not isinstance(markers, list) or not isinstance(bundle, dict):
+                raise ValueError("Нет переносимых доказательств сюжетных событий")
+            if (bundle.get("report_id") != report.id
+                or bundle.get("run_id") != report.coverage.get("story_event_run_id")
+                or manifest_hash(bundle.get("source")) != report.coverage.get("source_manifest_hash")):
+                raise ValueError("Исходный запуск не связан с отчётом")
+            finals = [step for step in bundle.get("steps", []) if step.get("role") == "final_validate"]
+            if len(finals) != 1:
+                raise ValueError("Нет итогового отчёта запуска")
+            final, output = finals[0], finals[0].get("output", {})
+            public_coverage = {k: v for k, v in report.coverage.items() if k != "archived_story_event_bundle"}
+            if (final.get("status") != report.status or output.get("status") != report.status
+                or output.get("scene_id") != report.scene_id or output.get("revision_id") != report.revision_id
+                or output.get("issues") != report.issues or output.get("coverage") != public_coverage):
+                raise ValueError("Итоговый отчёт запуска был изменён")
+            original = [item["evidence"] for item in bundle.get("events", [])]
+            verify_story_events(bundle, revs[report.revision_id].text, original,
+                                require_author=revs[report.revision_id].source == "ai")
+            if (len(markers) != len(original)
+                or len({item.get("fact_id") for item in markers}) != len(markers)):
+                raise ValueError("Повреждён список сюжетных событий")
+            for marker, item in zip(markers, bundle["events"], strict=True):
+                fact = facts_by_id.get(marker.get("fact_id"))
+                actor = entities.get(marker.get("actor_id"))
+                original_marker = item["evidence"]
+                # This format is deliberately preserve-IDs-only. Every local
+                # binding, including holder and basis, must still be identical
+                # to the exact fact and actor the reviewers actually examined.
+                if (marker != original_marker
+                    or marker.get("scene_id") != report.scene_id or marker.get("revision_id") != report.revision_id
+                    or not fact or not actor or fact.source_revision_id != report.revision_id
+                    or any(getattr(fact, key) != item["fact"][key] for key in (
+                        "id", "subject", "predicate", "value", "source_type", "source_revision_id", "quote", "quote_sha256",
+                        "start_offset", "end_offset", "modality", "holder", "basis_event_id"))
+                    or any(getattr(actor, key) != item["actor"][key] for key in ("id", "name", "kind"))
+                    or not set(item["actor"]["aliases"] or []).issubset(actor.aliases or [])
+                    or marker.get("quote_sha256") != item["evidence"]["quote_sha256"]):
+                    raise ValueError("Повреждены локальные ссылки сюжетного события")
+                if fact.status == "accepted":
+                    if (not allow_original_canon or report.status != "PASS"
+                        or report.coverage.get("kind") != "final_validation"
+                        or report.coverage.get("not_run") != []
+                        or report.coverage.get("independent_review") != "PASS"
+                        or report.coverage.get("scene_review_method") != "two-actual-reviewers-v1"
+                        or any(issue.get("severity") in ("major", "blocker") for issue in report.issues)
+                        or fact.id not in report.coverage.get("canon_fact_ids", [])):
+                        raise ValueError("Нет переносимого канонического подтверждения события")
+                    candidates = [c for c in data.canon_commits if c.scene_id == report.scene_id
+                                  and c.revision_id == report.revision_id and c.validation_id == report.id
+                                  and fact.id in c.fact_ids]
+                    if len(candidates) != 1 or candidates[0].parent_id != report.coverage.get("base_canon_head_id"):
+                        raise ValueError("Нет единственного исходного снимка канона")
+                    origin = candidates[0]
+                    branch = branches.get(origin.branch_id)
+                    if not branch or not branch.is_main:
+                        raise ValueError("Каноническое событие отсутствует в основной ветке")
+                    cursor, visited, found = branch.canon_head_id, set(), False
+                    while cursor and cursor not in visited:
+                        visited.add(cursor)
+                        node = commits.get(cursor)
+                        if (not node or node.branch_id != origin.branch_id
+                            or node.snapshot.get(report.scene_id, {}).get("accepted_revision_id") != report.revision_id
+                            or (node.scene_id == report.scene_id and fact.id not in node.fact_ids)):
+                            raise ValueError("Цепочка канона события повреждена")
+                        if node.id == origin.id:
+                            found = True
+                            break
+                        cursor = node.parent_id
+                    if not found or fact.id in verified_canonical_story_events:
+                        raise ValueError("Каноническая цепочка события не подтверждена")
+                    verified_canonical_story_events.add(fact.id)
+        elif bundle:
+            raise ValueError("Нет списка подтверждённых сюжетных событий")
     for branch in data.branches:
         if branch.parent_id and branch.parent_id not in branches:
             raise ValueError("Родитель ветки не найден")
@@ -2185,6 +2413,26 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             raise ValueError("Некорректный commit канона")
         if any(fact_id not in fact_ids for fact_id in commit.fact_ids):
             raise ValueError("Не найдено утверждение канона")
+        review = reports[commit.validation_id]
+        if "triage" in review.coverage:
+            proofs = [h for h in data.history if h.kind == "scene_triage"
+                      and h.data.get("archived_scene_triage_bundle", {}).get("report_id") == review.id]
+            if len(proofs) != 1:
+                raise ValueError("Нет доказательства источника замечаний")
+            from .review_triage import METHOD as TRIAGE_METHOD, build as build_triage, status as triage_status
+            triage = review.coverage["triage"]
+            incomplete, blocked = review.coverage.get("not_run"), review.coverage.get("blocked_facts")
+            if (not isinstance(triage, dict) or triage.get("version") != TRIAGE_METHOD
+                or not isinstance(incomplete, list) or not isinstance(blocked, list)):
+                raise ValueError("Не подтверждён разбор замечаний канона")
+            expected_triage = build_triage(review.issues, incomplete, blocked, revs[commit.revision_id].text)
+            if triage != expected_triage or review.status != "PASS" or triage_status(False, triage) != "PASS":
+                raise ValueError("Разбор замечаний канона изменён или содержит блокировки")
+            warnings = triage["soft_warnings"]
+            scene_snapshot = commit.snapshot.get(commit.scene_id)
+            if (not isinstance(scene_snapshot, dict)
+                or warnings and scene_snapshot.get("acknowledged_warning_digest") != manifest_hash(warnings)):
+                raise ValueError("Не подтверждено рассмотрение предупреждений")
         for sid, refs in commit.snapshot.items():
             if sid not in scenes or not isinstance(refs, dict):
                 raise ValueError("Некорректный снимок канона")
@@ -2226,7 +2474,8 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             ):
                 raise ValueError("Некорректная ревизия релиза")
             if item.get("document") is not None and (
-                item["document"] != revs[item["revision_id"]].document
+                item["document"] != (revs[item["revision_id"]].document
+                                     or text_doc(revs[item["revision_id"]].text, item["revision_id"]))
                 or manifest_hash(item["document"]) != item.get("document_sha256")
             ):
                 raise ValueError("Некорректное форматирование релиза")
@@ -2254,6 +2503,8 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
     for link in data.archived_decision_canon:
         correction_counts[link.accepted_fact_id] = correction_counts.get(link.accepted_fact_id, 0) + 1
     for f in data.facts:
+        if f.status == "accepted" and f.predicate.strip().casefold() == "story_event" and f.id not in verified_canonical_story_events:
+            raise ValueError("Принятые сюжетные события пока нельзя восстановить из архива")
         if f.basis_event_id is not None and f.basis_event_id not in events:
             raise ValueError("Источник знания отсутствует в проекте")
         if f.status not in (

@@ -300,7 +300,7 @@ export function RichScene({ projectId, initial }: { projectId: string; initial: 
       setError(e);
     }
   }
-  async function accept(report: Check | null) {
+  async function accept(report: Check | null, warningsAcknowledged = false) {
     if (
       !report ||
       report.status !== 'PASS' ||
@@ -331,6 +331,7 @@ export function RichScene({ projectId, initial }: { projectId: string; initial: 
           expected_revision_id: report.revision_id,
           check_id: report.id,
           expected_canon_head_id: main.canon_head_id,
+          ...(warningsAcknowledged ? { warnings_acknowledged: true } : {}),
         }),
       );
       if (revision.current === report.revision_id) {

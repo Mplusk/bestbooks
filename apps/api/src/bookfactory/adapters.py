@@ -467,17 +467,38 @@ class OllamaAdapter(ChatCompletionsAdapter):
 
     endpoint = "https://ollama.com/v1"
 
+    # Opt-in only. A caller using this must also record the setting with the
+    # request's frozen routing evidence. Unset retains the provider default.
+    structured_glm_reasoning_effort = None
+
     def incomplete(self, finish, actual, ident, usage):
         exc = ProviderError("incomplete")
+        exc.bookfactory_result = self.incomplete_details(finish, usage)
+        return exc
+
+    @staticmethod
+    def incomplete_details(finish, usage):
+        """Keep only bounded non-secret provider status and token counts."""
         allowed = {"length", "content_filter", "tool_calls", "stop"}
         details = {"provider_finish_reason": finish if isinstance(finish, str) and finish in allowed else "unknown"}
         if isinstance(usage, dict):
-            details["usage"] = {
-                key: value for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+            counters = {
+                key: value for key in ("prompt_tokens", "completion_tokens", "total_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens")
                 if type(value := usage.get(key)) is int and 0 <= value <= 2**63 - 1
             }
-        exc.bookfactory_result = details
-        return exc
+            input_details = usage.get("prompt_tokens_details")
+            if isinstance(input_details, dict):
+                cached = input_details.get("cached_tokens")
+                if type(cached) is int and 0 <= cached <= 2**63 - 1:
+                    counters["prompt_tokens_details"] = {"cached_tokens": cached}
+            extra = usage.get("completion_tokens_details")
+            if isinstance(extra, dict):
+                value = extra.get("reasoning_tokens")
+                if type(value) is int and 0 <= value <= 2**63 - 1:
+                    counters["completion_tokens_details"] = {"reasoning_tokens": value}
+            if counters:
+                details["usage"] = counters
+        return details
 
     def list_models(self):
         models = {item["id"]: item for item in self.models_response()}
@@ -513,6 +534,12 @@ class OllamaAdapter(ChatCompletionsAdapter):
         # Cloud inference has no native schema mode. Lower variability for JSON
         # and leave full local Pydantic validation to each caller.
         options = {"temperature": 0} if schema else {}
+        effort = self.structured_glm_reasoning_effort
+        if effort is not None:
+            if effort not in {"low", "high", "max"}:
+                raise ValueError("unsupported GLM reasoning effort")
+            if schema and model.casefold().partition(":")[0] in {"glm-5.3", "glm-5.3-flash"}:
+                options["reasoning_effort"] = effort
         if stream:
             options["stream_options"] = {"include_usage": True}
         return options

@@ -228,6 +228,10 @@ def stage(db, run, record, issues=None):
                 "candidate": candidate,
             }.items()
         }
+        from .voice_signals import METHOD as VOICE_METHOD, observations
+        if run.routing.get("voice_precheck_method") == VOICE_METHOD:
+            for key, text in (("previous", history[prev]), ("original", history[base]), ("candidate", candidate)):
+                report["statistics"][key]["voice_observations"] = observations(text)
         if candidate in history.values():
             raise ValueError("Правка возвращает уже встречавшийся вариант")
         new = words(candidate)
@@ -276,8 +280,103 @@ def editor_step(run):
     )
 
 
+def asymmetric_legacy_samples(db, run, edit, roles=("regression_previous", "regression_original")):
+    """Detect provable A/B disclosure in old structured style samples only."""
+    from .voice_signals import METHOD as VOICE_METHOD
+    routing = getattr(run, "routing", None) or {}
+    source = getattr(run, "source", None) or {}
+    if not isinstance(routing, dict) or not isinstance(source, dict):
+        return True
+    if routing.get("voice_precheck_method") == VOICE_METHOD:
+        return False
+    samples = []
+    nodes, overflow = 0, False
+    def collect(value, in_samples=False, depth=0):
+        nonlocal nodes, overflow
+        nodes += 1
+        if nodes > 2000 or depth > 40 or len(samples) > 500:
+            overflow = True
+            return
+        if isinstance(value, dict):
+            if in_samples and isinstance(value.get("text"), str) and value["text"]:
+                samples.append(value["text"])
+            for key, child in value.items():
+                if overflow or len(samples) > 500:
+                    overflow = True
+                    break
+                if key != "text":
+                    collect(child, in_samples or key == "samples", depth + 1)
+        elif isinstance(value, list):
+            for child in value:
+                if overflow or len(samples) > 500:
+                    overflow = True
+                    break
+                if in_samples and isinstance(child, str) and child:
+                    samples.append(child)
+                else:
+                    collect(child, in_samples, depth + 1)
+    for key in ("style", "voice", "style_cards"):
+        collect(source.get(key))
+    if overflow:
+        return True
+    if not samples:
+        return False
+    candidate = edit.get("candidate")
+    report = edit.get("regression") or {}
+    if not isinstance(candidate, str) or not isinstance(report, dict):
+        return True
+    for role in roles:
+        revision_id = report.get("previous_revision_id" if role == "regression_previous" else "baseline_revision_id")
+        revision = db.get(literature.Revision, revision_id) if revision_id else None
+        if not revision or revision.scene_id != run.scene_id or revision.sha256 != literature.digest(revision.text):
+            return True
+        if any(revision.text.count(sample) != candidate.count(sample) for sample in samples):
+            return True
+    return False
+
+
+def unsafe_legacy_revision(db, project_id, scene_id, revision_id):
+    """Keep old evidence visible but do not use a demonstrably unblind edit."""
+    from .jobs import Run
+    runs = db.scalars(select(Run).where(Run.project_id == project_id, Run.scene_id == scene_id,
+                                       Run.kind == "write").limit(501)).all()
+    if len(runs) > 500:
+        return True
+    for run in runs:
+        if not isinstance(run.steps, list) or len(run.steps) > 1000:
+            return True
+        edit = None
+        for step in run.steps or []:
+            if not isinstance(step, dict):
+                continue
+            if step.get("role") == "editor" and step.get("status") == "succeeded":
+                edit = step
+            elif (step.get("role") in {"regression_previous", "regression_original"}
+                  and step.get("result_revision_id") == revision_id and edit
+                  and asymmetric_legacy_samples(db, run, edit)):
+                return True
+    from .lqe_history import Decision
+    rows = list(db.execute(select(Decision, Run).join(Run, Decision.run_id == Run.id).where(
+        Decision.result_id == revision_id, Run.project_id == project_id,
+        Run.scene_id == scene_id, Run.kind == "compare").limit(501)))
+    if len(rows) > 500:
+        return True
+    for decision, run in rows:
+        if (decision.payload or {}).get("action") != "apply" or (decision.payload or {}).get("target") != "comparison":
+            continue
+        if not isinstance(run.steps, list) or len(run.steps) > 1000:
+            return True
+        proposal = next((step for step in run.steps if isinstance(step, dict)
+                         and step.get("role") == "author_proposal"), None)
+        if not proposal or asymmetric_legacy_samples(db, run, proposal, ("regression_previous",)):
+            return True
+    return False
+
+
 def comparison_input(db, run, role):
     edit = editor_step(run)
+    if asymmetric_legacy_samples(db, run, edit, (role,)):
+        raise HTTPException(409, "UNSAFE_LEGACY_BLIND")
     report = edit["regression"]
     ref = report[
         "previous_revision_id"
@@ -300,6 +399,20 @@ def comparison_input(db, run, role):
         )
         if k in run.source
     }
+    routing = getattr(run, "routing", {})
+    from .voice_signals import METHOD as VOICE_METHOD
+    if routing.get("voice_precheck_method") == VOICE_METHOD:
+        # A profile example may occur only in the original and disclose its
+        # orientation. Keep descriptive style rules, remove all samples.
+        def without_samples(value):
+            if isinstance(value, dict):
+                return {k: without_samples(v) for k, v in value.items() if k != "samples"}
+            if isinstance(value, list):
+                return [without_samples(v) for v in value]
+            return value
+        for key in ("style", "voice", "style_cards"):
+            if key in context:
+                context[key] = without_samples(context[key])
     context["quotation_guidance"] = (
         "Для каждой цитаты выбери уникальный дословный фрагмент внутри одного абзаца. "
         "Сохрани пробелы, тире, регистр, ё и пунктуацию. Для каждой цели цитируй "
@@ -309,9 +422,24 @@ def comparison_input(db, run, role):
         "добавь его в findings той же версии с цитатой, пересекающейся с цитатой цели. "
         "Если не можешь подтвердить недостаток, укажи uncertain, не угадывай."
     )
-    return blind_pair(
+    pair = blind_pair(
         text, edit["candidate"], edit["targets"], context, edit["labels"][role]
     )
+    from .voice_signals import comparison_reference, observations, reference_source, disclosed_approved_examples
+    if routing.get("voice_precheck_method") == VOICE_METHOD:
+        pair["context"]["voice_observations"] = {
+            side: observations(version) for side, version in pair["versions"].items()
+        }
+        origin = reference_source(db, run) if routing.get("voice_reference") else None
+        if origin and (examples := comparison_reference(routing.get("voice_reference"),
+                                            pair["versions"]["A"], pair["versions"]["B"], origin)):
+            pair["context"]["accepted_voice_examples"] = examples
+        elif examples := disclosed_approved_examples((routing.get("writer_context") or {}).get("approved_voice_examples"), run.source):
+            shared = [item for item in examples["samples"]
+                      if all(version.count(item["quote"]) == 1 for version in pair["versions"].values())]
+            if len(shared) >= 2:
+                pair["context"]["accepted_voice_examples"] = {**examples, "samples": shared}
+    return pair
 
 
 def compare(db, run, record):
@@ -330,6 +458,9 @@ def compare(db, run, record):
     report = copy.deepcopy(
         prior["regression"] if role == "regression_original" else edit["regression"]
     )
+    if asymmetric_legacy_samples(db, run, edit, (role,)):
+        report.update(status="REVIEW", reasons=["Старые образцы раскрывают сторону сравнения; нужна новая независимая проверка."])
+        return report
     local = role == "regression_previous"
     ref = report["previous_revision_id" if local else "baseline_revision_id"]
     values = policy(run)
@@ -449,6 +580,11 @@ def provisional(db, run):
 
 
 MAX_AUTOMATIC_EDIT_ATTEMPTS = 3
+MAX_PRIOR_EDITOR_RUNS = 200
+MAX_TARGET_WORDS = 100
+MAX_TARGET_PAIRS = 40
+MAX_HISTORICAL_STAGES = 250
+MAX_TARGET_COMPARISONS = 2000
 
 
 def editor_attempts(run):
@@ -468,6 +604,150 @@ def repair_limit_reason(run):
     limit = repair_limit(run)
     if editor_attempts(run) >= limit:
         return f"Достигнут предел автоматических этапов редактора для сцены: {limit}. Разберите оставшиеся замечания."
+    return None
+
+
+def _target_pairs(items):
+    pairs = set()
+    if not isinstance(items, list) or len(items) > MAX_TARGET_PAIRS:
+        return None
+    for item in items:
+        if not isinstance(item, dict):
+            return None
+        quote, category = item.get("quote"), item.get("category")
+        if (not isinstance(quote, str) or not quote.strip() or len(quote) > 8000
+            or not isinstance(category, str) or not category.strip() or len(category) > 200):
+            return None
+        pairs.add((quote, category.strip().casefold()))
+    return pairs
+
+
+def _same_editor_target(first, second):
+    quote, category = first
+    old_quote, old_category = second
+    if category != old_category:
+        return False
+    if quote == old_quote:
+        return True
+    current = [w.casefold().replace("ё", "е") for w in words(quote)]
+    previous = [w.casefold().replace("ё", "е") for w in words(old_quote)]
+    negations = {"не", "ни", "нет", "без", "нельзя", "никогда"}
+    if any(w in negations or (w.startswith("не") and len(w) > 4) for w in current + previous):
+        return False
+    if max(len(current), len(previous)) > MAX_TARGET_WORDS:
+        return None  # Cannot safely decide within the CPU bound.
+    if min(len(current), len(previous)) < 8:
+        return False
+    return SequenceMatcher(None, previous, current, autojunk=False).ratio() >= 0.88
+
+
+def _editor_targets_before(run, steps, revision_id):
+    from types import SimpleNamespace
+    if not isinstance(revision_id, str) or not revision_id:
+        return None
+    try:
+        return _target_pairs(targets(SimpleNamespace(source={"scene_revision_id": revision_id}, steps=steps)))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def _bounded_editor_history(steps):
+    if not isinstance(steps, list) or len(steps) > 1000:
+        return False
+    for step in steps:
+        if not isinstance(step, dict):
+            return False
+        if step.get("role") in ("continuity_reviewer", "style_reviewer"):
+            output = step.get("output")
+            if isinstance(output, dict) and isinstance(output.get("findings"), list) and len(output["findings"]) > MAX_TARGET_PAIRS:
+                return False
+        if step.get("role") in ("quality", "quality_verifier"):
+            quality = step.get("quality") or step.get("verification_quality") or {}
+            if isinstance(quality, dict) and isinstance(quality.get("evidence"), list) and len(quality["evidence"]) > MAX_TARGET_PAIRS:
+                return False
+    return True
+
+
+def cross_run_repair_reason(db, run):
+    """Stop a fourth editor stage for the same evidenced issue across runs.
+
+    A prior unknown remote outcome blocks immediately. Unattributable legacy
+    editor stages fail closed. Similarity is conservative and never used to
+    clear a finding or transfer a decision.
+    """
+    from .jobs import Run
+    if not _bounded_editor_history(run.steps):
+        return "Слишком много данных для надёжной проверки попыток редактора."
+    try:
+        current = _target_pairs(targets(run))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        current = None
+    if not current:
+        return "Нельзя надёжно определить замечания для редактора; автоматическая правка остановлена."
+    rows = db.scalars(select(Run).where(Run.project_id == run.project_id, Run.scene_id == run.scene_id,
+        Run.kind == "write").order_by(Run.created_at.desc(), Run.id).limit(MAX_PRIOR_EDITOR_RUNS + 1)).all()
+    if len(rows) > MAX_PRIOR_EDITOR_RUNS:
+        return "Слишком много прошлых запусков для надёжной проверки предела правок."
+    counts = {pair: 0 for pair in current}
+    total_stages = comparisons = 0
+    for old in rows:
+        steps = old.steps or []
+        if (not _bounded_editor_history(steps)
+            or not isinstance(old.source, dict) or not isinstance(old.routing, dict)):
+            return "Не удалось прочитать историю попыток редактора."
+        stages = {}
+        for index, step in enumerate(steps):
+            if not isinstance(step, dict):
+                return "Не удалось прочитать историю попыток редактора."
+            if step.get("role") != "editor":
+                continue
+            stage = step.get("stage_index")
+            stage = ("stage", stage) if type(stage) is int and stage >= 0 else ("legacy", index)
+            quotes, categories = step.get("target_quotes"), step.get("target_categories")
+            if quotes is not None or categories is not None:
+                if not isinstance(quotes, list) or not isinstance(categories, list) or len(quotes) != len(categories) or not quotes:
+                    return "Повреждены сведения о цели прежней попытки редактора."
+                pairs = _target_pairs([{"quote": q, "category": c} for q, c in zip(quotes, categories, strict=True)])
+            else:
+                pairs = _editor_targets_before(old, steps[:index], step.get("target_revision_id") or step.get("revision_id"))
+            if not pairs:
+                return "Не удалось установить цель прежней попытки редактора; автоматическая правка остановлена."
+            if step.get("error") == "unknown_remote_outcome" or step.get("status") == "unknown_remote_outcome":
+                comparisons += len(current) * len(pairs)
+                if comparisons > MAX_TARGET_COMPARISONS:
+                    return "Слишком много сопоставлений прошлых замечаний для безопасной проверки."
+                comparisons_result = [_same_editor_target(a, b) for a in current for b in pairs]
+                if None in comparisons_result:
+                    return "Длинную цитату нельзя безопасно сопоставить с прошлой попыткой."
+                if any(comparisons_result):
+                    return "Результат предыдущего вызова редактора неизвестен; повтор остановлен до разбора."
+            stages.setdefault(stage, set()).update(pairs)
+        sequence = (old.routing or {}).get("sequence", [])
+        if (old.status == "unknown_remote_outcome" and
+            (not isinstance(sequence, list) or type(old.stage) is not int or old.stage < 0 or old.stage >= len(sequence))):
+            return "Не удалось установить этап предыдущего запуска с неизвестным результатом."
+        if (old.status == "unknown_remote_outcome" and isinstance(sequence, list)
+            and type(old.stage) is int and 0 <= old.stage < len(sequence) and sequence[old.stage] == "editor"):
+            uncertain = _editor_targets_before(old, steps, (old.source or {}).get("scene_revision_id"))
+            comparisons += len(current) * len(uncertain or [])
+            if comparisons > MAX_TARGET_COMPARISONS:
+                return "Слишком много сопоставлений прошлых замечаний для безопасной проверки."
+            comparisons_result = [_same_editor_target(a, b) for a in current for b in (uncertain or [])]
+            if not uncertain or None in comparisons_result or any(comparisons_result):
+                return "Результат предыдущего вызова редактора неизвестен; повтор остановлен до разбора."
+        for pairs in stages.values():
+            total_stages += 1
+            comparisons += len(current) * len(pairs)
+            if total_stages > MAX_HISTORICAL_STAGES or comparisons > MAX_TARGET_COMPARISONS:
+                return "Слишком много прошлых попыток или сопоставлений замечаний."
+            for pair in current:
+                comparisons_result = [_same_editor_target(pair, prior) for prior in pairs]
+                if None in comparisons_result:
+                    return "Длинную цитату нельзя безопасно сопоставить с прошлой попыткой."
+                if any(comparisons_result):
+                    counts[pair] += 1
+    if any(count >= MAX_AUTOMATIC_EDIT_ATTEMPTS for count in counts.values()):
+        return "Достигнут предел трёх попыток исправить это замечание в разных запусках."
     return None
 
 
@@ -506,9 +786,10 @@ def repeated_reason(run):
             current = [w.casefold().replace("ё", "е") for w in words(quote)]
             previous = [w.casefold().replace("ё", "е") for w in words(old_quote)]
             negations = {"не", "ни", "нет", "без", "нельзя", "никогда"}
-            if any(w in negations for w in current + previous):
+            if any(w in negations or (w.startswith("не") and len(w) > 4) for w in current + previous):
                 continue
-            if min(len(current), len(previous)) >= 8 and SequenceMatcher(None, previous, current, autojunk=False).ratio() >= 0.88:
+            if (min(len(current), len(previous)) >= 8 and max(len(current), len(previous)) <= MAX_TARGET_WORDS
+                and SequenceMatcher(None, previous, current, autojunk=False).ratio() >= 0.88):
                 return "Замечание с похожей цитатой по тому же критерию; автоматическая правка остановлена до разбора."
     return None
 

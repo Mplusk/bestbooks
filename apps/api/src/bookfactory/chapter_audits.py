@@ -443,6 +443,9 @@ def audit_chapter(audit_id):
             manifest = work["manifest"]
             literary = manifest.get("kind") == lqe_chapters.KIND
             data = manifest
+            if literary and work["binding"].get("reasoning_effort") == "high":
+                # The value is pinned in the chapter evidence before dispatch.
+                api.structured_glm_reasoning_effort = "high"
             from .capabilities import generation_limits
             # A user-specified output limit is already validated when the
             # routing profile is saved. An absent catalog limit must not cap
@@ -474,9 +477,9 @@ def audit_chapter(audit_id):
                     # The default GLM reasoning level is max. Its thinking and
                     # report share this budget, so reserve space for both.
                     cap, output_limit = generation_limits(
-                        {**work["binding"], "output_limit": 32000},
-                        limits.get("context_tokens", 64000), 32000,
-                        unknown_output=32000, structured=True,
+                        {**work["binding"], "output_limit": 64000},
+                        limits.get("context_tokens", 64000), 64000,
+                        unknown_output=64000, structured=True,
                     )
                 data = {"chapter_title": manifest["chapter_title"], "scenes": [
                     {"revision_id": s["revision_id"], "title": s["title"], **s["source"]}
@@ -492,6 +495,15 @@ def audit_chapter(audit_id):
                 return payload, count <= cap * 0.9
 
             segmented = literary and work["segments"] is not None
+            passage_mode = (literary and not segmented
+                            and work["binding"].get("quote_protocol") == "chapter-passage-ids-v1")
+            if passage_mode:
+                from . import chapter_quotes
+                passages = chapter_quotes.catalog(manifest["scenes"])
+                if not passages:
+                    raise ProviderError("chapter_passages_unavailable")
+                system += chapter_quotes.INSTRUCTION
+                data["passage_catalog"] = passages
             if literary and not segmented and len(data["scenes"]) == 1:
                 # This restriction follows from the frozen prompt and is
                 # included in the token count before contacting the model.
@@ -501,6 +513,7 @@ def audit_chapter(audit_id):
                 segmented = literary and not fits and len(manifest["scenes"]) > 1 and not work["retry_instruction"]
             if segmented:
                 from .lqe_segments import request
+                passage_mode = False
                 system, data = request(manifest, work["segments"] or [])
                 if work["retry_instruction"]:
                     system += "\n" + work["retry_instruction"]
@@ -522,6 +535,17 @@ def audit_chapter(audit_id):
                 # The provider returned; only its structured response failed
                 # local validation. Do not retain response or manuscript text.
                 raise ProviderError("invalid_structured_output") from exc
+            if passage_mode:
+                from . import chapter_quotes
+                source_response = report
+                try:
+                    report = chapter_quotes.resolve(manifest, source_response)
+                except (ValueError, KeyError, TypeError):
+                    # Preserve the returned IDs as evidence. Final validation
+                    # yields INCONCLUSIVE without an automatic model retry.
+                    report = dict(source_response)
+                report["_passage_response"] = source_response
+                report["_passage_method"] = chapter_quotes.METHOD
             report["_actual_model"] = result.model
             report["_response_id"] = result.response_id
             if segmented:

@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, select, update
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
@@ -194,6 +194,7 @@ class Accept(BaseModel):
     expected_revision_id: str
     check_id: str
     expected_canon_head_id: str | None = None
+    warnings_acknowledged: StrictBool = False
 
 
 class PlanningCreate(BaseModel):
@@ -753,7 +754,27 @@ def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Dep
         or report.coverage.get("not_run")
     ):
         raise HTTPException(409, "Обязательные проверки не завершены")
+    from .review_triage import verified_warnings
+    try:
+        revision = db.get(Revision, report.revision_id)
+        if not revision:
+            raise ValueError("missing revision")
+        warnings = verified_warnings(report.coverage, report.issues, revision.text)
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise HTTPException(409, "Не подтверждён список предупреждений") from exc
+    if warnings and not body.warnings_acknowledged:
+        raise HTTPException(409, "Перед принятием рассмотрите предупреждения")
     require_current_scene_review_method(db, project_id, scene_id, report)
+    if report.coverage.get("story_events"):
+        # Verify the exact portable replay before changing any fact or head.
+        from .portable_story_event import capture
+        revision = db.get(Revision, report.revision_id)
+        try:
+            if not revision:
+                raise ValueError("missing revision")
+            capture(db, report, revision.text)
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise HTTPException(409, "Не подтверждены переносимые доказательства сюжетного события") from exc
     from .lqe_independent import require_latest_for_acceptance
     require_latest_for_acceptance(db, project_id, scene_id, obj.revision_id, report.created_at)
     from .branches import BranchHead, CanonCommit, main_branch
@@ -834,6 +855,8 @@ def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Dep
         }
         for h in heads
     }
+    if warnings:
+        snapshot[scene_id]["acknowledged_warning_digest"] = manifest_hash(warnings)
     commit = CanonCommit(
         id=uid(),
         project_id=project_id,
@@ -1224,6 +1247,10 @@ def require_current_scene_review_method(db, project_id, scene_id, report, *, req
     if (not rev or rev.scene_id != scene_id or not independent_scene_review(db, run, rev, selected, run.steps)
         or not all(model_name(selected[r].get("actual_model")) for r in selected)):
         raise HTTPException(409, "Не подтверждена независимость фактических моделей")
+    if run.routing.get("triage_method") == "triage-v1":
+        from .review_triage import reviewer_issues_match
+        if not reviewer_issues_match(report.issues, selected, rev.text):
+            raise HTTPException(409, "Не подтверждено происхождение замечаний проверяющих")
     from .extraction_quotes import verify as verify_selected_quotes, verify_input
     extractor_step = selected["extractor"]
     extractor_run = db.get(Run, extractor_step.get("origin_run_id")) if extractor_step.get("status") == "reused" else run
@@ -1240,6 +1267,7 @@ def require_current_scene_review_method(db, project_id, scene_id, report, *, req
     if anchor_incomplete or anchor_issues:
         raise HTTPException(409, "Не подтверждена полная проверка привязок")
     verify_reviewed_proposals(db, project_id, rev, selected["extractor"], report.coverage.get("canon_fact_ids"))
+    story_quotes = verify_story_events(db, project_id, report, run, selected)
     from .fact_span_coverage import METHOD, assess, manifest
     method = run.routing.get("extraction_span_method")
     span_summary = report.coverage.get("extraction_span_coverage")
@@ -1249,7 +1277,7 @@ def require_current_scene_review_method(db, project_id, scene_id, report, *, req
         try:
             incomplete, omissions, current_summary = assess(
                 rev.text, selected["extractor"].get("output", {}).get("facts", []),
-                selected, manifest(rev.text),
+                selected, manifest(rev.text), story_quotes,
             )
         except (TypeError, ValueError):
             raise HTTPException(409, "Не подтверждена проверка полноты извлечения")
@@ -1260,6 +1288,36 @@ def require_current_scene_review_method(db, project_id, scene_id, report, *, req
 
         if not decision_review_provenance(run.source, run.steps, selected, run.id, report.coverage):
             raise HTTPException(409, "Не подтверждена независимая проверка исправленных фактов")
+
+
+def verify_story_events(db, project_id, report, run, selected):
+    from .semantic import Entity
+    from .story_event_review import PREDICATE, assess_story_event
+
+    allowed = report.coverage.get("canon_fact_ids", [])
+    facts = db.scalars(select(Fact).where(Fact.project_id == project_id, Fact.id.in_(allowed))).all()
+    facts = [fact for fact in facts if fact.predicate.strip().casefold() == PREDICATE]
+    saved = report.coverage.get("story_events", [])
+    if not facts and not saved:
+        return []
+    if (not isinstance(saved, list) or len(saved) != len(facts)
+        or report.coverage.get("story_event_run_id") != run.id):
+        raise HTTPException(409, "Не подтверждено происхождение сюжетных событий")
+    frame = run.source.get("world", {}).get("frame")
+    by_fact = {item.get("fact_id"): item for item in saved if isinstance(item, dict)}
+    if len(by_fact) != len(saved):
+        raise HTTPException(409, "Повтор доказательств сюжетного события")
+    quotes = []
+    for fact in facts:
+        evidence = by_fact.get(fact.id) or {}
+        actor = db.get(Entity, evidence.get("actor_id"))
+        if not actor:
+            raise HTTPException(409, "Не подтверждён участник сюжетного события")
+        missing, issues, current = assess_story_event(fact, actor, frame, run.source, selected, run)
+        if missing or issues or current != evidence:
+            raise HTTPException(409, "Повреждено подтверждение сюжетного события")
+        quotes.append(fact.quote)
+    return quotes
 
 
 def verify_reviewed_proposals(db, project_id, revision, extractor, allowed):
@@ -1310,6 +1368,9 @@ def independent_scene_review(db, run, revision, selected, steps):
     if not distinct_scene_reviewers(*reviewers):
         return False
     if not any(distinct_scene_reviewers(producer, reviewer) for reviewer in reviewers):
+        return False
+    from .lqe_edits import unsafe_legacy_revision
+    if revision.source in {"ai", "reviewed_edit"} and unsafe_legacy_revision(db, run.project_id, run.scene_id, revision.id):
         return False
     if revision.source != "ai":
         return True
@@ -1488,7 +1549,8 @@ def final_validate(
             if not valid:
                 incomplete.append(role + "_evidence")
             issues.append(
-                {**finding, "evidence_status": "verified_quote" if valid else "INVALID_EVIDENCE"}
+                {**finding, "evidence_status": "verified_quote" if valid else "INVALID_EVIDENCE",
+                 **({"reviewer_role": role} if run is not None and run.routing.get("triage_method") == "triage-v1" else {})}
             )
     continuity = selected.get("continuity_reviewer", {}).get("output", {})
     for protected in source.get("protected", []):
@@ -1562,6 +1624,58 @@ def final_validate(
     if len(set(candidate_ids)) != len(candidate_ids) or len(proposals) != len(candidate_ids):
         incomplete.append("extraction_evidence")
     extracted_facts = extracted.get("output", {}).get("facts", [])
+    from .story_event_review import PREDICATE as story_event, assess_story_event
+
+    story_events = []
+    expected_story_events = sorted((f.subject, f.quote or "", f.value) for f in proposals.values()
+                                   if f.predicate.strip().casefold() == story_event)
+    if len(set(expected_story_events)) != len(expected_story_events):
+        incomplete.append("duplicate_story_event")
+    for role in ("continuity_reviewer", "style_reviewer"):
+        rows = selected.get(role, {}).get("output", {}).get("story_event_assessments", [])
+        if (not isinstance(rows, list) or any(not isinstance(row, dict) or
+            any(not isinstance(row.get(k), str) for k in ("subject", "quote", "value")) for row in rows)
+            or sorted((row["subject"], row["quote"], row["value"]) for row in rows) != expected_story_events):
+            incomplete.append(role + "_story_event_coverage")
+    for fact in proposals.values():
+        if fact.predicate.strip().casefold() != story_event:
+            continue
+        frozen_world = run.routing.get("story_event_world_snapshot") if run else None
+        if not isinstance(frozen_world, dict) or manifest_hash(frozen_world) != source.get("world", {}).get("source_hash"):
+            incomplete.append("story_event_world_snapshot")
+            blocked(fact, "story_event_world_snapshot")
+            continue
+        subjects = list(entity_names.get(entity_name_key(fact.subject), {}).values())
+        if (len(subjects) != 1 or not scoped or scoped.get("at") is None
+            or scoped.get("reading_order") is None or has_scene_anchors
+            or any(e.kind == "rule" for e in entities)):
+            incomplete.append("story_event_scope")
+            blocked(fact, "story_event_scope")
+            continue
+        actor = subjects[0]
+        names = {entity_name_key(name) for name in [actor.name, *(actor.aliases or [])]}
+        state = project_state(
+            [event for event in events if event.entity_id == actor.id and event.predicate == "status"],
+            scoped.get("at") if scoped else None, scoped.get("layer", "reality") if scoped else "reality",
+            scoped.get("reading_order") if scoped else None, scoped.get("calendar_id", "story") if scoped else "story",
+        )
+        statuses = [item["value"] for item in state["items"]]
+        statuses.extend(item["value"] for item in source.get("canon", [])
+                        if entity_name_key(item["subject"]) in names and item["predicate"].strip().casefold() == "status")
+        if state["uncertain"] or any(value.strip().casefold() not in
+                                     {"жив", "жива", "живой", "живая", "alive"} for value in statuses):
+            incomplete.append("story_event_actor_status")
+            blocked(fact, "story_event_actor_status")
+            continue
+        missing, problems, verified = assess_story_event(fact, actor, scoped, source, selected, run)
+        incomplete.extend(missing)
+        issues.extend(problems)
+        for reason in missing:
+            blocked(fact, reason)
+        if problems:
+            blocked(fact, "story_event_review_failed")
+        if verified:
+            story_events.append(verified)
     span_summary = None
     if run is not None and run.routing.get("extraction_span_method"):
         from .fact_span_coverage import METHOD, assess, manifest
@@ -1569,7 +1683,8 @@ def final_validate(
         try:
             if run.routing["extraction_span_method"] != METHOD or source.get("text") != rev.text:
                 raise ValueError("unsupported coverage method or revision")
-            missing, omissions, span_summary = assess(rev.text, extracted_facts, selected, manifest(rev.text))
+            quotes = [proposals[event["fact_id"]].quote for event in story_events]
+            missing, omissions, span_summary = assess(rev.text, extracted_facts, selected, manifest(rev.text), quotes)
             incomplete.extend(missing)
             issues.extend(omissions)
         except (TypeError, ValueError):
@@ -1650,6 +1765,10 @@ def final_validate(
             blocked(fact, "ambiguous_or_unknown_entity")
             continue
         predicate = fact.predicate.strip().casefold()
+        if predicate == story_event:
+            if any(event["fact_id"] == fact.id for event in story_events):
+                accepted_candidates.append(fact.id)
+            continue
         if predicate == occurrence:
             if has_scene_anchors and anchor is None:
                 incomplete.append("fact_time_anchor_missing")
@@ -1949,15 +2068,27 @@ def final_validate(
             candidate_snapshot = build(project_id, scene_id, run.id, rev, wanted_hash, extracted, applicable, issues)
         except (ValueError, TypeError, KeyError):
             incomplete.append("candidate_snapshot_invalid")
+    triage = None
+    if run is not None:
+        triage_method = run.routing.get("triage_method")
+        if triage_method == "triage-v1":
+            from .review_triage import build as build_triage
+            triage = build_triage(issues, incomplete, blocked_facts, rev.text)
+        elif triage_method is not None:
+            incomplete.append("unsupported_triage_method")
     status = (
         "STALE"
         if stale
         else "FAIL"
-        if any(i.get("severity") in ("major", "blocker") for i in issues)
+        if (any(i.get("severity") in ("major", "blocker") for i in issues)
+            or triage and any(item["source"] == "issue" for item in triage["hard_blockers"]))
         else "INCONCLUSIVE"
         if incomplete
         else "PASS"
     )
+    if triage is not None:
+        from .review_triage import status as triage_status
+        status = triage_status(stale, triage)
     from .branches import get_branch
 
     target = (
@@ -1986,6 +2117,8 @@ def final_validate(
             "Проверка опирается на зарегистрированные данные и вероятностные отзывы моделей; она не гарантирует литературное качество или отсутствие пропусков."
         ],
     }
+    if triage is not None:
+        coverage["triage"] = triage
     if independent_review is not None:
         coverage["independent_review"] = independent_review
         coverage["scene_review_method"] = "two-actual-reviewers-v1"
@@ -2022,6 +2155,9 @@ def final_validate(
             "оценены вероятностно двумя ролями, которые могут использовать одну модель. "
             "Они не устанавливают длительное состояние мира."
         )
+    if story_events:
+        coverage["story_events"] = story_events
+        coverage["story_event_run_id"] = run.id
     db.add(report)
     db.flush()
     return validation_json(report)

@@ -29,12 +29,18 @@ def test_legacy_audit_archive_roundtrip_preserves_original_snapshot(isolated_eng
         with f.begin() as db:
             db.add(BookAudit(id=literature.uid(), project_id=project, book_id=book,
                 status='INCONCLUSIVE', manifest=manifest, manifest_sha256=digest,
-                report={'manifest_sha256': digest, 'problems': ['old']}, binding={}))
+                report={'manifest_sha256': digest, 'problems': ['old']},
+                binding={'provider': 'ollama', 'model': 'primary', 'reasoning_effort': 'high', 'quote_protocol': 'chapter-passage-ids-v1', 'api_key': 'secret-test'},
+                verification_binding={'provider': 'ollama', 'model': 'review', 'reasoning_effort': 'high', 'quote_protocol': 'chapter-passage-ids-v1', 'api_key': 'secret-test'}))
         exported = c.get(f'/api/v1/projects/{project}/archive-export')
         assert exported.status_code == 200
         with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
             payload = json.loads(archive.read('project.json'))
             meta = json.loads(archive.read('manifest.json'))
+        assert payload['audits'][0]['binding']['reasoning_effort'] == 'high'
+        assert payload['audits'][0]['verification_binding']['reasoning_effort'] == 'high'
+        assert payload['audits'][0]['binding']['quote_protocol'] == payload['audits'][0]['verification_binding']['quote_protocol'] == 'chapter-passage-ids-v1'
+        assert 'secret-test' not in json.dumps(payload)
         for key in ('primary_status', 'primary_error', 'primary_report', 'verification_binding',
                     'verification_status', 'verification_report', 'archived_original'):
             payload['audits'][0].pop(key, None)
@@ -149,7 +155,8 @@ def test_history_roundtrip_is_inert_and_strips_credentials(isolated_engine):
                     chapter_id=chapter.id,
                     branch_id=branch.id,
                     status="queued",
-                    binding={"provider": "openai", "model": "model-x", "api_key": "secret-audit"},
+                    binding={"provider": "openai", "model": "model-x", "reasoning_effort": "high", "quote_protocol": "chapter-passage-ids-v1", "api_key": "secret-audit"},
+                    verification_binding={"provider": "ollama", "model": "verifier", "reasoning_effort": "high", "quote_protocol": "chapter-passage-ids-v1", "api_key": "secret-verifier"},
                     manifest={},
                     manifest_sha256="0" * 64,
                     audit_phase="verification", primary_status="PASS",
@@ -181,6 +188,8 @@ def test_history_roundtrip_is_inert_and_strips_credentials(isolated_engine):
         )
         chapter_history = next(item['data'] for item in parsed['history'] if item['kind'] == 'chapter_audit')
         assert chapter_history['audit_phase'] == 'verification'
+        assert chapter_history['reasoning_effort'] == chapter_history['verification_reasoning_effort'] == 'high'
+        assert chapter_history['quote_protocol'] == chapter_history['verification_quote_protocol'] == 'chapter-passage-ids-v1'
         assert chapter_history['content']['primary_report']['segments'][0]['output']['coverage'][0]['quote'] == 'Литературный текст'
         assert chapter_history['content']['verification_report']['segments'][0]['output']['_actual_model'] == 'verifier'
         restored = c.post(
@@ -197,6 +206,11 @@ def test_history_roundtrip_is_inert_and_strips_credentials(isolated_engine):
         assert {x["kind"] for x in items} == {"run", "campaign", "chapter_audit"} and all(
             x["read_only"] for x in items
         )
+        restored_chapter = next(x['data'] for x in items if x['kind'] == 'chapter_audit')
+        assert restored_chapter['reasoning_effort'] == restored_chapter['verification_reasoning_effort'] == 'high'
+        assert restored_chapter['quote_protocol'] == restored_chapter['verification_quote_protocol'] == 'chapter-passage-ids-v1'
+        assert 'reasoning_effort' not in history.safe_data('chapter_audit', {'reasoning_effort': 'secret-audit'}, True)
+        assert 'quote_protocol' not in history.safe_data('chapter_audit', {'quote_protocol': 'secret-audit'}, True)
         run_history = next(x for x in items if x["kind"] == "run")
         assert (
             run_history["data"]["scene_id"] != s["id"]
@@ -229,3 +243,36 @@ def test_history_roundtrip_is_inert_and_strips_credentials(isolated_engine):
                 )
                 == 0
             )
+
+
+def test_finding_review_blocks_archive_until_portable(isolated_engine):
+    from bookfactory.campaigns import Chapter
+    from bookfactory.chapter_audits import ChapterAudit
+    from bookfactory.chapter_finding_adjudication import FindingReview
+    from bookfactory.branches import main_branch
+    f = sessionmaker(isolated_engine, expire_on_commit=False)
+    app = FastAPI()
+    app.include_router(literature.router, prefix='/api/v1')
+    def override():
+        with f() as db:
+            yield db
+    app.dependency_overrides[get_db] = override
+    with TestClient(app) as c:
+        project = c.post('/api/v1/projects', json={'title': 'Книга'}).json()['id']
+        other = c.post('/api/v1/projects', json={'title': 'Другая книга'}).json()['id']
+        book = c.post(f'/api/v1/projects/{project}/books', json={'title': 'Книга'}).json()['id']
+        with f.begin() as db:
+            chapter = Chapter(id=literature.uid(), project_id=project, book_id=book, title='Глава', order=0)
+            db.add(chapter)
+            db.flush()
+            audit = ChapterAudit(id=literature.uid(), project_id=project, chapter_id=chapter.id,
+                branch_id=main_branch(db, project).id, status='FAIL', binding={}, manifest={}, manifest_sha256='0'*64,
+                fence=0, lease=0, due=0)
+            db.add(audit)
+            db.flush()
+            db.add(FindingReview(id=literature.uid(), project_id=project, audit_id=audit.id, side='primary',
+                status='succeeded', snapshot={}, snapshot_sha256='1'*64, result={}, fence=0, lease=0, due=0,
+                created_at=1))
+        for suffix in ('', '?include_evidence=true', '?include_history_payload=true'):
+            assert c.get(f'/api/v1/projects/{project}/archive-export' + suffix).status_code == 409
+        assert c.get(f'/api/v1/projects/{other}/archive-export').status_code == 200

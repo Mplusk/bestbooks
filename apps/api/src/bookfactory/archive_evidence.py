@@ -142,7 +142,7 @@ def proof_index(data):
 def check_routing(routing):
     allowed = {"provider", "model", "connection_id", "family", "output_limit", "input_limit",
                "shared_window", "capability_revision", "credential_generation", "catalog_output_limit",
-               "resolved_model", "reasons", "fallbacks"}
+               "resolved_model", "reasons", "fallbacks", "reasoning_effort", "extraction_output_default"}
     if (not isinstance(routing, dict) or set(routing) - {"bindings", "configuration"}
         or not isinstance(routing.get("bindings"), dict)
         or not isinstance(routing.get("configuration", {}), dict)
@@ -157,6 +157,9 @@ def check_routing(routing):
                 or not isinstance(target.get("reasons", []), list)
                 or any(not isinstance(reason, str) for reason in target.get("reasons", []))):
                 raise ValueError("Неизвестные поля назначения модели")
+            if ("reasoning_effort" in target and target["reasoning_effort"] != "high"
+                or "extraction_output_default" in target and target["extraction_output_default"] != 64000):
+                raise ValueError("Неизвестная политика извлечения")
 
 
 def chain_digest(db, project_id, row):

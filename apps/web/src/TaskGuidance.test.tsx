@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { afterEach, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
 import type { Job } from './api';
 import { TaskGuidance } from './TaskGuidance';
 
@@ -74,4 +74,104 @@ it('explains passing evidence without promising acceptance', () => {
   show({ ...base, status: 'succeeded', steps: [{ role: 'final_validate', status: 'PASS', output: { status: 'PASS', issues: [], coverage: { not_run: [] } } }] });
   expect(screen.getByText('Итоговая проверка пройдена')).toBeTruthy();
   expect(screen.getByText(/Сервер повторно сверит текущую версию и канон/)).toBeTruthy();
+});
+
+it('shows triage blockers, warnings and matching canon evidence without offering unsupported decisions', () => {
+  show({ ...base, steps: [{ role: 'final_validate', status: 'FAIL', output: {
+    status: 'FAIL', coverage: {
+      not_run: ['story_event_scope'], blocked_facts: [],
+      source_manifest: { world: { states: [
+        { id: 'event-1', entity: 'Письмо', predicate: 'holder', value: 'Соня' },
+        { id: 'event-2', entity: 'Письмо', predicate: 'holder', value: 'Тим' },
+      ] } },
+      triage: { version: 'triage-v1', hard_blockers: [
+        { source: 'issue', category: 'FORMAL_CANON', severity: 'major', description: 'Владельцы различаются', quote: 'Письмо у Тима', source_ids: ['event-1'] },
+        { source: 'missing_check', code: 'story_event_scope' },
+      ], soft_warnings: [{ source: 'issue', severity: 'minor', description: 'Возможно, длинная фраза', quote: 'Длинная фраза' }] },
+    }, issues: [],
+  } }] });
+  expect(screen.getByText('Возможное противоречие канону')).toBeTruthy();
+  expect(screen.getByText('Письмо у Тима')).toBeTruthy();
+  expect(screen.getByText('Письмо · holder · Соня')).toBeTruthy();
+  expect(screen.queryByText('Письмо · holder · Тим')).toBeNull();
+  expect(screen.getByText('Не удалось подтвердить участников или границы сюжетного события.')).toBeTruthy();
+  expect(screen.getByText('Предупреждения, не помеченные как существенные (1)')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /принять|игнорировать/i })).toBeNull();
+});
+
+it('shows every substantial finding from older reports, including more than five', () => {
+  show({ ...base, steps: [{ role: 'final_validate', status: 'FAIL', output: {
+    status: 'FAIL', issues: Array.from({ length: 6 }, (_, index) => ({ severity: 'major', description: `Замечание ${index + 1}` })), coverage: { not_run: [] },
+  } }] });
+  expect(screen.getByText('Существенные замечания: 6')).toBeTruthy();
+  expect(screen.getByText('Замечание 6')).toBeTruthy();
+});
+
+it('does not invent a canon value when a conflict has no matching source in the snapshot', () => {
+  show({ ...base, steps: [{ role: 'final_validate', status: 'FAIL', output: {
+    status: 'FAIL', issues: [{ category: 'FORMAL_CANON', severity: 'major', description: 'Конфликт', quote: 'Письмо у Тима', source_ids: ['unknown'] }],
+    coverage: { not_run: [], source_manifest: { world: { states: [{ id: 'other', entity: 'Письмо', value: 'Соня' }] } } },
+  } }] });
+  expect(screen.getByText(/Само состояние канона в этом отчёте не приведено/)).toBeTruthy();
+  expect(screen.queryByText('Письмо · Соня')).toBeNull();
+});
+
+it('opens only a matching extraction for review without recording an author decision', () => {
+  const onDecision = vi.fn();
+  const job: Job = { ...base, steps: [
+    { role: 'extractor', status: 'succeeded', target_revision_id: 'rev', extraction: { ids: ['f'], rejected: [] } },
+    { role: 'final_validate', status: 'FAIL', output: { status: 'FAIL', revision_id: 'rev',
+      coverage: { blocked_facts: [{ fact_id: 'f', subject: 'Тим', quote: 'Тим дома.', reason: 'ambiguous_or_unknown_entity' }] } } },
+  ] };
+  render(<MemoryRouter><TaskGuidance job={job} currentRevisionId="rev" onDecision={onDecision} /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', { name: 'Разобрать исправление утверждения' }));
+  expect(onDecision).toHaveBeenCalledWith('f', 'correct_assertion');
+  fireEvent.click(screen.getByRole('button', { name: 'Разобрать неточное извлечение' }));
+  expect(onDecision).toHaveBeenCalledWith('f', 'reject_inaccurate');
+  expect(screen.getByText(/Отдельного действия «игнорировать как художественный приём» пока нет/)).toBeTruthy();
+});
+
+it('does not offer an extraction decision when the report and extraction revisions differ', () => {
+  const onDecision = vi.fn();
+  const job: Job = { ...base, steps: [
+    { role: 'extractor', status: 'succeeded', target_revision_id: 'old', extraction: { ids: ['f'] } },
+    { role: 'final_validate', status: 'FAIL', output: { revision_id: 'new', coverage: { blocked_facts: [{ fact_id: 'f', quote: 'Цитата' }] } } },
+  ] };
+  render(<MemoryRouter><TaskGuidance job={job} currentRevisionId="new" onDecision={onDecision} /></MemoryRouter>);
+  expect(screen.queryByRole('button', { name: 'Разобрать исправление утверждения' })).toBeNull();
+  expect(onDecision).not.toHaveBeenCalled();
+});
+
+it('marks a changed scene as stale and hides the author-decision shortcut', () => {
+  const job: Job = { ...base, steps: [
+    { role: 'extractor', status: 'succeeded', target_revision_id: 'old', extraction: { ids: ['f'] } },
+    { role: 'final_validate', status: 'FAIL', output: { revision_id: 'old', coverage: { blocked_facts: [{ fact_id: 'f', quote: 'Цитата' }] } } },
+  ] };
+  render(<MemoryRouter><TaskGuidance job={job} bookId="book" currentRevisionId="new" onDecision={vi.fn()} /></MemoryRouter>);
+  expect(screen.getByText(/Текст сцены изменился после проверки/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Разобрать исправление утверждения' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Подготовить точечную правку' })).toBeNull();
+});
+
+it('carries the exact quotation, report revision and comment only in the comparison draft', () => {
+  const job: Job = { ...base, steps: [{ role: 'final_validate', status: 'FAIL', output: {
+    revision_id: 'rev', status: 'FAIL', issues: [{ severity: 'major', description: 'Проверить место', quote: 'Цитата' }], coverage: {},
+  } }] };
+  function Target() { const state = useLocation().state as { comparisonDraft: { revision: string; quote: string; comment: string } }; return <p>{JSON.stringify(state.comparisonDraft)}</p>; }
+  render(<MemoryRouter initialEntries={['/old']}><Routes>
+    <Route path="/old" element={<TaskGuidance job={job} bookId="book" currentRevisionId="rev" />} />
+    <Route path="/runs" element={<Target />} />
+  </Routes></MemoryRouter>);
+  fireEvent.click(screen.getByRole('link', { name: 'Подготовить точечную правку' }));
+  expect(screen.getByText(/"revision":"rev","quote":"Цитата","comment":"Проверить место"/)).toBeTruthy();
+});
+
+it('does not offer correction or comparison when the current scene revision is unknown', () => {
+  const job: Job = { ...base, steps: [
+    { role: 'extractor', status: 'succeeded', target_revision_id: 'rev', extraction: { ids: ['f'] } },
+    { role: 'final_validate', status: 'FAIL', output: { revision_id: 'rev', coverage: { blocked_facts: [{ fact_id: 'f', quote: 'Цитата' }] } } },
+  ] };
+  render(<MemoryRouter><TaskGuidance job={job} bookId="book" onDecision={vi.fn()} /></MemoryRouter>);
+  expect(screen.queryByRole('button', { name: 'Разобрать исправление утверждения' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Подготовить точечную правку' })).toBeNull();
 });

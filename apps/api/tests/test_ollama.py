@@ -89,6 +89,33 @@ def test_structured_response_uses_prompt_and_keeps_actual_identity():
         api.close()
 
 
+def test_glm_reasoning_effort_is_opt_in_and_limited_to_structured_glm():
+    sent = []
+
+    def handle(request):
+        body = json.loads(request.content)
+        sent.append(body)
+        return httpx.Response(200, json={"id": "fixture", "model": body["model"],
+            "choices": [{"message": {"content": '{"ok":true}'}, "finish_reason": "stop"}]})
+
+    api = adapter(handle)
+    try:
+        schema = {"type": "object"}
+        api.generate("glm-5.3", "chatCompletions", "test", "x", 64000, schema)
+        api.structured_glm_reasoning_effort = "high"
+        api.generate("glm-5.3", "chatCompletions", "test", "x", 64000, schema)
+        api.generate("glm-5.3-flash", "chatCompletions", "test", "x", 64000, schema)
+        api.generate("glm-5.3", "chatCompletions", "test", "x", 64000)
+        api.generate("deepseek-v4-pro", "chatCompletions", "test", "x", 64000, schema)
+        assert all(body["max_tokens"] == 64000 for body in sent)
+        assert [body.get("reasoning_effort") for body in sent] == [None, "high", "high", None, None]
+        api.structured_glm_reasoning_effort = "unsupported"
+        with pytest.raises(ValueError):
+            api.generate("glm-5.3", "chatCompletions", "test", "x", 64000, schema)
+    finally:
+        api.close()
+
+
 def test_stream_exposes_only_content_and_preserves_returned_identity():
     def handle(request):
         body = json.loads(request.content)
@@ -125,6 +152,89 @@ def test_incomplete_response_exposes_only_bounded_diagnostics():
         assert "private" not in repr(exc.value.bookfactory_result)
     finally:
         api.close()
+
+
+def test_extractor_incomplete_diagnostics_survive_job_call_without_private_data(monkeypatch):
+    from types import SimpleNamespace
+    from bookfactory import jobs
+
+    api = adapter(lambda _: httpx.Response(200, json={
+        "model": "glm-5.3-flash", "id": "fixture", "choices": [{
+            "message": {"content": "private manuscript", "reasoning_content": "private thought"},
+            "finish_reason": "length"}],
+        "usage": {"completion_tokens": 16000, "prompt_tokens": 300,
+                  "completion_tokens_details": {"reasoning_tokens": 15000, "private": "secret"}},
+    }))
+    monkeypatch.setattr(jobs, "adapter", lambda _: api)
+    with pytest.raises(ProviderError, match="^incomplete$") as error:
+        jobs.call({"model": "glm-5.3-flash", "family": "chatCompletions", "input_limit": 16000},
+                  SimpleNamespace(provider="ollama"), "extractor", {"text": "private"}, "", [])
+    evidence = error.value.bookfactory_result
+    assert evidence["transport"] == "provider"
+    assert evidence["provider_finish_reason"] == "length"
+    assert evidence["usage"] == {"completion_tokens": 16000, "prompt_tokens": 300,
+                                 "completion_tokens_details": {"reasoning_tokens": 15000}}
+    assert "private" not in repr(evidence) and "secret" not in repr(evidence)
+    assert OllamaAdapter.incomplete_details("secret", {"completion_tokens": True}) == {"provider_finish_reason": "unknown"}
+
+
+def test_frozen_flash_extractor_budget_and_effort_preserve_explicit_limits(monkeypatch):
+    from types import SimpleNamespace
+    from bookfactory import jobs
+    from bookfactory.archive_evidence import check_routing
+
+    binding = {"provider": "ollama", "model": "glm-5.3-flash", "family": "chatCompletions",
+               "input_limit": 16000, "reasoning_effort": "high", "extraction_output_default": 64000}
+    assert generation_limits(binding, 64000, 8000, structured=True) == (16000, 64000)
+    assert generation_limits({**binding, "output_limit": 12000}, 64000, 8000, structured=True)[1] == 12000
+    assert generation_limits({**binding, "catalog_output_limit": 20000}, 64000, 8000, structured=True)[1] == 20000
+    assert generation_limits(binding, 64000, 10000, structured=True, limits_version=1)[1] == 10000
+    check_routing({"bindings": {"extractor": binding}})
+    sent = []
+    def handle(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"model": "glm-5.3-flash", "id": "fixture", "choices": [{
+            "message": {"content": '{"facts": []}'}, "finish_reason": "stop"}]})
+    api = adapter(handle)
+    monkeypatch.setattr(jobs, "adapter", lambda _: api)
+    jobs.call(binding, SimpleNamespace(provider="ollama"), "extractor", {"text": "Текст."}, "", [])
+    assert sent[0]["max_tokens"] == 64000 and sent[0]["reasoning_effort"] == "high"
+
+
+def test_ollama_glm_style_explicit_budget_is_not_silently_truncated(monkeypatch):
+    from types import SimpleNamespace
+    from bookfactory import jobs
+
+    binding = {"provider": "ollama", "model": "glm-5.3", "family": "chatCompletions",
+               "input_limit": 100000, "output_limit": 64000, "reasoning_effort": "high"}
+    assert generation_limits(binding, 100000, 16000, structured=True, limits_version=1)[1] == 64000
+    assert generation_limits({**binding, "catalog_output_limit": 20000}, 100000, 16000, structured=True)[1] == 20000
+    assert generation_limits({**binding, "output_limit": 8000}, 100000, 16000, structured=True)[1] == 8000
+    assert generation_limits({**binding, "shared_window": 70000}, 100000, 16000, structured=True)[0] == 3952
+    sent = []
+    def handle(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"model": "glm-5.3", "choices": [{
+            "message": {"content": "unfinished"}, "finish_reason": "length"}],
+            "usage": {"completion_tokens": 64000}})
+    api = adapter(handle)
+    monkeypatch.setattr(jobs, "adapter", lambda _: api)
+    with pytest.raises(ProviderError, match="incomplete") as error:
+        jobs.call(binding, SimpleNamespace(provider="ollama"), "style_reviewer", {"text": "Текст."}, "", [],
+                  configuration={"limits": {"version": 1, "values": {"review_output": 16000}}})
+    assert sent[0]["max_tokens"] == 64000 and sent[0]["reasoning_effort"] == "high"
+    assert error.value.bookfactory_result["requested_output_limit"] == 64000
+    # Older frozen routes did not select an effort: resume honors their
+    # explicit output budget without retroactively claiming a high setting.
+    sent.clear()
+    api = adapter(handle)
+    monkeypatch.setattr(jobs, "adapter", lambda _: api)
+    old_binding = {k: v for k, v in binding.items() if k != "reasoning_effort"}
+    with pytest.raises(ProviderError, match="incomplete") as old_error:
+        jobs.call(old_binding, SimpleNamespace(provider="ollama"), "style_reviewer", {"text": "Текст."}, "", [],
+                  configuration={"limits": {"version": 1, "values": {"review_output": 16000}}})
+    assert sent[0]["max_tokens"] == 64000 and "reasoning_effort" not in sent[0]
+    assert old_error.value.bookfactory_result["requested_output_limit"] == 64000
 
 
 @pytest.mark.parametrize("status, reply, finish, code", [
@@ -191,3 +301,19 @@ def test_ollama_deepseek_structured_role_keeps_requested_32000_limit():
     binding = {"provider": "ollama", "model": "deepseek-v4-pro", "input_limit": 1048576, "output_limit": 32000}
     assert generation_limits(binding, 64000, 8000, unknown_output=8000, structured=True) == (64000, 32000)
     assert generation_limits({**binding, "catalog_output_limit": 12000}, 64000, 8000, structured=True) == (64000, 12000)
+
+
+def test_incomplete_cache_usage_is_bounded_and_excludes_arbitrary_provider_fields():
+    from bookfactory.adapters import OllamaAdapter
+
+    result = OllamaAdapter.incomplete_details("length", {
+        "prompt_tokens": 120,
+        "prompt_tokens_details": {"cached_tokens": 80, "private": "do not retain"},
+        "prompt_cache_hit_tokens": 80,
+        "unrelated": "do not retain",
+    })
+    assert result["usage"] == {
+        "prompt_tokens": 120,
+        "prompt_tokens_details": {"cached_tokens": 80},
+        "prompt_cache_hit_tokens": 80,
+    }

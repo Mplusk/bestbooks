@@ -276,6 +276,9 @@ def decide(
                 or run.routing.get("configuration") != settings.snapshot(db)
             ):
                 raise HTTPException(409, "Нужно успешное актуальное сравнение")
+            proposal = next((step for step in run.steps if step.get("role") == "author_proposal"), None)
+            if not proposal or lqe_edits.asymmetric_legacy_samples(db, run, proposal, ("regression_previous",)):
+                raise HTTPException(409, "Старые образцы раскрывали сторону сравнения; нужна новая проверка")
             request = lqe_edits.ComparisonRequest.model_validate(
                 run.routing["comparison"]
             )

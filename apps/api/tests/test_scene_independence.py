@@ -20,7 +20,13 @@ def configured(run, selected, **producers):
 
 class EmptyDB:
     def scalars(self, _query):
-        return SimpleNamespace(all=lambda: [])
+        class EmptyResult:
+            def all(self): return []
+            def __iter__(self): return iter(())
+        return EmptyResult()
+
+    def execute(self, _query):
+        return []
 
 
 def test_extraction_needs_an_independent_actual_reviewer():
@@ -115,7 +121,12 @@ def test_historical_writer_uses_its_own_frozen_route():
     configured(origin, {}, writer=writer)
     class HistoricalDB:
         def scalars(self, _query):
-            return SimpleNamespace(all=lambda: [origin])
+            class Result:
+                def all(self): return [origin]
+                def __iter__(self): return iter([origin])
+            return Result()
+        def execute(self, _query):
+            return []
     assert independent_scene_review(HistoricalDB(), run, rev, selected, [])
     origin.routing["bindings"]["writer"]["model"] = "different"
     assert not independent_scene_review(HistoricalDB(), run, rev, selected, [])

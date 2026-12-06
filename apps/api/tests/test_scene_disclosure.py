@@ -1,0 +1,296 @@
+"""Synthetic provider records only: no external calls or manuscripts."""
+import copy
+import hashlib
+
+import pytest
+
+from bookfactory import scene_disclosure as disclosure
+from bookfactory.literature import manifest_hash
+from test_writer_context import prepared  # noqa: F401
+from test_private_workspace import P, login, site  # noqa: F401
+
+
+def example():
+    text = 'Тестовое предложение. ' * 45
+    target_frame = {'pov_id': 'actor', 'at': 2, 'reading_order': 2, 'layer': 'reality', 'calendar_id': 'story'}
+    previous_frame = {**target_frame, 'at': 1, 'reading_order': 1}
+    source = {'project_id': 'p', 'scene_id': 'target', 'scene_revision_id': 'rev-target', 'world': {'frame': target_frame}}
+    entry = {'old': {'accepted_revision_id': 'rev-old'}}
+    commit = {'id': 'commit', 'project_id': 'p', 'branch_id': 'branch', 'parent_id': None,
+              'scene_id': 'old', 'revision_id': 'rev-old', 'validation_id': 'report', 'snapshot': entry, 'fact_ids': []}
+    snapshot = {'contract': disclosure.contract(), 'project_id': 'p', 'book_id': 'book', 'target_scene_id': 'target',
+                'scene_order_snapshot': [{'scene_id': 'old', 'order': 1}, {'scene_id': 'target', 'order': 2}],
+                'target_revision_id': 'rev-target', 'previous_scene_id': 'old', 'previous_revision_id': 'rev-old',
+                'main_branch_id': 'branch', 'canon_head_id': 'commit', 'source_commit_id': 'commit',
+                'source_commit': commit, 'source_commit_hash': manifest_hash(commit), 'head_commit': commit,
+                'head_commit_hash': manifest_hash(commit), 'target_source': source, 'target_source_hash': manifest_hash(source),
+                'target_frame': target_frame, 'previous_frame': previous_frame, 'previous_text': text,
+                'previous_sha256': hashlib.sha256(text.encode()).hexdigest(), 'sections': disclosure.sections(text),
+                'bindings': [{'provider': 'ollama', 'model': 'first', 'connection_id': 'conn', 'family': 'chatCompletions', 'credential_generation': 1},
+                             {'provider': 'ollama', 'model': 'second', 'connection_id': 'conn', 'family': 'chatCompletions', 'credential_generation': 1}]}
+    def result(model):
+        return {'provider': 'ollama', 'model': model, 'actual_model': model, 'transport': 'provider', 'response_id': 'id',
+                'snapshot_hash': manifest_hash(snapshot), 'output': {'status': 'PASS', 'sections': [
+                    {'id': part['id'], 'status': 'PASS', 'reason': 'Проверено'} for part in snapshot['sections']]}}
+    return snapshot, result('first'), result('second')
+
+
+def test_synthetic_two_model_proof_replays():
+    snapshot, first, second = example()
+    assert disclosure.verify_snapshot(snapshot)
+    assert disclosure.verify_portable(snapshot, first, second)
+
+
+def test_frozen_schema_matches_live_validator():
+    from bookfactory.jobs import strict_schema
+    assert disclosure.SCHEMA_V1 == strict_schema(disclosure.Review)
+
+
+def test_http_release_gate_blocks_scheduling_even_if_environment_enabled(site, monkeypatch):
+    client, mailbox, _ = site
+    login(client, mailbox)
+    monkeypatch.setattr(disclosure, 'PORTABLE_DISCLOSURE_AVAILABLE', False)
+    monkeypatch.setenv('BOOKFACTORY_SCENE_DISCLOSURE_ENABLED', 'true')
+    project = client.post(P + '/projects', json={'title': 'Книга'}).json()['id']
+    book = client.post(P + f'/projects/{project}/books', json={'title': 'Книга'}).json()['id']
+    scene = client.post(P + f'/projects/{project}/books/{book}/scenes', json={'title': 'Сцена', 'text': 'Текст.'}).json()['id']
+    base = P + f'/projects/{project}/scenes/{scene}/previous-disclosures'
+    result = client.post(base, headers={'Idempotency-Key': 'key-test-unique'}, json={
+        'expected_target_revision_id': 'rev', 'expected_previous_revision_id': 'old', 'expected_canon_head_id': 'head'})
+    assert result.status_code == 409
+    assert client.get(base).json() == {'enabled': False, 'items': []}
+
+
+@pytest.mark.parametrize('mutation', ['same_model', 'mock_transport', 'missing_section', 'duplicate_section',
+                                      'uncertain', 'changed_source', 'changed_text', 'changed_pov', 'changed_head'])
+def test_unsupported_or_tampered_proof_fails_closed(mutation):
+    snapshot, first, second = example()
+    if mutation == 'same_model': second['actual_model'] = first['actual_model']
+    elif mutation == 'mock_transport': second['transport'] = 'test'
+    elif mutation == 'missing_section': second['output']['sections'].pop()
+    elif mutation == 'duplicate_section': second['output']['sections'][-1] = copy.deepcopy(second['output']['sections'][0])
+    elif mutation == 'uncertain': second['output']['sections'][0]['status'] = 'INCONCLUSIVE'
+    elif mutation == 'changed_source': snapshot['target_source']['scene_revision_id'] = 'changed'
+    elif mutation == 'changed_text': snapshot['previous_text'] += ' подмена'
+    elif mutation == 'changed_pov': snapshot['previous_frame']['pov_id'] = 'other'
+    elif mutation == 'changed_head': snapshot['head_commit'] = {**snapshot['head_commit'], 'id': 'other'}
+    with pytest.raises(ValueError):
+        disclosure.verify_portable(snapshot, first, second)
+
+
+def test_bounded_sections_cover_every_character_once():
+    text = 'я' * 1201
+    items = disclosure.sections(text)
+    assert ''.join(text[item['start']:item['end']] for item in items) == text
+    with pytest.raises(ValueError): disclosure.sections('я' * (disclosure.MAX_TEXT + 1))
+
+
+def test_current_proof_rechecks_previous_acceptance_and_pov(prepared, monkeypatch):
+    from types import SimpleNamespace
+    from bookfactory import semantic
+    db, project, old, target, _, _, source = prepared
+    bindings = [{'provider': 'ollama', 'model': model, 'connection_id': 'conn',
+                 'family': 'chatCompletions', 'credential_generation': 1} for model in ('first', 'second')]
+    snapshot = disclosure.build_snapshot(db, project, target['id'], bindings)
+    def result(model):
+        return {'provider': 'ollama', 'model': model, 'actual_model': model, 'transport': 'provider', 'response_id': 'id',
+                'snapshot_hash': manifest_hash(snapshot), 'output': {'status': 'PASS', 'sections': [
+                    {'id': part['id'], 'status': 'PASS', 'reason': 'Проверено'} for part in snapshot['sections']]}}
+    task = SimpleNamespace(status='succeeded', project_id=project, target_scene_id=target['id'],
+                           snapshot=snapshot, snapshot_hash=manifest_hash(snapshot),
+                           first_result=result('first'), second_result=result('second'))
+    monkeypatch.setattr(disclosure, 'PORTABLE_DISCLOSURE_AVAILABLE', True)
+    monkeypatch.setenv('BOOKFACTORY_SCENE_DISCLOSURE_ENABLED', 'true')
+    monkeypatch.setattr(disclosure, 'freeze_routes', lambda *_: bindings)
+    assert disclosure.verify_current(db, task, target_source=source)
+    db.get(semantic.SceneScope, old['id']).pov_id = None
+    db.flush()
+    assert not disclosure.verify_current(db, task, target_source=source)
+
+
+def test_fenced_two_stage_completion_rejects_repeated_delivery(prepared, monkeypatch):
+    db, project, _, target, _, _, _ = prepared
+    snapshot, first, second = example()
+    monkeypatch.setattr(disclosure, 'PORTABLE_DISCLOSURE_AVAILABLE', True)
+    monkeypatch.setenv('BOOKFACTORY_SCENE_DISCLOSURE_ENABLED', 'true')
+    monkeypatch.setattr(disclosure, 'snapshot_current', lambda *_: True)
+    task = disclosure.SceneDisclosure(id='disclosure', project_id=project, target_scene_id=target['id'],
+        status='queued', phase='first', request_key='key-unique', body_hash='body', snapshot=snapshot,
+        snapshot_hash=manifest_hash(snapshot), created_at=1, fence=0, lease=0, due=0)
+    db.add(task); db.flush()
+    work = disclosure.claim(db, task.id)
+    assert work['phase'] == 'first' and disclosure.claim(db, task.id) is None
+    assert disclosure.complete(db, task.id, work['fence'], result=first).phase == 'second'
+    assert disclosure.complete(db, task.id, work['fence'], result=first) is None
+    work = disclosure.claim(db, task.id)
+    assert disclosure.complete(db, task.id, work['fence'], result=second).status == 'succeeded'
+    assert disclosure.claim(db, task.id) is None
+
+
+def test_unknown_provider_outcome_never_requeues(prepared, monkeypatch):
+    db, project, _, target, _, _, _ = prepared
+    snapshot, _, _ = example()
+    monkeypatch.setattr(disclosure, 'PORTABLE_DISCLOSURE_AVAILABLE', True)
+    monkeypatch.setenv('BOOKFACTORY_SCENE_DISCLOSURE_ENABLED', 'true')
+    monkeypatch.setattr(disclosure, 'snapshot_current', lambda *_: True)
+    task = disclosure.SceneDisclosure(id='unknown', project_id=project, target_scene_id=target['id'],
+        status='queued', phase='first', request_key='key-unknown', body_hash='body', snapshot=snapshot,
+        snapshot_hash=manifest_hash(snapshot), created_at=1, fence=0, lease=0, due=0)
+    db.add(task); db.flush()
+    work = disclosure.claim(db, task.id)
+    assert disclosure.complete(db, task.id, work['fence'], error=True).status == 'unknown_remote_outcome'
+    assert disclosure.claim(db, task.id) is None
+
+
+def test_changed_snapshot_after_provider_prevents_proof(prepared, monkeypatch):
+    db, project, _, target, _, _, _ = prepared
+    snapshot, first, _ = example()
+    monkeypatch.setattr(disclosure, 'PORTABLE_DISCLOSURE_AVAILABLE', True)
+    monkeypatch.setenv('BOOKFACTORY_SCENE_DISCLOSURE_ENABLED', 'true')
+    monkeypatch.setattr(disclosure, 'snapshot_current', lambda *_: True)
+    task = disclosure.SceneDisclosure(id='stale', project_id=project, target_scene_id=target['id'],
+        status='queued', phase='first', request_key='key-stale', body_hash='body', snapshot=snapshot,
+        snapshot_hash=manifest_hash(snapshot), created_at=1, fence=0, lease=0, due=0)
+    db.add(task); db.flush()
+    work = disclosure.claim(db, task.id)
+    monkeypatch.setattr(disclosure, 'snapshot_current', lambda *_: False)
+    assert disclosure.complete(db, task.id, work['fence'], result=first).status == 'paused_stale'
+    assert task.first_result is None and task.second_result is None
+
+
+def test_uncertain_model_result_is_recorded_but_never_disclosed(prepared, monkeypatch):
+    db, project, _, target, _, _, _ = prepared
+    snapshot, first, _ = example()
+    first['output']['status'] = 'INCONCLUSIVE'
+    first['output']['sections'][0]['status'] = 'INCONCLUSIVE'
+    monkeypatch.setattr(disclosure, 'PORTABLE_DISCLOSURE_AVAILABLE', True)
+    monkeypatch.setenv('BOOKFACTORY_SCENE_DISCLOSURE_ENABLED', 'true')
+    monkeypatch.setattr(disclosure, 'snapshot_current', lambda *_: True)
+    task = disclosure.SceneDisclosure(id='uncertain', project_id=project, target_scene_id=target['id'],
+        status='queued', phase='first', request_key='key-uncertain', body_hash='body', snapshot=snapshot,
+        snapshot_hash=manifest_hash(snapshot), created_at=1, fence=0, lease=0, due=0)
+    db.add(task); db.flush()
+    work = disclosure.claim(db, task.id)
+    assert disclosure.complete(db, task.id, work['fence'], result=first).status == 'paused_review'
+    assert task.first_result == first and task.second_result is None
+
+
+@pytest.mark.parametrize('complete', [True, False])
+def test_synthetic_disclosure_archive_roundtrip(prepared, tmp_path, complete):
+    """Provider records are synthetic; restored proof is inert, not a new call."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from bookfactory import literature, jobs, writer_context
+    from bookfactory.db import get_db
+    from sqlalchemy.orm import Session
+    from test_restore_original_ids import client_for, post_archive
+    from test_disclosure_archive_portability import _edit_zip
+
+    db, project, _, target, _, _, _ = prepared
+    fact = db.query(literature.Fact).filter_by(project_id=project).one()
+    from bookfactory.branches import CanonCommit
+    commit = db.query(CanonCommit).filter_by(project_id=project).one()
+    commit.fact_ids = []
+    db.delete(fact)
+    db.commit()
+    bindings = [{'provider': 'ollama', 'model': model, 'connection_id': 'conn',
+                 'family': 'chatCompletions', 'credential_generation': 1} for model in ('first', 'second')]
+    snapshot = disclosure.build_snapshot(db, project, target['id'], bindings)
+    def result(model):
+        return {'provider': 'ollama', 'model': model, 'actual_model': model, 'transport': 'provider', 'response_id': 'fixture',
+                'snapshot_hash': manifest_hash(snapshot), 'output': {'status': 'PASS', 'sections': [
+                    {'id': part['id'], 'status': 'PASS', 'reason': 'Проверено'} for part in snapshot['sections']]}}
+    task = disclosure.SceneDisclosure(id=literature.uid(), project_id=project, target_scene_id=target['id'],
+        status='succeeded' if complete else 'queued', phase='second' if complete else 'first', request_key='key-archive', body_hash='body', snapshot=snapshot,
+        snapshot_hash=manifest_hash(snapshot), first_result=result('first') if complete else None, second_result=result('second') if complete else None,
+        created_at=1, fence=0, lease=0, due=0)
+    if complete:
+        import json
+        context = writer_context.build(db, project, target['id'], None, snapshot['target_source'], include_disclosure=False)
+        context['previous_scene']['text'] = snapshot['previous_text']
+        context['previous_scene']['disclosure_proof'] = {'id': task.id, 'snapshot_hash': task.snapshot_hash}
+        excluded = {'extractor_entity_hints', 'style_scene_word_count', 'voice_reference', 'accepted_scene_anchor_evidence'}
+        model_source = {k: v for k, v in snapshot['target_source'].items() if k not in excluded}
+        model_source['writer_context'] = context
+        payload = json.dumps({'источники': model_source, 'указания_автора': '', 'извлечения': None},
+                             ensure_ascii=False, separators=(',', ':'))
+        step = {'role': 'writer', 'status': 'succeeded', 'transport': 'test', 'output': 'Текст фикстуры',
+                'source_hash': hashlib.sha256(payload.encode()).hexdigest(),
+                'writer_context_sha256': manifest_hash(context), 'writer_context_included': True}
+        db.add(jobs.Run(id=literature.uid(), project_id=project, scene_id=target['id'], kind='write',
+            body_hash='fixture', status='succeeded', source=snapshot['target_source'], instructions='',
+            routing={'bindings': {'writer': {'provider': 'ollama', 'model': 'author'}},
+                     'writer_context': context, 'writer_context_sha256': manifest_hash(context)}, steps=[step]))
+    db.add(task); db.commit()
+    app = FastAPI()
+    app.include_router(literature.router, prefix='/api/v1')
+    def override():
+        with Session(db.bind) as session:
+            yield session
+    app.dependency_overrides[get_db] = override
+    target_client, target_engine = client_for(tmp_path / 'target-disclosure.db')
+    with TestClient(app) as source:
+        path = f'/api/v1/projects/{project}/archive-export'
+        assert source.get(path).status_code == 409
+        exported = source.get(path + '?include_evidence=true')
+        assert exported.status_code == 200, exported.text
+        def tamper(data):
+            proof = next(x for x in data['history'] if x['kind'] == 'scene_disclosure')['data']['archived_scene_disclosure_bundle']
+            proof['second_result']['actual_model'] = 'first'
+        if complete:
+            assert post_archive(target_client, _edit_zip(exported.content, tamper)).status_code == 422
+            def tamper_writer(data):
+                proof = next(x for x in data['history'] if x['kind'] == 'scene_disclosure')['data']['archived_scene_disclosure_bundle']
+                proof['writers'][0]['steps'][0]['source_hash'] = '0' * 64
+            assert post_archive(target_client, _edit_zip(exported.content, tamper_writer)).status_code == 422
+        restored = post_archive(target_client, exported.content)
+        assert restored.status_code == 201, restored.text
+        again = target_client.get(path + '?include_evidence=true')
+        assert again.status_code == 200, again.text
+    with Session(target_engine) as restored_db:
+        assert restored_db.query(disclosure.SceneDisclosure).count() == 0
+    target_client.close(); target_engine.dispose()
+
+
+def test_disabled_release_gate_never_supplies_prose_even_with_environment_enabled(prepared, monkeypatch):
+    db, project, _, target, _, _, source = prepared
+    monkeypatch.setattr(disclosure, 'PORTABLE_DISCLOSURE_AVAILABLE', False)
+    monkeypatch.setenv('BOOKFACTORY_SCENE_DISCLOSURE_ENABLED', 'true')
+    assert disclosure.previous_text_for_writer(db, project, target['id'], source, {}) is None
+
+
+def test_recorded_secret_mention_stops_snapshot_before_provider(prepared):
+    from bookfactory import semantic
+    db, project, _, target, _, _, _ = prepared
+    db.add(semantic.Entity(id='secret', project_id=project, name='Тим', kind='secret', aliases=[]))
+    db.flush()
+    bindings = [{'provider': 'ollama', 'model': model, 'connection_id': 'conn',
+                 'family': 'chatCompletions', 'credential_generation': 1} for model in ('first', 'second')]
+    with pytest.raises(ValueError, match='недоступные сведения'):
+        disclosure.build_snapshot(db, project, target['id'], bindings)
+
+
+def test_writer_receives_only_current_verified_full_text(prepared, monkeypatch):
+    from bookfactory import semantic, writer_context
+    db, project, old, target, _, _, source = prepared
+    monkeypatch.setattr(disclosure, 'PORTABLE_DISCLOSURE_AVAILABLE', True)
+    monkeypatch.setenv('BOOKFACTORY_SCENE_DISCLOSURE_ENABLED', 'true')
+    bindings = [{'provider': 'ollama', 'model': model, 'connection_id': 'conn',
+                 'family': 'chatCompletions', 'credential_generation': 1} for model in ('first', 'second')]
+    monkeypatch.setattr(disclosure, 'freeze_routes', lambda *_: bindings)
+    snapshot = disclosure.build_snapshot(db, project, target['id'], bindings)
+    def result(model):
+        return {'provider': 'ollama', 'model': model, 'actual_model': model, 'transport': 'provider', 'response_id': 'id',
+                'snapshot_hash': manifest_hash(snapshot), 'output': {'status': 'PASS', 'sections': [
+                    {'id': part['id'], 'status': 'PASS', 'reason': 'Проверено'} for part in snapshot['sections']]}}
+    task = disclosure.SceneDisclosure(id='proof', project_id=project, target_scene_id=target['id'],
+        status='succeeded', phase='second', request_key='key-proof', body_hash='body', snapshot=snapshot,
+        snapshot_hash=manifest_hash(snapshot), first_result=result('first'), second_result=result('second'),
+        created_at=1, fence=2, lease=0, due=0)
+    db.add(task); db.flush()
+    context = writer_context.build(db, project, target['id'], None, source)
+    assert context['previous_scene']['text'] == old['text']
+    assert context['previous_scene']['disclosure_proof'] == {'id': 'proof', 'snapshot_hash': task.snapshot_hash}
+    db.get(semantic.SceneScope, old['id']).pov_id = None
+    db.flush()
+    assert writer_context.build(db, project, target['id'], None, source)['previous_scene'] is None

@@ -274,7 +274,13 @@ for _reviewer in ("continuity_reviewer", "style_reviewer"):
         "При сомнениях укажи INCONCLUSIVE, при нарушении FAIL и добавь замечание. Только "
         "если все эти условия соблюдены, укажи PASS. Если таких действий нет, верни []. "
         "В предыдущем каноне scene_occurrence означает лишь прошлое действие, без вывода "
-        "о продолжающемся состоянии."
+        "о продолжающемся состоянии. "
+        "Для каждого предложения story_event независимо сверь исходный текст, участника, "
+        "сам факт совершения действия и отсутствие неподтверждённых последствий и противоречий. "
+        "Верни ровно одну story_event_assessments с subject, value и quote из извлечения, "
+        "обоснованиями actor_reason, event_reason, consequence_reason и статусом PASS, FAIL "
+        "или INCONCLUSIVE. Не превращай намерение, слова или предположение в событие. "
+        "При неоднозначности или нехватке данных ставь INCONCLUSIVE. Если предложений нет, верни []."
     )
 
 
@@ -309,6 +315,16 @@ class OccurrenceAssessment(BaseModel):
     scope_reason: str
 
 
+class StoryEventAssessment(BaseModel):
+    subject: str
+    quote: str
+    value: str
+    status: Literal["PASS", "FAIL", "INCONCLUSIVE"]
+    actor_reason: str
+    event_reason: str
+    consequence_reason: str
+
+
 class AnchorAssessment(BaseModel):
     anchor_id: str
     anchor_version: int = Field(strict=True, ge=1)
@@ -325,6 +341,7 @@ class Report(BaseModel):
     findings: list[Finding]
     summary: str
     occurrence_assessments: list[OccurrenceAssessment] = Field(default_factory=list)
+    story_event_assessments: list[StoryEventAssessment] = Field(default_factory=list)
     decision_assessments: list[DecisionAssessment] = Field(default_factory=list)
     anchor_assessments: list[AnchorAssessment] = Field(default_factory=list)
 
@@ -1128,6 +1145,37 @@ def start(db, data, key=None, retry_of=None, commit=True):
     from .settings import snapshot as settings_snapshot
 
     routing["configuration"] = settings_snapshot(db)
+    if data.kind in {"review", "write", "quality", "compare"} and data.scene_id:
+        from .voice_signals import METHOD as VOICE_METHOD, accepted_reference
+        routing["voice_precheck_method"] = VOICE_METHOD
+        reference = accepted_reference(db, data.project_id, data.scene_id, data.branch_id, source)
+        if reference:
+            routing["voice_reference"] = reference
+            routing["voice_reference_sha256"] = literature.manifest_hash(reference)
+    if data.kind == "write" and not source.get("text", "").strip():
+        from .writer_context import build as build_writer_context
+        try:
+            writer_context = build_writer_context(db, data.project_id, data.scene_id, data.branch_id, source)
+        except ValueError as exc:
+            raise HTTPException(409, "Не подтверждён контекст для написания") from exc
+        routing["writer_context"] = writer_context
+        routing["writer_context_sha256"] = literature.manifest_hash(writer_context)
+    if (data.kind in {"review", "quality", "write"} and data.scene_id
+        and "writer_context" not in routing and "voice_reference" not in routing):
+        from .voice_signals import build_review_voice_context
+        try:
+            review_voice = build_review_voice_context(db, data.project_id, data.scene_id, data.branch_id, source)
+        except ValueError:
+            review_voice = None
+        if review_voice:
+            routing["review_voice_context"] = review_voice
+            routing["review_voice_context_sha256"] = literature.manifest_hash(review_voice)
+    if data.kind in {"review", "write"}:
+        routing["triage_method"] = "triage-v1"
+        world_snapshot = semantic.world_snapshot(db, data.project_id)
+        if literature.manifest_hash(world_snapshot) != source.get("world", {}).get("source_hash"):
+            raise HTTPException(409, "Снимок мира изменился. Запустите проверку снова")
+        routing["story_event_world_snapshot"] = world_snapshot
     if retry_of and data.kind == "review" and not data.branch_id:
         quotes = review_retry_feedback(
             db, data.project_id, data.scene_id, source, db.get(Run, retry_of),
@@ -1199,6 +1247,15 @@ def start(db, data, key=None, retry_of=None, commit=True):
                 catalog_output_limit=smallest_limit(overrides.get("output_limit"), m.output_limit),
             )
             selected["resolved_model"] = getattr(m, "probes", {}).get("resolved/" + family)
+            if (role == "extractor" and c.provider == "ollama"
+                and selected["model"].casefold().partition(":")[0] == "glm-5.3-flash"):
+                # This policy travels with the frozen route and applies only to
+                # new structured extractor requests, including matched fallbacks.
+                selected["reasoning_effort"] = "high"
+                selected["extraction_output_default"] = 64000
+            elif (role == "style_reviewer" and c.provider == "ollama"
+                  and selected["model"].casefold().partition(":")[0] == "glm-5.3"):
+                selected["reasoning_effort"] = "high"
     if data.kind in {"plan", "summarize", "concept", "outline"}:
         from .capabilities import freeze_manual_limits
 
@@ -1562,11 +1619,6 @@ def queue_snapshot_review(project_id: str, scene_id: str, data: SnapshotReviewIn
     matching = [item for item in prior if isinstance(item.source, dict)
                 and isinstance(item.source.get("correction_snapshot"), dict)
                 and item.source["correction_snapshot"].get("snapshot_hash") == active_hash]
-    if any(item.status in {"queued", "running", "waiting_retry", "paused_user", "paused_provider",
-                           "succeeded", "unknown_remote_outcome"} for item in matching):
-        raise HTTPException(409, "Проверка этого снимка уже существует")
-    if len(matching) >= 3:
-        raise HTTPException(409, "После трёх попыток снимок требует ручного рассмотрения")
     try:
         if not (candidate.get("effective_facts") if corrected else snapshot_items(candidate)):
             raise ValueError()
@@ -1593,9 +1645,34 @@ def queue_snapshot_review(project_id: str, scene_id: str, data: SnapshotReviewIn
         raise HTTPException(409, "Для проверки снимка нужны две разные модели")
     routing["sequence"] = PIPELINES["correction_review"][:]
     routing["configuration"] = settings_snapshot(db)
+    # An already completed checkpoint can be returned without another paid
+    # call only if the entire current source and frozen routing are identical
+    # and both original independent replies still replay successfully.
+    expected_source = {**source, "correction_snapshot": candidate}
+    for existing in matching:
+        if existing.status != "succeeded" or existing.source != expected_source or existing.routing != routing:
+            continue
+        try:
+            revision = db.get(literature.Revision, scene.revision_id)
+            if not revision:
+                raise HTTPException(409, "Ревизия отсутствует")
+            if corrected:
+                from .corrected_span_coverage import verify
+                verify(existing, candidate, revision)
+            else:
+                from .correction_snapshot_review import verify
+                verify(existing, candidate, revision, coverage["source_manifest_hash"])
+        except (HTTPException, ValueError, KeyError, TypeError, AttributeError):
+            continue
+        return show(existing, True)
+    if any(item.status in {"queued", "running", "waiting_retry", "paused_user", "paused_provider",
+                           "succeeded", "unknown_remote_outcome"} for item in matching):
+        raise HTTPException(409, "Проверка этого снимка уже существует, но её повторное использование не подтверждено")
+    if len(matching) >= 3:
+        raise HTTPException(409, "После трёх попыток снимок требует ручного рассмотрения")
     run = Run(id=uid(), project_id=project_id, scene_id=scene_id, kind="correction_review",
               request_key=None, body_hash=literature.manifest_hash(candidate), status="queued", stage=0,
-              source={**source, "correction_snapshot": copy.deepcopy(candidate)}, routing=routing,
+              source=copy.deepcopy(expected_source), routing=routing,
               instructions="", steps=[])
     db.add(run)
     db.flush()
@@ -1902,6 +1979,14 @@ def reusable_extraction(db, original, current):
     schema = configuration.get("output_schemas", {}).get("Extraction") or strict_schema(Extraction)
     facts = step.get("output", {}).get("facts")
     evidence = step.get("extraction", {})
+    # Story-event archival proof currently binds an actual extractor step to
+    # this review run. Reuse has a separate origin run and needs its own
+    # portable provenance contract; reject it before any reviewer is called.
+    if isinstance(facts, list) and any(
+        isinstance(item, dict) and isinstance(item.get("predicate"), str)
+        and item["predicate"].strip().casefold() == "story_event" for item in facts
+    ):
+        return None
     if (
         step.get("extractor_input_version") != (2 if selection else 1)
         or step.get("fallback_index") is not None
@@ -1970,6 +2055,11 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
             raise ProviderError("extraction_span_manifest_invalid")
     api = adapter(c)
     api.on_delta = on_delta
+    if (isinstance(api, OllamaAdapter)
+        and (role, binding.get("model", "").casefold().partition(":")[0]) in {
+            ("extractor", "glm-5.3-flash"), ("style_reviewer", "glm-5.3")}
+        and binding.get("reasoning_effort") == "high"):
+        api.structured_glm_reasoning_effort = "high"
     configured_attempts = min(3, max(1, limits.get("network_attempts", 3)))
     remaining = configured_attempts - configuration.get("retry_attempts_used", 0)
     if remaining <= 0:
@@ -2018,7 +2108,7 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     if span_review:
         sys_prompt += "\n" + contract["instruction"]
     model = binding["model"]
-    excluded = {"extractor_entity_hints", "style_scene_word_count"}
+    excluded = {"extractor_entity_hints", "style_scene_word_count", "voice_reference"}
     if role not in {"continuity_reviewer", "style_reviewer"}:
         excluded.add("accepted_scene_anchor_evidence")
     model_source = {k: v for k, v in source.items() if k not in excluded}
@@ -2057,10 +2147,25 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
                 "а не книги; метод отличается от счётчика редактора."
             ),
         }
+    voice_precheck = None
+    if role in {"style_reviewer", "quality", "quality_verifier", "linguist"} and configuration.get("voice_precheck_method"):
+        from .voice_signals import METHOD as VOICE_METHOD, comparison_reference, observations, disclosed_approved_examples
+        if configuration["voice_precheck_method"] != VOICE_METHOD or not isinstance(source.get("text"), str):
+            raise ProviderError("unsupported_voice_precheck")
+        voice_precheck = {"method": VOICE_METHOD, "source_sha256": literature.digest(source["text"]),
+                          "observations": observations(source["text"])}
+        payload_data["наблюдения_без_оценки"] = voice_precheck["observations"]
+        origin = configuration.get("voice_reference_origin") or source
+        examples = comparison_reference(configuration.get("voice_reference"), source["text"], source["text"], origin)
+        if not examples:
+            examples = disclosed_approved_examples(configuration.get("approved_previous_voice"), source)
+        if examples:
+            payload_data["принятые_образцы_голоса"] = examples
     payload = (
         extractor_payload(source, instructions, extractor_retry_quotes(configuration),
                           quote_selection=extractor_quote_selection(configuration))
-        if role == "extractor" else json.dumps(payload_data, ensure_ascii=False)
+        if role == "extractor" else json.dumps(payload_data, ensure_ascii=False,
+            **({"separators": (",", ":")} if role == "writer" and "writer_context" in source else {}))
     )
     if role in PAIRS:
         payload = json.dumps({k: v for k, v in source.items() if k != "accepted_scene_anchor_evidence"}, ensure_ascii=False)
@@ -2086,6 +2191,21 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     except Exception:
         # UTF-8 byte length is a conservative upper-bound approximation for prose.
         count = len(token_material.encode())
+    writer_evidence = {}
+    if role == "writer" and "writer_context" in source:
+        writer_evidence = {"writer_context_sha256": literature.manifest_hash(source["writer_context"]),
+                           "writer_context_included": True}
+        if count > cap * 0.9:
+            # Optional context only repeats confirmed facts from the complete
+            # canon/plan/world. Preserve those inputs and report the omission.
+            payload_data["источники"] = {k: v for k, v in model_source.items() if k != "writer_context"}
+            payload = json.dumps(payload_data, ensure_ascii=False, separators=(",", ":"))
+            token_material = sys_prompt + payload + json.dumps(schema or {})
+            try:
+                count = api.count_tokens(model, token_material)
+            except Exception:
+                count = len(token_material.encode())
+            writer_evidence.update(writer_context_included=False, writer_context_reason="context_limit")
     try:
         if count > cap * 0.9:
             raise ProviderError("context_overflow_required")
@@ -2131,6 +2251,7 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
             status="succeeded",
             output=output,
             **extra_evidence,
+            **writer_evidence,
             provider=c.provider,
             model=model,
             **response,
@@ -2145,6 +2266,7 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
             if schema
             else None,
             source_hash=hashlib.sha256(payload.encode()).hexdigest(),
+            **({"voice_precheck": voice_precheck} if voice_precheck else {}),
             **({"extractor_input_version": 2 if extractor_quote_selection(configuration) else 1} if role == "extractor" else {}),
             **({"extraction_span_method": METHOD, "extraction_span_manifest": scene_manifest} if span_review or corrected_review else {}),
         )
@@ -2152,14 +2274,16 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
         # A failed or deferred delivery still consumed actual network attempts.
         try:
             exc.bookfactory_attempts = list(api.attempt_log)
-            # Only the DeepSeek adapter's bounded diagnostic metadata is kept;
+            # Only bounded, provider-specific diagnostic metadata is kept;
             # raw response text and reasoning are never copied into job steps.
             prior = getattr(exc, "bookfactory_result", {})
             diagnostic = (DeepSeekAdapter.incomplete_details(prior.get("provider_finish_reason"),
                           prior.get("actual_model"), prior.get("response_id"), prior.get("usage"))
                           if isinstance(api, DeepSeekAdapter) and isinstance(exc, ProviderError)
                           and str(exc) == "incomplete" and isinstance(prior, dict) else {})
-            exc.bookfactory_result = {"transport": transport, "requested_output_limit": limit, **diagnostic, **response}
+            if isinstance(api, OllamaAdapter) and isinstance(exc, ProviderError) and str(exc) == "incomplete" and isinstance(prior, dict):
+                diagnostic = OllamaAdapter.incomplete_details(prior.get("provider_finish_reason"), prior.get("usage"))
+            exc.bookfactory_result = {"transport": transport, "requested_output_limit": limit, **diagnostic, **response, **writer_evidence}
         except (AttributeError, TypeError):
             pass
         raise
@@ -2220,6 +2344,10 @@ def execute(id):
             r.status, r.error, r.lease = "paused_review", reason, 0
             log(db, r)
             return
+        if role == "editor" and (reason := lqe_edits.cross_run_repair_reason(db, r)):
+            r.status, r.error, r.lease = "paused_review", reason, 0
+            log(db, r)
+            return
         if role == "editor" and "regression_previous" not in r.routing["bindings"]:
             r.status, r.error = "paused_review", "Запустите новую проверку с независимым сравнением"
             log(db, r)
@@ -2269,15 +2397,35 @@ def execute(id):
             branch_id = r.source.get("branch_id")
             if r.routing.get("provisional_base"):
                 scope.enter_context(lqe_edits.provisional(db, r))
-            pair_source = lqe_edits.comparison_input(db, r, role) if role in PAIRS else None
             current = current_run_source(db, r)
             if current != r.source:
                 r.status, r.error = "paused_stale", "Исходные данные изменились"
                 log(db, r)
                 return
+            from .voice_signals import frozen_reference_current, reference_source, previous_examples_current
+            if not frozen_reference_current(db, r) or not previous_examples_current(db, r):
+                r.status, r.error = "paused_stale", "Принятые образцы голоса изменились"
+                log(db, r)
+                return
+            voice_reference_origin = reference_source(db, r) if r.routing.get("voice_reference") else None
+            pair_source = lqe_edits.comparison_input(db, r, role) if role in PAIRS else None
+            if role == "writer" and "writer_context" in r.routing:
+                from .writer_context import build as build_writer_context
+                frozen = r.routing["writer_context"]
+                try:
+                    context_current = build_writer_context(db, r.project_id, r.scene_id, branch_id, current)
+                except ValueError:
+                    context_current = None
+                if (literature.manifest_hash(frozen) != r.routing.get("writer_context_sha256")
+                    or context_current != frozen):
+                    r.status, r.error = "paused_stale", "Контекст предыдущих сцен изменился"
+                    log(db, r)
+                    return
         except HTTPException as exc:
             if exc.detail == "STALE_REVISION":
                 r.status, r.error = "paused_stale", "Исходная ревизия изменилась"
+            elif exc.detail == "UNSAFE_LEGACY_BLIND":
+                r.status, r.error = "paused_review", "Старые образцы раскрывают сторону сравнения; нужна новая проверка"
             else:
                 r.status, r.error = "paused_provider", "Источник или модель недоступны"
             log(db, r)
@@ -2307,6 +2455,8 @@ def execute(id):
             with permit(maximum):
                 preview = PreviewBuffer(id, fence)
                 call_source = pair_source if role in PAIRS else r.source
+                if role == "writer" and "writer_context" in r.routing:
+                    call_source = {**r.source, "writer_context": r.routing["writer_context"]}
                 if role == "quality_verifier":
                     from .lqe_independent import BLIND_REVIEW_METHOD
 
@@ -2348,6 +2498,10 @@ def execute(id):
                     instructions,
                     previous,
                     {**r.routing.get("configuration", {}), "retry_attempts_used": attempts_used,
+                     "voice_precheck_method": r.routing.get("voice_precheck_method"),
+                     "voice_reference": r.routing.get("voice_reference"),
+                     "voice_reference_origin": voice_reference_origin,
+                     "approved_previous_voice": (r.routing.get("review_voice_context") or r.routing.get("writer_context") or {}).get("approved_voice_examples"),
                      "specialists": r.routing.get("specialists"),
                      "extraction_span_method": r.routing.get("extraction_span_method")},
                     preview.add,
@@ -2443,6 +2597,17 @@ def execute(id):
                 with db.begin_nested():
                     if current_run_source(db, r) != r.source:
                         raise HTTPException(409, "STALE_SOURCE")
+                    from .voice_signals import frozen_reference_current, previous_examples_current
+                    if not frozen_reference_current(db, r) or not previous_examples_current(db, r):
+                        raise HTTPException(409, "STALE_SOURCE")
+                    if role == "writer" and "writer_context" in r.routing:
+                        from .writer_context import build as build_writer_context
+                        try:
+                            context_current = build_writer_context(db, r.project_id, r.scene_id, branch_id, r.source)
+                        except ValueError:
+                            context_current = None
+                        if context_current != r.routing["writer_context"]:
+                            raise HTTPException(409, "STALE_WRITER_CONTEXT")
                     if role in LQE_MODELS or role in specialists.ROLES:
                         if role in {"quality", "quality_verifier"} or role in specialists.ROLES:
                             try:

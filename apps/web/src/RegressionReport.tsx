@@ -1,5 +1,6 @@
 import { criteria } from './QualityPolicy';
 import { scoreExplanation } from './scoreExplanation';
+import { FindingIntentAction } from './FindingIntentAction';
 
 type Evidence = {
   dimension?: string;
@@ -195,6 +196,7 @@ type QualityProps = Pick<Props, 'job' | 'step'> & {
   created?: string;
   review?: string | object;
   independentMethod?: { routing?: string; step?: string };
+  authorDecisionContext?: { project: string; book: string; scene: string };
 };
 function methodDescription(method: QualityProps['independentMethod']) {
   if (!method) return null;
@@ -244,6 +246,8 @@ export function QualityReport(props: QualityProps) {
           <summary>{findingTitle(f.criterion, f.severity)}</summary>
           <blockquote>«{f.quote}»</blockquote>
           <p>{f.explanation}</p><p>{f.recommendation}</p>
+          {props.authorDecisionContext && revision && <FindingIntentAction {...props.authorDecisionContext}
+            run={props.job} revision={revision} step={props.step} finding={f} />}
         </details>
       ))}
       <details><summary>Статистика и полные данные</summary><pre>{json}</pre></details>

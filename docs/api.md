@@ -69,6 +69,8 @@
 | GET | `/api/v1/projects/{project_id}/changes` | List Changes |
 | POST | `/api/v1/projects/{project_id}/changes` | Propose |
 | POST | `/api/v1/projects/{project_id}/changes/{id}/decision` | Decide |
+| GET | `/api/v1/projects/{project_id}/chapter-audits/{audit_id}/finding-reviews` | List Reviews |
+| POST | `/api/v1/projects/{project_id}/chapter-audits/{audit_id}/finding-reviews/{side}` | Start Review |
 | DELETE | `/api/v1/projects/{project_id}/chapters/{chapter_id}` | Delete Chapter |
 | PATCH | `/api/v1/projects/{project_id}/chapters/{chapter_id}` | Update Chapter |
 | POST | `/api/v1/projects/{project_id}/chapters/{chapter_id}/accept` | Accept Chapter |
@@ -127,6 +129,9 @@
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/intention-reviews` | Queue Intention Review |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/lqe/{run_id}/decisions` | Decide |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/omission-proposal-history` | Imported History |
+| GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/previous-disclosures` | List Tasks |
+| POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/previous-disclosures` | Start |
+| GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/previous-disclosures/{task_id}` | Get Task |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/protected` | List Spans |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/protected` | Protect |
 | DELETE | `/api/v1/projects/{project_id}/scenes/{scene_id}/protected/{id}` | Unprotect |
