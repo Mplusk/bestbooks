@@ -13,7 +13,8 @@ from bookfactory.lqe_metrics import KEYS
 from test_campaigns import client  # noqa: F401
 
 
-@pytest.mark.parametrize('scenario', ['clean', 'soft', 'hard', 'stale', 'tampered', 'quality_soft', 'quality_unsafe'])
+@pytest.mark.parametrize('scenario', ['clean', 'soft', 'hard', 'stale', 'tampered', 'quality_soft',
+                                     'quality_unsafe', 'resume_review', 'resume_user'])
 def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkeypatch, tmp_path, scenario):
     monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', True)
     monkeypatch.setattr(jobs, 'SessionLocal', client.factory)
@@ -167,8 +168,31 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
                     with pytest.raises(ValueError):
                         completed_draft_pin(db, db.get(campaigns.Campaign, response.json()['id']), run)
                 db.rollback()
-        with client.factory() as db:
-            campaigns.tick_campaigns(db)
+        if index == 0 and scenario in {'resume_review', 'resume_user'}:
+            with client.factory.begin() as db:
+                obj = db.get(campaigns.Campaign, response.json()['id'])
+                obj.status = 'paused_review' if scenario == 'resume_review' else 'paused_user'
+                obj.reason = 'Тест остановки после завершения проверки'
+                original = copy.deepcopy(db.get(jobs.Run, obj.job_id).steps)
+                modified = copy.deepcopy(original)
+                next(step for step in modified if step.get('role') == 'quality_verifier')['verified_quality_hash'] = '0' * 64
+                db.get(jobs.Run, obj.job_id).steps = modified
+            before_calls = len(calls)
+            rejected = client.post('/api/v1/campaigns/' + response.json()['id'] + '/resume')
+            assert rejected.status_code == 409 and len(calls) == before_calls
+            with client.factory.begin() as db:
+                obj = db.get(campaigns.Campaign, response.json()['id'])
+                assert obj.cursor == 0 and obj.job_id
+                db.get(jobs.Run, obj.job_id).steps = original
+            resumed = client.post('/api/v1/campaigns/' + response.json()['id'] + '/resume')
+            assert resumed.status_code == 200, resumed.text
+            assert resumed.json()['cursor'] == 1 and resumed.json()['job_id'] is None
+            assert resumed.json()['status'] == 'queued' and len(calls) == before_calls
+            assert client.post('/api/v1/campaigns/' + response.json()['id'] + '/resume').status_code == 409
+            assert len(calls) == before_calls
+        else:
+            with client.factory() as db:
+                campaigns.tick_campaigns(db)
         campaign = client.get('/api/v1/campaigns/' + response.json()['id']).json()
         if scenario == 'quality_unsafe':
             assert campaign['status'] == 'paused_review' and campaign['cursor'] == 0

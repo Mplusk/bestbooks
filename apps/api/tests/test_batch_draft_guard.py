@@ -100,6 +100,15 @@ def test_batch_is_disabled_in_production_by_default(client):
         'project_id': project['id'], 'chapter_id': chapter['id'], 'branch_id': branch['id'],
         'scene_ids': [scene['id']], 'kind': 'write', 'workflow_mode': 'batch_draft'})
     assert response.status_code == 409 and 'недоступен' in response.text
+    campaign_id = literature.uid()
+    with client.factory.begin() as db:
+        db.add(campaigns.Campaign(id=campaign_id, project_id=project['id'], chapter_id=chapter['id'],
+            branch_id=branch['id'], request_key='already-paused', body_hash='synthetic',
+            scene_ids=[scene['id']], kind='write', status='paused_user', cursor=0,
+            config_snapshot={'campaign_workflow_mode': 'batch_draft', 'batch_pins': []}))
+    assert client.post('/api/v1/campaigns/' + campaign_id + '/resume').status_code == 409
+    with client.factory() as db:
+        assert db.get(campaigns.Campaign, campaign_id).status == 'paused_user'
 
 
 def test_batch_campaign_pins_context_before_any_model_call(client, monkeypatch):
