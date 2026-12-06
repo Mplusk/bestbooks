@@ -157,10 +157,23 @@ def migration(monkeypatch, connection):
     return module
 
 
+def migration_test_schema(connection):
+    """Never run a destructive migration against the shared public schema."""
+    if connection.dialect.name != 'postgresql':
+        return None
+    from sqlalchemy import text
+    schema=connection.scalar(text('select current_schema()'))
+    assert isinstance(schema,str) and schema.startswith('bf_domain_'), 'Expected isolated PostgreSQL test schema'
+    return schema
+
+
 def test_downgrade_refuses_nonempty_evidence(site,monkeypatch):
     client,factory,path,body,routes=ready(site,monkeypatch)
     assert client.post(path+'/semantic-pair',headers={'Idempotency-Key':'key'},json=body).status_code==202
     with factory.kw['bind'].begin() as connection:
+        from sqlalchemy import inspect
+        schema=migration_test_schema(connection)
+        assert 'semantic_pair_tasks' in inspect(connection).get_table_names(schema=schema)
         with pytest.raises(RuntimeError,match='semantic comparison evidence'):
             migration(monkeypatch,connection).downgrade()
     assert client.get(path+'/semantic-pair/no-such-task').status_code==404
@@ -170,5 +183,7 @@ def test_empty_downgrade_succeeds(site,monkeypatch):
     from sqlalchemy import inspect
     _,_,factory=site
     with factory.kw['bind'].begin() as connection:
+        schema=migration_test_schema(connection)
+        assert 'semantic_pair_tasks' in inspect(connection).get_table_names(schema=schema)
         migration(monkeypatch,connection).downgrade()
-        assert 'semantic_pair_tasks' not in inspect(connection).get_table_names()
+        assert 'semantic_pair_tasks' not in inspect(connection).get_table_names(schema=schema)

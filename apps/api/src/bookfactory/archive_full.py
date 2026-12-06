@@ -771,12 +771,12 @@ def export_archive(
 ):
     # Serialize the complete snapshot with project-scoped author writes.
     p = project(db, project_id, lock=True)
-    from .batch_draft_archive import require_portable_batch_state, require_portable_stage_reuse_state
-    require_portable_batch_state(db, project_id)
-    require_portable_stage_reuse_state(db, project_id)
     from .omission_canon import OmissionCanonProvenance
     if not include_evidence and db.scalar(select(OmissionCanonProvenance.id).where(OmissionCanonProvenance.project_id == project_id).limit(1)):
         raise HTTPException(409, "Экспорт происхождения канонических пропусков пока не поддерживается")
+    from .batch_draft_archive import require_portable_batch_state, require_portable_stage_reuse_state
+    require_portable_batch_state(db, project_id)
+    require_portable_stage_reuse_state(db, project_id)
     include_evidence = include_evidence or db.get(archive_evidence.RestoredEvidence, project_id) is not None
     from .scene_disclosure import SceneDisclosure
     from .jobs import Run
