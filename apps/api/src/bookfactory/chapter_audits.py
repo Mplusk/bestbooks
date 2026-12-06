@@ -16,6 +16,7 @@ from .campaigns import chapter, chapter_json
 from .providers import adapter, effective, get_binding
 from .jobs import Coverage, Finding, celery, heartbeat, scene_context, strict_schema
 from . import lqe_chapters
+from . import chapter_audit_ledger
 
 router = APIRouter(tags=["chapter-audits"])
 router.include_router(lqe_chapters.router)
@@ -295,11 +296,44 @@ def list_audits(project_id: str, chapter_id: str, db: Session = Depends(get_db))
     ]
 
 
+def automatic_campaign_config(config):
+    if not isinstance(config, dict):
+        raise HTTPException(409, "Не подтверждён режим кампании аудита")
+    mode = config.get("campaign_workflow_mode")
+    if mode == "guided":
+        return False
+    policies = config.get("policies")
+    values = policies.get("values") if isinstance(policies, dict) else None
+    policy = values.get("mode") if isinstance(values, dict) else None
+    if mode not in (None, "semi_auto", "batch_draft") or policy not in ("manual", "assisted", "autopilot"):
+        raise HTTPException(409, "Не подтверждён режим кампании аудита")
+    return policy == "autopilot"
+
+
 def claim(db, audit_id):
     row = db.scalar(select(ChapterAudit).where(ChapterAudit.id == audit_id).with_for_update())
     if not row or row.status != "queued":
         return None
     try:
+        # A previously queued automatic audit must obey the same gate before
+        # dispatch; manual audits have no owning automatic campaign.
+        from .campaigns import Campaign
+        owners = db.scalars(select(Campaign).where(Campaign.audit_id == row.id,
+                            Campaign.project_id == row.project_id)).all()
+        automatic = [c for c in owners if automatic_campaign_config(c.config_snapshot)]
+        if len(automatic) > 1:
+            raise HTTPException(409, "Неоднозначная автоматическая кампания аудита")
+        owner = automatic[0].id if automatic else None
+        if owner:
+            from .literature import Project
+            owner_project = db.get(Project, row.project_id)
+            if (not owner_project or owner_project.status != "active"
+                or owner_project.restored_unverified is not False):
+                raise HTTPException(409, "Восстановленный или недоступный проект требует проверки")
+            from .automatic_consensus import AUTO_CONSENSUS_PROMOTION_AVAILABLE, require_audit_routes
+            if not AUTO_CONSENSUS_PROMOTION_AVAILABLE:
+                raise HTTPException(409, "Автоматический аудит остановлен: происхождение и архив доказательств не подтверждены")
+            require_audit_routes(row)
         if (
             manifest_hash(lqe_chapters.current_manifest(db, row))
             != row.manifest_sha256
@@ -328,11 +362,74 @@ def claim(db, audit_id):
     row.lease = int(time.time()) + 99
     db.flush()
     return {"id": row.id, "binding": row.verification_binding if row.audit_phase == "verification" else row.binding, "manifest": row.manifest, "fence": row.fence,
+            "automatic_campaign_id": owner,
             "retry_instruction": (row.report or {}).get("retry_instruction", ""),
             "segments": (row.report or {}).get("segments")}
 
 
-def complete(db, audit_id, fence, report=None, error=None):
+def require_automatic_state(db, work):
+    """Reject an automatic hop or result if its live inputs no longer match."""
+    from .adapters import ProviderError
+    from .automatic_consensus import AUTO_CONSENSUS_PROMOTION_AVAILABLE, require_audit_routes
+    from .campaigns import Campaign
+    from .literature import Project
+    if not AUTO_CONSENSUS_PROMOTION_AVAILABLE:
+        raise ProviderError("Автоматический аудит остановлен: происхождение доказательств не подтверждено")
+    try:
+        audit = db.get(ChapterAudit, work["id"])
+        campaign = db.get(Campaign, work["automatic_campaign_id"])
+        # current_manifest() takes this same Project lock. Acquire it without
+        # waiting first, including during finalization while the audit is locked.
+        project = (db.scalar(select(Project).where(Project.id == audit.project_id)
+                   .with_for_update(skip_locked=True).execution_options(populate_existing=True)) if audit else None)
+        if (not audit or not campaign or not project or project.status != "active"
+            or project.restored_unverified is not False
+            or campaign.project_id != audit.project_id or campaign.audit_id != audit.id
+            or campaign.status != "auditing" or audit.status != "running"
+            or not automatic_campaign_config(campaign.config_snapshot)
+            or audit.fence != work["fence"] or audit.lease <= int(time.time())
+            or manifest_hash(audit.manifest) != manifest_hash(work["manifest"])
+            or (audit.verification_binding if audit.audit_phase == "verification" else audit.binding) != work["binding"]):
+            raise ProviderError("Автоматический аудит остановлен: состояние или снимок изменились")
+        require_audit_routes(audit)
+        require_automatic_source(db, audit)
+    except ProviderError:
+        raise
+    except Exception as exc:
+        raise ProviderError("Автоматический аудит остановлен: состояние не подтверждено") from exc
+
+
+def require_automatic_source(db, audit):
+    """Rebuild the chapter and check both current routes and credential generations."""
+    from .independent_audits import current
+    from .providers import require_operation
+    if (manifest_hash(audit.manifest) != audit.manifest_sha256
+        or manifest_hash(lqe_chapters.current_manifest(db, audit)) != audit.manifest_sha256):
+        raise HTTPException(409, "Снимок главы изменился")
+    ch = chapter(db, audit.project_id, audit.chapter_id)
+    profile = effective(db, audit.project_id, ch.book_id)
+    selected = profile['bindings'].get('series_auditor') or {}
+    if (profile['version'] != audit.binding['routing_version']
+        or any(selected.get(k) != audit.binding.get(k) for k in ('connection_id', 'model'))):
+        raise HTTPException(409, "Маршрут аудитора изменился")
+    conn, model, family = get_binding(db, audit.binding)
+    if (conn.generation != audit.binding['credential_generation']
+        or conn.provider != audit.binding['provider'] or family != audit.binding['family']):
+        raise HTTPException(409, "Подключение аудитора изменилось")
+    require_operation(conn, model, family, 'series_auditor')
+    if not current(db, audit.project_id, ch.book_id, audit.verification_binding, audit.binding):
+        raise HTTPException(409, "Настройки независимого аудитора изменились")
+
+
+def require_automatic_dispatch(work):
+    """Recheck an automatic audit immediately before a potential network call."""
+    if not work.get("automatic_campaign_id"):
+        return
+    with SessionLocal() as db:
+        require_automatic_state(db, work)
+
+
+def complete(db, audit_id, fence, report=None, error=None, automatic_work=None):
     row = db.scalar(select(ChapterAudit).where(ChapterAudit.id == audit_id).with_for_update())
     if not row or row.status != "running" or row.fence != fence:
         return None
@@ -345,6 +442,15 @@ def complete(db, audit_id, fence, report=None, error=None):
         from .independent_audits import preserve_primary
         preserve_primary(row)
         return encoded(row)
+    if automatic_work and automatic_work.get('automatic_campaign_id'):
+        from .adapters import ProviderError
+        try:
+            require_automatic_state(db, automatic_work)
+        except ProviderError as exc:
+            row.status, row.error, row.lease = 'paused_stale', str(exc)[:500], 0
+            from .independent_audits import preserve_primary
+            preserve_primary(row)
+            return encoded(row)
     try:
         if (
             manifest_hash(lqe_chapters.current_manifest(db, row))
@@ -402,6 +508,14 @@ def complete(db, audit_id, fence, report=None, error=None):
         **parsed,
         "actual_model": report.get("_actual_model"),
         "response_id": report.get("_response_id"),
+        # A fake adapter is always recorded as test; this is evidence only,
+        # not permission to promote historical or imported audits.
+        "transport": report.get("_transport"),
+        "actual_provider": report.get("_actual_provider"),
+        "requested_model": report.get("_requested_model"),
+        "binding_sha256": report.get("_binding_sha256"),
+        "source_manifest_sha256": report.get("_source_manifest_sha256"),
+        "ledger_fence": fence if automatic_work and automatic_work.get('automatic_campaign_id') else None,
         "problems": problems,
         "manifest_sha256": row.manifest_sha256,
         "provider": (row.verification_binding if row.audit_phase == "verification" else row.binding)["provider"],
@@ -421,7 +535,8 @@ def complete(db, audit_id, fence, report=None, error=None):
 
 @celery.task(name="bookfactory.audit_chapter", acks_late=True)
 def audit_chapter(audit_id):
-    from .adapters import normalize_error, ProviderError, OllamaAdapter
+    from .adapters import (normalize_error, ProviderError, OllamaAdapter, OpenAIAdapter,
+                           GeminiAdapter, GigaChatAdapter, DeepSeekAdapter)
     from .permits import permit
 
     with SessionLocal.begin() as db:
@@ -432,9 +547,18 @@ def audit_chapter(audit_id):
     api = None
     report = None
     error = None
+    attempt_plan = None
+    attempt_receipt = False
     try:
         with heartbeat(audit_id, work["fence"], ChapterAudit), permit():
             api = adapter(connection)
+            if work.get("automatic_campaign_id"):
+                # Never resend an automatic call after a 429 inside an adapter:
+                # gate and lease may have changed during the cooldown.
+                api.network_attempts = 1
+                # Some adapters perform OAuth and generation as separate
+                # requests. Recheck before each request, not just generate().
+                api.on_before_network = lambda: require_automatic_dispatch(work)
             schema = strict_schema(ChapterReport)
             system = (
                 "Проверь стыки, повторы, темп, раскрытия, итоговые состояния и выполнение планов главы. "
@@ -492,6 +616,8 @@ def audit_chapter(audit_id):
             def prepare(instruction, body):
                 payload = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
                 material = instruction + payload + json.dumps(schema, ensure_ascii=False)
+                # This must be outside the token-counter fallback's try block.
+                require_automatic_dispatch(work)
                 try:
                     count = api.count_tokens(work["binding"]["model"], material)
                 except Exception:
@@ -524,6 +650,10 @@ def audit_chapter(audit_id):
                 payload, fits = prepare(system, data)
             if not fits:
                 raise ProviderError("context_overflow_required")
+            require_automatic_dispatch(work)
+            if work.get('automatic_campaign_id'):
+                attempt_transport = chapter_audit_ledger.transport_label(api)
+                attempt_plan = chapter_audit_ledger.reserve(work, system, payload, schema, output_limit, attempt_transport)
             result = api.generate(
                 work["binding"]["model"],
                 work["binding"]["family"],
@@ -532,6 +662,9 @@ def audit_chapter(audit_id):
                 output_limit,
                 schema,
             )
+            if attempt_plan:
+                chapter_audit_ledger.receipt(work, attempt_plan, result, attempt_transport)
+                attempt_receipt = True
             report_schema = lqe_chapters.ChapterQuality if literary else ChapterReport
             try:
                 report = report_schema.model_validate_json(result.text).model_dump()
@@ -552,10 +685,19 @@ def audit_chapter(audit_id):
                 report["_passage_method"] = chapter_quotes.METHOD
             report["_actual_model"] = result.model
             report["_response_id"] = result.response_id
+            if not literary:
+                report["_transport"] = chapter_audit_ledger.transport_label(api)
+                report["_requested_model"] = work["binding"]["model"]
+                report["_actual_provider"] = connection.provider
+                report["_binding_sha256"] = manifest_hash(work["binding"])
+                report["_source_manifest_sha256"] = manifest_hash(manifest)
             if segmented:
                 report = {"_segmented_step": True, "output": report}
     except Exception as exc:
         error = normalize_error(exc)
+        if attempt_plan and not attempt_receipt:
+            # A request may have reached the provider; never silently retry it.
+            error = 'unknown_remote_outcome'
         if error == "incomplete" and isinstance(api, OllamaAdapter):
             details = getattr(exc, "bookfactory_result", {})
             reason = details.get("provider_finish_reason", "unknown")
@@ -571,4 +713,4 @@ def audit_chapter(audit_id):
             if row and row.fence == work["fence"] and row.status == "running":
                 row.status, row.lease, row.due = "queued", 0, int(time.time()) + 5
         else:
-            complete(db, audit_id, work["fence"], report, error)
+            complete(db, audit_id, work["fence"], report, error, automatic_work=work)

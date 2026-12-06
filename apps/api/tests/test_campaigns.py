@@ -564,7 +564,14 @@ def test_chapter_acceptance_promotes_all_only_after_audits(client, monkeypatch):
     chapter_audits.audit_chapter.run(audit_id)
     chapter_audits.audit_chapter.run(audit_id)
     with client.factory() as db:
-        assert db.get(chapter_audits.ChapterAudit, audit_id).status == "PASS"
+        audit = db.get(chapter_audits.ChapterAudit, audit_id)
+        assert audit.status == "PASS"
+        for binding, report in ((audit.binding, audit.primary_report),
+                                (audit.verification_binding, audit.verification_report)):
+            assert report['transport'] == 'test'
+            assert report['requested_model'] == binding['model']
+            assert report['binding_sha256'] == literature.manifest_hash(binding)
+            assert report['source_manifest_sha256'] == audit.manifest_sha256
     body = {
         "branch_id": br["id"],
         "expected_canon_head_id": None,
@@ -906,14 +913,12 @@ def test_branch_campaign_advances_only_after_branch_final_validation(client, mon
     with client.factory.begin() as db:
         campaigns.begin_branch_audit(db, db.get(campaigns.Campaign, cid))
     auditing = client.get("/api/v1/campaigns/" + cid).json()
-    assert auditing["status"] == "auditing"
-    chapter_audits.audit_chapter.run(auditing["audit_id"])
-    chapter_audits.audit_chapter.run(auditing["audit_id"])
-    with client.factory() as db:
-        campaigns.tick_campaigns(db)
-    assert client.get("/api/v1/campaigns/" + cid).json()["status"] == "accepted"
+    # No automatic audit or network call is started while provenance is incomplete.
+    assert auditing["status"] == "needs_audit"
+    assert auditing["audit_id"] is None
+    assert "доказательств" in auditing["reason"]
     with client.factory() as db:
         assert all(
-            db.get(literature.Scene, s["id"]).accepted_revision_id == s["revision_id"]
+            db.get(literature.Scene, s["id"]).accepted_revision_id is None
             for s in scenes
         )
