@@ -18,7 +18,10 @@ class FakeDB:
         self.run, self.revision, self.accepted = run, revision, []
         self.scene = NS(project_id='p', accepted_revision_id=None)
     def scalars(self, statement):
-        return Result(self.accepted if statement.column_descriptions[0]['entity'] is literature.Fact else [self.run])
+        from bookfactory.chapter_audit_ledger import ChapterAuditEvidence
+        entity = statement.column_descriptions[0]['entity']
+        return Result(self.accepted if entity is literature.Fact else
+                      getattr(self, 'ledger_rows', []) if entity is ChapterAuditEvidence else [self.run])
     def get(self, cls, key):
         if cls is literature.Scene: return self.scene
         if cls is literature.Revision: return self.revision
@@ -29,6 +32,7 @@ class FakeDB:
 def scenario(monkeypatch):
     # Exercise the isolated checks without enabling production promotion.
     monkeypatch.setattr(gate, 'AUTO_CONSENSUS_PROMOTION_AVAILABLE', True)
+    audit_provenance = gate._audit_provenance
     monkeypatch.setattr(gate, '_audit_provenance', lambda *_: None)
     fact = NS(id='f', predicate='story_event', modality='narrated_observation', holder=None,
               basis_event_id=None, source_revision_id='v', status='proposal')
@@ -60,7 +64,7 @@ def scenario(monkeypatch):
         return gate.require_consensus(db, 'p', 'b', audit, ['s'], {'s': 'v'}, {'s': report},
                                       {'s': [fact]}, {'s': []}, lambda f: f.id)
     return NS(db=db, fact=fact, revision=revision, report=report, source=source, bundle=bundle,
-              run=run, audit=audit, check=check)
+              run=run, audit=audit, check=check, audit_provenance=audit_provenance)
 
 
 def test_real_gate_rejects_test_transport(scenario):
@@ -73,6 +77,47 @@ def test_simulated_positive_only_bypasses_provider_identity(scenario, monkeypatc
     monkeypatch.setattr(gate, '_provider_call', lambda *args: None)
     assert scenario.check() is None
     assert scenario.fact.status == 'proposal'
+
+
+def test_positive_guard_checks_test_labelled_audit_ledger_and_fact_bundle(scenario, monkeypatch):
+    """Synthetic records; override only transport policy and fixture's evidence capture."""
+    import json
+    from bookfactory import chapter_audits, chapter_audit_ledger
+    manifest={'project_id':'p','scenes':[]}; mh=literature.manifest_hash(manifest)
+    binding=[{'provider':'ollama','model':'a'},{'provider':'deepseek','model':'b'}]
+    body={'summary':'synthetic','findings':[],'intention_coverage':[],**{
+        name:{'status':'PASS','reason':'synthetic'} for name in chapter_audits.DIMENSIONS}}
+    rows=[]; reports=[]
+    for fence,phase in ((1,'primary'),(2,'verification')):
+        route=binding[fence-1]
+        plan={'version':1,'audit_id':'audit','project_id':'p','fence':fence,'phase':phase,
+              'manifest':manifest,'binding':route,'transport':'test'}
+        plan_row=NS(id='plan'+str(fence),project_id='p',fence=fence,kind='plan',
+                    evidence=plan,evidence_sha256=literature.manifest_hash(plan))
+        receipt={'version':1,'plan_id':plan_row.id,'plan_sha256':plan_row.evidence_sha256,
+                 'transport':'test','actual_model':route['model'],'response_id':'synthetic',
+                 'response_text':json.dumps(body)}
+        rows.extend([plan_row,NS(id='receipt'+str(fence),project_id='p',fence=fence,kind='receipt',
+                    evidence=receipt,evidence_sha256=literature.manifest_hash(receipt))])
+        reports.append({**body,'ledger_fence':fence,'provider':route['provider'],
+            'actual_provider':route['provider'],'model':route['model'],'requested_model':route['model'],
+            'actual_model':route['model'],'response_id':'synthetic','transport':'test',
+            'binding_sha256':literature.manifest_hash(route),'source_manifest_sha256':mh})
+    scenario.db.ledger_rows=rows
+    scenario.audit.id='audit'; scenario.audit.project_id='p'; scenario.audit.manifest=manifest
+    scenario.audit.manifest_sha256=mh; scenario.audit.binding=binding[0]
+    scenario.audit.verification_binding=binding[1]
+    scenario.audit.primary_report=reports[0]; scenario.audit.verification_report=reports[1]
+    monkeypatch.setattr(gate,'_audit_provenance',scenario.audit_provenance)
+    # Real guard rejects test transport before any application.
+    with pytest.raises(HTTPException): scenario.check()
+    # The only identity bypass below accepts test labels; no provider call occurred.
+    monkeypatch.setattr(chapter_audit_ledger,'provider_transport',lambda value:value=='test')
+    assert scenario.check() is None
+    assert scenario.fact.status=='proposal'
+    reports[1]['summary']='tampered'
+    with pytest.raises(HTTPException,match='журнал'): scenario.check()
+    assert scenario.fact.status=='proposal'
 
 
 @pytest.mark.parametrize('change', ['google', 'audit_google', 'intent', 'already_accepted',
