@@ -803,8 +803,15 @@ def export_archive(
     if (disclosure_tasks or archived_disclosures) and not include_evidence:
         raise HTTPException(409, "Для переноса проверки раскрытия нужен архив с доказательствами")
     from .chapter_finding_adjudication import FindingReview
-    finding_reviews = db.scalars(select(FindingReview).where(
-        FindingReview.project_id == project_id).with_for_update()).all()
+    try:
+        # Finding-review workers lock their task before checking the project.
+        # Export already holds the project lock, so never wait for the task.
+        with db.begin_nested():
+            finding_reviews = db.scalars(select(FindingReview).where(
+                FindingReview.project_id == project_id).order_by(FindingReview.id)
+                .with_for_update(nowait=True)).all()
+    except OperationalError as exc:
+        raise HTTPException(409, "История замечаний главы изменяется; повторите экспорт") from exc
     from .history import ArchiveHistory
     archived_finding_reviews = db.scalars(select(ArchiveHistory).where(
         ArchiveHistory.project_id == project_id, ArchiveHistory.kind == "chapter_finding_review")).all()
