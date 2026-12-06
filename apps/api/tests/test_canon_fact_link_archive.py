@@ -184,8 +184,14 @@ def test_link_preserves_fact_and_archive_restores_inert_evidence(site, monkeypat
                 require_fact_not_carried(db,project,identifier)
     work_branch = client.post(P+f'/projects/{project}/branches',json={'title':'Рабочая'}).json()
     with factory() as db:
-        with pytest.raises(HTTPException, match='Рабочая ветка пока не поддерживает'):
+        assert [f['id'] for f in jobs.scene_context(db,project,following['id'],work_branch['id'])['canon']] == old_ids
+    with factory() as db:
+        nested = db.begin_nested()
+        db.get(branches.Branch,work_branch['id']).canon_head_id = None
+        db.flush()
+        with pytest.raises(HTTPException, match='Снимок рабочей ветки отличается'):
             jobs.scene_context(db,project,following['id'],work_branch['id'])
+        nested.rollback()
     with factory() as db:
         nested = db.begin_nested()
         db.execute(update(CanonFactLink).where(CanonFactLink.id == saved_id).values(evidence_sha256='0'*64))
