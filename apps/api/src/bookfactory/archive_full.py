@@ -2795,6 +2795,31 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             original = [item["evidence"] for item in bundle.get("events", [])]
             verify_story_events(bundle, revs[report.revision_id].text, original,
                                 require_author=revs[report.revision_id].source == "ai")
+            if bundle.get('format') == 'story-event-reused-extractor-v2':
+                from .portable_story_event import FACT_FIELDS
+                proof = bundle.get('extractor_reuse')
+                if not isinstance(proof,dict) or proof.get('project_id') != data.source_project_id:
+                    raise ValueError('Не подтверждён проект повторного извлечения')
+                for embedded in proof.get('facts',[]):
+                    saved = facts_by_id.get(embedded.get('id')) if isinstance(embedded,dict) else None
+                    if (not saved or any(getattr(saved,key) != embedded[key] for key in FACT_FIELDS if key != 'project_id')):
+                        raise ValueError('Не найдено точное утверждение повторного извлечения')
+                for run_id in (proof.get('origin_run_id'),proof.get('run_id')):
+                    parents=[h.data for h in data.history if h.kind == 'run' and h.data.get('origin_ref') == run_id]
+                    if (len(parents) != 1 or parents[0].get('scene_id') != report.scene_id
+                        or parents[0].get('operation') != 'review'):
+                        raise ValueError('Не найден исходный запуск повторного извлечения')
+                    if run_id == proof.get('origin_run_id') and parents[0].get('status') != proof.get('origin_status'):
+                        raise ValueError('Изменился исходный статус повторного извлечения')
+                    if run_id == proof.get('origin_run_id'):
+                        history_steps = [(s.get('role'),s.get('status')) for s in parents[0].get('steps',[])]
+                        origin_steps = [(s.get('role'),s.get('status')) for s in proof['origin_steps_status']]
+                        if history_steps != origin_steps:
+                            raise ValueError('История исходного запуска не совпадает с доказательствами')
+                    elif not any(s.get('role') == 'extractor' and s.get('status') == 'reused'
+                                 and s.get('target_revision_id') == report.revision_id
+                                 for s in parents[0].get('steps',[])):
+                        raise ValueError('В истории запуска нет повторного извлечения')
             if (len(markers) != len(original)
                 or len({item.get("fact_id") for item in markers}) != len(markers)):
                 raise ValueError("Повреждён список сюжетных событий")
