@@ -486,6 +486,23 @@ class SpanStyleReport(Report):
     extraction_span_assessments: list[ExtractionSpanAssessment]
 
 
+class FactStateAssessment(BaseModel):
+    item_hash: str
+    quote: str
+    status: Literal['PASS','FAIL','INCONCLUSIVE']
+    identity_reason: str
+    entailment_reason: str
+    temporal_reason: str
+
+
+class FactStateContinuityReport(SpanContinuityReport):
+    fact_state_assessments: list[FactStateAssessment]
+
+
+class FactStateStyleReport(SpanStyleReport):
+    fact_state_assessments: list[FactStateAssessment]
+
+
 class Assertion(BaseModel):
     subject: str
     predicate: str
@@ -1341,6 +1358,11 @@ def start(db, data, key=None, retry_of=None, commit=True):
         except ValueError as exc:
             raise HTTPException(409, "Сцену нужно разделить на более короткие фрагменты; модель не вызвана") from exc
         routing["extraction_span_method"] = METHOD
+        from .automatic_consensus import enabled as auto_consensus_enabled
+        if (routing["configuration"]["policies"]["values"].get("mode") == "autopilot"
+            and auto_consensus_enabled(db)):
+            from .fact_state_review import METHOD as FACT_STATE_METHOD
+            routing['fact_state_review_method'] = FACT_STATE_METHOD
     routing["software_version"] = os.environ.get("APP_VERSION", "development")
     if (
         routing["configuration"]["policies"]["values"]["mode"] == "autopilot"
@@ -2266,6 +2288,14 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     span_review = role in {"continuity_reviewer", "style_reviewer"} and bool(
         configuration.get("extraction_span_method")
     )
+    state_review = span_review and bool(configuration.get('fact_state_review_method'))
+    if state_review:
+        from .fact_state_review import METHOD as FACT_STATE_METHOD, INSTRUCTION as FACT_STATE_INSTRUCTION
+        state_contract=configuration.get('fact_state_contract') or {}
+        if (configuration['fact_state_review_method'] != FACT_STATE_METHOD
+            or state_contract.get('method') != FACT_STATE_METHOD
+            or state_contract.get('instruction') != FACT_STATE_INSTRUCTION):
+            raise ProviderError('fact_state_review_contract_invalid')
     if span_review:
         from .fact_span_coverage import METHOD, manifest, spans
 
@@ -2306,6 +2336,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     )
     if span_review:
         cls = SpanContinuityReport if role == "continuity_reviewer" else SpanStyleReport
+    if state_review:
+        cls = FactStateContinuityReport if role == 'continuity_reviewer' else FactStateStyleReport
     cls = LQE_MODELS.get(role, cls)
     if role == "proposal_reviewer":
         cls = ProposalReview
@@ -2334,6 +2366,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     sys_prompt += policy_instructions("quality" if role in specialists.ROLES else role, configuration)
     if span_review:
         sys_prompt += "\n" + contract["instruction"]
+    if state_review:
+        sys_prompt += '\n' + state_contract['instruction']
     model = binding["model"]
     excluded = {"extractor_entity_hints", "style_scene_word_count", "voice_reference"}
     if role not in {"continuity_reviewer", "style_reviewer"}:
@@ -2346,6 +2380,17 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     }
     if span_review:
         payload_data["проверяемые_фрагменты"] = scene_spans
+    state_items = None
+    if state_review:
+        from .fact_state_review import candidates as state_candidates
+        if (not isinstance(previous,list) or len(previous)!=1 or not isinstance(previous[0],dict)
+            or not isinstance(previous[0].get('facts'),list)):
+            raise ProviderError('fact_state_review_source_invalid')
+        try:
+            state_items=state_candidates(previous[0])
+        except ValueError as exc:
+            raise ProviderError('fact_state_review_source_invalid') from exc
+        payload_data['проверяемые_состояния']=state_items
     if role in SNAPSHOT_ROLES:
         candidate = source["correction_snapshot"]
         if corrected_review:
@@ -2601,6 +2646,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
             **({"voice_precheck": voice_precheck} if voice_precheck else {}),
             **({"extractor_input_version": 2 if extractor_quote_selection(configuration) else 1} if role == "extractor" else {}),
             **({"extraction_span_method": METHOD, "extraction_span_manifest": scene_manifest} if span_review or corrected_review else {}),
+            **({'fact_state_review_method': FACT_STATE_METHOD,
+                'fact_state_items_hash': literature.manifest_hash(state_items)} if state_review else {}),
         )
     except Exception as exc:
         # A failed or deferred delivery still consumed actual network attempts.
@@ -2966,7 +3013,8 @@ def execute(id):
                          "voice_reference_origin": voice_reference_origin,
                          "approved_previous_voice": (r.routing.get("review_voice_context") or r.routing.get("writer_context") or {}).get("approved_voice_examples"),
                          "specialists": r.routing.get("specialists"),
-                         "extraction_span_method": r.routing.get("extraction_span_method")},
+                         "extraction_span_method": r.routing.get("extraction_span_method"),
+                         "fact_state_review_method": r.routing.get("fact_state_review_method")},
                         preview.add,
                     )
                 private_reuse = record.pop('_private_review_inputs', None)
