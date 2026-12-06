@@ -636,7 +636,17 @@ def _same_editor_target(first, second):
         return False
     if max(len(current), len(previous)) > MAX_TARGET_WORDS:
         return None  # Cannot safely decide within the CPU bound.
-    if min(len(current), len(previous)) < 8:
+    # A reviewer may shorten the same quotation to the exact overlapping
+    # passage. This is only a conservative stop signal; it never approves a
+    # change or merges findings. Keep a minimum length to avoid treating a
+    # common two- or three-word phrase as the same editorial problem.
+    shorter, longer = sorted((current, previous), key=len)
+    if len(shorter) >= 6 and any(
+        longer[i:i + len(shorter)] == shorter
+        for i in range(len(longer) - len(shorter) + 1)
+    ):
+        return True
+    if len(shorter) < 8:
         return False
     return SequenceMatcher(None, previous, current, autojunk=False).ratio() >= 0.88
 
@@ -783,13 +793,8 @@ def repeated_reason(run):
                 continue
             if category.strip().casefold() != old_category.strip().casefold():
                 continue
-            current = [w.casefold().replace("ё", "е") for w in words(quote)]
-            previous = [w.casefold().replace("ё", "е") for w in words(old_quote)]
-            negations = {"не", "ни", "нет", "без", "нельзя", "никогда"}
-            if any(w in negations or (w.startswith("не") and len(w) > 4) for w in current + previous):
-                continue
-            if (min(len(current), len(previous)) >= 8 and max(len(current), len(previous)) <= MAX_TARGET_WORDS
-                and SequenceMatcher(None, previous, current, autojunk=False).ratio() >= 0.88):
+            if _same_editor_target((quote, category.strip().casefold()),
+                                   (old_quote, old_category.strip().casefold())) is True:
                 return "Замечание с похожей цитатой по тому же критерию; автоматическая правка остановлена до разбора."
     return None
 

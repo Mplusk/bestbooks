@@ -15,6 +15,7 @@ import { TextSuggestions } from './TextSuggestions';
 import { availableJobActions, jobStatus } from './jobStatus';
 import { TaskGuidance } from './TaskGuidance';
 import { TaskModelTrace } from './TaskModelTrace';
+import { TaskUsageSummary } from './TaskUsageSummary';
 import { ProjectDescription } from './ProjectDescription';
 import { ProposalReport } from './ProposalReport';
 import { BookProgress } from './BookProgress';
@@ -1129,6 +1130,7 @@ export function RunsPage() {
                 {details.data.stage !== 'done' && ` · ${roleLabels[details.data.stage] || details.data.stage}`}
               </p>
               <TaskModelTrace job={details.data} />
+              <TaskUsageSummary job={details.data} />
               <TaskGuidance job={details.data} bookId={taskBook} currentRevisionId={taskScene.data?.revision_id} onDecision={taskScene.data ? (id, mode) => {
                 setDecisionFocus(old => ({ run: selected, id, mode, serial: (old?.serial || 0) + 1 }));
                 window.setTimeout(() => document.getElementById('extraction-decisions')?.scrollIntoView?.({ block: 'start' }), 0);

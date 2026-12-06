@@ -11,6 +11,8 @@ type TriageItem = Issue & { source?: string };
 type Report = { status?: string; revision_id?: string; issues?: Issue[]; coverage?: {
   not_run?: string[]; blocked_facts?: BlockedFact[];
   revision_id?: string;
+  independent_review?: string;
+  decision_reviews?: Record<string, unknown>;
   triage?: { version?: string; hard_blockers?: TriageItem[]; soft_warnings?: TriageItem[] };
   source_manifest?: { world?: { states?: WorldState[] } };
 } };
@@ -80,6 +82,31 @@ const issueTitles: Record<string, string> = {
   extraction_completeness: 'Неполное извлечение',
   FORMAL_RULE: 'Правило мира',
 };
+
+const reviewStatus: Record<string, string> = {
+  PASS: 'подтверждает', FAIL: 'возражает', INCONCLUSIVE: 'не хватает данных',
+};
+
+function DecisionReviews({ reviews }: { reviews: Record<string, unknown> }) {
+  const roles = [
+    { key: 'continuity_reviewer', title: 'Проверяющий канон' },
+    { key: 'style_reviewer', title: 'Проверяющий стиль' },
+  ];
+  return <details><summary>Как проверены авторские решения</summary>
+    <p>Показаны сохранённые оценки ролей для авторских решений об извлечении. Сами оценки не вносят факты в канон и не подтверждают допуск.</p>
+    {roles.map(({ key, title }) => {
+      const entries = Array.isArray(reviews[key]) ? reviews[key].filter((row: unknown): row is Record<string, unknown> => !!row && typeof row === 'object' && !Array.isArray(row)) : [];
+      return <section key={key} aria-label={title}><h5>{title}</h5>
+        {entries.length ? <ul>{entries.map((row: Record<string, unknown>, index: number) => <li key={index}>
+          <p>Оценка роли: {typeof row.status === 'string' && Object.hasOwn(reviewStatus, row.status) ? reviewStatus[row.status] : 'нет распознанного результата'}.</p>
+          {typeof row.decision_id === 'string' && row.decision_id && <p>Идентификатор решения: {row.decision_id}</p>}
+          {typeof row.quote === 'string' && row.quote ? <blockquote>{row.quote}</blockquote> : <p>Цитата не сохранена.</p>}
+          <p>Основание: {typeof row.reason === 'string' && row.reason ? row.reason : 'не сохранено'}.</p>
+        </li>)}</ul> : <p>Оценки этой роли в отчёте отсутствуют.</p>}
+      </section>;
+    })}
+  </details>;
+}
 
 function finalReport(job: Job): Report | null {
   const step = job.steps?.slice().reverse().find((s) => s.role === 'final_validate');
@@ -158,6 +185,9 @@ export function TaskGuidance({ job, bookId, currentRevisionId, onDecision }: { j
         {report && <p>Результат относится к версии текста и контексту на момент проверки. Откройте сцену, чтобы сверить актуальную версию.</p>}
         {revision && currentRevisionId && revision !== currentRevisionId && <p role="alert">Текст сцены изменился после проверки. Этот отчёт относится к прежней версии; откройте текущую сцену и проверьте её заново.</p>}
         {!report && <p>Итоговый этап отсутствует. Изучите этапы ниже и запустите новую проверку после устранения причины остановки.</p>}
+        {report?.coverage?.independent_review === 'PASS' && <p>Сервер подтвердил разные фактические модели проверяющих и условия проверки. Независимость выводов и правильность замечаний не гарантированы; сцена отдельно не принята.</p>}
+        {report?.coverage?.independent_review === 'INCONCLUSIVE' && <p>Разные фактические модели проверяющих или другие условия проверки не подтверждены. Сведения о моделях доступны в разделе «Модели в задаче».</p>}
+        {report?.coverage?.decision_reviews && typeof report.coverage.decision_reviews === 'object' && !Array.isArray(report.coverage.decision_reviews) && <DecisionReviews reviews={report.coverage.decision_reviews} />}
         {!!notRun.length && <><p>Осталось проверить</p><ul>{[...new Set(notRun.map((code) => missing[code] || 'Нужна дополнительная проверка в отчёте.'))].map((s) => <li key={s}>{s}</li>)}</ul></>}
         {!!blockedFacts.length && <details><summary>Утверждения, которым нужен разбор ({blockedFacts.length})</summary>
           <p>Показаны цитаты, для которых проверка выявила перечисленные ниже причины. Другие причины могут быть указаны в отчёте.</p>

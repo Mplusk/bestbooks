@@ -81,6 +81,31 @@ def test_closed_auth_and_single_use(site):
     assert client.get(P + "/projects").status_code == 401
 
 
+def test_system_status_only_reports_recorded_allowed_restore_fields(site, monkeypatch, tmp_path):
+    client, mailbox, _ = site
+    monkeypatch.setenv("STATE_DIR", str(tmp_path))
+    (tmp_path / "restore-drill.json").write_text(json.dumps({
+        "status": "completed", "timestamp": "2026-12-06T12:00:00Z",
+        "public_table_contents_verified": True, "snapshot": "private-snapshot-name",
+    }))
+    assert client.get(P + "/system/status").status_code == 401
+    login(client, mailbox)
+    data = client.get(P + "/system/status").json()
+    assert data["restore_drill"]["public_table_contents_verified"] is True
+    assert "snapshot" not in data["restore_drill"]
+    assert data["backup"]["status"] == "not_recorded"
+    assert data["backup_success"]["status"] == "not_recorded"
+    (tmp_path / "backup-success.json").write_text(json.dumps({
+        "timestamp": "2026-12-06T12:00:00Z", "size_bytes": 2048,
+        "path": "private-snapshot-name",
+    }))
+    assert client.get(P + "/system/status").json()["backup_success"] == {
+        "timestamp": "2026-12-06T12:00:00Z", "size_bytes": 2048,
+    }
+    (tmp_path / "restore-drill.json").write_text("{")
+    assert client.get(P + "/system/status").json()["restore_drill"] == {"status": "not_recorded"}
+
+
 def test_gigachat_connection_private_and_scope_preserved(site):
     client, mailbox, factory = site
     login(client, mailbox)

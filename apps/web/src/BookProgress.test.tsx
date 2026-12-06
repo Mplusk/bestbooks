@@ -60,4 +60,48 @@ it('keeps the previous cards on failed refresh without keeping a readiness claim
   expect((await screen.findByRole('alert')).textContent).toContain('последние полученные данные');
   expect(screen.getByText('Письмо')).toBeTruthy();
   expect(screen.queryByText('Проверки готовности пройдены')).toBeNull();
+  fireEvent.click(screen.getByRole('button', {name:'Центр решений · сцен требуют внимания: 0 (последние данные)'}));
+  expect(within(screen.getByRole('region', {name:'Центр решений'})).getByText(/Данные не обновились/)).toBeTruthy();
+});
+
+it('offers a clear decision overview without implying that problems were resolved', async () => {
+  const fetcher = vi.fn(async () => Response.json({
+    book_title: 'Книга', readiness: 'BLOCKED', blockers: [], limitations: [], chapters: [],
+    scenes: [
+      { scene_id: 'a', title: 'Письмо', column: 'action', reason: 'Проверить извлечённый факт', run_id: 'run', run_status: 'paused_review' },
+      { scene_id: 'b', title: 'Дорога', column: 'action', reason: 'Неизвестен ответ', run_id: null, run_status: 'unknown_remote_outcome' },
+      { scene_id: 'c', title: 'Финал', column: 'ready' },
+    ],
+  }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><BookProgress projectId="p" bookId="b" /></MemoryRouter></QueryClientProvider>);
+  const toggle = await screen.findByRole('button', {name:'Центр решений · сцен требуют внимания: 2'});
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  toggle.focus();
+  expect(document.activeElement).toBe(toggle);
+  fireEvent.click(toggle);
+  expect(document.activeElement).toBe(toggle);
+  const deck = within(screen.getByRole('region', {name:'Центр решений'}));
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(toggle.getAttribute('aria-controls')).toBe('book-decision-center');
+  expect(deck.getByText('Проверить извлечённый факт')).toBeTruthy();
+  expect(deck.getByRole('link', {name:'Разобрать задачу'}).getAttribute('href')).toBe('/runs?project=p&book=b&run=run#task-details');
+  expect(deck.getAllByRole('link', {name:'Открыть отчёты сцены'}).map(link => link.getAttribute('href'))).toEqual(['/projects/p/scenes/a', '/projects/p/scenes/b']);
+  expect(deck.getByText(/Неизвестно, завершил ли провайдер запрос/)).toBeTruthy();
+  expect(deck.queryByText('Финал')).toBeNull();
+  expect(deck.queryByRole('button', {name:/Принять|Исправить/})).toBeNull();
+  expect(fetcher.mock.calls).toHaveLength(1);
+  fireEvent.click(toggle);
+  expect(screen.queryByRole('region', {name:'Центр решений'})).toBeNull();
+  expect(document.activeElement).toBe(toggle);
+  expect(toggle.getAttribute('aria-controls')).toBeNull();
+});
+
+it('does not equate an empty decision overview with publication readiness', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    book_title: 'Книга', readiness: 'BLOCKED', blockers: [], limitations: [], chapters: [], scenes: [],
+  })));
+  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><BookProgress projectId="p" bookId="b" /></MemoryRouter></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole('button', {name:'Центр решений · сцен требуют внимания: 0'}));
+  expect(within(screen.getByRole('region', {name:'Центр решений'})).getByText(/Это не означает, что книга готова/)).toBeTruthy();
 });

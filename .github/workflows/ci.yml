@@ -46,7 +46,10 @@ jobs:
       - name: Validate compose
         run: docker compose --env-file .env.ci config --quiet
       - name: Verify server backup retention safety
-        run: python3 scripts/tests/test_backup_retention.py
+        run: |
+          python3 scripts/tests/test_backup_retention.py
+          python3 scripts/tests/test_snapshot_manifest.py
+          python3 scripts/tests/test_backup_success.py
       - name: Verify deployment checks
         run: python3 scripts/tests/test_deployment.py
       - name: Build application images

@@ -96,6 +96,21 @@ def test_frozen_model_is_sent_and_actual_model_is_recorded(trace_job, monkeypatc
     assert step["transport"] == "test" and step["fallback_index"] is None
 
 
+def test_job_detail_exposes_usage_with_test_transport_separately(trace_job):
+    client, factory, _, _, run_id, _ = trace_job
+    with factory.begin() as db:
+        run = db.get(jobs.Run, run_id)
+        run.steps = [{"role": "extractor", "status": "succeeded", "provider": "ollama",
+                      "model": "chosen", "actual_model": "actual", "transport": "test",
+                      "usage": {"prompt_tokens": 60, "completion_tokens": 7}}]
+    response = client.get(P + "/jobs/" + run_id)
+    assert response.status_code == 200
+    summary = response.json()["usage_summary"]
+    assert summary["totals_by_transport"]["test"]["input_tokens"] == 60
+    assert summary["totals_by_transport"]["provider"]["input_tokens"] is None
+    assert summary["calls"][0]["actual_model"] == "actual"
+
+
 def test_new_credentials_do_not_silently_change_a_queued_request(trace_job, monkeypatch):
     client, factory, _, connection_id, run_id, _ = trace_job
     calls = adapter(monkeypatch, [])

@@ -570,7 +570,7 @@ def snapshot_problem_keys(snapshot):
     return keys
 
 
-def require_snapshot_attempt_budget(snapshot, prior):
+def require_snapshot_attempt_budget(snapshot, prior, *, allow_completed_checkpoint=False):
     """Count problems across snapshot changes and close revision edits.
 
     Close text matching is conservative: it can stop unrelated similar quotes
@@ -649,10 +649,12 @@ def require_snapshot_attempt_budget(snapshot, prior):
         return "; ".join(descriptions)
 
     for run in prior:
-        source = run.source if isinstance(run.source, dict) else {}
+        source = run.source if isinstance(run.source, dict) else None
+        if source is None:
+            raise HTTPException(409, "Не подтверждена история попыток для сцены")
         previous = source.get("correction_snapshot")
         if not isinstance(previous, dict):
-            continue
+            raise HTTPException(409, "Не подтверждена история попыток для сцены")
         try:
             previous_keys = snapshot_problem_keys(previous)
             if previous.get("revision_id") == snapshot["revision_id"]:
@@ -678,15 +680,51 @@ def require_snapshot_attempt_budget(snapshot, prior):
             raise HTTPException(409, "Не подтверждена история попыток для сцены") from exc
         if not overlap:
             continue
-        if run.status == "unknown_remote_outcome":
+        steps = getattr(run, "steps", [])
+        if not isinstance(steps, list) or any(not isinstance(step, dict) for step in steps):
+            raise HTTPException(409, "Не подтверждена история попыток для сцены")
+        if (run.status == "unknown_remote_outcome" or getattr(run, "error", None) == "unknown_remote_outcome"
+            or any(step.get("status") == "unknown_remote_outcome" or step.get("error") == "unknown_remote_outcome"
+                   for step in steps)):
             raise HTTPException(409, f"Исход предыдущей попытки неизвестен: {describe(overlap)}")
-        if run.status in {"queued", "running", "waiting_retry", "paused_user", "paused_provider"}:
+        if run.status in {"queued", "running", "waiting_retry", "paused_user", "paused_provider",
+                          "pause_requested", "cancel_requested"}:
             raise HTTPException(409, f"Проверка уже выполняется или приостановлена: {describe(overlap)}")
+        if run.status not in {"paused_review", "failed", "cancelled", "paused_stale", "succeeded"}:
+            raise HTTPException(409, "Не подтверждено состояние попытки для сцены")
         for key in overlap:
             counts[key] += 1
     exhausted = {key for key, count in counts.items() if count >= 3}
-    if exhausted:
+    # Returning an already verified result consumes no new attempt. All
+    # unknown/in-flight and malformed-history checks above still apply.
+    if exhausted and not allow_completed_checkpoint:
         raise HTTPException(409, f"После трёх попыток требуется рассмотрение: {describe(exhausted)}")
+
+
+def lock_snapshot_attempt_history(db, project_id, scene_id, prior):
+    """Freeze status/evidence without waiting behind a worker holding a run.
+
+    The caller already holds the project lock, so another queue request cannot
+    insert a new attempt. A busy run must not silently disappear from history.
+    """
+    locked_runs = list(db.scalars(select(Run).where(
+        Run.project_id == project_id, Run.scene_id == scene_id,
+        Run.kind == "correction_review").with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)))
+    if {run.id for run in locked_runs} != {run.id for run in prior}:
+        raise HTTPException(409, "История проверки сейчас изменяется; повторите запрос позже")
+    for run in locked_runs:
+        source = run.source
+        snapshot = source.get("correction_snapshot") if isinstance(source, dict) else None
+        if (not isinstance(snapshot, dict)
+            or any(snapshot.get(key) != value for key, value in (("project_id", project_id),
+                   ("scene_id", scene_id), ("revision_id", source.get("scene_revision_id"))))
+            or not isinstance(source.get("text"), str)
+            or snapshot.get("revision_sha256") != hashlib.sha256(source["text"].encode()).hexdigest()
+            or snapshot.get("snapshot_hash") != literature.manifest_hash({
+                key: value for key, value in snapshot.items() if key != "snapshot_hash"})):
+            raise HTTPException(409, "Не подтверждена история попыток для сцены")
+    return locked_runs
 
 
 def current_run_source(db, run):
@@ -782,8 +820,10 @@ def show(r, full=False):
         else None,
     )
     if full:
+        from .usage_metrics import summarize
         result.update(
-            preview=r.preview, steps=r.steps, routing_snapshot=r.routing, source_manifest=r.source
+            preview=r.preview, steps=r.steps, routing_snapshot=r.routing, source_manifest=r.source,
+            usage_summary=summarize(r.steps),
         )
     return result
 
@@ -1615,10 +1655,6 @@ def queue_snapshot_review(project_id: str, scene_id: str, data: SnapshotReviewIn
     active_hash = candidate["snapshot_hash"]
     prior = db.scalars(select(Run).where(Run.project_id == project_id, Run.scene_id == scene_id,
         Run.kind == "correction_review")).all()
-    require_snapshot_attempt_budget(candidate, prior)
-    matching = [item for item in prior if isinstance(item.source, dict)
-                and isinstance(item.source.get("correction_snapshot"), dict)
-                and item.source["correction_snapshot"].get("snapshot_hash") == active_hash]
     try:
         if not (candidate.get("effective_facts") if corrected else snapshot_items(candidate)):
             raise ValueError()
@@ -1649,6 +1685,10 @@ def queue_snapshot_review(project_id: str, scene_id: str, data: SnapshotReviewIn
     # call only if the entire current source and frozen routing are identical
     # and both original independent replies still replay successfully.
     expected_source = {**source, "correction_snapshot": candidate}
+    prior = lock_snapshot_attempt_history(db, project_id, scene_id, prior)
+    matching = [item for item in prior if isinstance(item.source, dict)
+                and isinstance(item.source.get("correction_snapshot"), dict)
+                and item.source["correction_snapshot"].get("snapshot_hash") == active_hash]
     for existing in matching:
         if existing.status != "succeeded" or existing.source != expected_source or existing.routing != routing:
             continue
@@ -1664,7 +1704,9 @@ def queue_snapshot_review(project_id: str, scene_id: str, data: SnapshotReviewIn
                 verify(existing, candidate, revision, coverage["source_manifest_hash"])
         except (HTTPException, ValueError, KeyError, TypeError, AttributeError):
             continue
+        require_snapshot_attempt_budget(candidate, prior, allow_completed_checkpoint=True)
         return show(existing, True)
+    require_snapshot_attempt_budget(candidate, prior)
     if any(item.status in {"queued", "running", "waiting_retry", "paused_user", "paused_provider",
                            "succeeded", "unknown_remote_outcome"} for item in matching):
         raise HTTPException(409, "Проверка этого снимка уже существует, но её повторное использование не подтверждено")

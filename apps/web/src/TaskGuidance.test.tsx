@@ -175,3 +175,30 @@ it('does not offer correction or comparison when the current scene revision is u
   expect(screen.queryByRole('button', { name: 'Разобрать исправление утверждения' })).toBeNull();
   expect(screen.queryByRole('link', { name: 'Подготовить точечную правку' })).toBeNull();
 });
+
+it('shows recorded reviewer evidence separately without implying consensus or canon acceptance', () => {
+  const job: Job = { ...base, steps: [{ role: 'final_validate', status: 'INCONCLUSIVE', output: {
+    status: 'INCONCLUSIVE', revision_id: 'r1', coverage: { independent_review: 'INCONCLUSIVE', decision_reviews: {
+      continuity_reviewer: [{ decision_id: 'd1', status: 'PASS', quote: 'Тим решил уйти', reason: 'Намерение описано точно' }],
+      style_reviewer: [{ decision_id: 'd1', status: 'FAIL', quote: 'Тим решил уйти', reason: 'Действие ещё не произошло' }],
+    } },
+  } }] };
+  show(job);
+  expect(screen.getByText(/Разные фактические модели проверяющих или другие условия проверки не подтверждены/)).toBeTruthy();
+  expect(screen.getByText('Оценка роли: подтверждает.')).toBeTruthy();
+  expect(screen.getByText('Оценка роли: возражает.')).toBeTruthy();
+  expect(screen.getAllByText('Тим решил уйти')).toHaveLength(2);
+  expect(screen.getByText(/Действие ещё не произошло/)).toBeTruthy();
+  expect(screen.getByText(/Сами оценки не вносят факты в канон/)).toBeTruthy();
+  expect(screen.queryByRole('button', {name:/принять|игнорировать/i})).toBeNull();
+});
+
+it('distinguishes confirmed identity from missing assessments and does not invent a verdict', () => {
+  show({ ...base, steps: [{ role:'final_validate', status:'FAIL', output:{ status:'FAIL', coverage:{
+    independent_review:'PASS', decision_reviews:{ continuity_reviewer:[{ status:'SOMETHING_ELSE' }] },
+  } } }] });
+  expect(screen.getByText(/Сервер подтвердил разные фактические модели проверяющих и условия проверки/)).toBeTruthy();
+  expect(screen.getByText('Оценка роли: нет распознанного результата.')).toBeTruthy();
+  expect(screen.getByText('Цитата не сохранена.')).toBeTruthy();
+  expect(screen.getByText('Оценки этой роли в отчёте отсутствуют.')).toBeTruthy();
+});

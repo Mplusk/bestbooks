@@ -67,6 +67,19 @@ def test_near_quote_is_capped_but_changed_negation_is_not_conflated(client):  # 
         assert lqe_edits.cross_run_repair_reason(db, active) is None
 
 
+def test_shortened_overlapping_quote_is_capped_but_short_phrases_are_not(client):  # noqa: F811
+    project, _, scene = make_scene(client)
+    with client.factory.begin() as db:
+        for _ in range(3):
+            create_run(db, project["id"], scene["id"], steps=[review(), editor()])
+        active = create_run(db, project["id"], scene["id"],
+            steps=[review("поднял старый конверт с деревянной скамейки")], status="queued")
+        assert "трёх попыток" in lqe_edits.cross_run_repair_reason(db, active)
+        active.steps = [review("старый конверт")]
+        db.flush()
+        assert lqe_edits.cross_run_repair_reason(db, active) is None
+
+
 def test_unknown_editor_outcome_blocks_possible_repeat_and_unattributable_history(client):  # noqa: F811
     project, _, scene = make_scene(client)
     with client.factory.begin() as db:

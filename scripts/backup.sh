@@ -18,9 +18,10 @@ chmod 0755 "$state"
 local_status=pending
 offsite=not_configured
 retention=not_run
+metadata=not_run
 status_write() {
   tmp="$(mktemp "$state/.backup-status.XXXXXXXX")"
-  printf '{"local_status":"%s","offsite_status":"%s","retention_status":"%s","timestamp":"%s"}\n' "$local_status" "$offsite" "$retention" "$(date -u +%FT%TZ)" > "$tmp"
+  printf '{"local_status":"%s","offsite_status":"%s","retention_status":"%s","metadata_status":"%s","timestamp":"%s"}\n' "$local_status" "$offsite" "$retention" "$metadata" "$(date -u +%FT%TZ)" > "$tmp"
   chmod 0644 "$tmp"
   mv -f "$tmp" "$state/backup-status.json"
 }
@@ -51,10 +52,23 @@ backup_phase database
 age -d -i "$identity" "$stage/database.pgdump.age" | docker exec -i "$postgres_id" pg_restore --exit-on-error --file=/dev/null
 backup_phase blobs
 age -d -i "$identity" "$stage/blobs.tar.gz.age" | gzip -t
+# Authenticate and validate the third encrypted artifact before promoting the
+# snapshot or pruning any older copy. pipefail also propagates age failures.
+age -d -i "$identity" "$stage/manifest.json.age" | python3 "$(dirname "${BASH_SOURCE[0]}")/verify_snapshot_manifest.py"
 (cd "$stage" && sha256sum database.pgdump.age blobs.tar.gz.age manifest.json.age > SHA256SUMS)
 if [[ -L "$root/current" ]]; then basename "$(readlink -f "$root/current")" > "$stage/app-version"; else printf 'unknown\n' > "$stage/app-version"; fi
 destination="$backups/auto-$(date -u +%Y%m%dT%H%M%SZ)-${stage##*.auto.}"
 mv "$stage" "$destination"
+if python3 "$(dirname "${BASH_SOURCE[0]}")/record_backup_success.py" "$destination" "$state"; then
+  metadata=completed
+else
+  result=$?
+  # A verified backup must not fail the release solely because optional
+  # dashboard metadata could not be written. Verification failures remain fatal.
+  if [[ "$result" != 3 ]]; then (exit "$result"); fi
+  metadata=failed
+  echo 'Backup was verified, but its dashboard metadata could not be recorded.' >&2
+fi
 local_status=completed
 backup_phase retention
 if [[ -f "$root/shared/restic.env" ]]; then

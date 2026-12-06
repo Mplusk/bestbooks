@@ -77,6 +77,22 @@ def test_omission_proposal_is_versioned_scoped_and_blocks_lossy_archive(fixture)
         assert versions == [{"omission_hash": body["omission_hash"], "proposal_id": second.json()["id"],
                              "version": 2, "evidence_hash": second.json()["evidence_hash"]}]
         assert not db.scalars(select(literature.Fact).where(literature.Fact.status == "accepted")).all()
+    # Even a consistently rehashed database record is not proof: the
+    # chronology span must still be a literal quote in the immutable revision.
+    with factory.begin() as db:
+        row = db.get(omission_proposals.OmissionProposal, second.json()["id"])
+        old_payload, old_evidence, old_hash = copy.deepcopy(row.payload), copy.deepcopy(row.evidence), row.evidence_hash
+        forged = copy.deepcopy(old_payload)
+        forged["timing"]["start_offset"] += 1
+        row.payload = forged
+        row.evidence = {**old_evidence, "payload": forged}
+        row.evidence_hash = literature.manifest_hash(row.evidence)
+        db.flush()
+        with pytest.raises(HTTPException) as error:
+            omission_proposals.latest_for_snapshot(db, project, scene["id"], snap)
+        assert error.value.status_code == 409
+        row.payload, row.evidence, row.evidence_hash = old_payload, old_evidence, old_hash
+        db.flush()
     exported = client.get(f"/api/v1/projects/{project}/archive-export")
     assert exported.status_code == 200, exported.text
     restored = client.post("/api/v1/archives/import", files={"file": ("project.zip", exported.content, "application/zip")})

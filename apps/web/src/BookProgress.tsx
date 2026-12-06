@@ -38,6 +38,7 @@ export function BookProgress({ projectId, bookId, onSettled, bookPicker }: {
   });
   const data = query.data;
   const [filter, setFilter] = useState<Column | 'all'>('all');
+  const [decisionsOpen, setDecisionsOpen] = useState(false);
   const scoped = new URLSearchParams({ project: projectId, book: bookId });
   const settled = useRef(onSettled);
   settled.current = onSettled;
@@ -75,6 +76,29 @@ export function BookProgress({ projectId, bookId, onSettled, bookPicker }: {
         {data.blockers.length > 0 && <details><summary>Что мешает выпуску ({data.blockers.length})</summary><ul>{data.blockers.map((b, i) => <li key={i}>{b}</li>)}</ul></details>}
         {data.limitations.length > 0 && <details><summary>Что не удалось проверить</summary><ul>{data.limitations.map((b, i) => <li key={i}>{b}</li>)}</ul></details>}
       </div>}
+      <div className="decision-center">
+        <button type="button" className="button" aria-expanded={decisionsOpen}
+          aria-controls={decisionsOpen ? 'book-decision-center' : undefined} onClick={() => setDecisionsOpen(value => !value)}>
+          Центр решений · сцен требуют внимания: {data.scenes.filter(scene => scene.column === 'action').length}{query.error ? ' (последние данные)' : ''}
+        </button>
+        {decisionsOpen && <section id="book-decision-center" aria-label="Центр решений">
+          <p>Сцены, для которых доска сообщает о необходимости разбора. Подробные цитаты, причины и доступные действия находятся в задаче или отчёте сцены.</p>
+          {query.error && <p role="status">Данные не обновились. Перед решением повторите загрузку доски.</p>}
+          {data.scenes.some(scene => scene.column === 'action') ? <ul>
+            {data.scenes.filter(scene => scene.column === 'action').map(scene => <li key={scene.scene_id}>
+              <strong>{scene.title}</strong>
+              <p>{scene.reason}</p>
+              {scene.run_status && <p>Состояние задачи: {jobStatus(scene.run_status)}</p>}
+              {scene.run_status === 'unknown_remote_outcome' && <p>Неизвестно, завершил ли провайдер запрос и был ли он тарифицирован. Проверьте результат у провайдера перед повторной отправкой.</p>}
+              <div className="board-card-actions">
+                {scene.run_id && <Link to={`/runs?${scoped}&run=${encodeURIComponent(scene.run_id)}#task-details`}>Разобрать задачу</Link>}
+                <Link to={`${base}/scenes/${encodeURIComponent(scene.scene_id)}`}>Открыть отчёты сцены</Link>
+              </div>
+            </li>)}
+          </ul> : <p>На доске нет сцен, требующих внимания. Это не означает, что книга готова к выпуску.</p>}
+          <p className="muted">Проверки глав, общий аудит и выпуск книги показаны отдельно ниже. Решения здесь не принимаются автоматически.</p>
+        </section>}
+      </div>
       {data.scenes.length === 0 ? <p className="board-empty">Добавьте первую сцену в разделе «Сцены» ниже.</p> : <>
         <div className="board-filters" role="group" aria-label="Фильтр этапов">
           <button type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>Все этапы</button>

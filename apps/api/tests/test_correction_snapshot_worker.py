@@ -131,6 +131,20 @@ def test_budget_does_not_conflate_different_decision_slots():
     jobs.require_snapshot_attempt_budget(snap("r1", "f2", "subject"), prior)
 
 
+def test_snapshot_history_rejects_busy_or_changed_run_set():
+    import pytest
+    from fastapi import HTTPException
+
+    prior = [SimpleNamespace(id="first"), SimpleNamespace(id="second")]
+    class FakeSession:
+        def scalars(self, statement):
+            return [prior[0]]  # second run was skipped because a worker holds it
+
+    with pytest.raises(HTTPException) as error:
+        jobs.lock_snapshot_attempt_history(FakeSession(), "project", "scene", prior)
+    assert error.value.status_code == 409
+
+
 def test_snapshot_queue_freezes_source_and_blocks_google(fixture, monkeypatch):
     from bookfactory import capabilities, providers, settings
 
@@ -240,11 +254,71 @@ def test_snapshot_queue_freezes_source_and_blocks_google(fixture, monkeypatch):
     reused = client.post(url, json=body)
     assert reused.status_code == 202, reused.text
     assert reused.json()['id'] == result['id']
+    # Three completed attempts must not prevent reading a fully verified,
+    # input-identical checkpoint: no new model call or Run is created.
+    extra_ids = []
+    with factory.begin() as db:
+        reviewed = db.get(jobs.Run, result['id'])
+        for _ in range(2):
+            extra_id = literature.uid()
+            extra_ids.append(extra_id)
+            db.add(jobs.Run(id=extra_id, project_id=project, scene_id=scene['id'],
+                kind='correction_review', body_hash='test', status='paused_review', stage=0,
+                source=copy.deepcopy(reviewed.source), routing=copy.deepcopy(reviewed.routing),
+                instructions='', steps=[]))
+    reused_after_limit = client.post(url, json=body)
+    assert reused_after_limit.status_code == 202, reused_after_limit.text
+    assert reused_after_limit.json()['id'] == result['id']
+    base['bindings']['style_reviewer']['model'] = 'changed-model'
+    assert client.post(url, json=body).status_code == 409
+    base['bindings']['style_reviewer']['model'] = 'model-b'
+    with factory.begin() as db:
+        db.get(jobs.Run, extra_ids[0]).status = 'unknown_remote_outcome'
+    assert client.post(url, json=body).status_code == 409
+    with factory.begin() as db:
+        db.get(jobs.Run, extra_ids[0]).status = 'running'
+    assert client.post(url, json=body).status_code == 409
+    for status in ('pause_requested', 'cancel_requested'):
+        with factory.begin() as db:
+            db.get(jobs.Run, extra_ids[0]).status = status
+        assert client.post(url, json=body).status_code == 409
+    with factory.begin() as db:
+        previous = db.get(jobs.Run, extra_ids[0])
+        previous.status, previous.error = 'cancelled', 'unknown_remote_outcome'
+    assert client.post(url, json=body).status_code == 409
+    with factory.begin() as db:
+        previous = db.get(jobs.Run, extra_ids[0])
+        previous.error = None
+        previous.steps = [{'error': 'unknown_remote_outcome'}]
+    assert client.post(url, json=body).status_code == 409
+    with factory.begin() as db:
+        previous = db.get(jobs.Run, extra_ids[0])
+        previous.steps = []
+        original_source = copy.deepcopy(previous.source)
+        previous.source = {'correction_snapshot': None}
+    assert client.post(url, json=body).status_code == 409
+    with factory.begin() as db:
+        previous = db.get(jobs.Run, extra_ids[0])
+        corrupt_source = copy.deepcopy(original_source)
+        corrupt_source['correction_snapshot']['revision_sha256'] = '0' * 64
+        previous.source = corrupt_source
+    assert client.post(url, json=body).status_code == 409
+    with factory.begin() as db:
+        for extra_id in extra_ids:
+            db.delete(db.get(jobs.Run, extra_id))
     with factory.begin() as db:
         reviewed = db.get(jobs.Run, result['id'])
         original_steps = copy.deepcopy(reviewed.steps)
         changed_steps = copy.deepcopy(reviewed.steps)
         changed_steps[0]['transport'] = 'test'
+        reviewed.steps = changed_steps
+    assert client.post(url, json=body).status_code == 409
+    with factory.begin() as db:
+        db.get(jobs.Run, result['id']).steps = original_steps
+    with factory.begin() as db:
+        reviewed = db.get(jobs.Run, result['id'])
+        changed_steps = copy.deepcopy(reviewed.steps)
+        changed_steps[1]['actual_model'] = changed_steps[0]['actual_model']
         reviewed.steps = changed_steps
     assert client.post(url, json=body).status_code == 409
     with factory.begin() as db:

@@ -174,9 +174,10 @@ def system_status():
         "health": "/health/ready",
         "backup": status_file(
             "backup-status.json",
-            ("local_status", "offsite_status", "retention_status", "timestamp"),
+            ("local_status", "offsite_status", "retention_status", "metadata_status", "timestamp"),
         ),
+        "backup_success": status_file("backup-success.json", ("timestamp", "size_bytes")),
         "restore_drill": status_file(
-            "restore-drill.json", ("status", "timestamp", "tables", "projects", "revisions")
+            "restore-drill.json", ("status", "timestamp", "tables", "projects", "revisions", "public_table_contents_verified")
         ),
     }

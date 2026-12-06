@@ -159,15 +159,22 @@ def latest_for_snapshot(db, project_id, scene_id, parent_snapshot):
         raise HTTPException(409, "Не все пропуски типизированы")
     ordered = [latest[key] for key in sorted(latest)]
     for row in ordered:
+        # Revalidate the same version-bound source quote and chronology proof
+        # used for archive portability before a live proposal can feed model
+        # review or canon. Matching hashes alone do not prove source spans.
+        revision = db.get(Revision, row.revision_id)
+        if not revision or revision.scene_id != scene_id:
+            raise HTTPException(409, "Ревизия доказательства отсутствует")
+        try:
+            validate_portable_evidence(encode(row), parent_snapshot, revision.text)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise HTTPException(409, "Доказательства пропущенного факта повреждены") from exc
         entity = db.get(Entity, row.payload.get("subject_entity_id"))
         if (not entity or entity.project_id != project_id
             or row.payload.get("predicate") not in FORMAL_PREDICATES | {"intention"}
             or not isinstance(row.payload.get("value"), str) or not row.payload["value"].strip()):
             raise HTTPException(409, "Сущность или тип предложения изменились")
         if row.payload.get("predicate") == "intention":
-            revision = db.get(Revision, row.revision_id)
-            if not revision:
-                raise HTTPException(409, "Ревизия намерения отсутствует")
             validate_entities(db, project_id, entity.id, row.payload.get("intention"), row.payload.get("quote"), revision.text)
     return ([row.payload for row in ordered], [{"omission_hash": row.omission_hash,
              "proposal_id": row.id, "version": row.version, "evidence_hash": row.evidence_hash}

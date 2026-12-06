@@ -177,6 +177,36 @@ def test_reuse_never_waits_for_or_accepts_locked_source(postgres):
         holder.result(timeout=10)
 
 
+def test_snapshot_checkpoint_history_rejects_busy_row_and_refreshes_after_release(postgres):
+    """Two real PostgreSQL transactions exercise SKIP LOCKED, with no model call."""
+    from fastapi import HTTPException
+
+    with postgres() as db:
+        project = literature.create_project(literature.ProjectCreate(title="Snapshot lock"), db)["id"]
+        book = literature.create_book(project, literature.BookCreate(title="Book"), db)["id"]
+        scene = literature.create_scene(project, book, literature.SceneCreate(title="Scene", text="Утро."), db)
+        import hashlib
+        snapshot = {"project_id": project, "scene_id": scene["id"], "revision_id": scene["revision_id"],
+                    "revision_sha256": hashlib.sha256("Утро.".encode()).hexdigest()}
+        snapshot["snapshot_hash"] = literature.manifest_hash(snapshot)
+        db.add(jobs.Run(id="snapshot-lock", project_id=project, scene_id=scene["id"],
+                        kind="correction_review", body_hash="test", status="paused_review",
+                        source={"scene_revision_id": scene["revision_id"], "text": "Утро.",
+                                "correction_snapshot": snapshot}, routing={}, steps=[]))
+        db.commit()
+    with postgres() as holder, postgres() as reader:
+        prior = reader.scalars(sa.select(jobs.Run).where(jobs.Run.id == "snapshot-lock")).all()
+        assert jobs.locked(holder, "snapshot-lock") is not None
+        literature.project(reader, project, writable=True)
+        with pytest.raises(HTTPException) as error:
+            jobs.lock_snapshot_attempt_history(reader, project, scene["id"], prior)
+        assert error.value.status_code == 409
+        holder.get(jobs.Run, "snapshot-lock").status = "unknown_remote_outcome"
+        holder.commit()
+        rows = jobs.lock_snapshot_attempt_history(reader, project, scene["id"], prior)
+        assert len(rows) == 1 and rows[0].status == "unknown_remote_outcome"
+
+
 def test_actual_redis_worker_and_watchdog(postgres, monkeypatch):
     from celery.contrib.testing.worker import start_worker
 

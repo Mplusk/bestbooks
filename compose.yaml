@@ -95,7 +95,7 @@ services:
     mem_limit: 768m
   worker:
     <<: *app
-    command: [celery, -A, 'bookfactory.jobs:celery', worker, --loglevel=INFO, --concurrency=2]
+    command: [celery, -A, 'bookfactory.jobs:celery', worker, --loglevel=INFO, '--concurrency=${BOOKFACTORY_WORKER_CONCURRENCY:-2}']
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
