@@ -350,3 +350,45 @@ def visible_carry_facts(db, project_id, branch, revisions):
             raise HTTPException(409, 'Не подтверждены перенесённые факты') from exc
         result.extend(carried)
     return result
+
+
+def verify_archived_canon_chain(commits, links, branch, scene_id, origin, fact_id):
+    """Follow an already-verified fact through each accepted revision.
+
+    The caller must independently verify every link, its reports and portable
+    provider evidence. This helper checks chain topology and snapshots only.
+    """
+    cursor, visited, expected_revision = branch.canon_head_id, set(), None
+    while cursor:
+        if cursor in visited:
+            raise ValueError('Циклическая цепочка канона состояния')
+        visited.add(cursor)
+        node = commits.get(cursor)
+        if not node or node.branch_id != origin.branch_id or not isinstance(node.snapshot, dict):
+            raise ValueError('Цепочка канона состояния повреждена')
+        snapshot = node.snapshot.get(scene_id)
+        if not isinstance(snapshot, dict):
+            raise ValueError('Нет снимка сцены в цепочке состояния')
+        revision_id = snapshot.get('accepted_revision_id')
+        if expected_revision is None:
+            expected_revision = revision_id
+        if revision_id != expected_revision:
+            raise ValueError('Необъяснимое изменение ревизии состояния')
+        if node.scene_id == scene_id:
+            if node.revision_id != expected_revision or fact_id not in node.fact_ids:
+                raise ValueError('Состояние потеряно в цепочке канона')
+        if node.id == origin.id:
+            if expected_revision != origin.revision_id or node.scene_id != scene_id:
+                raise ValueError('Исходная ревизия состояния изменилась')
+            return True
+        if node.scene_id == scene_id and node.revision_id != origin.revision_id:
+            candidates = [link for link in links if link.scene_id == scene_id
+                and link.after_revision_id == node.revision_id and link.after_report_id == node.validation_id]
+            if (len(candidates) != 1 or not isinstance(candidates[0].evidence, dict)
+                or not isinstance(candidates[0].evidence.get('pairs'), list)
+                or sum(isinstance(pair,dict) and pair.get('fact_id') == fact_id
+                       for pair in candidates[0].evidence['pairs']) != 1):
+                raise ValueError('Нет подтверждённого звена состояния')
+            expected_revision = candidates[0].before_revision_id
+        cursor = node.parent_id
+    raise ValueError('Не найден исходный commit состояния')
