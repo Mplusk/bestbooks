@@ -31,17 +31,23 @@ def _immutable(*_args):
     raise ValueError('Canon fact revision evidence is immutable')
 
 
-def verify_archive_record(row, data, revisions, reports, commits, facts):
+def verify_archive_record(row, data, revisions, reports, commits, facts, links=None, trail=()):
     """Check internal consistency only; imported provenance remains historical."""
     from types import SimpleNamespace
     from . import literature, semantic_guard_bundle
-    from .canon_fact_correspondence import match
+    from .canon_fact_correspondence import match, match_carried
 
     evidence = row.evidence
+    if row.id in trail or len(trail) >= 100:
+        raise ValueError('Циклическая или слишком длинная цепочка фактов')
+    trail = (*trail, row.id)
+    v2 = isinstance(evidence, dict) and evidence.get('version') == 'canon-fact-correspondence-v2'
+    keys = {'version', 'project_id', 'scene_id', 'source_commit_id', 'pairs', 'before_review', 'after_review'}
+    if v2:
+        keys.add('predecessor_link_id')
     if (not isinstance(evidence, dict)
-        or set(evidence) != {'version', 'project_id', 'scene_id', 'source_commit_id', 'pairs',
-                             'before_review', 'after_review'}
-        or evidence['version'] != 'canon-fact-correspondence-v1'
+        or set(evidence) != keys
+        or evidence['version'] not in {'canon-fact-correspondence-v1','canon-fact-correspondence-v2'}
         or evidence['project_id'] != data.source_project_id or evidence['scene_id'] != row.scene_id
         or row.evidence_sha256 != literature.manifest_hash(evidence)):
         raise ValueError('Повреждена связь фактов и ревизий')
@@ -64,14 +70,31 @@ def verify_archive_record(row, data, revisions, reports, commits, facts):
     old_ids, new_ids = old_report.coverage.get('canon_fact_ids'), new_report.coverage.get('canon_fact_ids')
     if (not isinstance(old_ids, list) or not isinstance(new_ids, list)
         or len(set(old_ids)) != len(old_ids) or len(set(new_ids)) != len(new_ids)
-        or set(commit.fact_ids) != set(old_ids) or len(commit.fact_ids) != len(old_ids)):
+        or not isinstance(commit.fact_ids, list) or len(set(commit.fact_ids)) != len(commit.fact_ids)):
         raise ValueError('Не совпадают факты принятой ревизии')
-    if any(identifier not in facts for identifier in old_ids + new_ids):
+    if any(identifier not in facts for identifier in old_ids + new_ids + commit.fact_ids):
         raise ValueError('Не найден факт в связи ревизий')
     def as_fact(identifier):
         return SimpleNamespace(**facts[identifier].model_dump(), project_id=data.source_project_id)
-    old_facts, new_facts = [as_fact(item) for item in old_ids], [as_fact(item) for item in new_ids]
-    pairs = match(data.source_project_id, before, after, old_facts, new_facts)
+    new_facts = [as_fact(item) for item in new_ids]
+    if v2:
+        predecessor = (links or {}).get(evidence.get('predecessor_link_id'))
+        if (not predecessor or predecessor.scene_id != row.scene_id
+            or predecessor.after_revision_id != before.id or predecessor.after_report_id != old_report.id):
+            raise ValueError('Не найдена предшествующая связь фактов')
+        verify_archive_record(predecessor, data, revisions, reports, commits, facts, links, trail)
+        earlier = predecessor.evidence['pairs']
+        if (not isinstance(earlier, list) or any(not isinstance(item, dict) for item in earlier)
+            or {item.get('fact_id') for item in earlier} != set(commit.fact_ids)
+            or {item.get('proposal_id') for item in earlier} != set(old_ids)
+            or len(earlier) != len(commit.fact_ids) or len(earlier) != len(old_ids)):
+            raise ValueError('Не совпадают факты предшествующей ревизии')
+        pairs = match_carried(data.source_project_id, before, after,
+            [as_fact(item) for item in commit.fact_ids], [as_fact(item) for item in old_ids], new_facts, earlier)
+    else:
+        if set(commit.fact_ids) != set(old_ids) or len(commit.fact_ids) != len(old_ids):
+            raise ValueError('Не совпадают факты принятой ревизии')
+        pairs = match(data.source_project_id, before, after, [as_fact(item) for item in old_ids], new_facts)
     if pairs != evidence['pairs']:
         raise ValueError('Цитаты не соответствуют фактам связи')
     for bundle in (old_bundle, new_bundle):
@@ -97,25 +120,45 @@ def checked_facts(db, row):
 
     def reject():
         raise ValueError('Не подтверждена связь принятого факта с ревизией')
-    if not isinstance(row.evidence, dict):
-        reject()
-    before = db.get(literature.Revision, row.before_revision_id)
-    after = db.get(literature.Revision, row.after_revision_id)
-    old_report = db.get(literature.Validation, row.before_report_id)
-    new_report = db.get(literature.Validation, row.after_report_id)
-    commit = db.get(CanonCommit, row.evidence.get('source_commit_id'))
-    if (not before or not after or not old_report or not new_report or not commit
-        or commit.project_id != row.project_id or commit.scene_id != row.scene_id
-        or old_report.project_id != row.project_id or new_report.project_id != row.project_id):
-        reject()
-    snapshots = [row.evidence.get('before_review'), row.evidence.get('after_review')]
-    if any(not isinstance(bundle, dict) or not isinstance(bundle.get('proposals'), list)
-           for bundle in snapshots):
-        reject()
-    identifiers = [item.get('id') for bundle in snapshots for item in bundle['proposals']
-                   if isinstance(item, dict)]
-    if len(identifiers) != sum(len(bundle['proposals']) for bundle in snapshots):
-        reject()
+    chain, revisions, reports, commits, identifiers = {}, {}, {}, {}, set()
+    cursor = row
+    while cursor:
+        if (cursor.id in chain or len(chain) >= 100 or cursor.project_id != row.project_id
+            or cursor.scene_id != row.scene_id or not isinstance(cursor.evidence, dict)):
+            reject()
+        chain[cursor.id] = cursor
+        before = db.get(literature.Revision, cursor.before_revision_id)
+        after = db.get(literature.Revision, cursor.after_revision_id)
+        old_report = db.get(literature.Validation, cursor.before_report_id)
+        new_report = db.get(literature.Validation, cursor.after_report_id)
+        commit = db.get(CanonCommit, cursor.evidence.get('source_commit_id'))
+        if (not before or not after or not old_report or not new_report or not commit
+            or commit.project_id != row.project_id or commit.scene_id != row.scene_id
+            or old_report.project_id != row.project_id or new_report.project_id != row.project_id):
+            reject()
+        revisions.update({before.id:before, after.id:after})
+        reports.update({old_report.id:old_report, new_report.id:new_report})
+        commits[commit.id] = commit
+        snapshots = [cursor.evidence.get('before_review'), cursor.evidence.get('after_review')]
+        if any(not isinstance(bundle, dict) or not isinstance(bundle.get('proposals'), list)
+               for bundle in snapshots):
+            reject()
+        for bundle in snapshots:
+            for item in bundle['proposals']:
+                if not isinstance(item, dict) or not isinstance(item.get('id'), str):
+                    reject()
+                identifiers.add(item['id'])
+        pairs = cursor.evidence.get('pairs')
+        if not isinstance(pairs, list):
+            reject()
+        for pair in pairs:
+            if not isinstance(pair, dict) or not isinstance(pair.get('fact_id'), str):
+                reject()
+            identifiers.add(pair['fact_id'])
+        predecessor = cursor.evidence.get('predecessor_link_id')
+        cursor = db.get(CanonFactLink, predecessor) if predecessor else None
+        if predecessor and not cursor:
+            reject()
 
     class FactView:
         def __init__(self, value): self._row = value
@@ -132,8 +175,7 @@ def checked_facts(db, row):
             reject()
         fact_map[identifier] = FactView(fact)
     verify_archive_record(row, SimpleNamespace(source_project_id=row.project_id),
-        {before.id:before, after.id:after}, {old_report.id:old_report, new_report.id:new_report},
-        {commit.id:commit}, fact_map)
+        revisions, reports, commits, fact_map, chain)
     return [fact_map[pair['fact_id']]._row for pair in row.evidence['pairs']]
 
 
@@ -157,13 +199,22 @@ def require_fact_not_carried(db, project_id, fact_id):
         scene = db.get(Scene, row.scene_id)
         if not scene or scene.accepted_revision_id != row.after_revision_id:
             continue
-        pairs = row.evidence.get('pairs') if isinstance(row.evidence, dict) else None
-        if (not isinstance(pairs, list) or not pairs
-            or any(not isinstance(pair, dict) or not isinstance(pair.get('fact_id'), str)
-                   or not isinstance(pair.get('proposal_id'), str) for pair in pairs)):
-            raise HTTPException(409, 'Не подтверждены перенесённые факты')
-        if any(fact_id in (pair['fact_id'], pair['proposal_id']) for pair in pairs):
-            raise HTTPException(409, 'Изменение перенесённого факта пока недоступно')
+        cursor, visited = row, set()
+        while cursor:
+            if cursor.id in visited or len(visited) >= 100 or cursor.project_id != project_id:
+                raise HTTPException(409, 'Не подтверждены перенесённые факты')
+            visited.add(cursor.id)
+            pairs = cursor.evidence.get('pairs') if isinstance(cursor.evidence, dict) else None
+            if (not isinstance(pairs, list) or not pairs
+                or any(not isinstance(pair, dict) or not isinstance(pair.get('fact_id'), str)
+                       or not isinstance(pair.get('proposal_id'), str) for pair in pairs)):
+                raise HTTPException(409, 'Не подтверждены перенесённые факты')
+            if any(fact_id in (pair['fact_id'], pair['proposal_id']) for pair in pairs):
+                raise HTTPException(409, 'Изменение перенесённого факта пока недоступно')
+            predecessor = cursor.evidence.get('predecessor_link_id')
+            cursor = db.get(CanonFactLink, predecessor) if predecessor else None
+            if predecessor and not cursor:
+                raise HTTPException(409, 'Не подтверждены перенесённые факты')
 
 
 def acceptance_facts(db, project_id, scene_id, before, after, report, branch, expected_ids):
@@ -235,7 +286,21 @@ def visible_carry_facts(db, project_id, branch, revisions):
         CanonFactLink.after_revision_id.in_(revisions))).all()
     if not branch.is_main:
         if links:
-            raise HTTPException(409, 'Рабочая ветка пока не поддерживает перенос фактов между ревизиями')
+            from .branches import BranchHead, main_branch
+            parent = main_branch(db, project_id)
+            if (branch.parent_id != parent.id or not branch.canon_head_id
+                or branch.canon_head_id != parent.canon_head_id or not isinstance(branch.parent_snapshot, dict)):
+                raise HTTPException(409, 'Снимок рабочей ветки отличается от проверенного канона')
+            for link in links:
+                work_head = db.get(BranchHead, (branch.id, link.scene_id))
+                main_head = db.get(BranchHead, (parent.id, link.scene_id))
+                baseline = branch.parent_snapshot.get(link.scene_id)
+                if (not work_head or not main_head or not isinstance(baseline, dict)
+                    or baseline.get('accepted_revision_id') != link.after_revision_id
+                    or work_head.accepted_revision_id != link.after_revision_id
+                    or main_head.accepted_revision_id != link.after_revision_id):
+                    raise HTTPException(409, 'Снимок рабочей ветки отличается от проверенного канона')
+            return visible_carry_facts(db, project_id, parent, revisions)
         return []
     wanted = {}
     for identifier in set(revisions):

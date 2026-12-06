@@ -241,7 +241,8 @@ def fact_correspondence(project_id: str, scene_id: str,
                         after_report_id: str = Query(min_length=1, max_length=36),
                         db: Session = Depends(get_db)):
     """Explain exact reviewed fact/quote matches without changing accepted canon."""
-    from .canon_fact_correspondence import match
+    from .canon_fact_correspondence import match, match_carried
+    from .canon_fact_link import CanonFactLink, checked_facts
     scene = literature.scene(db, project_id, scene_id)
     before = db.get(literature.Revision, before_revision_id)
     after = db.get(literature.Revision, after_revision_id)
@@ -258,19 +259,35 @@ def fact_correspondence(project_id: str, scene_id: str,
     old_ids, new_ids = old_report.coverage.get('canon_fact_ids'), new_report.coverage.get('canon_fact_ids')
     if not isinstance(old_ids, list) or not isinstance(new_ids, list):
         raise HTTPException(409, 'В проверке отсутствует перечень фактов')
-    old = db.scalars(select(literature.Fact).where(literature.Fact.project_id == project_id,
+    directly_accepted = db.scalars(select(literature.Fact).where(literature.Fact.project_id == project_id,
         literature.Fact.source_revision_id == before.id, literature.Fact.status == 'accepted')).all()
     new = db.scalars(select(literature.Fact).where(literature.Fact.project_id == project_id,
         literature.Fact.id.in_(new_ids))).all()
-    if len(set(old_ids)) != len(old_ids) or {fact.id for fact in old} != set(old_ids):
-        raise HTTPException(409, 'Принятые факты не совпадают с проверкой')
-    if len(set(new_ids)) != len(new_ids) or {fact.id for fact in new} != set(new_ids):
+    if len(set(old_ids)) != len(old_ids) or len(set(new_ids)) != len(new_ids) or {fact.id for fact in new} != set(new_ids):
         raise HTTPException(409, 'Предложения не совпадают с проверкой')
     try:
-        pairs = match(project_id, before, after, old, new)
-    except (ValueError, TypeError, AttributeError) as exc:
+        predecessors = db.scalars(select(CanonFactLink).where(CanonFactLink.project_id == project_id,
+            CanonFactLink.scene_id == scene_id, CanonFactLink.after_revision_id == before.id,
+            CanonFactLink.after_report_id == old_report.id)).all()
+        if predecessors:
+            if len(predecessors) != 1 or directly_accepted:
+                raise ValueError('Неподдерживаемые факты текущей ревизии')
+            predecessor = predecessors[0]
+            old = checked_facts(db, predecessor)
+            prior = db.scalars(select(literature.Fact).where(literature.Fact.project_id == project_id,
+                literature.Fact.id.in_(old_ids))).all()
+            if {fact.id for fact in prior} != set(old_ids):
+                raise ValueError('Предложения предшествующей ревизии изменились')
+            pairs = match_carried(project_id, before, after, old, prior, new, predecessor.evidence['pairs'])
+        else:
+            predecessor = None
+            if {fact.id for fact in directly_accepted} != set(old_ids):
+                raise ValueError('Принятые факты не совпадают с проверкой')
+            pairs = match(project_id, before, after, directly_accepted, new)
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise HTTPException(409, 'Не удалось однозначно сопоставить факты и цитаты') from exc
     return {'method': 'exact-fact-correspondence-preview-v1', 'pairs': pairs,
+            **({'predecessor_link_id':predecessor.id} if predecessor else {}),
             'can_reuse_checks': False, 'canon_changed': False,
             'limitations': ['Сопоставление не доказывает полноту извлечения и не переносит канон.',
                             'Проверки сцены и главы остаются обязательными.']}
@@ -340,6 +357,9 @@ def record_checked_correspondence(db, project_id, scene_id, before_revision_id,
                     'pairs': correspondence['pairs'],
                     'before_review': capture(db, old_run, db.get(literature.Validation, before_report_id)),
                     'after_review': capture(db, new_run, db.get(literature.Validation, after_report_id))}
+        if correspondence.get('predecessor_link_id'):
+            evidence['version'] = 'canon-fact-correspondence-v2'
+            evidence['predecessor_link_id'] = correspondence['predecessor_link_id']
         checksum = literature.manifest_hash(evidence)
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise HTTPException(409, 'История проверок не может быть сохранена без потери доказательств') from exc
