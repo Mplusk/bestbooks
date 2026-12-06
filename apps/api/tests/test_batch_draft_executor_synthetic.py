@@ -238,6 +238,19 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
                                 current = db.get(campaigns.Campaign, response.json()['id'])
                                 assert current.status == 'cancel_requested'
                                 assert db.get(jobs.Run, current.job_id).status == 'cancel_requested'
+                        from fastapi import FastAPI
+                        from fastapi.testclient import TestClient
+                        from bookfactory.db import get_db
+                        app = FastAPI()
+                        app.include_router(jobs.router, prefix='/api/v1')
+                        def override():
+                            with client.factory() as db:
+                                yield db
+                        app.dependency_overrides[get_db] = override
+                        with TestClient(app) as job_client:
+                            for _ in range(2):
+                                repeated = job_client.post('/api/v1/jobs/' + campaign['job_id'] + '/cancel')
+                                assert repeated.status_code == 200 and repeated.json()['status'] == 'cancel_requested'
                         assert client.get(base + '/archive-export?include_evidence=true').status_code == 409
                     release.set()
                     worker.result(timeout=20)
