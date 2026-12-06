@@ -1423,11 +1423,11 @@ def export_archive(
                     initial_revision = db.get(Revision,intent.intent.get('initial_source',{}).get('scene_revision_id')) if isinstance(intent.intent,dict) else None
                     history.append({'id':intent.id,'kind':'scene_pipeline_intent',
                         'data':{'archived_scene_pipeline_intent':capture_pipeline_intent(db,intent,run,initial_revision)}})
-                    from .portable_scene_stage import capture as capture_stage, capture_extractor_after_writer
+                    from .portable_scene_stage import capture as capture_stage, capture_extractor_after_writer, capture_continuity_after_writer
                     run_evidence=[row for row in stage_evidence if row.run_id==run.id]
                     if any(row.project_id!=project_id for row in run_evidence):
                         raise ValueError('История вызова принадлежит другому проекту')
-                    writer_bundle=None
+                    writer_bundle=extractor_bundle=None
                     for fence in sorted({row.fence for row in run_evidence}):
                         group=[row for row in run_evidence if row.fence==fence]
                         transitions=[row for row in group if row.kind=='transition']
@@ -1451,7 +1451,15 @@ def export_archive(
                             stage_revision=db.get(Revision,stage_source.get('scene_revision_id')) if isinstance(stage_source,dict) else None
                             if not writer_bundle or not stage_revision:
                                 raise ValueError('Не найдена цепочка написания перед извлечением')
-                            bundle=capture_extractor_after_writer(group,portable_intent,stage_revision,writer_bundle,initial_revision,accepted_revision)
+                            role=starts[0].data.get('role')
+                            if role=='extractor':
+                                bundle=capture_extractor_after_writer(group,portable_intent,stage_revision,writer_bundle,initial_revision,accepted_revision)
+                                if extractor_bundle is not None: raise ValueError('Повторная история извлечения')
+                                extractor_bundle=bundle
+                            elif role=='continuity_reviewer' and extractor_bundle is not None:
+                                bundle=capture_continuity_after_writer(group,portable_intent,stage_revision,extractor_bundle,writer_bundle,initial_revision,accepted_revision)
+                            else:
+                                raise ValueError('Нет подтверждённых зависимостей проверки')
                         if (len(transitions)==1 and isinstance(transitions[0].data,dict)
                             and transitions[0].data.get('method')=='scene-writer-transition-candidate-v1'):
                             if writer_bundle is not None: raise ValueError('Повторная история написания')
@@ -2518,7 +2526,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     or any(getattr(fact,key,None) != proposal[key] for key in FACT_FIELDS if key != 'project_id')):
                     raise ValueError('История извлечения не соответствует предложениям')
         if history.kind == 'scene_stage_evidence':
-            from .portable_scene_stage import verify as verify_stage_evidence, verify_extractor_after_writer
+            from .portable_scene_stage import verify as verify_stage_evidence, verify_extractor_after_writer, verify_continuity_after_writer
             if not allow_original_canon or set(history.data)!={'archived_scene_stage_evidence'}:
                 raise ValueError('История вызова требует восстановления с исходными ID')
             bundle=history.data['archived_scene_stage_evidence']
@@ -2568,14 +2576,36 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                 original_revision=revs.get(initial.get('scene_revision_id')) if isinstance(initial,dict) else None
                 if len(predecessors)!=1 or not original_revision:
                     raise ValueError('Не найдена история написания перед извлечением')
-                verify_extractor_after_writer(bundle,intents[0],revision,predecessors[0],original_revision,accepted_revision)
+                if start.get('role')=='extractor':
+                    verify_extractor_after_writer(bundle,intents[0],revision,predecessors[0],original_revision,accepted_revision)
+                elif start.get('role')=='continuity_reviewer':
+                    extractors=[h.data.get('archived_scene_stage_evidence') for h in data.history
+                        if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
+                        and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']
+                        and any(isinstance(e,dict) and e.get('kind')=='start' and isinstance(e.get('data'),dict)
+                                and e['data'].get('role')=='extractor'
+                                for e in h.data['archived_scene_stage_evidence'].get('entries',[]))]
+                    if len(extractors)!=1: raise ValueError('Не найдено извлечение перед проверкой')
+                    verify_continuity_after_writer(bundle,intents[0],revision,extractors[0],predecessors[0],original_revision,accepted_revision)
+                else:
+                    raise ValueError('Нет подтверждённых зависимостей проверки')
                 parents=[h.data for h in data.history if h.kind=='run' and h.data.get('origin_ref')==bundle['run_id']]
-                if (len(parents)==1 and any(step.get('role')=='extractor' and step.get('status')=='succeeded'
+                if (start.get('role')=='extractor' and len(parents)==1 and any(step.get('role')=='extractor' and step.get('status')=='succeeded'
                     and step.get('target_revision_id')==revision.id for step in parents[0].get('steps',[]))
                     and not any(entry.get('kind')=='extract_result' for entry in entries)):
                     raise ValueError('Не найден сохранённый результат извлечения')
+                if (start.get('role')=='continuity_reviewer' and len(parents)==1
+                    and any(step.get('role')=='continuity_reviewer' and step.get('status')=='succeeded'
+                            and step.get('target_revision_id')==revision.id for step in parents[0].get('steps',[]))
+                    and not any(entry.get('kind')=='review_result' for entry in entries)):
+                    raise ValueError('Не найден сохранённый результат проверки')
             from .portable_story_event import FACT_FIELDS
             for entry in entries:
+                if entry.get('kind')=='review_result':
+                    embedded=entry['data']['validation']; saved=reports.get(embedded['id'])
+                    if (not saved or any(getattr(saved,key)!=embedded[key] for key in
+                        ('scene_id','revision_id','status','coverage','issues'))):
+                        raise ValueError('Не найден сохранённый отчёт проверки')
                 if entry.get('kind')!='extract_result': continue
                 for embedded in entry['data']['facts']:
                     saved=facts_by_id.get(embedded['id'])
@@ -3034,7 +3064,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                 or manifest_hash(state_bundle.get('source'))!=report.coverage.get('source_manifest_hash')):
                 raise ValueError('Исходный запуск не связан с состояниями')
             verify_fact_states(state_bundle,revs[report.revision_id].text,state_markers,
-                               require_author=revs[report.revision_id].source == 'ai')
+                               require_author=revs[report.revision_id].source == 'ai',allow_legacy=True)
             finals=[s for s in state_bundle['steps'] if isinstance(s,dict) and s.get('role')=='final_validate']
             public_coverage={k:v for k,v in report.coverage.items()
                              if k not in {'archived_story_event_bundle','archived_fact_state_bundle'}}
@@ -3076,18 +3106,10 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                         raise ValueError('Нет исходного снимка канона состояния')
                     origin=origins[0]; branch=branches.get(origin.branch_id)
                     if not branch or not branch.is_main: raise ValueError('Состояние не в основной ветке')
-                    cursor,visited,found=branch.canon_head_id,set(),False
-                    while cursor and cursor not in visited:
-                        visited.add(cursor); node=commits.get(cursor)
-                        if (not node or node.branch_id!=origin.branch_id
-                            or node.snapshot.get(report.scene_id,{}).get('accepted_revision_id')!=report.revision_id
-                            or (node.scene_id==report.scene_id and fact.id not in node.fact_ids)):
-                            raise ValueError('Цепочка канона состояния повреждена')
-                        if node.id==origin.id:
-                            found=True
-                            break
-                        cursor=node.parent_id
-                    if not found or fact.id in verified_canonical_fact_states:
+                    from .canon_fact_link import verify_archived_canon_chain
+                    verify_archived_canon_chain(commits, data.canon_fact_revision_links,
+                        branch, report.scene_id, origin, fact.id)
+                    if fact.id in verified_canonical_fact_states:
                         raise ValueError('Цепочка состояния не подтверждена')
                     verified_canonical_fact_states.add(fact.id)
         elif state_bundle:

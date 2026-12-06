@@ -9,18 +9,22 @@ from .jobs import Run
 from .portable_story_event import FACT_FIELDS, fields
 
 
-def verify(bundle, text, markers, *, require_author=False):
-    if not isinstance(bundle,dict) or set(bundle)!={'run_id','report_id','source','routing','steps','facts','world_snapshot','authors'}:
+def verify(bundle, text, markers, *, require_author=False, allow_legacy=False):
+    keys={'run_id','report_id','source','routing','steps','facts','world_snapshot','authors'}
+    legacy=isinstance(bundle,dict) and set(bundle)==keys
+    if not isinstance(bundle,dict) or (set(bundle)!=keys|{'instructions'} and not (legacy and allow_legacy)):
         raise ValueError('Повреждён пакет доказательств состояния')
     archive_evidence.check_sensitive(bundle)
     source,routing,steps,world=bundle['source'],bundle['routing'],bundle['steps'],bundle['world_snapshot']
     if (not isinstance(source,dict) or source.get('text')!=text or not isinstance(routing,dict)
         or routing.get('fact_state_review_method')!=METHOD or not isinstance(steps,list)
+        or (not legacy and not isinstance(bundle['instructions'],str))
         or world!=routing.get('story_event_world_snapshot') or not isinstance(bundle['facts'],list)
         or not isinstance(markers,list) or len(markers)!=len(bundle['facts'])):
         raise ValueError('Не подтверждён снимок состояния')
     run=SimpleNamespace(id=bundle['run_id'],project_id=source.get('project_id'),
-        scene_id=source.get('scene_id'),source=source,routing=routing)
+        scene_id=source.get('scene_id'),source=source,routing=routing,
+        instructions=bundle.get('instructions',''))
     selected={}
     for role in ('extractor','continuity_reviewer','style_reviewer','final_validate'):
         matches=[step for step in steps if isinstance(step,dict) and step.get('role')==role]
@@ -59,8 +63,10 @@ def verify(bundle, text, markers, *, require_author=False):
         if not identities or any(not identity or not any(critic and literature.distinct_scene_reviewers(identity,critic)
                                       for critic in critics) for identity in identities):
             raise ValueError('Не подтверждена независимость от модели автора')
-    from .extraction_quotes import verify as verify_quotes, verify_input
-    if not verify_quotes(text,extractor) or not verify_input(run,extractor):
+    from .extraction_quotes import METHOD as QUOTE_METHOD, verify as verify_quotes, verify_input
+    if ((not legacy and (extractor.get('extractor_input_version')!=2 or
+                         extractor.get('quote_selection_method')!=QUOTE_METHOD))
+        or not verify_quotes(text,extractor) or not verify_input(run,extractor)):
         raise ValueError('Не подтверждён ввод и цитаты извлечения')
     expected=sorted(row['item_hash'] for row in candidates(output))
     for role in ('continuity_reviewer','style_reviewer'):
@@ -98,7 +104,9 @@ def capture(db, report, text):
     revision=db.get(literature.Revision,report.revision_id)
     require_author=bool(revision and revision.source=='ai')
     if archived:
-        verify(archived,text,markers,require_author=require_author)
+        # Older packages are historical only; imported projects remain
+        # restored_unverified and can never authorise live promotion.
+        verify(archived,text,markers,require_author=require_author,allow_legacy=True)
         return archived
     run=db.get(Run,report.coverage.get('fact_state_run_id'))
     if (not run or run.project_id!=report.project_id or run.scene_id!=report.scene_id
@@ -133,6 +141,6 @@ def capture(db, report, text):
                                 'routing':copy.deepcopy(author_run.routing),'steps':copy.deepcopy(relevant)})
     bundle={'run_id':run.id,'report_id':report.id,'source':copy.deepcopy(run.source),
         'routing':copy.deepcopy(run.routing),'steps':steps,'facts':facts,'world_snapshot':copy.deepcopy(world),
-        'authors':authors}
+        'authors':authors,'instructions':run.instructions or ''}
     verify(bundle,text,markers,require_author=require_author)
     return bundle

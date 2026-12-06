@@ -1,11 +1,12 @@
 """Exercise final scene validation with test-labelled synthetic model answers."""
 from sqlalchemy.orm import Session
+import hashlib
 import pytest
-from bookfactory import jobs, literature, semantic, fact_state_review as state
+from bookfactory import jobs, literature, semantic, extraction_quotes, fact_state_review as state
 from test_restore_original_ids import client_for
 
 
-@pytest.mark.parametrize('change',['none','missing','quote','model'])
+@pytest.mark.parametrize('change',['none','missing','quote','model','input_hash'])
 def test_final_validation_requires_both_bound_state_verdicts(tmp_path,monkeypatch,change):
     monkeypatch.setattr(literature,'independent_scene_review',lambda *_:True)
     monkeypatch.setattr(state,'scene_step_identity',lambda _,__,step:step)
@@ -35,7 +36,11 @@ def test_final_validation_requires_both_bound_state_verdicts(tmp_path,monkeypatc
             common={'status':'succeeded','target_revision_id':scene['revision_id'],
                     'source_manifest_hash':source_hash,'transport':'test'}
             extractor=dict(common,role='extractor',provider='ollama',model='extractor',actual_model='extractor',
-                           output={'facts':[raw]},extraction=extraction)
+                           output={'facts':[raw]},provider_output={'facts':[{**raw,'source_quote_id':'s1'}]},
+                           extractor_input_version=2,quote_selection_method=extraction_quotes.METHOD,
+                           source_hash=hashlib.sha256(jobs.extractor_payload(source,'',quote_selection=True).encode()).hexdigest(),
+                           extraction=extraction)
+            if change=='input_hash': extractor['source_hash']='0'*64
             steps=[extractor]; routes={'extractor':{'provider':'ollama','model':'extractor'}}
             for role,model in (('continuity_reviewer','model-a'),('style_reviewer','model-b')):
                 routes[role]={'provider':'ollama','model':model}

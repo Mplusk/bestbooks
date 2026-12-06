@@ -321,8 +321,9 @@ def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monk
         accepted_facts=set(s.scalars(select(literature.Fact.id).where(literature.Fact.project_id==project,
                                     literature.Fact.status=='accepted')))
         binding={'provider':'ollama','model':'synthetic','family':'test','fallbacks':[]}
-        routing={'scene_pipeline':'local-preflight-v1','sequence':['writer','scene_local_preflight','extractor'],
-                 'bindings':{'writer':binding,'extractor':binding},'configuration':{}}
+        reviewer={'provider':'ollama','model':'synthetic-reviewer','family':'test','fallbacks':[]}
+        routing={'scene_pipeline':'local-preflight-v1','sequence':['writer','scene_local_preflight','extractor','continuity_reviewer'],
+                 'bindings':{'writer':binding,'extractor':binding,'continuity_reviewer':reviewer},'configuration':{}}
         run=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene_id,kind='write',
                      body_hash='2'*64,status='queued',fence=0,stage=0,source=source,routing=routing,steps=[])
         s.add(run); s.flush(); scene_pipeline_intent.attach(s,run); run_id=run.id
@@ -342,7 +343,10 @@ def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monk
                 with factory.begin() as s:
                     s.get(literature.Scene,scene_id).accepted_revision_id=source['scene_revision_id']
                     s.get(BranchHead,(main.id,scene_id)).accepted_revision_id=source['scene_revision_id']
-            output=(json.dumps({'facts':[{'subject':'Тим','predicate':'sees','value':'рассвет',
+            output=(json.dumps({'findings':[],'summary':'Тестовая проверка',
+                'extraction_coverage':{'status':'PASS','reason':'Тест'},
+                'plan_compliance':{'status':'PASS','reason':'Тест','quote':'Тим увидел рассвет.'}},ensure_ascii=False)
+                if model=='synthetic-reviewer' else json.dumps({'facts':[{'subject':'Тим','predicate':'sees','value':'рассвет',
                 'quote':'Тим увидел рассвет.','modality':'narrated_observation'}]},ensure_ascii=False)
                 if len(args)>3 and args[3] else 'Тим увидел рассвет.')
             return Result(output,'unexpected-model' if mismatch_model else model,'fixture')
@@ -414,6 +418,20 @@ def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monk
                         proof.SceneStageEvidence.kind=='extract_result'))
         assert extract and len(extract.data['facts'])==1
         assert extract.data['facts'][0]['quote']=='Тим увидел рассвет.'
+        from bookfactory import scene_review_provenance
+        assert scene_review_provenance.valid_extractor_predecessor(s,run,run.source,3,3,require_current=True)
+        assert not scene_review_provenance.valid_extractor_predecessor(s,run,run.source,3,2,require_current=True)
+        assert not scene_review_provenance.different_writer_model(s,run,{'model':'synthetic'})
+        assert scene_review_provenance.different_writer_model(s,run,{'model':'synthetic-reviewer'})
+        fact=s.get(literature.Fact,extract.data['facts'][0]['id']); old_value=fact.value
+        fact.value='подмена'
+        with s.no_autoflush:
+            assert not scene_review_provenance.valid_extractor_predecessor(s,run,run.source,3,3,require_current=True)
+            assert scene_review_provenance.valid_extractor_predecessor(s,run,run.source,3,3,require_current=False)
+        fact.value=old_value
+        with monkeypatch.context() as guards:
+            guards.setattr(scene_writer_provenance,'provider_receipt',lambda receipt: receipt.get('transport')=='provider')
+            assert not scene_review_provenance.valid_extractor_predecessor(s,run,run.source,3,3,require_current=True)
         plan=s.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
                       proof.SceneStageEvidence.fence==extract.fence,proof.SceneStageEvidence.kind=='plan'))
         receipt=s.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
@@ -431,6 +449,26 @@ def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monk
         assert proof.verify_extractor_result(plan.data,raw,partial,[],revision)
         partial['extraction']['rejected'][0]['index']=9
         with pytest.raises(ValueError): proof.verify_extractor_result(plan.data,raw,partial,[],revision)
+        steps=copy.deepcopy(run.steps)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id); poisoned=copy.deepcopy(run.steps)
+        poisoned[-1]['output']['facts'][0]['value']='подмена'; run.steps=poisoned
+    jobs.execute.run(run_id)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status=='paused_stale' and len(calls)==2
+        run.steps=steps; run.status='queued'; run.error=None
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.stage==4,(run.status,run.error,run.steps)
+        result=s.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                        proof.SceneStageEvidence.kind=='review_result'))
+        assert result and result.data['record']['transport']=='test'
+        assert result.data['validation']['status']=='INCONCLUSIVE'
+        assert s.get(literature.Scene,scene_id).accepted_revision_id==accepted
+        assert not any(v.status=='PASS' for v in s.scalars(select(literature.Validation).where(
+            literature.Validation.project_id==project,literature.Validation.scene_id==scene_id)))
     exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert exported.status_code==200,exported.text
     with zipfile.ZipFile(io.BytesIO(exported.content)) as z:
@@ -499,6 +537,28 @@ def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monk
     omitted_zip=io.BytesIO()
     with zipfile.ZipFile(omitted_zip,'w',zipfile.ZIP_DEFLATED) as z:
         for name,value in files.items(): z.writestr(name,omitted_payload if name=='project.json' else json.dumps(omitted_manifest).encode() if name=='manifest.json' else value)
+    altered_review=json.loads(files['project.json'])
+    review_bundle=next(h['data']['archived_scene_stage_evidence'] for h in altered_review['history']
+        if h['kind']=='scene_stage_evidence' and any(e['kind']=='review_result' for e in h['data']['archived_scene_stage_evidence']['entries']))
+    review_entry=next(e for e in review_bundle['entries'] if e['kind']=='review_result')
+    review_entry['data']['validation']['coverage']['summary']='Подмена проверки'
+    review_entry['data_hash']=literature.manifest_hash(review_entry['data'])
+    review_payload=Archive.model_validate(altered_review).model_dump_json().encode()
+    review_manifest=json.loads(files['manifest.json']); review_manifest['sha256']=hashlib.sha256(review_payload).hexdigest()
+    review_manifest['content_sha256']=content_hash(Archive.model_validate(altered_review))
+    bad_review=io.BytesIO()
+    with zipfile.ZipFile(bad_review,'w',zipfile.ZIP_DEFLATED) as z:
+        for name,value in files.items(): z.writestr(name,review_payload if name=='project.json' else json.dumps(review_manifest).encode() if name=='manifest.json' else value)
+    no_review=json.loads(files['project.json'])
+    review_bundle=next(h['data']['archived_scene_stage_evidence'] for h in no_review['history']
+        if h['kind']=='scene_stage_evidence' and any(e['kind']=='review_result' for e in h['data']['archived_scene_stage_evidence']['entries']))
+    review_bundle['entries']=[e for e in review_bundle['entries'] if e['kind']!='review_result']
+    no_review_payload=Archive.model_validate(no_review).model_dump_json().encode()
+    no_review_manifest=json.loads(files['manifest.json']); no_review_manifest['sha256']=hashlib.sha256(no_review_payload).hexdigest()
+    no_review_manifest['content_sha256']=content_hash(Archive.model_validate(no_review))
+    no_review_zip=io.BytesIO()
+    with zipfile.ZipFile(no_review_zip,'w',zipfile.ZIP_DEFLATED) as z:
+        for name,value in files.items(): z.writestr(name,no_review_payload if name=='project.json' else json.dumps(no_review_manifest).encode() if name=='manifest.json' else value)
     restored,engine=client_for(tmp_path/'writer-transition.db')
     second,engine2=client_for(tmp_path/'writer-transition-second.db')
     try:
@@ -508,6 +568,8 @@ def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monk
         assert post_archive(restored,missing.getvalue()).status_code in {400,409,422}
         assert post_archive(restored,bad_fact.getvalue()).status_code in {400,409,422}
         assert post_archive(restored,omitted_zip.getvalue()).status_code in {400,409,422}
+        assert post_archive(restored,bad_review.getvalue()).status_code in {400,409,422}
+        assert post_archive(restored,no_review_zip.getvalue()).status_code in {400,409,422}
         result=post_archive(restored,exported.content)
         assert result.status_code==201,result.text
         repeat=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')

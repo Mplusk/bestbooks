@@ -99,15 +99,19 @@ def test_auto_reviewer_receives_explicit_fact_contract_and_frozen_item(monkeypat
 
 
 @pytest.mark.parametrize('alter',['none','fact','quote','missing_review','model','source','extractor','marker',
-                                  'missing_author','same_extractor'])
+                                  'missing_author','same_extractor','input_hash','legacy'])
 def test_portable_state_replays_test_labelled_evidence_and_rejects_tampering(example,monkeypatch,alter):
-    from bookfactory import portable_fact_state as portable
+    import hashlib
+    from bookfactory import portable_fact_state as portable, jobs, extraction_quotes
     from bookfactory.portable_story_event import FACT_FIELDS
     e=example; marker=state.assess(e.fact,e.source,e.selected,e.run,e.world)
     raw={key:getattr(e.fact,key) for key in FACT_FIELDS}
     extraction={'role':'extractor','status':'succeeded','provider':'ollama','model':'extractor',
         'actual_model':'extractor','transport':'test','source_manifest_hash':literature.manifest_hash(e.source),
         'target_revision_id':'v','output':{'facts':[state.item(raw)['data']]},
+        'provider_output':{'facts':[{**state.item(raw)['data'],'source_quote_id':'s1'}]},
+        'extractor_input_version':2,'quote_selection_method':extraction_quotes.METHOD,
+        'source_hash':hashlib.sha256(jobs.extractor_payload(e.source,'',quote_selection=True).encode()).hexdigest(),
         'extraction':{'ids':['f'],'rejected':[]}}
     final={'role':'final_validate','status':'PASS','output':{'id':'report',
         'coverage':{'fact_states':[marker],'fact_state_run_id':'run',
@@ -116,7 +120,7 @@ def test_portable_state_replays_test_labelled_evidence_and_rejects_tampering(exa
         'routing':{'fact_state_review_method':state.METHOD,'story_event_world_snapshot':copy.deepcopy(e.world)},
         'steps':[extraction,copy.deepcopy(e.selected['continuity_reviewer']),
                  copy.deepcopy(e.selected['style_reviewer']),final],
-        'facts':[raw],'world_snapshot':copy.deepcopy(e.world),'authors':[]}
+        'facts':[raw],'world_snapshot':copy.deepcopy(e.world),'authors':[],'instructions':''}
     # This fixture substitutes only provider identity for in-memory test transports.
     monkeypatch.setattr(literature,'scene_step_identity',lambda _,__,step:step)
     monkeypatch.setattr(literature,'distinct_scene_reviewers',state.distinct_scene_reviewers)
@@ -128,6 +132,12 @@ def test_portable_state_replays_test_labelled_evidence_and_rejects_tampering(exa
     if alter=='extractor': bundle['steps'][0]['output']['facts'][0]['value']='Подмена'
     if alter=='marker': marker['reviews']['style_reviewer']['assessment']['status']='FAIL'
     if alter=='same_extractor': bundle['steps'][0]['actual_model']='model-a'; bundle['steps'][2]['actual_model']='model-a'
+    if alter=='input_hash': bundle['steps'][0]['source_hash']='0'*64
+    if alter=='legacy':
+        bundle.pop('instructions')
+        for key in ('provider_output','extractor_input_version','quote_selection_method','source_hash'):
+            bundle['steps'][0].pop(key)
+        assert portable.verify(bundle,e.text,[marker],allow_legacy=True)
     if alter=='none': assert portable.verify(bundle,e.text,[marker])
     else:
         with pytest.raises(ValueError): portable.verify(bundle,e.text,[marker],require_author=alter=='missing_author')

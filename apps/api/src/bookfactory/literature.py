@@ -1765,6 +1765,11 @@ def final_validate(
             incomplete.append('fact_state_method')
         else:
             try:
+                from .extraction_quotes import METHOD as QUOTE_METHOD, verify as verify_quotes, verify_input
+                extraction=selected.get('extractor') or {}
+                if (extraction.get('extractor_input_version')!=2 or extraction.get('quote_selection_method')!=QUOTE_METHOD
+                    or not verify_quotes(source.get('text'),extraction) or not verify_input(run,extraction)):
+                    raise ValueError('Не подтверждён исходный ввод извлечения')
                 expected_states=[state_item({k:getattr(f,k,None) for k in
                     ('subject','predicate','value','quote','modality','holder','basis_event_id')})['item_hash']
                     for f in state_facts]

@@ -1,12 +1,13 @@
 """Synthetic two-reviewer evidence; no API call or fake provider provenance."""
 import copy
+import hashlib
 import pytest
 from fastapi import HTTPException
 from types import SimpleNamespace
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from bookfactory import (literature, semantic, jobs, fact_state_review as state, archive_full,
+from bookfactory import (literature, semantic, jobs, extraction_quotes, fact_state_review as state, archive_full,
                          automatic_consensus as gate, chapter_audit_ledger as ledger, qualification,
                          fact_span_coverage, review_triage)
 from bookfactory.history import ArchiveHistory
@@ -49,6 +50,9 @@ def test_state_evidence_survives_archive_and_tampering_is_rejected(tmp_path,monk
             extractor={'role':'extractor','status':'succeeded','provider':'ollama','model':'extractor',
                 'actual_model':'extractor','transport':'test','source_manifest_hash':literature.manifest_hash(context),
                 'target_revision_id':scene['revision_id'],'output':{'facts':[raw]},
+                'provider_output':{'facts':[{**raw,'source_quote_id':'s1'}]},
+                'extractor_input_version':2,'quote_selection_method':extraction_quotes.METHOD,
+                'source_hash':hashlib.sha256(jobs.extractor_payload(context,'',quote_selection=True).encode()).hexdigest(),
                 'extraction':{'ids':[fact.id],'rejected':[]}}
             selected={'extractor':extractor}; routes={'extractor':{'provider':'ollama','model':'extractor'}}
             for role,model in (('continuity_reviewer','model-a'),('style_reviewer','model-b')):
@@ -101,6 +105,23 @@ def test_state_evidence_survives_archive_and_tampering_is_rejected(tmp_path,monk
         assert source.get(f'/api/v1/projects/{project}/archive-export').status_code==409
         exported=source.get(f'/api/v1/projects/{project}/archive-export?include_evidence=true')
         assert exported.status_code==200,exported.text
+        def historical_v1(data):
+            bundle=next(v for v in data['validations'] if v['id']==report_id)['coverage']['archived_fact_state_bundle']
+            bundle.pop('instructions')
+            extractor=next(s for s in bundle['steps'] if s['role']=='extractor')
+            for key in ('provider_output','extractor_input_version','quote_selection_method','source_hash'):
+                extractor.pop(key,None)
+        legacy_target,legacy_engine=client_for(tmp_path/'legacy-state-target.db')
+        try:
+            legacy=post_archive(legacy_target,_edit_zip(exported.content,historical_v1))
+            assert legacy.status_code==201,legacy.text
+            with Session(legacy_engine) as db:
+                assert db.get(literature.Project,project).restored_unverified is True
+                assert db.get(literature.Fact,fact_id).status=='proposal'
+                assert db.scalars(select(jobs.Run.id)).all()==[]
+            assert legacy_target.get(f'/api/v1/projects/{project}/archive-export?include_evidence=true').status_code==200
+        finally:
+            legacy_target.close(); legacy_engine.dispose()
         altered=_edit_zip(exported.content,lambda data:data['facts'][0].update(value='Другая локация'))
         assert post_archive(target,altered).status_code==422
         restored=post_archive(target,exported.content)
@@ -110,6 +131,22 @@ def test_state_evidence_survives_archive_and_tampering_is_rejected(tmp_path,monk
             assert report.coverage['fact_states'][0]['fact_id']==fact_id
             assert report.coverage['archived_fact_state_bundle']['facts'][0]['value']=='Лес'
             assert db.scalars(select(jobs.Run)).all()==[]
+            from bookfactory.semantic_guard_bundle import verified_report_coverage
+            revision=db.get(literature.Revision,scene['revision_id'])
+            original_coverage={k:v for k,v in report.coverage.items() if k!='archived_fact_state_bundle'}
+            assert verified_report_coverage(original_coverage,report,revision)
+            broken=copy.deepcopy(report.coverage)
+            critic=next(step for step in broken['archived_fact_state_bundle']['steps']
+                        if step['role']=='style_reviewer')
+            critic['output']['fact_state_assessments'][0]['entailment_reason']='подмена ответа'
+            forged=SimpleNamespace(id=report.id,scene_id=report.scene_id,revision_id=report.revision_id,
+                                   status=report.status,issues=report.issues,coverage=broken)
+            with pytest.raises(ValueError):
+                verified_report_coverage(original_coverage,forged,revision)
+            without_bundle=SimpleNamespace(id=report.id,scene_id=report.scene_id,revision_id=report.revision_id,
+                status=report.status,issues=report.issues,coverage={**original_coverage,'archived_fact_state_bundle':{}})
+            with pytest.raises(ValueError,match='Нет связанного пакета'):
+                verified_report_coverage(original_coverage,without_bundle,revision)
         assert target.get(f'/api/v1/projects/{project}/archive-export?include_evidence=true').status_code==200
         # Exercise an accepted state with a synthetic chapter audit journal.
         # All traces remain transport=test; only identity/transport policy and
