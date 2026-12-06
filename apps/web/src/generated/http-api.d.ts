@@ -1862,6 +1862,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/reviewed-semantic-impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Reviewed Semantic Impact */
+        get: operations["reviewed_semantic_impact_api_v1_projects__project_id__scenes__scene_id__reviewed_semantic_impact_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/scenes/{scene_id}/reviews/{run_id}/world-observations": {
         parameters: {
             query?: never;
@@ -8801,6 +8818,43 @@ export interface operations {
                 "application/json": components["schemas"]["Restore"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reviewed_semantic_impact_api_v1_projects__project_id__scenes__scene_id__reviewed_semantic_impact_get: {
+        parameters: {
+            query: {
+                before_revision_id: string;
+                after_revision_id: string;
+                before_report_id: string;
+                after_report_id: string;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
