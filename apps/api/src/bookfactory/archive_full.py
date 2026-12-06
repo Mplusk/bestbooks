@@ -1319,8 +1319,21 @@ def export_archive(
                     if any(row.project_id!=project_id for row in run_evidence):
                         raise ValueError('История вызова принадлежит другому проекту')
                     for fence in sorted({row.fence for row in run_evidence}):
-                        bundle=capture_stage([row for row in run_evidence if row.fence==fence],
-                                             capture_pipeline_intent(db,intent,run,initial_revision),initial_revision)
+                        group=[row for row in run_evidence if row.fence==fence]
+                        transitions=[row for row in group if row.kind=='transition']
+                        target=(db.get(Revision,transitions[0].data.get('after_revision_id'))
+                                if len(transitions)==1 and isinstance(transitions[0].data,dict) else None)
+                        regression=[row for row in group if row.kind=='regression']
+                        editor_rows=([row for row in run_evidence if row.id==regression[0].data.get('editor_id')]
+                                     if len(regression)==1 and isinstance(regression[0].data,dict) else [])
+                        editor=({'id':editor_rows[0].id,'project_id':editor_rows[0].project_id,'run_id':editor_rows[0].run_id,
+                                 'fence':editor_rows[0].fence,'kind':editor_rows[0].kind,'data':editor_rows[0].data,
+                                 'data_hash':editor_rows[0].data_hash} if len(editor_rows)==1 else None)
+                        starts=[row for row in group if row.kind=='start']
+                        accepted_id=(starts[0].data.get('accepted_revision_id') if len(starts)==1
+                                     and isinstance(starts[0].data,dict) else None)
+                        accepted_revision=db.get(Revision,accepted_id) if isinstance(accepted_id,str) else None
+                        bundle=capture_stage(group,capture_pipeline_intent(db,intent,run,initial_revision),initial_revision,target,editor,accepted_revision)
                         history.append({'id':bundle['id'],'kind':'scene_stage_evidence',
                                         'data':{'archived_scene_stage_evidence':bundle}})
                     for step in run.steps:
@@ -2343,16 +2356,28 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             if len(entry_ids)!=len(entries) or any(not isinstance(x,str) or x in scene_stage_ids for x in entry_ids):
                 raise ValueError('Повторная запись истории вызова')
             scene_stage_attempts.add(key); scene_stage_ids.update(entry_ids)
-            plans=[e for e in bundle.get('entries',[]) if isinstance(e,dict) and e.get('kind')=='plan']
-            if len(plans)!=1 or not isinstance(plans[0].get('data'),dict):
-                raise ValueError('Не найден план истории вызова')
-            plan=plans[0]['data']
+            starts=[e for e in bundle.get('entries',[]) if isinstance(e,dict) and e.get('kind')=='start']
+            if len(starts)!=1 or not isinstance(starts[0].get('data'),dict):
+                raise ValueError('Не найден старт истории вызова')
+            start=starts[0]['data']; source=start.get('source')
             intents=[h.data.get('archived_scene_pipeline_intent') for h in data.history
-                     if h.kind=='scene_pipeline_intent' and h.id==plan.get('intent_id')]
-            revision=revs.get(plan.get('revision_id'))
+                     if h.kind=='scene_pipeline_intent' and h.id==start.get('intent_id')]
+            revision=revs.get(source.get('scene_revision_id')) if isinstance(source,dict) else None
             if len(intents)!=1 or not revision:
                 raise ValueError('Не найдена привязка истории вызова')
-            verify_stage_evidence(bundle,intents[0],revision)
+            transitions=[e for e in entries if isinstance(e,dict) and e.get('kind')=='transition']
+            target=(revs.get(transitions[0].get('data',{}).get('after_revision_id'))
+                    if len(transitions)==1 and isinstance(transitions[0].get('data'),dict) else None)
+            regression=[e for e in entries if isinstance(e,dict) and e.get('kind')=='regression']
+            editor_id=(regression[0].get('data',{}).get('editor_id') if len(regression)==1
+                       and isinstance(regression[0].get('data'),dict) else None)
+            editors=[e for h in data.history if h.kind=='scene_stage_evidence'
+                     and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
+                     for e in h.data['archived_scene_stage_evidence'].get('entries',[])
+                     if isinstance(e,dict) and e.get('id')==editor_id] if editor_id else []
+            accepted_id=start.get('accepted_revision_id')
+            accepted_revision=revs.get(accepted_id) if isinstance(accepted_id,str) else None
+            verify_stage_evidence(bundle,intents[0],revision,target,editors[0] if len(editors)==1 else None,accepted_revision)
         if history.kind == 'scene_pipeline_intent':
             from .portable_scene_pipeline_intent import verify as verify_pipeline_intent
             if not allow_original_canon or set(history.data) != {'archived_scene_pipeline_intent'}:

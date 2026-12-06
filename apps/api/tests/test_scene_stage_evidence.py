@@ -16,17 +16,47 @@ from test_job_model_trace import trace_job  # noqa:F401
 from test_restore_original_ids import client_for, post_archive
 
 
-def seed(trace_job):
+def test_evidence_kinds_fit_the_database_column():
+    limit=proof.SceneStageEvidence.__table__.c.kind.type.length
+    assert all(len(kind)<=limit for kind in proof.KINDS)
+
+
+def test_same_actual_model_across_providers_is_not_independent():
+    plan={'role':'regression_previous','source':{'scene_revision_id':'rev','text':'Текст'},'routing':{},
+          'binding':{'provider':'deepseek','model':'same-model'}}
+    raw={'role':'regression_previous','provider':'deepseek','model':'same-model','actual_model':'same-model'}
+    edit={'record':{'role':'editor','provider':'ollama','model':'same-model','actual_model':'same-model',
+                    'candidate':'Правка','labels':{'regression_previous':'A'},
+                    'regression':{'status':'PENDING','baseline_revision_id':'rev','previous_revision_id':'rev'}}}
+    with pytest.raises(ValueError,match='independent'):
+        proof.verify_first_regression(plan,raw,edit,{'role':'regression_previous'})
+
+
+def seed(trace_job,with_issue=False,create_start=True,scene_id=None,real_config=False):
     _,factory,project,_,old_id,_=trace_job
     with factory.begin() as s:
         old=s.get(jobs.Run,old_id)
-        source=jobs.scene_context(s,project,old.scene_id)
+        selected_scene=scene_id or old.scene_id
+        source=jobs.scene_context(s,project,selected_scene)
         binding={'provider':'ollama','model':'synthetic','family':'test','fallbacks':[]}
+        reviewer=({'provider':'deepseek','model':'synthetic-critic','family':'test','fallbacks':[]}
+                  if with_issue else binding)
+        role_bindings={'editor':binding,'regression_previous':reviewer}
+        if real_config:
+            role_bindings.update({role:reviewer for role in ('extractor','continuity_reviewer','style_reviewer','quality','quality_verifier')})
+        from bookfactory import settings
+        configuration=(settings.snapshot(s) if real_config else
+                       {'policies':{'values':{'lqe_step_percent':100,'lqe_total_percent':100}}} if with_issue else {})
         routing={'scene_pipeline':'local-preflight-v1','sequence':['editor'],
-                 'bindings':{'editor':binding,'regression_previous':binding},'configuration':{}}
-        run=jobs.Run(id=literature.uid(),project_id=project,scene_id=old.scene_id,kind='review',
-                     body_hash='1'*64,status='running',fence=1,stage=0,source=source,routing=routing,steps=[])
+                 'bindings':role_bindings,
+                 'configuration':configuration}
+        steps=([{'role':'style_reviewer','status':'succeeded','revision_id':source['scene_revision_id'],
+                 'output':{'findings':[{'quote':'свет','message':'Проверить слово',
+                                        'suggestion':'Исправить слово','severity':'major','category':'STYLE'}]}}] if with_issue else [])
+        run=jobs.Run(id=literature.uid(),project_id=project,scene_id=selected_scene,kind='review',
+                     body_hash='1'*64,status='running',fence=1,stage=0,source=source,routing=routing,steps=steps)
         s.add(run); s.flush(); scene_pipeline_intent.attach(s,run)
+        if create_start: proof.start_attempt(s,run,1,'editor',binding)
         return run.id,binding
 
 
@@ -48,7 +78,7 @@ def test_plan_dispatch_and_response_are_separate_append_only_entries(trace_job,m
     assert proof.receipt(run_id,1,raw)
     with factory() as s:
         rows=s.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id)).all()
-        assert {row.kind for row in rows}=={'plan','dispatch','receipt'}
+        assert {row.kind for row in rows}=={'start','plan','dispatch','receipt'}
         assert all(row.data_hash==literature.manifest_hash(row.data) for row in rows)
         row=next(row for row in rows if row.kind=='receipt')
         row.data_hash='bad'
@@ -64,11 +94,45 @@ def test_changed_source_refuses_plan_before_delivery(trace_job,monkeypatch):
         run=s.get(jobs.Run,run_id); run.source={**run.source,'text':'Подмена.'}
     with pytest.raises(ValueError): proof.prepare(run_id,1,'editor',binding,'payload','prompt',None)
     with factory() as s:
+        assert {row.kind for row in s.scalars(select(proof.SceneStageEvidence))}=={'start'}
+
+
+def test_start_rejects_mismatched_accepted_heads_before_any_event(trace_job):
+    from bookfactory.branches import BranchHead, main_branch
+    _,factory,project,_,_,_=trace_job
+    run_id,binding=seed(trace_job,create_start=False)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id); branch=main_branch(s,project)
+        s.get(BranchHead,(branch.id,run.scene_id)).accepted_revision_id='wrong-scene'
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        with pytest.raises(ValueError,match='Accepted scene head'):
+            proof.start_attempt(s,run,1,'editor',binding)
         assert not list(s.scalars(select(proof.SceneStageEvidence)))
 
 
+def test_portable_start_rejects_other_run_even_with_recomputed_hash(trace_job):
+    from bookfactory.portable_scene_pipeline_intent import capture as capture_intent
+    from bookfactory.portable_scene_stage import capture,verify
+    _,factory,_,_,_,_=trace_job
+    run_id,_=seed(trace_job)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        intent=s.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run_id))
+        revision=s.get(literature.Revision,run.source['scene_revision_id'])
+        start=s.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id))
+        intent_bundle=capture_intent(s,intent,run,revision)
+        bundle=capture([start],intent_bundle,revision)
+        forged=copy.deepcopy(bundle)
+        forged['run_id']='another-run'
+        forged['entries'][0]['run_id']='another-run'
+        forged['entries'][0]['data']['run_id']='another-run'
+        forged['entries'][0]['data_hash']=literature.manifest_hash(forged['entries'][0]['data'])
+        with pytest.raises(ValueError): verify(forged,intent_bundle,revision)
+
+
 def test_synthetic_receipt_requires_matching_wire_record(trace_job,monkeypatch,tmp_path):
-    client,factory,project,_,_,_=trace_job
+    client,factory,project,_,old_id,_=trace_job
     monkeypatch.setattr(jobs,'SessionLocal',factory)
     run_id,binding=seed(trace_job)
     proof.prepare(run_id,1,'editor',binding,'payload','prompt',None)
@@ -118,7 +182,7 @@ def test_synthetic_receipt_requires_matching_wire_record(trace_job,monkeypatch,t
     finally: restored.close(); engine.dispose()
 
 
-@pytest.mark.parametrize('damage',['unknown_run','foreign_project'])
+@pytest.mark.parametrize('damage',['unknown_run','foreign_project','same_run_future_fence'])
 def test_forged_hash_consistent_plan_cannot_create_wire_or_receipt(trace_job,monkeypatch,damage):
     _,factory,project,_,_,_=trace_job
     monkeypatch.setattr(jobs,'SessionLocal',factory)
@@ -174,7 +238,7 @@ def test_wire_rechecks_live_state_after_dispatch(trace_job,monkeypatch,damage):
         proof.wire(run_id,1,{})
     with factory() as s:
         assert {r.kind for r in s.scalars(select(proof.SceneStageEvidence).where(
-            proof.SceneStageEvidence.run_id==run_id))}=={'plan','dispatch'}
+            proof.SceneStageEvidence.run_id==run_id))}=={'start','plan','dispatch'}
 
 
 def test_experimental_scope_records_before_and_after_synthetic_delivery(trace_job,monkeypatch):
@@ -195,10 +259,10 @@ def test_experimental_scope_records_before_and_after_synthetic_delivery(trace_jo
     with jobs._review_checkpoint_scope(run,1,'editor',binding):
         result=jobs.call(binding,SimpleNamespace(provider='ollama'),'editor',run.source,'',[])
     assert result['output']=={'edits':[]}
-    assert observations==[{'plan','dispatch'}]
+    assert observations==[{'start','plan','dispatch'}]
     with factory() as s:
         rows=s.scalars(select(proof.SceneStageEvidence)).all()
-        assert {row.kind for row in rows}=={'plan','dispatch','receipt'}
+        assert {row.kind for row in rows}=={'start','plan','dispatch','receipt'}
         assert next(row for row in rows if row.kind=='receipt').data['response']['transport']=='test'
 
 
@@ -209,7 +273,7 @@ def test_experimental_editor_worker_records_and_keeps_source_guard(trace_job,mon
     _,factory,_,_,_,_=trace_job
     monkeypatch.setattr(jobs,'SessionLocal',factory)
     monkeypatch.setattr(proof,'ENABLED',True)
-    run_id,binding=seed(trace_job)
+    run_id,binding=seed(trace_job,create_start=False)
     with factory.begin() as s:
         run=s.get(jobs.Run,run_id); run.status='queued'; run.fence=0
     monkeypatch.setattr(jobs,'heartbeat',lambda *_:nullcontext())
@@ -232,7 +296,324 @@ def test_experimental_editor_worker_records_and_keeps_source_guard(trace_job,mon
     with factory() as s:
         run=s.get(jobs.Run,run_id)
         assert run.status==('unknown_remote_outcome' if fail_receipt else 'paused_review')
-        assert {row.kind for row in s.scalars(select(proof.SceneStageEvidence))}==({'plan','dispatch'} if fail_receipt else {'plan','dispatch','receipt'}),run.error
+        assert {row.kind for row in s.scalars(select(proof.SceneStageEvidence))}==({'start','plan','dispatch'} if fail_receipt else {'start','plan','dispatch','receipt'}),run.error
+
+
+@pytest.mark.parametrize('accept_during_call',[False,True])
+@pytest.mark.parametrize('mismatch_model',[False,True])
+def test_synthetic_writer_transition_is_inert_and_preserves_canon(trace_job,monkeypatch,tmp_path,accept_during_call,mismatch_model):
+    from contextlib import nullcontext
+    from bookfactory import capabilities, permits, providers
+    from bookfactory.branches import BranchHead, main_branch
+    client,factory,project,_,old_id,_=trace_job
+    monkeypatch.setattr(jobs,'SessionLocal',factory)
+    monkeypatch.setattr(proof,'ENABLED',True)
+    with factory() as s:
+        book=s.get(literature.Scene,s.get(jobs.Run,old_id).scene_id).book_id
+    created=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Новая','text':''})
+    assert created.status_code==201,created.text
+    scene_id=created.json()['id']
+    with factory.begin() as s:
+        source=jobs.scene_context(s,project,scene_id)
+        accepted=s.get(literature.Scene,scene_id).accepted_revision_id
+        main=main_branch(s,project); head=s.get(BranchHead,(main.id,scene_id))
+        before_head_accepted=head.accepted_revision_id
+        accepted_facts=set(s.scalars(select(literature.Fact.id).where(literature.Fact.project_id==project,
+                                    literature.Fact.status=='accepted')))
+        binding={'provider':'ollama','model':'synthetic','family':'test','fallbacks':[]}
+        routing={'scene_pipeline':'local-preflight-v1','sequence':['writer','scene_local_preflight','extractor'],
+                 'bindings':{'writer':binding,'extractor':binding},'configuration':{}}
+        run=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene_id,kind='write',
+                     body_hash='2'*64,status='queued',fence=0,stage=0,source=source,routing=routing,steps=[])
+        s.add(run); s.flush(); scene_pipeline_intent.attach(s,run); run_id=run.id
+    monkeypatch.setattr(jobs,'heartbeat',lambda *_:nullcontext())
+    monkeypatch.setattr(permits,'permit',lambda *_:nullcontext())
+    monkeypatch.setattr(providers,'require_operation',lambda *_a,**_k:None)
+    monkeypatch.setattr(capabilities,'observe',lambda *_a,**_k:None)
+    monkeypatch.setattr(jobs,'get_binding',lambda *_:(SimpleNamespace(id='synthetic',provider='ollama',generation=1),None,'test'))
+    class Transport:
+        attempt_log=[]
+        def generate(self,model,family,*args,**kwargs):
+            if accept_during_call:
+                # Synthetic concurrent author acceptance; never performed on live data.
+                with factory.begin() as s:
+                    s.get(literature.Scene,scene_id).accepted_revision_id=source['scene_revision_id']
+                    s.get(BranchHead,(main.id,scene_id)).accepted_revision_id=source['scene_revision_id']
+            return Result('Тестовый черновик.','unexpected-model' if mismatch_model else model,'fixture')
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _c:Transport())
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        if accept_during_call or mismatch_model:
+            assert run.status in {'paused_review','paused_stale'}
+            assert s.get(literature.Scene,scene_id).revision_id==source['scene_revision_id']
+            expected_accepted=source['scene_revision_id'] if accept_during_call else accepted
+            assert s.get(literature.Scene,scene_id).accepted_revision_id==expected_accepted
+            assert s.get(BranchHead,(main.id,scene_id)).accepted_revision_id==expected_accepted
+            assert not any(row.kind=='transition' for row in s.scalars(select(proof.SceneStageEvidence).where(
+                proof.SceneStageEvidence.run_id==run_id)))
+            return
+        assert run.status=='queued' and run.stage==1,(run.status,run.error)
+        evidence=s.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id)).all()
+        assert {row.kind for row in evidence}=={'start','plan','dispatch','receipt','transition'}
+        candidate=next(row.data for row in evidence if row.kind=='transition')
+        assert candidate['status']=='unverified_candidate'
+        assert candidate['before_revision_id']==source['scene_revision_id']
+        assert candidate['after_revision_id']==run.source['scene_revision_id']
+        assert s.get(literature.Scene,scene_id).accepted_revision_id==accepted
+        assert s.get(BranchHead,(main.id,scene_id)).accepted_revision_id==before_head_accepted
+        assert set(s.scalars(select(literature.Fact.id).where(literature.Fact.project_id==project,
+                              literature.Fact.status=='accepted')))==accepted_facts
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status=='paused_stale' and run.stage==1
+    exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+    assert exported.status_code==200,exported.text
+    with zipfile.ZipFile(io.BytesIO(exported.content)) as z:
+        files={name:z.read(name) for name in z.namelist()}
+    altered=json.loads(files['project.json'])
+    item=next(h['data']['archived_scene_stage_evidence'] for h in altered['history'] if h['kind']=='scene_stage_evidence')
+    transition=next(row for row in item['entries'] if row['kind']=='transition')
+    transition['data']['after_source']['text']='Подменённый черновик.'
+    transition['data_hash']=literature.manifest_hash(transition['data'])
+    from bookfactory.archive_full import Archive, content_hash
+    payload=Archive.model_validate(altered).model_dump_json().encode()
+    manifest=json.loads(files['manifest.json']); manifest['sha256']=hashlib.sha256(payload).hexdigest()
+    manifest['content_sha256']=content_hash(Archive.model_validate(altered))
+    corrupt=io.BytesIO()
+    with zipfile.ZipFile(corrupt,'w',zipfile.ZIP_DEFLATED) as z:
+        for name,value in files.items(): z.writestr(name,payload if name=='project.json' else json.dumps(manifest).encode() if name=='manifest.json' else value)
+    altered_head=json.loads(files['project.json'])
+    head_bundle=next(h['data']['archived_scene_stage_evidence'] for h in altered_head['history'] if h['kind']=='scene_stage_evidence')
+    head_transition=next(row for row in head_bundle['entries'] if row['kind']=='transition')
+    head_transition['data']['accepted_revision_id']=source['scene_revision_id']
+    head_transition['data_hash']=literature.manifest_hash(head_transition['data'])
+    head_payload=Archive.model_validate(altered_head).model_dump_json().encode()
+    head_manifest=json.loads(files['manifest.json']); head_manifest['sha256']=hashlib.sha256(head_payload).hexdigest()
+    head_manifest['content_sha256']=content_hash(Archive.model_validate(altered_head))
+    bad_head=io.BytesIO()
+    with zipfile.ZipFile(bad_head,'w',zipfile.ZIP_DEFLATED) as z:
+        for name,value in files.items(): z.writestr(name,head_payload if name=='project.json' else json.dumps(head_manifest).encode() if name=='manifest.json' else value)
+    altered_epoch=json.loads(files['project.json'])
+    epoch_bundle=next(h['data']['archived_scene_stage_evidence'] for h in altered_epoch['history'] if h['kind']=='scene_stage_evidence')
+    epoch_transition=next(row for row in epoch_bundle['entries'] if row['kind']=='transition')
+    epoch_transition['data']['after_source']['editorial_epoch']=987654
+    epoch_transition['data_hash']=literature.manifest_hash(epoch_transition['data'])
+    epoch_payload=Archive.model_validate(altered_epoch).model_dump_json().encode()
+    epoch_manifest=json.loads(files['manifest.json']); epoch_manifest['sha256']=hashlib.sha256(epoch_payload).hexdigest()
+    epoch_manifest['content_sha256']=content_hash(Archive.model_validate(altered_epoch))
+    bad_epoch=io.BytesIO()
+    with zipfile.ZipFile(bad_epoch,'w',zipfile.ZIP_DEFLATED) as z:
+        for name,value in files.items(): z.writestr(name,epoch_payload if name=='project.json' else json.dumps(epoch_manifest).encode() if name=='manifest.json' else value)
+    restored,engine=client_for(tmp_path/'writer-transition.db')
+    second,engine2=client_for(tmp_path/'writer-transition-second.db')
+    try:
+        assert post_archive(restored,corrupt.getvalue()).status_code in {400,409,422}
+        assert post_archive(restored,bad_head.getvalue()).status_code in {400,409,422}
+        assert post_archive(restored,bad_epoch.getvalue()).status_code in {400,409,422}
+        result=post_archive(restored,exported.content)
+        assert result.status_code==201,result.text
+        repeat=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+        assert repeat.status_code==200,repeat.text
+        assert post_archive(second,repeat.content).status_code==201
+        again=second.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+        assert again.status_code==200,again.text
+        with zipfile.ZipFile(io.BytesIO(again.content)) as z:
+            data=json.loads(z.read('project.json'))
+        bundle=next(h['data']['archived_scene_stage_evidence'] for h in data['history'] if h['kind']=='scene_stage_evidence')
+        assert next(row for row in bundle['entries'] if row['kind']=='transition')['data']['status']=='unverified_candidate'
+        from sqlalchemy.orm import Session
+        with Session(engine) as s:
+            assert s.scalar(select(jobs.Run.id)) is None
+            assert s.scalar(select(proof.SceneStageEvidence.id)) is None
+    finally:
+        restored.close(); second.close(); engine.dispose(); engine2.dispose()
+
+
+def test_synthetic_editor_candidate_is_bound_to_reply_and_archived(trace_job,monkeypatch,tmp_path):
+    from contextlib import nullcontext
+    from bookfactory import capabilities, permits, providers
+    client,factory,project,_,_,_=trace_job
+    monkeypatch.setattr(jobs,'SessionLocal',factory)
+    monkeypatch.setattr(proof,'ENABLED',True)
+    run_id,binding=seed(trace_job,with_issue=True,create_start=False)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id); run.status='queued'; run.fence=0
+    monkeypatch.setattr(jobs,'heartbeat',lambda *_:nullcontext())
+    monkeypatch.setattr(permits,'permit',lambda *_:nullcontext())
+    monkeypatch.setattr(providers,'require_operation',lambda *_a,**_k:None)
+    monkeypatch.setattr(capabilities,'observe',lambda *_a,**_k:None)
+    monkeypatch.setattr(jobs,'get_binding',lambda *_:(SimpleNamespace(id='synthetic',provider='ollama',generation=1),None,'test'))
+    class Transport:
+        attempt_log=[]
+        def generate(self,model,family,*args,**kwargs):
+            return Result('{"edits":[{"original":"свет","replacement":"цвет"}]}',model,'fixture')
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _c:Transport())
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status=='queued' and run.stage==1,(run.status,run.error)
+        evidence=s.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id)).all()
+        assert {row.kind for row in evidence}=={'start','plan','dispatch','receipt','edit_candidate'}
+        candidate=next(row.data for row in evidence if row.kind=='edit_candidate')
+        assert candidate['status']=='unverified_candidate' and candidate['record']['candidate']=='Расцвет.'
+        assert s.get(literature.Scene,run.scene_id).revision_id==run.source['scene_revision_id']
+    exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+    assert exported.status_code==200,exported.text
+    with zipfile.ZipFile(io.BytesIO(exported.content)) as z:
+        files={name:z.read(name) for name in z.namelist()}
+    data=json.loads(files['project.json'])
+    bundle=next(h['data']['archived_scene_stage_evidence'] for h in data['history'] if h['kind']=='scene_stage_evidence')
+    item=next(row for row in bundle['entries'] if row['kind']=='edit_candidate')
+    item['data']['record']['candidate']='Подменённая версия.'
+    item['data_hash']=literature.manifest_hash(item['data'])
+    from bookfactory.archive_full import Archive, content_hash
+    payload=Archive.model_validate(data).model_dump_json().encode()
+    manifest=json.loads(files['manifest.json']); manifest['sha256']=hashlib.sha256(payload).hexdigest()
+    manifest['content_sha256']=content_hash(Archive.model_validate(data))
+    altered=io.BytesIO()
+    with zipfile.ZipFile(altered,'w',zipfile.ZIP_DEFLATED) as z:
+        for name,value in files.items(): z.writestr(name,payload if name=='project.json' else json.dumps(manifest).encode() if name=='manifest.json' else value)
+    restored,engine=client_for(tmp_path/'editor-candidate.db')
+    try:
+        assert post_archive(restored,altered.getvalue()).status_code in {400,409,422}
+        result=post_archive(restored,exported.content)
+        assert result.status_code==201,result.text
+        repeat=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+        assert repeat.status_code==200,repeat.text
+        with zipfile.ZipFile(io.BytesIO(repeat.content)) as z: final=json.loads(z.read('project.json'))
+        proof_bundle=next(h['data']['archived_scene_stage_evidence'] for h in final['history'] if h['kind']=='scene_stage_evidence')
+        assert next(row for row in proof_bundle['entries'] if row['kind']=='edit_candidate')['data']['status']=='unverified_candidate'
+    finally:
+        restored.close(); engine.dispose()
+
+
+@pytest.mark.parametrize('regression_status',['pass','uncertain','wrong_editor','wrong_regression'])
+def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(trace_job,monkeypatch,tmp_path,regression_status):
+    from contextlib import nullcontext
+    from bookfactory import capabilities, permits, providers
+    from bookfactory.branches import BranchHead, main_branch
+    from test_lqe_regression import passing_review
+    client,factory,project,_,old_id,_=trace_job
+    monkeypatch.setattr(jobs,'SessionLocal',factory)
+    monkeypatch.setattr(proof,'ENABLED',True)
+    with factory() as s:
+        book=s.get(literature.Scene,s.get(jobs.Run,old_id).scene_id).book_id
+    original='Рассвет. На полке лежало письмо и рядом стоял маленький фонарь.'
+    created=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Правка','text':original})
+    assert created.status_code==201,created.text
+    run_id,_=seed(trace_job,with_issue=True,create_start=False,scene_id=created.json()['id'],real_config=True)
+    edited=original.replace('свет','цвет')
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id); run.status='queued'; run.fence=0
+        scene_id=run.scene_id; before=run.source['scene_revision_id']
+        accepted=s.get(literature.Scene,scene_id).accepted_revision_id
+        branch=main_branch(s,project); head=s.get(BranchHead,(branch.id,scene_id))
+        head_accepted=head.accepted_revision_id
+        facts=set(s.scalars(select(literature.Fact.id).where(literature.Fact.project_id==project,
+                            literature.Fact.status=='accepted')))
+    monkeypatch.setattr(jobs,'heartbeat',lambda *_:nullcontext())
+    monkeypatch.setattr(permits,'permit',lambda *_:nullcontext())
+    monkeypatch.setattr(providers,'require_operation',lambda *_a,**_k:None)
+    monkeypatch.setattr(capabilities,'observe',lambda *_a,**_k:None)
+    monkeypatch.setattr(jobs,'get_binding',lambda _db,b:(SimpleNamespace(id='synthetic',provider=b['provider'],generation=1),None,'test'))
+    class Transport:
+        attempt_log=[]
+        def generate(self,model,family,instruction,payload,*args,**kwargs):
+            if model=='synthetic':
+                result='{"edits":[{"original":"свет","replacement":"цвет"}]}'
+            else:
+                pair=json.loads(payload)
+                label='A' if pair['versions']['A']==edited else 'B'
+                review=passing_review(pair,label)
+                if regression_status=='uncertain': review['preferred']='uncertain'
+                result=json.dumps(review,ensure_ascii=False)
+            wrong=(regression_status=='wrong_editor' and model=='synthetic') or (regression_status=='wrong_regression' and model!='synthetic')
+            return Result(result,'unexpected-model' if wrong else model,'fixture')
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _c:Transport())
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        if regression_status=='wrong_editor':
+            assert run.status=='paused_review' and run.source['scene_revision_id']==before
+            assert not any(row.kind=='edit_candidate' for row in s.scalars(select(proof.SceneStageEvidence).where(
+                proof.SceneStageEvidence.run_id==run_id)))
+            return
+        assert run.status=='queued' and run.stage==1,(run.status,run.error)
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        if regression_status in {'uncertain','wrong_regression'}:
+            assert run.status=='paused_review' and run.source['scene_revision_id']==before
+            assert s.get(literature.Scene,scene_id).revision_id==before
+            assert s.get(literature.Scene,scene_id).accepted_revision_id==accepted
+            assert not any(row.kind in {'regression','transition'} for row in
+                           s.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id)))
+            return
+        assert run.status=='queued' and run.stage==2,(run.status,run.error)
+        rows=s.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id)).all()
+        assert {r.kind for r in rows if r.fence==1}=={'start','plan','dispatch','receipt','edit_candidate'}
+        assert {r.kind for r in rows if r.fence==2}=={'start','plan','dispatch','receipt','regression','transition'}
+        transition=next(r.data for r in rows if r.kind=='transition')
+        assert transition['status']=='unverified_candidate' and transition['before_revision_id']==before
+        assert s.get(literature.Revision,transition['after_revision_id']).text==edited
+        assert s.get(literature.Scene,scene_id).revision_id==before
+        assert s.get(BranchHead,(branch.id,scene_id)).draft_revision_id==before
+        assert s.get(literature.Scene,scene_id).accepted_revision_id==accepted
+        assert s.get(BranchHead,(branch.id,scene_id)).accepted_revision_id==head_accepted
+        assert set(s.scalars(select(literature.Fact.id).where(literature.Fact.project_id==project,
+                              literature.Fact.status=='accepted')))==facts
+    jobs.execute.run(run_id)
+    with factory() as s:
+        assert s.get(jobs.Run,run_id).status=='paused_stale'
+    exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+    assert exported.status_code==200,exported.text
+    with zipfile.ZipFile(io.BytesIO(exported.content)) as z:
+        files={name:z.read(name) for name in z.namelist()}
+    altered=json.loads(files['project.json'])
+    all_bundles=[h['data']['archived_scene_stage_evidence'] for h in altered['history'] if h['kind']=='scene_stage_evidence']
+    group=next(b for b in all_bundles if any(e['kind']=='regression' for e in b['entries']))
+    receipt=next(e for e in group['entries'] if e['kind']=='receipt')
+    outcome=next(e for e in group['entries'] if e['kind']=='regression')
+    transition=next(e for e in group['entries'] if e['kind']=='transition')
+    changed=json.loads(receipt['data']['response']['raw_response']); changed['preferred']='uncertain'
+    receipt['data']['response']['raw_response']=json.dumps(changed,ensure_ascii=False)
+    receipt['data_hash']=literature.manifest_hash(receipt['data'])
+    outcome['data']['receipt_hash']=receipt['data_hash']; outcome['data']['record']['output']=changed
+    outcome['data_hash']=literature.manifest_hash(outcome['data'])
+    transition['data']['regression_hash']=outcome['data_hash']; transition['data_hash']=literature.manifest_hash(transition['data'])
+    from bookfactory.archive_full import Archive, content_hash
+    payload=Archive.model_validate(altered).model_dump_json().encode()
+    manifest=json.loads(files['manifest.json']); manifest['sha256']=hashlib.sha256(payload).hexdigest()
+    manifest['content_sha256']=content_hash(Archive.model_validate(altered))
+    corrupt=io.BytesIO()
+    with zipfile.ZipFile(corrupt,'w',zipfile.ZIP_DEFLATED) as z:
+        for name,value in files.items(): z.writestr(name,payload if name=='project.json' else json.dumps(manifest).encode() if name=='manifest.json' else value)
+    restored,engine=client_for(tmp_path/'editor-regression.db')
+    second,engine2=client_for(tmp_path/'editor-regression-second.db')
+    try:
+        assert post_archive(restored,corrupt.getvalue()).status_code in {400,409,422}
+        result=post_archive(restored,exported.content)
+        assert result.status_code==201,result.text
+        repeat=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+        assert repeat.status_code==200,repeat.text
+        assert post_archive(second,repeat.content).status_code==201
+        again=second.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+        assert again.status_code==200,again.text
+        with zipfile.ZipFile(io.BytesIO(again.content)) as z: data=json.loads(z.read('project.json'))
+        bundles=[h['data']['archived_scene_stage_evidence'] for h in data['history'] if h['kind']=='scene_stage_evidence']
+        assert len(bundles)==2
+        assert any(row['kind']=='regression' for b in bundles for row in b['entries'])
+        from sqlalchemy.orm import Session
+        with Session(engine) as s:
+            assert s.scalar(select(jobs.Run.id)) is None
+            assert s.scalar(select(proof.SceneStageEvidence.id)) is None
+    finally:
+        restored.close(); second.close(); engine.dispose(); engine2.dispose()
 
 
 def test_experimental_evidence_roundtrips_inert_and_rejects_tampering(trace_job,monkeypatch,tmp_path):
@@ -293,12 +674,12 @@ def test_experimental_evidence_roundtrips_inert_and_rejects_tampering(trace_job,
         first.close(); second.close(); engine1.dispose(); engine2.dispose()
 
 
-@pytest.mark.parametrize('phase',['plan','dispatch'])
+@pytest.mark.parametrize('phase',['start','plan','dispatch'])
 def test_unfinished_delivery_history_is_inert_after_restore(trace_job,monkeypatch,tmp_path,phase):
     client,factory,project,_,_,_=trace_job
     monkeypatch.setattr(jobs,'SessionLocal',factory)
     run_id,binding=seed(trace_job)
-    proof.prepare(run_id,1,'editor',binding,'payload','prompt',None)
+    if phase!='start': proof.prepare(run_id,1,'editor',binding,'payload','prompt',None)
     if phase=='dispatch': proof.dispatch(run_id,1,'payload','prompt',None)
     response=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert response.status_code==200,response.text
@@ -311,7 +692,7 @@ def test_unfinished_delivery_history_is_inert_after_restore(trace_job,monkeypatc
         with zipfile.ZipFile(io.BytesIO(repeat.content)) as z:
             data=json.loads(z.read('project.json'))
         bundle=next(h['data']['archived_scene_stage_evidence'] for h in data['history'] if h['kind']=='scene_stage_evidence')
-        assert {e['kind'] for e in bundle['entries']}==({'plan'} if phase=='plan' else {'plan','dispatch'})
+        assert {e['kind'] for e in bundle['entries']}==({'start'} if phase=='start' else {'start','plan'} if phase=='plan' else {'start','plan','dispatch'})
         from sqlalchemy.orm import Session
         with Session(engine) as s:
             assert s.scalar(select(jobs.Run.id)) is None

@@ -7,18 +7,18 @@ from .archive_evidence import check_sensitive
 from .semantic_raw_receipt import MAX_RAW_RESPONSE_BYTES, verify_wire
 
 
-def capture(rows,intent,revision):
+def capture(rows,intent,revision,after_revision=None,editor_entry=None,accepted_revision=None):
     entries=[{'id':row.id,'project_id':row.project_id,'run_id':row.run_id,'fence':row.fence,
               'kind':row.kind,'data':copy.deepcopy(row.data),'data_hash':row.data_hash} for row in rows]
-    plan=next((x for x in entries if x['kind']=='plan'),None)
-    if not plan: raise ValueError('Не найден план вызова')
-    bundle={'method':'scene-stage-evidence-history-v1','id':plan['id'],'project_id':plan['project_id'],
-            'run_id':plan['run_id'],'fence':plan['fence'],'entries':entries}
-    verify(bundle,intent,revision)
+    start=next((x for x in entries if x['kind']=='start'),None)
+    if not start: raise ValueError('Не найден старт попытки')
+    bundle={'method':'scene-stage-evidence-history-v1','id':start['id'],'project_id':start['project_id'],
+            'run_id':start['run_id'],'fence':start['fence'],'entries':entries}
+    verify(bundle,intent,revision,after_revision,editor_entry,accepted_revision)
     return bundle
 
 
-def verify(bundle,intent,revision):
+def verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepted_revision=None):
     if (not isinstance(bundle,dict) or set(bundle)!={'method','id','project_id','run_id','fence','entries'}
         or bundle['method']!='scene-stage-evidence-history-v1' or not isinstance(bundle['entries'],list)
         or type(bundle['fence']) is not int or bundle['fence']<1 or not isinstance(intent,dict)):
@@ -28,19 +28,57 @@ def verify(bundle,intent,revision):
     for row in entries:
         if (not isinstance(row,dict) or set(row)!={'id','project_id','run_id','fence','kind','data','data_hash'}
             or not isinstance(row['id'],str) or row['id'] in ids or row['kind'] in kinds
-            or row['kind'] not in {'plan','dispatch','wire','receipt'} or not isinstance(row['data'],dict)
+            or row['kind'] not in scene_stage_evidence.KINDS or not isinstance(row['data'],dict)
             or row['project_id']!=bundle['project_id'] or row['run_id']!=bundle['run_id'] or row['fence']!=bundle['fence']
             or literature.manifest_hash(row['data'])!=row['data_hash']):
             raise ValueError('Повреждена запись истории вызова')
         ids.add(row['id']); kinds[row['kind']]=row
-    if 'plan' not in kinds or kinds['plan']['id']!=bundle['id']:
-        raise ValueError('Не найден план истории вызова')
-    if ('wire' in kinds or 'receipt' in kinds) and 'dispatch' not in kinds:
+    if 'start' not in kinds or kinds['start']['id']!=bundle['id']:
+        raise ValueError('Не найден старт попытки')
+    start=kinds['start']['data']; initial=intent.get('intent'); initial_routing=initial.get('initial_routing') if isinstance(initial,dict) else None
+    source=start.get('source'); routing=start.get('routing'); binding=start.get('binding'); sequence=routing.get('sequence') if isinstance(routing,dict) else None
+    if (set(start)!={'method','project_id','run_id','scene_id','fence','stage_index','role','intent_id','intent_hash',
+                    'body_hash','accepted_revision_id','source','routing','binding','predecessor_snapshot'}
+        or start.get('method')!='scene-stage-start-v1' or start.get('project_id')!=bundle['project_id']
+        or start.get('run_id')!=bundle['run_id'] or start.get('fence')!=bundle['fence']
+        or start.get('intent_id')!=intent.get('id') or start.get('intent_hash')!=intent.get('intent_hash')
+        or intent.get('project_id')!=bundle['project_id'] or intent.get('run_id')!=bundle['run_id']
+        or not isinstance(initial,dict) or initial.get('project_id')!=bundle['project_id']
+        or initial.get('run_id')!=bundle['run_id'] or initial.get('scene_id')!=start.get('scene_id')
+        or start.get('body_hash')!=initial.get('body_hash')
+        or not isinstance(source,dict) or source!=initial.get('initial_source')
+        or not revision or revision.id!=source.get('scene_revision_id') or revision.scene_id!=start.get('scene_id')
+        or revision.text!=source.get('text') or revision.sha256!=literature.digest(revision.text)
+        or not isinstance(initial_routing,dict) or not isinstance(initial_routing.get('sequence'),list)
+        or not isinstance(sequence,list) or type(start.get('stage_index')) is not int
+        or start['stage_index']<0 or start['stage_index']>=len(sequence)
+        or sequence[start['stage_index']]!=start.get('role') or start.get('role') not in scene_stage_evidence.ROLES
+        or sequence[:len(initial_routing['sequence'])]!=initial_routing['sequence']
+        or any(routing.get(k)!=initial_routing.get(k) for k in ('bindings','configuration','preset','sources','software_version'))
+        or not scene_stage_evidence.scene_pipeline_intent.non_google_routes(routing)
+        or not isinstance(binding,dict) or not isinstance(start.get('predecessor_snapshot'),list)):
+        raise ValueError('Старт попытки не соответствует исходному запуску')
+    accepted=start['accepted_revision_id']
+    if accepted is not None and (not isinstance(accepted,str) or not accepted_revision
+        or accepted_revision.id!=accepted or accepted_revision.scene_id!=revision.scene_id
+        or accepted_revision.sha256!=literature.digest(accepted_revision.text)):
+        raise ValueError('Не найдена зафиксированная принятая ревизия')
+    primary=routing['bindings'].get(start['role']); choices=[primary,*primary.get('fallbacks',[])] if isinstance(primary,dict) else []
+    if binding not in choices: raise ValueError('Старт попытки не соответствует маршруту')
+    if 'plan' not in kinds:
+        if len(kinds)!=1: raise ValueError('Неполная история попытки')
+        return True
+    if ('wire' in kinds or 'receipt' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'transition' in kinds) and 'dispatch' not in kinds:
         raise ValueError('Нет подтверждения отправки')
+    if ('transition' in kinds or 'edit_candidate' in kinds or 'regression' in kinds) and 'receipt' not in kinds:
+        raise ValueError('Нет исходного ответа для истории перехода')
     plan=kinds['plan']; p=plan['data']; source=p.get('source'); routing=p.get('routing'); binding=p.get('binding')
+    if any(p.get(key)!=start.get(key) for key in ('project_id','run_id','scene_id','fence','stage_index','role',
+        'intent_id','intent_hash','accepted_revision_id','source','routing','binding','predecessor_snapshot')):
+        raise ValueError('План не соответствует старту попытки')
     if (set(p)!={'method','project_id','run_id','scene_id','revision_id','stage_index','fence','role','intent_id',
                  'intent_hash','source','routing','binding','predecessor_snapshot','request_hash','prompt_hash','schema_hash',
-                 'payload','prompt','schema','request_builder_sha256'}
+                 'payload','prompt','schema','request_builder_sha256','accepted_revision_id'}
         or p['method']!='scene-stage-plan-v1' or p['project_id']!=bundle['project_id'] or p['run_id']!=bundle['run_id']
         or p['fence']!=bundle['fence'] or p['role'] not in scene_stage_evidence.ROLES
         or p['intent_id']!=intent.get('id') or p['intent_hash']!=intent.get('intent_hash')
@@ -108,4 +146,75 @@ def verify(bundle,intent,revision):
             raise ValueError('Не найдена связь с тестовым запросом')
     elif r['wire_id'] is not None or r['wire_hash'] is not None:
         raise ValueError('Не найден тестовый запрос')
+    candidate=kinds.get('edit_candidate')
+    if candidate:
+        value=candidate['data']
+        if (set(value)!={'method','status','plan_id','plan_hash','receipt_id','receipt_hash','record'}
+            or value['method']!='scene-editor-candidate-v1' or value['status']!='unverified_candidate'
+            or value['plan_id']!=plan['id'] or value['plan_hash']!=plan['data_hash']
+            or value['receipt_id']!=kinds['receipt']['id'] or value['receipt_hash']!=kinds['receipt']['data_hash']):
+            raise ValueError('История правки не соответствует ответу')
+        scene_stage_evidence.verify_edit_candidate(p,raw,value['record'])
+    regression=kinds.get('regression')
+    if regression:
+        value=regression['data']
+        if (set(value)!={'method','status','plan_id','plan_hash','receipt_id','receipt_hash',
+                         'editor_id','editor_hash','editor_fence','editor_data','record'}
+            or value['method']!='scene-regression-candidate-v1' or value['status']!='unverified_candidate'
+            or value['plan_id']!=plan['id'] or value['plan_hash']!=plan['data_hash']
+            or value['receipt_id']!=kinds['receipt']['id'] or value['receipt_hash']!=kinds['receipt']['data_hash']
+            or not isinstance(editor_entry,dict) or editor_entry.get('kind')!='edit_candidate'
+            or editor_entry.get('project_id')!=bundle['project_id'] or editor_entry.get('run_id')!=bundle['run_id']
+            or editor_entry.get('id')!=value['editor_id'] or editor_entry.get('fence')!=value['editor_fence']
+            or editor_entry.get('data_hash')!=value['editor_hash'] or editor_entry.get('data')!=value['editor_data']
+            or literature.manifest_hash(editor_entry['data'])!=editor_entry['data_hash']
+            or value['editor_data'].get('record') not in p['predecessor_snapshot']):
+            raise ValueError('История проверки правки не связана с исходной правкой')
+        scene_stage_evidence.verify_first_regression(p,raw,value['editor_data'],value['record'])
+    transition=kinds.get('transition')
+    if transition:
+        t=transition['data']; after=t.get('after_source')
+        if t.get('method')=='scene-writer-transition-candidate-v1':
+            if (set(t)!={'method','status','project_id','scene_id','run_id','fence','plan_id','plan_hash',
+                      'receipt_id','receipt_hash','before_revision_id','after_revision_id','before_source',
+                      'after_source','accepted_revision_id'}
+            or t['status']!='unverified_candidate'
+            or p['role']!='writer' or not scene_stage_evidence.matching_actual_model(p,raw)
+            or t['project_id']!=bundle['project_id'] or t['scene_id']!=p['scene_id']
+            or t['run_id']!=bundle['run_id'] or t['fence']!=bundle['fence'] or t['plan_id']!=plan['id']
+            or t['plan_hash']!=plan['data_hash'] or t['receipt_id']!=kinds['receipt']['id']
+            or t['receipt_hash']!=kinds['receipt']['data_hash'] or t['before_revision_id']!=revision.id
+            or t['before_source']!=p['source'] or not after_revision or after_revision.id!=t['after_revision_id']
+            or t['accepted_revision_id']!=p['accepted_revision_id']
+            or after_revision.scene_id!=revision.scene_id or after_revision.parent_id!=revision.id
+            or after_revision.sha256!=literature.digest(after_revision.text)
+            or after_revision.text!=raw['raw_response'] or not isinstance(after,dict)
+            or after.get('scene_revision_id')!=after_revision.id or after.get('text')!=after_revision.text
+            or not scene_stage_evidence.verified_writer_fields(p['source'],after,revision,after_revision,raw)
+            or scene_stage_evidence.stable_writer_context(after)!=
+               scene_stage_evidence.stable_writer_context(p['source'])):
+                raise ValueError('История черновика не соответствует ответу и ревизии')
+        elif t.get('method')=='scene-editor-transition-candidate-v1':
+            if (set(t)!={'method','status','project_id','scene_id','run_id','fence','regression_id','regression_hash',
+                        'before_revision_id','after_revision_id','before_source','after_source','accepted_revision_id'}
+                or t['status']!='unverified_candidate' or not regression
+                or t['project_id']!=bundle['project_id'] or t['scene_id']!=p['scene_id']
+                or t['run_id']!=bundle['run_id'] or t['fence']!=bundle['fence']
+                or t['regression_id']!=regression['id'] or t['regression_hash']!=regression['data_hash']
+                or regression['data']['record'].get('regression',{}).get('status')!='PASS'
+                or t['before_revision_id']!=revision.id or t['before_source']!=p['source']
+                or t['accepted_revision_id']!=p['accepted_revision_id']
+                or not after_revision or after_revision.id!=t['after_revision_id']
+                or after_revision.scene_id!=revision.scene_id or after_revision.parent_id!=revision.id
+                or after_revision.sha256!=literature.digest(after_revision.text)
+                or after_revision.text!=regression['data']['editor_data']['record'].get('candidate')
+                or not isinstance(after,dict) or after.get('scene_revision_id')!=after_revision.id
+                or after.get('text')!=after_revision.text
+                or not scene_stage_evidence.verified_writer_fields(p['source'],after,revision,after_revision,
+                       regression['data']['editor_data']['record'])
+                or scene_stage_evidence.stable_writer_context(after)!=
+                   scene_stage_evidence.stable_writer_context(p['source'])):
+                raise ValueError('История правки не соответствует проверке и ревизии')
+        else:
+            raise ValueError('Неизвестный тип перехода')
     return True

@@ -194,6 +194,30 @@ def test_extractor_answer_is_not_applied_when_scene_changes_during_call(trace_jo
     assert calls==['generate']
 
 
+def test_extractor_answer_is_not_applied_if_project_archived_during_call(trace_job,monkeypatch):
+    client,factory,project,_,old_id,_=trace_job
+    run_id,_=start_local(client,factory,old_id,project)
+    jobs.execute.run(run_id)
+    calls=[]
+    class Transport:
+        attempt_log=[]
+        def count_tokens(self,*_): return 1
+        def generate(self,model,family,*args,**kwargs):
+            calls.append('generate')
+            with factory.begin() as s:
+                s.get(literature.Project,project).status='archived'
+            return Result(json.dumps({'facts':[]}), 'version-'+model,'fixture',{})
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _c:Transport())
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status=='paused_stale' and run.stage==1
+        assert 'архивирован' in run.error
+        assert not any(step.get('role')=='extractor' for step in run.steps)
+    assert calls==['generate']
+
+
 def test_local_evidence_is_inert_through_two_archive_restores(trace_job,tmp_path):
     client,factory,project,_,old_id,_=trace_job
     run_id,_=start_local(client,factory,old_id,project)
