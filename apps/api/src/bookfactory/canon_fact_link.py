@@ -82,3 +82,206 @@ def verify_archive_record(row, data, revisions, reports, commits, facts):
                        if key != 'project_id')):
                 raise ValueError('История проверки не совпадает с фактами')
     return {'status': 'historical_unverified', 'can_reuse_checks': False}
+
+
+def checked_facts(db, row):
+    """Recheck a stored link against current immutable revisions and facts.
+
+    This checks correspondence, not whether a restored model call happened.
+    Callers that accept a revision must additionally recheck the original live
+    reviews and current source. No unsupported dependency is silently omitted.
+    """
+    from types import SimpleNamespace
+    from . import literature
+    from .branches import CanonCommit
+
+    def reject():
+        raise ValueError('Не подтверждена связь принятого факта с ревизией')
+    if not isinstance(row.evidence, dict):
+        reject()
+    before = db.get(literature.Revision, row.before_revision_id)
+    after = db.get(literature.Revision, row.after_revision_id)
+    old_report = db.get(literature.Validation, row.before_report_id)
+    new_report = db.get(literature.Validation, row.after_report_id)
+    commit = db.get(CanonCommit, row.evidence.get('source_commit_id'))
+    if (not before or not after or not old_report or not new_report or not commit
+        or commit.project_id != row.project_id or commit.scene_id != row.scene_id
+        or old_report.project_id != row.project_id or new_report.project_id != row.project_id):
+        reject()
+    snapshots = [row.evidence.get('before_review'), row.evidence.get('after_review')]
+    if any(not isinstance(bundle, dict) or not isinstance(bundle.get('proposals'), list)
+           for bundle in snapshots):
+        reject()
+    identifiers = [item.get('id') for bundle in snapshots for item in bundle['proposals']
+                   if isinstance(item, dict)]
+    if len(identifiers) != sum(len(bundle['proposals']) for bundle in snapshots):
+        reject()
+
+    class FactView:
+        def __init__(self, value): self._row = value
+        def __getattr__(self, name): return getattr(self._row, name)
+        def model_dump(self):
+            return {key: getattr(self._row, key) for key in (
+                'id','subject','predicate','value','source_type','status','source_revision_id',
+                'quote','quote_sha256','start_offset','end_offset','modality','holder','basis_event_id')}
+
+    fact_map = {}
+    for identifier in identifiers:
+        fact = db.get(literature.Fact, identifier)
+        if not fact or fact.project_id != row.project_id:
+            reject()
+        fact_map[identifier] = FactView(fact)
+    verify_archive_record(row, SimpleNamespace(source_project_id=row.project_id),
+        {before.id:before, after.id:after}, {old_report.id:old_report, new_report.id:new_report},
+        {commit.id:commit}, fact_map)
+    return [fact_map[pair['fact_id']]._row for pair in row.evidence['pairs']]
+
+
+def require_no_active_carry(db, project_id, revision_id):
+    """Block operations which do not yet preserve the carried canonical facts."""
+    from fastapi import HTTPException
+    from sqlalchemy import select
+    if revision_id and db.scalar(select(CanonFactLink.id).where(
+        CanonFactLink.project_id == project_id, CanonFactLink.after_revision_id == revision_id).limit(1)):
+        raise HTTPException(409, 'Для этой ревизии требуется отдельное сохранение связей фактов')
+
+
+def require_fact_not_carried(db, project_id, fact_id):
+    from fastapi import HTTPException
+    from sqlalchemy import select
+    from .literature import Scene
+    if not fact_id:
+        return
+    rows = db.scalars(select(CanonFactLink).where(CanonFactLink.project_id == project_id)).all()
+    for row in rows:
+        scene = db.get(Scene, row.scene_id)
+        if not scene or scene.accepted_revision_id != row.after_revision_id:
+            continue
+        pairs = row.evidence.get('pairs') if isinstance(row.evidence, dict) else None
+        if (not isinstance(pairs, list) or not pairs
+            or any(not isinstance(pair, dict) or not isinstance(pair.get('fact_id'), str)
+                   or not isinstance(pair.get('proposal_id'), str) for pair in pairs)):
+            raise HTTPException(409, 'Не подтверждены перенесённые факты')
+        if any(fact_id in (pair['fact_id'], pair['proposal_id']) for pair in pairs):
+            raise HTTPException(409, 'Изменение перенесённого факта пока недоступно')
+
+
+def acceptance_facts(db, project_id, scene_id, before, after, report, branch, expected_ids):
+    """Authorize only a live, current, fully checked, previously recorded pair."""
+    from sqlalchemy import select
+    from . import literature, semantic_diff_guard, semantic_guard_bundle
+    from .branches import CanonCommit
+
+    # State origins are introduced by a separate migration. Their complete
+    # cross-revision lineage needs its own integration proof before transfer.
+    try:
+        from .auto_fact_state_origin import AutoFactStateOrigin
+    except ModuleNotFoundError as exc:
+        if exc.name != 'bookfactory.auto_fact_state_origin':
+            raise
+    else:
+        if db.scalar(select(AutoFactStateOrigin.id).where(
+            AutoFactStateOrigin.project_id == project_id,
+            AutoFactStateOrigin.fact_id.in_(expected_ids)).limit(1)):
+            raise ValueError('Перенос автоматически принятого состояния пока не подтверждён')
+
+    rows = db.scalars(select(CanonFactLink).where(CanonFactLink.project_id == project_id,
+        CanonFactLink.scene_id == scene_id, CanonFactLink.before_revision_id == before.id,
+        CanonFactLink.after_revision_id == after.id, CanonFactLink.after_report_id == report.id)).all()
+    if len(rows) != 1:
+        raise ValueError('Не найдена единственная связь фактов')
+    row = rows[0]
+    facts = checked_facts(db, row)
+    if {fact.id for fact in facts} != set(expected_ids) or len(facts) != len(expected_ids):
+        raise ValueError('Состав принятого канона изменился')
+    comparison = semantic_diff_guard.assess(db, project_id, scene_id, before, after,
+                                             row.before_report_id, row.after_report_id)
+    if comparison.get('observation') != 'matching_reviewed_extractions':
+        raise ValueError('Исходные проверки или контекст изменились')
+    old_run, _ = semantic_diff_guard._review(db, project_id, scene_id, before, row.before_report_id)
+    new_run, _ = semantic_diff_guard._review(db, project_id, scene_id, after, row.after_report_id)
+    if (semantic_guard_bundle.capture(db, old_run, db.get(literature.Validation, row.before_report_id))
+        != row.evidence['before_review'] or semantic_guard_bundle.capture(db, new_run, report)
+        != row.evidence['after_review']):
+        raise ValueError('Снимки проверок изменились')
+    cursor, visited, source = branch.canon_head_id, set(), None
+    while cursor:
+        if cursor in visited:
+            raise ValueError('Повреждена история канона')
+        visited.add(cursor)
+        node = db.get(CanonCommit, cursor)
+        if not node or node.project_id != project_id or node.branch_id != branch.id:
+            raise ValueError('Повреждена история канона')
+        if node.scene_id == scene_id:
+            source = node
+            break
+        cursor = node.parent_id
+    if (not source or source.id != row.evidence['source_commit_id']
+        or source.revision_id != before.id or set(source.fact_ids or []) != set(expected_ids)):
+        raise ValueError('Исходный commit канона изменился')
+    return row, facts
+
+
+def visible_carry_facts(db, project_id, branch, revisions):
+    """Resolve carried canon from the current main-chain commits, fail closed."""
+    from fastapi import HTTPException
+    from sqlalchemy import select
+    from . import literature
+    from .branches import CanonCommit
+
+    if not revisions:
+        return []
+    links = db.scalars(select(CanonFactLink).where(CanonFactLink.project_id == project_id,
+        CanonFactLink.after_revision_id.in_(revisions))).all()
+    if not branch.is_main:
+        if links:
+            raise HTTPException(409, 'Рабочая ветка пока не поддерживает перенос фактов между ревизиями')
+        return []
+    wanted = {}
+    for identifier in set(revisions):
+        revision = db.get(literature.Revision, identifier)
+        scene = db.get(literature.Scene, revision.scene_id) if revision else None
+        if (not revision or not scene or scene.project_id != project_id
+            or revision.scene_id in wanted and wanted[revision.scene_id] != identifier):
+            raise HTTPException(409, 'Не подтверждены принятые ревизии')
+        wanted[revision.scene_id] = identifier
+    latest, cursor, visited = {}, branch.canon_head_id, set()
+    while cursor:
+        if cursor in visited:
+            raise HTTPException(409, 'Повреждена история канона')
+        visited.add(cursor)
+        node = db.get(CanonCommit, cursor)
+        if not node or node.project_id != project_id or node.branch_id != branch.id:
+            raise HTTPException(409, 'Повреждена история канона')
+        if node.scene_id in wanted and node.scene_id not in latest:
+            latest[node.scene_id] = node
+        cursor = node.parent_id
+    result = []
+    for scene_id, revision_id in wanted.items():
+        node = latest.get(scene_id)
+        related = [link for link in links if link.after_revision_id == revision_id]
+        if not node:
+            if related:
+                raise HTTPException(409, 'Нет подтверждённого commit для перенесённых фактов')
+            continue
+        if node.revision_id != revision_id or not isinstance(node.fact_ids, list):
+            raise HTTPException(409, 'Версия сцены не совпадает с историей канона')
+        facts = [db.get(literature.Fact, identifier) for identifier in node.fact_ids]
+        if any(not fact or fact.project_id != project_id for fact in facts):
+            raise HTTPException(409, 'Не найдены факты принятой сцены')
+        has_foreign_revision = any(fact.source_revision_id is not None
+                                   and fact.source_revision_id != revision_id for fact in facts)
+        if not has_foreign_revision:
+            continue
+        candidates = [link for link in related if link.after_report_id == node.validation_id]
+        if len(candidates) != 1:
+            raise HTTPException(409, 'Нет единственной связи перенесённых фактов')
+        try:
+            carried = checked_facts(db, candidates[0])
+            if (len(carried) != len(node.fact_ids) or
+                {fact.id for fact in carried} != set(node.fact_ids)):
+                raise ValueError('Состав канона изменился')
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise HTTPException(409, 'Не подтверждены перенесённые факты') from exc
+        result.extend(carried)
+    return result

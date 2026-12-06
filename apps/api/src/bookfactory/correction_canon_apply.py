@@ -32,6 +32,8 @@ def apply(db, project_id, scene_id, expected_revision_id, expected_canon_head_id
 
     with db.begin_nested():
         project(db, project_id, writable=True)
+        from .canon_fact_link import require_no_active_carry
+        require_no_active_carry(db, project_id, expected_revision_id)
         branch = db.scalar(select(Branch).where(Branch.project_id == project_id,
             Branch.is_main.is_(True)).with_for_update())
         scene = db.scalar(select(Scene).where(Scene.id == scene_id,

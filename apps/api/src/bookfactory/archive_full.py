@@ -3241,6 +3241,15 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             raise ValueError("Некорректный commit канона")
         if any(fact_id not in fact_ids for fact_id in commit.fact_ids):
             raise ValueError("Не найдено утверждение канона")
+        if any(facts_by_id[fact_id].source_revision_id is not None
+               and facts_by_id[fact_id].source_revision_id != commit.revision_id for fact_id in commit.fact_ids):
+            links = [row for row in data.canon_fact_revision_links
+                     if row.scene_id == commit.scene_id and row.after_revision_id == commit.revision_id
+                     and row.after_report_id == commit.validation_id]
+            if (len(links) != 1 or not isinstance(links[0].evidence.get('pairs'), list)
+                or {item.get('fact_id') for item in links[0].evidence['pairs'] if isinstance(item, dict)} != set(commit.fact_ids)
+                or len(links[0].evidence['pairs']) != len(commit.fact_ids)):
+                raise ValueError('У перенесённых фактов нет подтверждённой связи')
         review = reports[commit.validation_id]
         if "triage" in review.coverage:
             proofs = [h for h in data.history if h.kind == "scene_triage"
