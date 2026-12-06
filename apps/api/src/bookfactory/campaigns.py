@@ -252,6 +252,10 @@ def accept_chapter(
 
 def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptInput, db: Session, *, automatic_consensus=False):
     """Validate the frozen chapter and promote all scene heads in one transaction."""
+    if automatic_consensus:
+        from .providers import lock_model_configuration, lock_profile_catalog
+        lock_model_configuration(db)
+        lock_profile_catalog(db, project_id, chapter(db, project_id, chapter_id).book_id)
     from .branches import Branch, BranchHead, CanonCommit, get_branch
     from .chapter_audits import ChapterAudit, build_manifest
     from .literature import Fact, Validation, manifest_hash
@@ -985,6 +989,16 @@ def finish_autopilot(db: Session, obj: Campaign):
     if obj.config_snapshot.get("campaign_workflow_mode") == "guided":
         obj.status = "needs_audit"
         obj.reason = "Ручной режим: подтвердите перенос главы отдельно."
+        return
+
+    # Freeze configuration before qualification, not only before promotion.
+    from .providers import lock_model_configuration, lock_profile_catalog
+    lock_model_configuration(db)
+    try:
+        lock_profile_catalog(db, obj.project_id, chapter(db, obj.project_id, obj.chapter_id).book_id)
+    except HTTPException as exc:
+        obj.status = 'needs_audit'
+        obj.reason = 'Автопринятие остановлено: ' + str(exc.detail)
         return
 
     audit = db.get(ChapterAudit, obj.audit_id) if obj.audit_id else None

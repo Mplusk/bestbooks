@@ -194,6 +194,7 @@ def test_old_queued_automatic_audit_does_not_dispatch(monkeypatch):
     monkeypatch.setattr(gate, 'AUTO_CONSENSUS_PROMOTION_AVAILABLE', False)
     row = NS(id='audit', project_id='p', status='queued', audit_phase='primary')
     class ClaimDB:
+        def get_bind(self): return NS(dialect=NS(name='sqlite'))
         def scalar(self, query): return row
         def get(self, cls, key): return NS(status='active', restored_unverified=False)
         def scalars(self, query):
@@ -222,6 +223,7 @@ def test_restored_unverified_project_blocks_claim(monkeypatch):
     from bookfactory import chapter_audits
     row = NS(id='audit', project_id='p', status='queued', audit_phase='primary')
     class ClaimDB:
+        def get_bind(self): return NS(dialect=NS(name='sqlite'))
         def scalar(self, query): return row
         def get(self, cls, key): return NS(status='active', restored_unverified=True)
         def scalars(self, query):
@@ -246,6 +248,7 @@ def test_restored_unverified_project_blocks_running_audit_before_delivery(monkey
     class DB:
         def __enter__(self): return self
         def __exit__(self, *args): return False
+        def get_bind(self): return NS(dialect=NS(name='sqlite'))
         def scalar(self, _): return NS(status='active', restored_unverified=True)
         def get(self, cls, key):
             if cls is chapter_audits.ChapterAudit: return audit
@@ -279,6 +282,7 @@ def test_linked_guided_audit_still_claims_without_network(monkeypatch):
              manifest={}, manifest_sha256=literature.manifest_hash({}), binding=binding,
              verification_binding={'provider': 'deepseek', 'model': 'b'}, fence=0, report=None)
     class ClaimDB:
+        def get_bind(self): return NS(dialect=NS(name='sqlite'))
         def scalar(self, query): return row
         def scalars(self, query):
             return Result([NS(id='campaign', config_snapshot={'campaign_workflow_mode': 'guided'})])
@@ -311,6 +315,7 @@ def test_automatic_audit_rechecks_gate_between_count_and_generate(monkeypatch):
     class DB:
         def __enter__(self): return self
         def __exit__(self, *args): return False
+        def get_bind(self): return NS(dialect=NS(name='sqlite'))
         def scalar(self, _): return NS(status='active', restored_unverified=False)
         def get(self, cls, key):
             if cls is chapter_audits.ChapterAudit: return audit
@@ -367,6 +372,7 @@ def test_rate_limit_does_not_repeat_automatic_audit(automatic, monkeypatch):
     class DB:
         def __enter__(self): return self
         def __exit__(self, *args): return False
+        def get_bind(self): return NS(dialect=NS(name='sqlite'))
         def scalar(self, _): return NS(status='active', restored_unverified=False)
         def get(self, cls, key):
             if cls is chapter_audits.ChapterAudit: return audit

@@ -29,6 +29,7 @@ def test_disabled_gate_prevents_oauth_and_all_following_requests(operation):
 def test_automatic_result_not_committed_when_live_source_becomes_stale(monkeypatch):
     row=SimpleNamespace(status='running',fence=1,lease=99,error=None,audit_phase='primary')
     class DB:
+        def get_bind(self): return SimpleNamespace(dialect=SimpleNamespace(name='sqlite'))
         def scalar(self,_): return row
     def stale(*_): raise adapters.ProviderError('source changed')
     monkeypatch.setattr(chapter_audits,'require_automatic_state',stale)
@@ -160,6 +161,7 @@ def test_live_source_change_after_oauth_stops_next_hop(monkeypatch,change):
     class DB:
         def __enter__(self): return self
         def __exit__(self,*_): return False
+        def get_bind(self): return ns(dialect=ns(name='sqlite'))
         def scalar(self,_): return ns(status='active',restored_unverified=False)
         def get(self,cls,key):
             if cls is chapter_audits.ChapterAudit: return audit

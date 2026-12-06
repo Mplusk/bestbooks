@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import JSON, ForeignKey, String, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 from .db import Base, get_db
-from .providers import Catalog, get_binding, now
+from .providers import Catalog, get_binding, now, lock_model_configuration
 
 router = APIRouter(tags=["Возможности моделей"])
 
@@ -117,6 +117,7 @@ def freeze_manual_limits(db, binding, family):
 
 @router.post("/providers/{id}/capabilities")
 def set_capability(id: str, body: CapabilityInput, db: Session = Depends(get_db)):
+    lock_model_configuration(db)
     get_binding(db, dict(connection_id=id, model=body.model, family=body.family))
     flags = body.model_dump(
         include={"input_limit", "output_limit", "shared_window"}, exclude_none=True
