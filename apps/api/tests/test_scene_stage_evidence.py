@@ -716,15 +716,20 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
     monkeypatch.setattr(jobs,'get_binding',lambda _db,b:(SimpleNamespace(id='synthetic',provider=b['provider'],generation=1),None,'test'))
     class Transport:
         attempt_log=[]
+        def count_tokens(self,*_): return 1
         def generate(self,model,family,instruction,payload,*args,**kwargs):
             if model=='synthetic':
                 result='{"edits":[{"original":"свет","replacement":"цвет"}]}'
             else:
                 pair=json.loads(payload)
-                label='A' if pair['versions']['A']==edited else 'B'
-                review=passing_review(pair,label)
-                if regression_status=='uncertain': review['preferred']='uncertain'
-                result=json.dumps(review,ensure_ascii=False)
+                if 'versions' in pair:
+                    label='A' if pair['versions']['A']==edited else 'B'
+                    review=passing_review(pair,label)
+                    if regression_status=='uncertain': review['preferred']='uncertain'
+                    result=json.dumps(review,ensure_ascii=False)
+                else:
+                    result=json.dumps({'facts':[{'subject':'письмо','predicate':'location','value':'полка',
+                        'quote':'На полке лежало письмо','modality':'narrated_observation'}]},ensure_ascii=False)
             wrong=(regression_status=='wrong_editor' and model=='synthetic') or (regression_status=='wrong_regression' and model!='synthetic')
             return Result(result,'unexpected-model' if wrong else model,'fixture')
         def close(self): pass
@@ -764,12 +769,61 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
     jobs.execute.run(run_id)
     with factory() as s:
         assert s.get(jobs.Run,run_id).status=='paused_stale'
+    # Opt in to a local preflight and test-labelled extraction only.
+    from bookfactory import scene_edit_provenance, scene_writer_provenance
+    monkeypatch.setattr(scene_edit_provenance,'ENABLED',True)
+    monkeypatch.setattr(scene_writer_provenance,'ENABLED',True)
+    monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda receipt: receipt.get('transport')=='test')
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id); run.status='queued'; run.error=None
+        assert scene_edit_provenance.valid_single_edit_transition(s,run)
+        candidate=s.scalar(select(proof.SceneStageEvidence).where(
+            proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.kind=='edit_candidate'))
+        from sqlalchemy.orm.attributes import set_committed_value
+        set_committed_value(candidate,'data',{**candidate.data,'plan_hash':'0'*64})
+        with s.no_autoflush:
+            assert not scene_edit_provenance.valid_single_edit_transition(s,run)
+        s.expire(candidate,['data'])
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.stage==3 and run.status=='queued',(run.stage,run.status,run.error)
+        assert run.steps[-1]['role']=='scene_local_preflight' and run.steps[-1]['transport']=='local'
+        draft=copy.deepcopy(run.source)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id); run.source={**run.source,'text':'Подменённый черновик.'}
+    jobs.execute.run(run_id)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.stage==3 and run.status=='paused_stale'
+        assert not any(step.get('extraction') for step in run.steps)
+        run.source=draft; run.status='queued'; run.error=None
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.stage==4 and run.status=='queued',(run.stage,run.status,run.error)
+        extraction=s.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                            proof.SceneStageEvidence.kind=='extract_result'))
+        assert extraction and extraction.data['record']['transport']=='test'
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.stage==4 and run.status=='paused_stale'
     exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert exported.status_code==200,exported.text
     with zipfile.ZipFile(io.BytesIO(exported.content)) as z:
         files={name:z.read(name) for name in z.namelist()}
     altered=json.loads(files['project.json'])
     all_bundles=[h['data']['archived_scene_stage_evidence'] for h in altered['history'] if h['kind']=='scene_stage_evidence']
+    altered_fact=copy.deepcopy(altered)
+    fact_bundle=next(h['data']['archived_scene_stage_evidence'] for h in altered_fact['history']
+                     if h['kind']=='scene_stage_evidence' and any(e['kind']=='extract_result' for e in h['data']['archived_scene_stage_evidence']['entries']))
+    fact_entry=next(e for e in fact_bundle['entries'] if e['kind']=='extract_result')
+    fact_entry['data']['facts'][0]['value']='подмена'
+    fact_entry['data_hash']=literature.manifest_hash(fact_entry['data'])
+    from bookfactory.archive_full import Archive, validate_archive
+    with pytest.raises(ValueError):
+        validate_archive(Archive.model_validate(altered_fact),allow_original_canon=True)
     group=next(b for b in all_bundles if any(e['kind']=='regression' for e in b['entries']))
     receipt=next(e for e in group['entries'] if e['kind']=='receipt')
     outcome=next(e for e in group['entries'] if e['kind']=='regression')
@@ -800,8 +854,9 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
         assert again.status_code==200,again.text
         with zipfile.ZipFile(io.BytesIO(again.content)) as z: data=json.loads(z.read('project.json'))
         bundles=[h['data']['archived_scene_stage_evidence'] for h in data['history'] if h['kind']=='scene_stage_evidence']
-        assert len(bundles)==2
+        assert len(bundles)==3
         assert any(row['kind']=='regression' for b in bundles for row in b['entries'])
+        assert any(row['kind']=='extract_result' for b in bundles for row in b['entries'])
         from sqlalchemy.orm import Session
         with Session(engine) as s:
             assert s.scalar(select(jobs.Run.id)) is None

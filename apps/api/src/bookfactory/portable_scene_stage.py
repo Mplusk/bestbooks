@@ -86,6 +86,44 @@ def verify_extractor_after_writer(bundle,intent,revision,writer,original_revisio
     return _verify(bundle,intent,revision,accepted_revision=accepted_revision,authorized_source=prior['after_source'])
 
 
+def verify_extractor_after_edit(bundle,intent,revision,regression,editor,original_revision,accepted_revision=None):
+    """Verify post-edit extraction against the independently checked edit."""
+    if not all(isinstance(x,dict) and isinstance(x.get('entries'),list) for x in (bundle,regression,editor)):
+        raise ValueError('Неполная история правки')
+    edits=[e for e in editor['entries'] if e.get('kind')=='edit_candidate']
+    transitions=[e.get('data') for e in regression['entries'] if e.get('kind')=='transition']
+    results=[e.get('data') for e in regression['entries'] if e.get('kind')=='regression']
+    starts=[e.get('data') for e in bundle['entries'] if e.get('kind')=='start']
+    if (len(edits)!=1 or len(transitions)!=1 or len(results)!=1 or len(starts)!=1
+        or not all(isinstance(x,dict) for x in (transitions[0],results[0],starts[0]))):
+        raise ValueError('Не найдены зависимости извлечения после правки')
+    transition,result,start=transitions[0],results[0],starts[0]
+    recorded_result={**result.get('record',{}),'result_revision_id':transition.get('after_revision_id')}
+    if (transition.get('method')!='scene-editor-transition-candidate-v1'
+        or any(group.get('run_id')!=bundle.get('run_id') or group.get('project_id')!=bundle.get('project_id')
+               for group in (regression,editor))
+        or type(editor.get('fence')) is not int or type(regression.get('fence')) is not int
+        or type(bundle.get('fence')) is not int or not editor['fence']<regression['fence']<bundle['fence']
+        or start.get('role')!='extractor' or start.get('source')!=transition.get('after_source')
+        or not isinstance(start.get('predecessor_snapshot'),list)
+        or sum(step==recorded_result for step in start['predecessor_snapshot'])!=1):
+        raise ValueError('Извлечение не связано с проверенной правкой')
+    verify(editor,intent,original_revision,accepted_revision=accepted_revision)
+    verify(regression,intent,original_revision,revision,edits[0],accepted_revision)
+    return _verify(bundle,intent,revision,accepted_revision=accepted_revision,authorized_source=transition['after_source'])
+
+
+def capture_extractor_after_edit(rows,intent,revision,regression,editor,original_revision,accepted_revision=None):
+    entries=[{'id':row.id,'project_id':row.project_id,'run_id':row.run_id,'fence':row.fence,
+              'kind':row.kind,'data':copy.deepcopy(row.data),'data_hash':row.data_hash} for row in rows]
+    start=next((x for x in entries if x['kind']=='start'),None)
+    if not start: raise ValueError('Не найден старт извлечения')
+    bundle={'method':'scene-stage-evidence-history-v1','id':start['id'],'project_id':start['project_id'],
+            'run_id':start['run_id'],'fence':start['fence'],'entries':entries}
+    verify_extractor_after_edit(bundle,intent,revision,regression,editor,original_revision,accepted_revision)
+    return bundle
+
+
 def verify_continuity_after_writer(bundle,intent,revision,extractor,writer,original_revision,accepted_revision=None):
     verify_extractor_after_writer(extractor,intent,revision,writer,original_revision,accepted_revision)
     extracted=[e.get('data') for e in extractor['entries'] if e.get('kind')=='extract_result']

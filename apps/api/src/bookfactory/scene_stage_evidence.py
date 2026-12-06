@@ -22,6 +22,18 @@ ROLES = frozenset({'writer', 'extractor', 'continuity_reviewer', 'style_reviewer
 KINDS = frozenset({'start','plan','dispatch','wire','receipt','edit_candidate','regression','transition','extract_result','review_result'})
 
 
+def _current_pipeline_source(db,run):
+    from . import jobs
+    if not run.routing.get('provisional_base'):
+        return jobs.current_run_source(db,run)
+    from .scene_pipeline_preflight import _guarded_source, BusySource
+    try:
+        with _guarded_source(db,run) as source:
+            return copy.deepcopy(source)
+    except BusySource as exc:
+        raise ValueError('Provisional source is busy') from exc
+
+
 def stable_writer_context(source):
     # Keep every context field unless its change is verified separately below.
     # New or text-derived fields fail closed until an explicit verifier exists.
@@ -152,10 +164,12 @@ def _checked_origin(db, plan, delivery):
         or delivery.data.get('plan_id')!=plan.id or delivery.data.get('plan_hash')!=plan.data_hash):
         raise ValueError('Scene stage evidence does not belong to this run')
     if source!=intent.intent.get('initial_source'):
-        from . import scene_writer_provenance, scene_review_provenance
+        from . import scene_writer_provenance, scene_review_provenance, scene_edit_provenance
         role=p.get('role')
         if (not scene_writer_provenance.ENABLED or not (
             role=='extractor' and scene_writer_provenance.valid_extractor_after_writer(
+                db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)
+            or role=='extractor' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_extractor_after_edit(
                 db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)
             or role=='continuity_reviewer' and scene_review_provenance.valid_extractor_predecessor(
                 db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)
@@ -197,10 +211,12 @@ def start_attempt(db,run,fence,role,binding):
         scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
     if not intent: raise ValueError('Scene source transition is not authorized')
     if run.source!=intent.intent.get('initial_source'):
-        from . import scene_writer_provenance, scene_review_provenance
+        from . import scene_writer_provenance, scene_review_provenance, scene_edit_provenance
         if (not scene_writer_provenance.ENABLED or not (
             role=='extractor' and scene_writer_provenance.valid_extractor_after_writer(
                 db,run,run.source,run.stage,fence,require_current=True)
+            or role=='extractor' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_extractor_after_edit(
+                db,run,run.source,run.stage,fence,require_current=True,provisional_scope=True)
             or role=='continuity_reviewer' and scene_review_provenance.valid_extractor_predecessor(
                 db,run,run.source,run.stage,fence,require_current=True)
             or role=='style_reviewer' and scene_review_provenance.valid_continuity_predecessor(
@@ -237,13 +253,15 @@ def prepare(run_id, fence, role, binding, payload, prompt, schema):
                       .with_for_update(skip_locked=True).execution_options(populate_existing=True))
         if (not project or project.status!='active' or not run or run.project_id!=project_id
             or run.status!='running' or run.fence!=fence or not scene_pipeline_intent.valid(db,run)
-            or run.routing.get('sequence',[])[run.stage]!=role or jobs.current_run_source(db,run)!=run.source):
+            or run.routing.get('sequence',[])[run.stage]!=role or _current_pipeline_source(db,run)!=run.source):
             raise ValueError('Scene stage request is stale')
         intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run_id))
         if run.source != intent.intent.get('initial_source'):
-            from . import scene_writer_provenance, scene_review_provenance
+            from . import scene_writer_provenance, scene_review_provenance, scene_edit_provenance
             if (not scene_writer_provenance.ENABLED or not (
                 role=='extractor' and scene_writer_provenance.valid_extractor_after_writer(
+                    db,run,run.source,run.stage,fence,require_current=True)
+                or role=='extractor' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_extractor_after_edit(
                     db,run,run.source,run.stage,fence,require_current=True)
                 or role=='continuity_reviewer' and scene_review_provenance.valid_extractor_predecessor(
                     db,run,run.source,run.stage,fence,require_current=True)
@@ -278,7 +296,7 @@ def dispatch(run_id, fence, payload, prompt, schema):
         if (not project or project.status!='active' or not run or run.fence!=fence or run.status!='running'
             or run.project_id!=plan.project_id or run.source!=plan.data.get('source')
             or run.routing!=plan.data.get('routing') or run.steps!=plan.data.get('predecessor_snapshot')
-            or jobs.current_run_source(db,run)!=run.source
+            or _current_pipeline_source(db,run)!=run.source
             or any(plan.data.get(k)!=v for k,v in _hashes(payload,prompt,schema).items())):
             raise ValueError('Scene stage delivery no longer matches plan')
         from .stage_checkpoints import review_request_contract_hash
@@ -303,7 +321,7 @@ def wire(run_id, fence, value):
         if (not project or project.status!='active' or not run or run.status!='running' or run.fence!=fence
             or not scene_pipeline_intent.valid(db,run) or run.source!=plan.data.get('source')
             or run.routing!=plan.data.get('routing') or run.steps!=plan.data.get('predecessor_snapshot')
-            or jobs.current_run_source(db,run)!=run.source):
+            or _current_pipeline_source(db,run)!=run.source):
             raise ValueError('Scene stage source changed before transport')
         scene=db.get(literature.Scene,run.scene_id); head=_main_head(db,run.project_id,run.scene_id)
         if (not scene or not head or scene.accepted_revision_id!=plan.data.get('accepted_revision_id')
