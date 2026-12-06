@@ -856,6 +856,11 @@ def locked(db, id):
     return db.scalar(select(Run).where(Run.id == id).with_for_update())
 
 
+def _lock_review_reuse_project(db, run):
+    return db.scalar(select(literature.Project).where(literature.Project.id == run.project_id)
+                     .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+
+
 def log(db, r):
     db.add(Event(run_id=r.id, status=r.status, stage=r.stage))
 
@@ -1824,10 +1829,27 @@ def job_issues(id: str, db: Session = Depends(get_db)):
 def action(
     id: str, action: Literal["pause", "resume", "cancel", "retry"], db: Session = Depends(get_db)
 ):
-    r = locked(db, id)
-    if not r:
+    snapshot = db.get(Run, id)
+    if not snapshot:
         raise HTTPException(404, "Задание не найдено")
+    original = (snapshot.fence, snapshot.status, snapshot.routing)
+    intent = db.scalar(select(stage_checkpoints.StageReuseIntent.id).where(stage_checkpoints.StageReuseIntent.run_id == id))
+    reuse = intent is not None or (isinstance(snapshot.routing, dict) and 'review_reuse' in snapshot.routing)
+    query = select(Run).where(Run.id == id).with_for_update(skip_locked=reuse).execution_options(populate_existing=True)
+    r = db.scalar(query)
+    if not r:
+        raise HTTPException(409, "Задание изменяется; повторите команду позже")
+    # A marker could have changed between the initial read and the lock.
+    intent = db.scalar(select(stage_checkpoints.StageReuseIntent.id).where(stage_checkpoints.StageReuseIntent.run_id == id))
+    reuse = intent is not None or (isinstance(r.routing, dict) and 'review_reuse' in r.routing)
     status = r.status
+    if reuse:
+        if (r.fence, r.status, r.routing) != original:
+            raise HTTPException(409, "Задание изменилось; повторите команду позже")
+        if action == "retry":
+            raise HTTPException(409, "Повторное использование проверки нельзя повторить как новую задачу")
+        if not _lock_review_reuse_project(db, r):
+            raise HTTPException(409, "Проект изменяется; повторите команду позже")
     if action == "retry" and r.kind in {"correction_review", "effect_review", "intention_review"}:
         raise HTTPException(409, "Для повторной проверки используйте исходные доказательства; действует ограничение трёх попыток")
     if action == "retry" and (status in {
@@ -1919,22 +1941,37 @@ def events(
     )
 
 
+def _heartbeat_once(id, fence, model=Run):
+    with SessionLocal.begin() as db:
+        if model is Run:
+            run = db.get(Run, id)
+            if not run:
+                return
+            intent = db.scalar(select(stage_checkpoints.StageReuseIntent.id).where(stage_checkpoints.StageReuseIntent.run_id == id))
+            if intent is not None or (isinstance(run.routing, dict) and 'review_reuse' in run.routing):
+                # Never wait while holding either row in the reverse lock order.
+                run = db.scalar(select(Run).where(Run.id == id).with_for_update(skip_locked=True)
+                                .execution_options(populate_existing=True))
+                if not run or not _lock_review_reuse_project(db, run):
+                    return
+        db.execute(
+            update(model)
+            .where(
+                model.id == id,
+                model.fence == fence,
+                model.status.in_(["running", "pause_requested", "cancel_requested"]),
+            )
+            .values(lease=now() + 99)
+        )
+
+
 @contextmanager
 def heartbeat(id, fence, model=Run):
     stop = ThreadEvent()
 
     def beat():
         while not stop.wait(10):
-            with SessionLocal.begin() as db:
-                db.execute(
-                    update(model)
-                    .where(
-                        model.id == id,
-                        model.fence == fence,
-                        model.status.in_(["running", "pause_requested", "cancel_requested"]),
-                    )
-                    .values(lease=now() + 99)
-                )
+            _heartbeat_once(id, fence, model)
 
     thread = Thread(target=beat, daemon=True)
     thread.start()
@@ -2505,7 +2542,7 @@ class PreviewBuffer:
         self.last = time.monotonic()
 
     def add(self, text):
-        self.pending += text
+        self.pending = (self.pending + text)[-36000:]
         if len(self.pending) >= 800 or time.monotonic() - self.last >= 1:
             self.flush()
 
@@ -2513,13 +2550,36 @@ class PreviewBuffer:
         if not self.pending:
             return
         with SessionLocal.begin() as db:
-            run = locked(db, self.id)
+            snapshot = db.get(Run, self.id)
+            intent = db.scalar(select(stage_checkpoints.StageReuseIntent.id).where(stage_checkpoints.StageReuseIntent.run_id == self.id))
+            reuse = intent is not None or (snapshot is not None and isinstance(snapshot.routing, dict)
+                                           and 'review_reuse' in snapshot.routing)
+            if reuse:
+                run = db.scalar(select(Run).where(Run.id == self.id).with_for_update(skip_locked=True)
+                                .execution_options(populate_existing=True))
+                if not run:
+                    # A preview is optional; dropping it must not interrupt or
+                    # repeat a potentially already-sent provider call.
+                    self.pending = ""
+                    self.last = time.monotonic()
+                    return
+            else:
+                run = db.scalar(select(Run).where(Run.id == self.id).with_for_update()
+                                .execution_options(populate_existing=True))
             if (
                 not run
                 or run.fence != self.fence
                 or run.status not in {"running", "pause_requested"}
             ):
                 raise ProviderError("cancelled_by_user")
+            # Recheck after locking so a newly attached intent/marker is not
+            # overlooked by the initial read.
+            intent = db.scalar(select(stage_checkpoints.StageReuseIntent.id).where(stage_checkpoints.StageReuseIntent.run_id == self.id))
+            reuse = intent is not None or (isinstance(run.routing, dict) and 'review_reuse' in run.routing)
+            if reuse and not _lock_review_reuse_project(db, run):
+                self.pending = ""
+                self.last = time.monotonic()
+                return
             run.preview = ((run.preview or "") + self.pending)[-36000:]
             db.add(Event(run_id=run.id, status=run.status, stage=run.stage, delta=self.pending))
         self.pending = ""
@@ -2537,6 +2597,16 @@ def execute(id):
         reuse_intent = db.scalar(select(stage_checkpoints.StageReuseIntent).where(stage_checkpoints.StageReuseIntent.run_id == r.id))
         if reuse_intent is not None or (isinstance(r.routing,dict) and 'review_reuse' in r.routing):
             from . import review_reuse
+            # UPDATE of a Run can acquire a foreign-key lock on its Project.
+            # Do not mutate even an invalid intent while another transaction
+            # holds that row; the dispatcher can try the queued Run later.
+            project_lock = _lock_review_reuse_project(db, r)
+            if not project_lock:
+                return
+            if project_lock.status != 'active':
+                r.status, r.error, r.lease = 'paused_review', 'Проект архивирован; повторная проверка остановлена', 0
+                log(db, r)
+                return
             marker = r.routing.get('review_reuse') if isinstance(r.routing,dict) else None
             if (not review_reuse.REVIEW_REUSE_ENABLED or not isinstance(marker,dict)
                 or not review_reuse.valid_intent(db,r) or marker.get('origin_run_id') != r.retry_of
@@ -2752,6 +2822,26 @@ def execute(id):
         r = locked(db, id)
         if r.fence != fence or r.status not in {"running", "pause_requested", "cancel_requested"}:
             return
+        archived_unknown = False
+        reuse_intent = db.scalar(select(stage_checkpoints.StageReuseIntent.id).where(stage_checkpoints.StageReuseIntent.run_id == r.id))
+        if reuse_intent is not None or (isinstance(r.routing, dict) and 'review_reuse' in r.routing):
+            # This check must precede every Run mutation and the implicit flush
+            # in begin_nested(), including failure paths without a candidate.
+            project_lock = _lock_review_reuse_project(db, r)
+            if not project_lock:
+                # Preserve the running fence and lease. The dispatcher will
+                # conservatively mark the outcome unknown after expiration.
+                return
+            if project_lock.status != 'active':
+                if error == 'unknown_remote_outcome':
+                    # Preserve evidence that a request may have been sent,
+                    # even if cancellation or archival happened meanwhile.
+                    archived_unknown = True
+                    retry_delay_seconds = None
+                else:
+                    r.status, r.error, r.lease = 'paused_review', 'Проект архивирован; повторная проверка остановлена', 0
+                    log(db, r)
+                    return
         pending = r.status
         if error == "local_capacity":
             r.status = (
@@ -2806,7 +2896,7 @@ def execute(id):
                 else:
                     r.status = "waiting_retry"
                 r.error = "rate_limit"
-            elif pending == "cancel_requested":
+            elif pending == "cancel_requested" and not archived_unknown:
                 r.status = "cancelled"
             elif pending == "pause_requested" and error != "unknown_remote_outcome":
                 r.status = "paused_user"

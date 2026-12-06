@@ -7,6 +7,16 @@ from .retrieval import IndexBuild, index_one
 from .providers import Connection, configured, now, sync_one
 
 
+def _reuse_project_available(db, run):
+    # Avoid an implicit flush of another Run before checking its Project.
+    from . import jobs, stage_checkpoints
+    with db.no_autoflush:
+        intent = db.scalar(select(stage_checkpoints.StageReuseIntent.id).where(stage_checkpoints.StageReuseIntent.run_id == run.id))
+        if intent is None and not (isinstance(run.routing, dict) and 'review_reuse' in run.routing):
+            return True
+        return jobs._lock_review_reuse_project(db, run) is not None
+
+
 def dispatch():
     from .audit_worker import audit_book
     from .book_audits import BookAudit
@@ -41,6 +51,8 @@ def dispatch():
             .limit(16)
             .with_for_update(skip_locked=True)
         ):
+            if not _reuse_project_available(db, r):
+                continue
             r.status, r.error = "queued", None
             log(db, r)
         for r in db.scalars(
@@ -51,6 +63,8 @@ def dispatch():
             )
             .with_for_update(skip_locked=True)
         ):
+            if not _reuse_project_available(db, r):
+                continue
             r.status, r.error, r.fence = (
                 "unknown_remote_outcome",
                 "Прервана связь с исполнителем",
@@ -64,6 +78,8 @@ def dispatch():
             .limit(16)
             .with_for_update(skip_locked=True)
         ):
+            if not _reuse_project_available(db, r):
+                continue
             jobs.append(r.id)
             r.due = now() + 30
         for audit in db.scalars(

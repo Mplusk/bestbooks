@@ -303,3 +303,24 @@ def test_migration_upgrade_and_nonempty_downgrade(site, monkeypatch):
         monkeypatch.setattr(module, 'op', Operations(MigrationContext.configure(connection)))
         with pytest.raises(RuntimeError, match='attempt evidence'):
             module.downgrade()
+
+
+def test_empty_stage_evidence_migration_can_be_downgraded(site, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import inspect, text
+    _, _, factory = site
+    path = Path(__file__).parents[1] / 'alembic' / 'versions' / '0058_stage_checkpoints.py'
+    spec = importlib.util.spec_from_file_location('checkpoint_empty_migration_test', path)
+    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    engine = factory.kw['bind']
+    with engine.begin() as connection:
+        schema = connection.scalar(text('SELECT current_schema()')) if engine.dialect.name == 'postgresql' else None
+        for model in (StageReuseDecision, StageReuseIntent, StageCheckpoint, StageAttemptDispatch, StageAttemptPlan):
+            model.__table__.drop(connection)
+        monkeypatch.setattr(module, 'op', Operations(MigrationContext.configure(connection)))
+        module.upgrade()
+        module.downgrade()
+        assert 'stage_attempt_plans' not in inspect(connection).get_table_names(schema=schema)
