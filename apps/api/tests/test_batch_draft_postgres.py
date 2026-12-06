@@ -232,3 +232,21 @@ def test_cancel_waits_for_inflight_worker_response_postgres(postgres, monkeypatc
     with postgres() as db:
         assert db.get(campaigns.Campaign, campaign_id).status == 'cancelled'
         assert db.get(jobs.Run, run_id).steps[0]['output'] == 'Поздний ответ'
+
+
+@pytest.mark.parametrize('scenario', ['archive_cancel', 'archive_cancel_pending', 'archive_stale',
+                                     'archive_cancel_inflight', 'archive_cancel_unknown'])
+def test_historical_batch_archive_export_from_postgres(postgres, monkeypatch, tmp_path, scenario):
+    """Use a real PostgreSQL source; restored target and model transport are synthetic."""
+    from bookfactory import chapter_audits
+    from test_batch_draft_executor_synthetic import test_two_scene_executor_with_explicit_test_only_identity_gate
+    app = FastAPI()
+    for router in (literature.router, campaigns.router, branches.router, chapter_audits.router):
+        app.include_router(router, prefix='/api/v1')
+    def override():
+        with postgres() as db:
+            yield db
+    app.dependency_overrides[get_db] = override
+    with TestClient(app) as client:
+        client.factory = postgres
+        test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkeypatch, tmp_path, scenario)
