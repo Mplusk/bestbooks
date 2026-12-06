@@ -12,9 +12,21 @@ function fact(value:unknown, text:string):value is Fact {
   const quote=value.quote as string, at=text.indexOf(quote);
   return at>=0 && text.indexOf(quote,at+1)<0;
 }
-function parse(value:unknown, beforeId:string, afterId:string, beforeText:string, afterText:string):Difference|null {
+const reasons:Record<string,string>={
+  change_at_least_five_percent:'Правка составляет не менее 5% текста; для неё нужна полная повторная проверка.',
+  review_missing_or_not_passed:'Для обеих версий нужны завершённые проверки без замечаний.',
+  current_context_changed:'Контекст сцены изменился после проверки. Проведите новую проверку.',
+  context_changed:'Контексты двух проверок различаются. Проведите проверку с актуальным контекстом.',
+  unverified_model:'Не подтверждены модели, участвовавшие в проверках.',
+  unverified_extraction_or_review:'Не подтверждены цитаты, извлечение или независимые проверяющие.',
+  fresh_review_missing:'Не найдены новые проверки для обеих версий.',
+  review_run_missing_or_ambiguous:'Не удалось однозначно связать отчёт с проверкой.',
+  review_source_mismatch:'Исходные данные проверки отличаются от версии сцены.',
+};
+function parse(value:unknown, beforeId:string, afterId:string, beforeReport:string, afterReport:string, beforeText:string, afterText:string):Difference|null {
   if (!object(value) || value.method!=='semantic-diff-guard-preview-v1' || value.can_reuse_checks!==false
-    || value.before_revision_id!==beforeId || value.after_revision_id!==afterId || !object(value.fact_difference)) return null;
+    || value.status!=='stale' || value.canon_changed!==false || value.before_revision_id!==beforeId || value.after_revision_id!==afterId
+    || value.before_report_id!==beforeReport || value.after_report_id!==afterReport || !object(value.fact_difference)) return null;
   const d=value.fact_difference;
   if (d.method!=='reviewed-fact-diff-v1' || (d.observation!=='changed' && d.observation!=='no_difference_detected')
     || !count(d.added_count) || !count(d.removed_count) || typeof d.truncated!=='boolean'
@@ -46,8 +58,9 @@ export function ReviewedFactDiff({projectId,sceneId,beforeId,afterId,beforeText,
       if (!object(old) || !object(current)) throw new Error('Для обеих версий нужны завершённые проверки сцены.');
       const query=new URLSearchParams({before_revision_id:beforeId,after_revision_id:afterId,before_report_id:String(old.id),after_report_id:String(current.id)});
       const response=await api<unknown>(path+'/semantic-diff-guard?'+query);
-      const parsed=parse(response,beforeId,afterId,beforeText,afterText);
-      if (!parsed) throw new Error('Сравнение недоступно: проверка версий, контекста или источников не подтверждена.');
+      const parsed=parse(response,beforeId,afterId,String(old.id),String(current.id),beforeText,afterText);
+      if (!parsed) throw new Error(object(response) && typeof response.reason==='string' && Object.hasOwn(reasons,response.reason)
+        ? reasons[response.reason] : 'Сравнение недоступно: проверка версий, контекста или источников не подтверждена.');
       const latest=await api<unknown>(path);
       if (!object(latest) || latest.id!==sceneId || latest.revision_id!==afterId || latest.text!==afterText)
         throw new Error('Версия сцены изменилась. Обновите редактор.');
