@@ -40,4 +40,4 @@ jobs:
         working-directory: apps/api
         run: |
           .venv/bin/python -c "import psycopg; c=psycopg.connect('host=localhost dbname=bestbooks_test user=bestbooks password=local-test-only', autocommit=True); c.execute('CREATE EXTENSION IF NOT EXISTS vector'); c.close()"
-          .venv/bin/python -m pytest -q tests/test_chapter_audit_ledger.py tests/test_chapter_audit_ledger_postgres.py tests/test_automatic_gigachat_hops.py tests/test_automatic_consensus.py
+          .venv/bin/python -m pytest -q tests/test_chapter_audit_ledger.py tests/test_chapter_audit_ledger_postgres.py tests/test_automatic_gigachat_hops.py tests/test_automatic_consensus.py tests/test_automatic_canon_preservation.py
