@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
-from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, Text, select
+from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, Text, select, text
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .adapters import GeminiAdapter, OpenAIAdapter, GigaChatAdapter, DeepSeekAdapter, OllamaAdapter, ProviderError, normalize_error
@@ -33,6 +33,40 @@ ROLES = (
 )
 REVIEWERS = ("continuity_reviewer", "style_reviewer", "series_auditor")
 PRESETS = ("openai", "gemini", "openai_gemini", "gemini_openai", "custom")
+
+
+def lock_model_configuration(db):
+    """Serialize audit acceptance with changes to model routing and credentials.
+
+    Order: this transaction-scoped lock, then Project, then Connection. No
+    caller may keep the lock across an external provider request.
+    """
+    if db.get_bind().dialect.name == 'postgresql':
+        db.execute(text('SELECT pg_advisory_xact_lock(:key)'), {'key': 18695673560544068})
+
+
+def lock_model_catalogs(db, targets):
+    """Keep resolved-model observations fixed without waiting on active workers."""
+    if db.get_bind().dialect.name != 'postgresql':
+        return
+    keys=set()
+    for target in targets:
+        if not isinstance(target,dict):
+            raise HTTPException(409, 'Настройки модели повреждены')
+        for item in [target, *(target.get('fallbacks') or [])]:
+            if not isinstance(item,dict) or not item.get('connection_id') or not item.get('model'):
+                raise HTTPException(409, 'Маршрут модели повреждён')
+            keys.add((item['connection_id'],item['model']))
+    for connection_id, model in sorted(keys):
+        row=db.scalar(select(Catalog).where(Catalog.connection_id==connection_id, Catalog.model==model)
+                      .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        if row is None:
+            raise HTTPException(409, 'Каталог модели занят или изменился; повторите проверку')
+
+
+def lock_profile_catalog(db, project_id, book_id):
+    profile=effective(db,project_id,book_id)
+    lock_model_catalogs(db,profile['bindings'].values())
 
 
 def uid():
@@ -223,6 +257,7 @@ def connect(data: Connect, db: Session = Depends(get_db)):
 
 @router.post("/providers/{id}/rotate")
 def rotate(id: str, data: Rotate, db: Session = Depends(get_db)):
+    lock_model_configuration(db)
     c = connection(db, id, True)
     if c.managed:
         raise HTTPException(409, "Ключ задан на сервере")
@@ -238,6 +273,7 @@ def rotate(id: str, data: Rotate, db: Session = Depends(get_db)):
 
 @router.post("/providers/{id}/disable")
 def disable(id: str, db: Session = Depends(get_db)):
+    lock_model_configuration(db)
     c = connection(db, id, True)
     c.enabled = False
     c.generation += 1
@@ -280,6 +316,7 @@ def sync_one(id):
         if api:
             api.close()
     with SessionLocal.begin() as db:
+        lock_model_configuration(db)
         c = connection(db, id, True)
         if c.generation != generation or c.last_attempt != stamp or not c.enabled:
             return
@@ -465,6 +502,7 @@ def probe(id: str, data: Probe, db: Session = Depends(get_db)):
     finally:
         api.close()
     db.expire_all()
+    lock_model_configuration(db)
     c = connection(db, id, True)
     m = db.get(Catalog, (id, data.model))
     if c.generation != generation:
@@ -535,6 +573,7 @@ def routing(
 
 @router.put("/routing")
 def set_routing(data: RoutingInput, db: Session = Depends(get_db)):
+    lock_model_configuration(db)
     if data.project_id:
         from .literature import project
 

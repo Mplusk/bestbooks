@@ -311,6 +311,10 @@ def automatic_campaign_config(config):
 
 
 def claim(db, audit_id):
+    # Keep the same order as reserve/finalize even for a queued manual audit.
+    # This transaction never contains an external provider request.
+    from .providers import lock_model_configuration
+    lock_model_configuration(db)
     row = db.scalar(select(ChapterAudit).where(ChapterAudit.id == audit_id).with_for_update())
     if not row or row.status != "queued":
         return None
@@ -376,6 +380,8 @@ def require_automatic_state(db, work):
     if not AUTO_CONSENSUS_PROMOTION_AVAILABLE:
         raise ProviderError("Автоматический аудит остановлен: происхождение доказательств не подтверждено")
     try:
+        from .providers import lock_model_configuration
+        lock_model_configuration(db)
         audit = db.get(ChapterAudit, work["id"])
         campaign = db.get(Campaign, work["automatic_campaign_id"])
         # current_manifest() takes this same Project lock. Acquire it without
@@ -392,6 +398,8 @@ def require_automatic_state(db, work):
             or (audit.verification_binding if audit.audit_phase == "verification" else audit.binding) != work["binding"]):
             raise ProviderError("Автоматический аудит остановлен: состояние или снимок изменились")
         require_audit_routes(audit)
+        from .providers import lock_model_catalogs
+        lock_model_catalogs(db, (audit.binding, audit.verification_binding))
         require_automatic_source(db, audit)
     except ProviderError:
         raise
@@ -430,6 +438,9 @@ def require_automatic_dispatch(work):
 
 
 def complete(db, audit_id, fence, report=None, error=None, automatic_work=None):
+    if automatic_work and automatic_work.get('automatic_campaign_id'):
+        from .providers import lock_model_configuration
+        lock_model_configuration(db)
     row = db.scalar(select(ChapterAudit).where(ChapterAudit.id == audit_id).with_for_update())
     if not row or row.status != "running" or row.fence != fence:
         return None
