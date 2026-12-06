@@ -110,7 +110,7 @@ def test_batch_disclosure_worker_dispatches_after_commit_and_preserves_receipt(m
     monkeypatch.setattr(batch_disclosure,'assert_current',lambda *_: True)
     monkeypatch.setattr(batch_disclosure,'finish',lambda *args,**kwargs: captured.append(kwargs))
     monkeypatch.setattr(db_module,'SessionLocal',FakeSession)
-    monkeypatch.setattr(providers,'get_binding',lambda *_: (SimpleNamespace(provider='ollama',generation=1),
+    monkeypatch.setattr(providers,'get_binding',lambda *_: (SimpleNamespace(provider='ollama',generation=1,managed=False),
                                                             SimpleNamespace(model='a'),'chat'))
     monkeypatch.setattr(providers,'adapter',lambda *_: FakeAdapter())
     monkeypatch.setattr(capabilities,'generation_limits',lambda *args,**kwargs: (64000,8000))
@@ -276,6 +276,19 @@ def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypa
             batch_disclosure.BatchDisclosureWire.kind=='receipt')) is not None
         assert db.scalar(select(batch_disclosure.BatchDisclosureResult).where(
             batch_disclosure.BatchDisclosureResult.intent_id==late_intent.id)) is None
+        from fastapi import HTTPException
+        with pytest.raises(HTTPException,match='Настройки заняты'):
+            providers.lock_model_configuration(db)
+        note='Все старые процессы исполнителя остановлены и проверены в панели управления.'
+        with pytest.raises(ValueError):
+            batch_disclosure.attest_stopped_worker(db,late_task.id,note,False)
+        batch_disclosure.attest_stopped_worker(db,late_task.id,note,True)
+        with pytest.raises(HTTPException,match='Настройки заняты'):
+            providers.lock_model_configuration(db)  # second unknown outcome still blocks
+        batch_disclosure.attest_stopped_worker(db,task.id,note,True)
+        providers.lock_model_configuration(db)
+        assert late_task.status == task.status == 'unknown_remote_outcome'
+        assert batch_disclosure.claim(db,late_task.id,100) is None
     assert client.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code == 409
 
 

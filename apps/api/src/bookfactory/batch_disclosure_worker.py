@@ -43,6 +43,7 @@ def run(task_id):
             connection, model, family = providers.get_binding(db,binding)
             if (connection.provider not in batch_disclosure.PROVIDERS
                 or connection.provider != binding['provider']
+                or connection.managed
                 or connection.generation != binding['credential_generation']
                 or model.model != binding['model'] or family != binding['family']):
                 raise ValueError('Маршрут модели изменился')
