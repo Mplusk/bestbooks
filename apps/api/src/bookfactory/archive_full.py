@@ -1428,7 +1428,7 @@ def export_archive(
                     initial_revision = db.get(Revision,intent.intent.get('initial_source',{}).get('scene_revision_id')) if isinstance(intent.intent,dict) else None
                     history.append({'id':intent.id,'kind':'scene_pipeline_intent',
                         'data':{'archived_scene_pipeline_intent':capture_pipeline_intent(db,intent,run,initial_revision)}})
-                    from .portable_scene_stage import capture as capture_stage, capture_extractor_after_writer, capture_continuity_after_writer, capture_style_after_writer, capture_extractor_after_edit
+                    from .portable_scene_stage import capture as capture_stage, capture_extractor_after_writer, capture_continuity_after_writer, capture_style_after_writer, capture_extractor_after_edit, capture_continuity_after_edit
                     run_evidence=[row for row in stage_evidence if row.run_id==run.id]
                     if any(row.project_id!=project_id for row in run_evidence):
                         raise ValueError('История вызова принадлежит другому проекту')
@@ -1465,6 +1465,10 @@ def export_archive(
                                 bundle=capture_extractor_after_writer(group,portable_intent,stage_revision,writer_bundle,initial_revision,accepted_revision)
                                 if extractor_bundle is not None: raise ValueError('Повторная история извлечения')
                                 extractor_bundle=bundle
+                            elif role=='continuity_reviewer' and extractor_bundle is not None and edit_bundle is not None and editor_bundle is not None:
+                                bundle=capture_continuity_after_edit(group,portable_intent,stage_revision,extractor_bundle,edit_bundle,editor_bundle,initial_revision,accepted_revision)
+                                if continuity_bundle is not None: raise ValueError('Повторная история проверки канона')
+                                continuity_bundle=bundle
                             elif role=='continuity_reviewer' and extractor_bundle is not None and writer_bundle is not None:
                                 bundle=capture_continuity_after_writer(group,portable_intent,stage_revision,extractor_bundle,writer_bundle,initial_revision,accepted_revision)
                                 if continuity_bundle is not None: raise ValueError('Повторная история проверки канона')
@@ -2546,7 +2550,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     or any(getattr(fact,key,None) != proposal[key] for key in FACT_FIELDS if key != 'project_id')):
                     raise ValueError('История извлечения не соответствует предложениям')
         if history.kind == 'scene_stage_evidence':
-            from .portable_scene_stage import verify as verify_stage_evidence, verify_extractor_after_writer, verify_continuity_after_writer, verify_style_after_writer, verify_extractor_after_edit
+            from .portable_scene_stage import verify as verify_stage_evidence, verify_extractor_after_writer, verify_continuity_after_writer, verify_style_after_writer, verify_extractor_after_edit, verify_continuity_after_edit
             if not allow_original_canon or set(history.data)!={'archived_scene_stage_evidence'}:
                 raise ValueError('История вызова требует восстановления с исходными ID')
             bundle=history.data['archived_scene_stage_evidence']
@@ -2615,7 +2619,15 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                                 and e['data'].get('role')=='extractor'
                                 for e in h.data['archived_scene_stage_evidence'].get('entries',[]))]
                     if len(extractors)!=1: raise ValueError('Не найдено извлечение перед проверкой')
-                    if start.get('role')=='continuity_reviewer':
+                    if start.get('role')=='continuity_reviewer' and transition.get('method')=='scene-editor-transition-candidate-v1':
+                        editor_groups=[h.data.get('archived_scene_stage_evidence') for h in data.history
+                            if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
+                            and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']
+                            and any(isinstance(e,dict) and e.get('kind')=='edit_candidate'
+                                    for e in h.data['archived_scene_stage_evidence'].get('entries',[]))]
+                        if len(editor_groups)!=1: raise ValueError('Не найдена история редактора')
+                        verify_continuity_after_edit(bundle,intents[0],revision,extractors[0],predecessors[0],editor_groups[0],original_revision,accepted_revision)
+                    elif start.get('role')=='continuity_reviewer':
                         verify_continuity_after_writer(bundle,intents[0],revision,extractors[0],predecessors[0],original_revision,accepted_revision)
                     else:
                         continuity=[h.data.get('archived_scene_stage_evidence') for h in data.history

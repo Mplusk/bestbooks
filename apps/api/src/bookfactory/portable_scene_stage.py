@@ -124,6 +124,49 @@ def capture_extractor_after_edit(rows,intent,revision,regression,editor,original
     return bundle
 
 
+def verify_continuity_after_edit(bundle,intent,revision,extractor,regression,editor,original_revision,accepted_revision=None):
+    verify_extractor_after_edit(extractor,intent,revision,regression,editor,original_revision,accepted_revision)
+    results=[e.get('data') for e in extractor['entries'] if e.get('kind')=='extract_result']
+    extract_starts=[e.get('data') for e in extractor['entries'] if e.get('kind')=='start']
+    starts=[e.get('data') for e in bundle.get('entries',[]) if isinstance(e,dict) and e.get('kind')=='start']
+    if len(results)!=1 or len(extract_starts)!=1 or len(starts)!=1 or not all(isinstance(x,dict) for x in (results[0],extract_starts[0],starts[0])):
+        raise ValueError('Не найдены зависимости проверки')
+    record=results[0].get('record'); extraction=record.get('extraction') if isinstance(record,dict) else None
+    start=starts[0]
+    if (bundle.get('run_id')!=extractor.get('run_id') or bundle.get('project_id')!=extractor.get('project_id')
+        or type(bundle.get('fence')) is not int or extractor['fence']>=bundle['fence']
+        or start.get('role')!='continuity_reviewer' or start.get('source')!=extract_starts[0].get('source')
+        or type(start.get('stage_index')) is not int or type(extract_starts[0].get('stage_index')) is not int
+        or extract_starts[0]['stage_index']>=start['stage_index']
+        or start.get('accepted_revision_id')!=extract_starts[0].get('accepted_revision_id')
+        or not isinstance(extraction,dict) or extraction.get('status')!='PROPOSED' or extraction.get('rejected')
+        or not isinstance(start.get('predecessor_snapshot'),list)
+        or sum(step==record for step in start['predecessor_snapshot'])!=1):
+        raise ValueError('Проверка не связана с извлечением после правки')
+    editor_receipts=[e['data'].get('response') for e in editor['entries'] if e.get('kind')=='receipt']
+    reviewer_receipts=[e['data'].get('response') for e in bundle['entries'] if e.get('kind')=='receipt']
+    if reviewer_receipts:
+        from .jobs import quality_identity_overlap
+        if (len(editor_receipts)!=1 or len(reviewer_receipts)!=1
+            or not isinstance(editor_receipts[0],dict) or not isinstance(reviewer_receipts[0],dict)
+            or not editor_receipts[0].get('actual_model') or not reviewer_receipts[0].get('actual_model')
+            or quality_identity_overlap({'model':editor_receipts[0]['actual_model']},
+                                        {'model':reviewer_receipts[0]['actual_model']})):
+            raise ValueError('Проверку выполнила модель редактора')
+    return _verify(bundle,intent,revision,accepted_revision=accepted_revision,authorized_source=start['source'])
+
+
+def capture_continuity_after_edit(rows,intent,revision,extractor,regression,editor,original_revision,accepted_revision=None):
+    entries=[{'id':row.id,'project_id':row.project_id,'run_id':row.run_id,'fence':row.fence,
+              'kind':row.kind,'data':copy.deepcopy(row.data),'data_hash':row.data_hash} for row in rows]
+    start=next((x for x in entries if x['kind']=='start'),None)
+    if not start: raise ValueError('Не найден старт проверки')
+    bundle={'method':'scene-stage-evidence-history-v1','id':start['id'],'project_id':start['project_id'],
+            'run_id':start['run_id'],'fence':start['fence'],'entries':entries}
+    verify_continuity_after_edit(bundle,intent,revision,extractor,regression,editor,original_revision,accepted_revision)
+    return bundle
+
+
 def verify_continuity_after_writer(bundle,intent,revision,extractor,writer,original_revision,accepted_revision=None):
     verify_extractor_after_writer(extractor,intent,revision,writer,original_revision,accepted_revision)
     extracted=[e.get('data') for e in extractor['entries'] if e.get('kind')=='extract_result']

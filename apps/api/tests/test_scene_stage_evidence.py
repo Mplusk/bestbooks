@@ -714,10 +714,12 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
     monkeypatch.setattr(providers,'require_operation',lambda *_a,**_k:None)
     monkeypatch.setattr(capabilities,'observe',lambda *_a,**_k:None)
     monkeypatch.setattr(jobs,'get_binding',lambda _db,b:(SimpleNamespace(id='synthetic',provider=b['provider'],generation=1),None,'test'))
+    calls=[]
     class Transport:
         attempt_log=[]
         def count_tokens(self,*_): return 1
         def generate(self,model,family,instruction,payload,*args,**kwargs):
+            calls.append(model)
             if model=='synthetic':
                 result='{"edits":[{"original":"свет","replacement":"цвет"}]}'
             else:
@@ -727,9 +729,13 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
                     review=passing_review(pair,label)
                     if regression_status=='uncertain': review['preferred']='uncertain'
                     result=json.dumps(review,ensure_ascii=False)
-                else:
+                elif len(calls)==3:
                     result=json.dumps({'facts':[{'subject':'письмо','predicate':'location','value':'полка',
                         'quote':'На полке лежало письмо','modality':'narrated_observation'}]},ensure_ascii=False)
+                else:
+                    result=json.dumps({'findings':[],'summary':'Проверка',
+                        'extraction_coverage':{'status':'PASS','reason':'Тест'},
+                        'plan_compliance':{'status':'PASS','reason':'Тест','quote':'На полке лежало письмо'}},ensure_ascii=False)
             wrong=(regression_status=='wrong_editor' and model=='synthetic') or (regression_status=='wrong_regression' and model!='synthetic')
             return Result(result,'unexpected-model' if wrong else model,'fixture')
         def close(self): pass
@@ -805,10 +811,27 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
         extraction=s.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
                             proof.SceneStageEvidence.kind=='extract_result'))
         assert extraction and extraction.data['record']['transport']=='test'
+        fact_id=extraction.data['facts'][0]['id']
+        assert scene_edit_provenance.valid_extraction_predecessor(s,run,run.source,4,run.fence+1,require_current=True)
+        assert not scene_edit_provenance.different_editor_model(s,run,{'model':'synthetic'})
+    with factory.begin() as s:
+        fact=s.get(literature.Fact,fact_id); old_value=fact.value; fact.value='подмена'
+    jobs.execute.run(run_id)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.stage==4 and run.status=='paused_stale' and len(calls)==3
+        s.get(literature.Fact,fact_id).value=old_value; run.status='queued'; run.error=None
     jobs.execute.run(run_id)
     with factory() as s:
         run=s.get(jobs.Run,run_id)
-        assert run.stage==4 and run.status=='paused_stale'
+        assert run.stage==5 and run.status=='queued',(run.stage,run.status,run.error)
+        review=s.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                        proof.SceneStageEvidence.kind=='review_result'))
+        assert review and review.data['record']['transport']=='test' and review.data['validation']['status']=='INCONCLUSIVE'
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.stage==5 and run.status=='paused_stale'
     exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert exported.status_code==200,exported.text
     with zipfile.ZipFile(io.BytesIO(exported.content)) as z:
@@ -854,7 +877,7 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
         assert again.status_code==200,again.text
         with zipfile.ZipFile(io.BytesIO(again.content)) as z: data=json.loads(z.read('project.json'))
         bundles=[h['data']['archived_scene_stage_evidence'] for h in data['history'] if h['kind']=='scene_stage_evidence']
-        assert len(bundles)==3
+        assert len(bundles)==4
         assert any(row['kind']=='regression' for b in bundles for row in b['entries'])
         assert any(row['kind']=='extract_result' for b in bundles for row in b['entries'])
         from sqlalchemy.orm import Session
