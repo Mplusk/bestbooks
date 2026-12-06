@@ -192,7 +192,13 @@ def test_unknown_cancel_retry_is_blocked_by_immutable_intent(trace_job,monkeypat
         if damage=='marker_removed': run.routing={k:v for k,v in run.routing.items() if k!='scene_pipeline'}
         if damage=='marker_null': run.routing={**run.routing,'scene_pipeline':None}
         before=set(s.scalars(select(jobs.Run.id)))
-    assert client.post(P+f'/jobs/{run_id}/cancel').status_code==200
+    assert client.post(P+f'/jobs/{run_id}/cancel').status_code==409
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status=='unknown_remote_outcome'
+        # Older installations may contain cancelled runs. Their immutable
+        # intent still forbids a retry even after the status policy changed.
+        run.status='cancelled'
     response=client.post(P+f'/jobs/{run_id}/retry')
     assert response.status_code==409
     with factory() as s:

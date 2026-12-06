@@ -374,7 +374,12 @@ def test_retry_denies_any_reuse_marker_or_intent_and_preserves_ordinary_retry(po
         run.status='unknown_remote_outcome'
     path=f'/api/v1/jobs/{new_id}'
     assert client.post(path+'/retry').status_code == 409
-    assert client.post(path+'/cancel').status_code == 200
+    assert client.post(path+'/cancel').status_code == 409
+    with postgres.begin() as s:
+        run=s.get(jobs.Run,new_id)
+        assert run.status == 'unknown_remote_outcome'
+        # Historical cancelled runs still cannot bypass the immutable intent.
+        run.status='cancelled'
     assert client.post(path+'/retry').status_code == 409
     with postgres.begin() as s:
         run=s.get(jobs.Run,new_id)
