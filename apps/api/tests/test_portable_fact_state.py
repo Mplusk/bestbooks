@@ -110,6 +110,22 @@ def test_state_evidence_survives_archive_and_tampering_is_rejected(tmp_path,monk
             assert report.coverage['fact_states'][0]['fact_id']==fact_id
             assert report.coverage['archived_fact_state_bundle']['facts'][0]['value']=='Лес'
             assert db.scalars(select(jobs.Run)).all()==[]
+            from bookfactory.semantic_guard_bundle import verified_report_coverage
+            revision=db.get(literature.Revision,scene['revision_id'])
+            original_coverage={k:v for k,v in report.coverage.items() if k!='archived_fact_state_bundle'}
+            assert verified_report_coverage(original_coverage,report,revision)
+            broken=copy.deepcopy(report.coverage)
+            critic=next(step for step in broken['archived_fact_state_bundle']['steps']
+                        if step['role']=='style_reviewer')
+            critic['output']['fact_state_assessments'][0]['entailment_reason']='подмена ответа'
+            forged=SimpleNamespace(id=report.id,scene_id=report.scene_id,revision_id=report.revision_id,
+                                   status=report.status,issues=report.issues,coverage=broken)
+            with pytest.raises(ValueError):
+                verified_report_coverage(original_coverage,forged,revision)
+            without_bundle=SimpleNamespace(id=report.id,scene_id=report.scene_id,revision_id=report.revision_id,
+                status=report.status,issues=report.issues,coverage={**original_coverage,'archived_fact_state_bundle':{}})
+            with pytest.raises(ValueError,match='Нет связанного пакета'):
+                verified_report_coverage(original_coverage,without_bundle,revision)
         assert target.get(f'/api/v1/projects/{project}/archive-export?include_evidence=true').status_code==200
         # Exercise an accepted state with a synthetic chapter audit journal.
         # All traces remain transport=test; only identity/transport policy and
