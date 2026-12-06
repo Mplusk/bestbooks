@@ -44,6 +44,11 @@ def transport_label(api):
     return 'unknown'
 
 
+def provider_transport(value):
+    """Only a live provider transport may authorise automated application."""
+    return value == 'provider'
+
+
 def _insert(db, audit, fence, kind, evidence):
     # Never silently truncate a receipt; an incomplete journal must fail closed.
     material = json.dumps(evidence, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
@@ -132,9 +137,9 @@ def verify_live(db, audit):
         if (p.get('version') != 1 or p.get('audit_id') != audit.id
             or p.get('project_id') != audit.project_id or p.get('fence') != fence
             or p.get('phase') != phase or p.get('manifest') != audit.manifest
-            or p.get('binding') != binding or p.get('transport') != 'provider'
+            or p.get('binding') != binding or not provider_transport(p.get('transport'))
             or r.get('version') != 1 or r.get('plan_id') != plan.id
-            or r.get('plan_sha256') != plan.evidence_sha256 or r.get('transport') != 'provider'
+            or r.get('plan_sha256') != plan.evidence_sha256 or not provider_transport(r.get('transport'))
             or r.get('actual_model') != report.get('actual_model')
             or r.get('response_id') != report.get('response_id')):
             raise ValueError('Audit receipt does not match report')

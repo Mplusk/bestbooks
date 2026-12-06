@@ -1,13 +1,12 @@
 """Append-only evidence for chapter auditor calls.
 
-This isolated branch descends from 0059; integration must rebase down_revision
-to the merged 0062 before production migration.
+The audit journal follows the scene-stage evidence migration.
 """
 from alembic import op
 import sqlalchemy as sa
 
 revision = '0063_chapter_audit_evidence'
-down_revision = '0059_semantic_pair_tasks'
+down_revision = '0062_scene_stage_evidence'
 branch_labels = None
 depends_on = None
 

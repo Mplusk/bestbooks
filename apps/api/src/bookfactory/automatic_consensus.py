@@ -33,6 +33,7 @@ def require_audit_routes(audit):
 
 def _provider_call(routing, step, role):
     """Only a real, exactly identified call to the frozen non-Google route."""
+    from .chapter_audit_ledger import provider_transport
     if not isinstance(step, dict) or step.get("role") != role or step.get("status") != "succeeded":
         _stop("нет полного ответа модели для роли " + role)
     binding = routing.get("bindings", {}).get(role)
@@ -47,17 +48,18 @@ def _provider_call(routing, step, role):
     if not isinstance(binding, dict):
         _stop("не подтверждён маршрут модели")
     expected = model_name(binding.get("resolved_model") or binding.get("model"))
-    if (step.get("transport") != "provider" or binding.get("provider") not in _ALLOWED
+    if (not provider_transport(step.get("transport")) or binding.get("provider") not in _ALLOWED
         or step.get("provider") != binding.get("provider") or step.get("model") != binding.get("model")
         or not expected or model_name(step.get("actual_model")) != expected):
         _stop("фактическая модель или её транспорт не подтверждены для роли " + role)
 
 
 def _audit_provenance(audit, db):
+    from .chapter_audit_ledger import provider_transport
     for binding, report in ((audit.binding, audit.primary_report),
                             (audit.verification_binding, audit.verification_report)):
         expected = model_name(binding.get("resolved_model") or binding.get("resolved") or binding.get("model"))
-        if (not isinstance(report, dict) or report.get("transport") != "provider"
+        if (not isinstance(report, dict) or not provider_transport(report.get("transport"))
             or report.get("provider") != binding.get("provider")
             or report.get("actual_provider") != binding.get("provider")
             or report.get("model") != binding.get("model")
