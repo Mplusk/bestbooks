@@ -1360,11 +1360,13 @@ def test_replacing_accepted_scene_requires_review_for_removed_facts_and_deduplic
             "canon_fact_ids": [a.id, b.id],
         }
     accepted = client.post(url, json=body)
-    assert accepted.status_code == 200, accepted.text
+    assert accepted.status_code == 409, accepted.text
+    assert "Принятые факты сохранены" in accepted.json()["detail"]
     with client.factory.begin() as db:
         facts = db.scalars(select(Fact).where(Fact.project_id == p["id"])).all()
-        assert db.get(Fact, old_id).status == "superseded"
+        assert db.get(Fact, old_id).status == "accepted"
         assert sum(f.status == "accepted" for f in facts) == 1
+        assert sum(f.status == "proposal" for f in facts) == 2
 
 
 def test_chapter_reorder_invalidates_frozen_reading_context(client):

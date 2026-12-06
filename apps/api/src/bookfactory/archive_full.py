@@ -433,7 +433,7 @@ def values(obj, names):
 def remap_refs(value, ids, field=""):
     # Text can itself look like a UUID; only fields that actually carry
     # references and snapshot dictionary keys are eligible for remapping.
-    if field in {"archived_story_event_bundle", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_scene_preflight", "archived_scene_pipeline_intent", "archived_scene_stage_evidence", "archived_chapter_audit_evidence"}:
+    if field in {"archived_story_event_bundle", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_scene_preflight", "archived_scene_pipeline_intent", "archived_scene_stage_evidence", "archived_chapter_audit_evidence", "archived_review_reuse_chain_intent"}:
         # Original run IDs and hashes are evidence, not local references.
         return value
     if isinstance(value, str):
@@ -1149,7 +1149,7 @@ def export_archive(
     try:
         history = [
             {"id": x.id, "kind": x.kind, "data": safe_data(x.kind, x.data,
-                include_history_payload or (include_evidence and x.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "chapter_audit_evidence", "semantic_guard", "batch_warning", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence"}))}
+                include_history_payload or (include_evidence and x.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "chapter_audit_evidence", "semantic_guard", "batch_warning", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "review_reuse_chain_intent"}))}
             for x in db.scalars(
                 select(ArchiveHistory).where(ArchiveHistory.project_id == project_id)
             ).all()
@@ -1231,7 +1231,7 @@ def export_archive(
     # Snapshot all attempts, including preflight-only and unknown outcomes.
     # Lock runs without waiting while the project lock is held to avoid a
     # project/run lock cycle with an executing worker.
-    from .stage_checkpoints import StageAttemptPlan, StageAttemptDispatch, StageCheckpoint, StageReuseDecision, StageReuseIntent
+    from .stage_checkpoints import StageAttemptPlan, StageAttemptDispatch, StageCheckpoint, StageReuseDecision, StageReuseIntent, StageReuseChainIntent
     project_run_ids = set(db.scalars(select(Run.id).where(Run.project_id == project_id)).all())
     plans = db.scalars(select(StageAttemptPlan).where(or_(
         StageAttemptPlan.project_id == project_id, StageAttemptPlan.run_id.in_(project_run_ids)))
@@ -1251,10 +1251,16 @@ def export_archive(
     reuse_intents = db.scalars(select(StageReuseIntent).where(or_(
         StageReuseIntent.project_id == project_id, StageReuseIntent.run_id.in_(project_run_ids),
         StageReuseIntent.origin_run_id.in_(project_run_ids))).order_by(StageReuseIntent.id)).all()
+    # Include queued attempts and detect even corrupt cross-project references.
+    chain_intents = db.scalars(select(StageReuseChainIntent).where(or_(
+        StageReuseChainIntent.project_id == project_id, StageReuseChainIntent.run_id.in_(project_run_ids),
+        StageReuseChainIntent.parent_intent_id.in_({x.id for x in reuse_intents}),
+        StageReuseChainIntent.plan_id.in_({x.id for x in plans})))).all()
     stage_history = [h for h in history if h["kind"] == "stage_attempt"]
     reuse_history = [h for h in history if h["kind"] == "review_reuse"]
     intent_history = [h for h in history if h["kind"] == "review_reuse_intent"]
-    if (plans or stage_history or dispatch_rows or checkpoint_rows or reuse_rows or reuse_history or reuse_intents or intent_history) and not include_evidence:
+    chain_history = [h for h in history if h['kind'] == 'review_reuse_chain_intent']
+    if (plans or stage_history or dispatch_rows or checkpoint_rows or reuse_rows or reuse_history or reuse_intents or intent_history or chain_intents or chain_history) and not include_evidence:
         raise HTTPException(409, "Для истории этапов необходим архив с доказательствами")
     seen_dispatches, seen_checkpoints = set(), set()
     if plans:
@@ -1316,6 +1322,21 @@ def export_archive(
                                     'data':{'archived_review_reuse_intent':build_reuse_intent(db,row)}})
         except (OperationalError, ValueError, TypeError, KeyError, AttributeError) as exc:
             raise HTTPException(409, 'Нельзя перенести историю намерений повторной проверки без потерь') from exc
+    if chain_intents:
+        from .portable_review_chain_intent import build as build_chain_intent
+        try:
+            with db.begin_nested():
+                locked = db.scalars(select(Run).where(Run.project_id == project_id,
+                    Run.id.in_({x.run_id for x in chain_intents})).order_by(Run.id).with_for_update(nowait=True)).all()
+                if {x.id for x in locked} != {x.run_id for x in chain_intents}:
+                    raise ValueError('Не найдены запуски намерений цепочки')
+                for row in chain_intents:
+                    if row.project_id != project_id:
+                        raise ValueError('Намерение цепочки относится к другому проекту')
+                    history.append({'id':row.id,'kind':'review_reuse_chain_intent',
+                                    'data':{'archived_review_reuse_chain_intent':build_chain_intent(db,row)}})
+        except (OperationalError,ValueError,TypeError,KeyError,AttributeError) as exc:
+            raise HTTPException(409, 'Нельзя перенести намерение цепочки без потерь') from exc
     # Capture local preflight evidence only as inert history, under no-wait
     # Run locks while the project lock is held.
     from .scene_pipeline_preflight import ROLE as PREFLIGHT_ROLE
@@ -1707,7 +1728,7 @@ def export_archive(
             for x in historical_books
         ],
     )
-    if data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "chapter_audit_evidence"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("approved_decision_ids") for r in data.validations):
+    if data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "chapter_audit_evidence", "review_reuse_chain_intent"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("approved_decision_ids") for r in data.validations):
         try:
             validate_archive(data, allow_original_canon=include_evidence)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -2327,6 +2348,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
         "semantic_guard": {"archived_semantic_guard"},
         "review_reuse": {"archived_review_reuse"},
         "review_reuse_intent": {"archived_review_reuse_intent"},
+        "review_reuse_chain_intent": {"archived_review_reuse_chain_intent"},
         "batch_warning": {"archived_batch_warning"},
         "scene_preflight": {"archived_scene_preflight"},
         "scene_pipeline_intent": {"archived_scene_pipeline_intent"},
@@ -2530,6 +2552,45 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             if (len(parents) != 1 or parents[0].get('scene_id') != source.get('scene_id')
                 or parents[0].get('operation') != 'review' or parents[0].get('status') != bundle['run_status']):
                 raise ValueError('Не найден запуск намерения')
+        if history.kind == 'review_reuse_chain_intent':
+            from .portable_review_chain_intent import verify as verify_chain_intent
+            if not allow_original_canon or set(history.data) != {'archived_review_reuse_chain_intent'}:
+                raise ValueError('История цепочки требует восстановления с исходными ID')
+            bundle = history.data['archived_review_reuse_chain_intent']
+            if not isinstance(bundle,dict) or bundle.get('id') != history.id:
+                raise ValueError('Не совпадает идентификатор намерения цепочки')
+            source = bundle.get('source')
+            revision = revs.get(source.get('scene_revision_id')) if isinstance(source,dict) else None
+            if not revision:
+                raise ValueError('Не найдена ревизия намерения цепочки')
+            verify_chain_intent(bundle,data.source_project_id,revision)
+            parent = [h.data.get('archived_review_reuse_intent') for h in data.history
+                      if h.kind == 'review_reuse_intent' and h.id == bundle['parent_intent_id']]
+            origin = [h.data.get('archived_stage_attempt') for h in data.history
+                      if h.kind == 'stage_attempt' and h.id == bundle['plan_id']]
+            if (len(parent) != 1 or len(origin) != 1 or not isinstance(origin[0].get('completed'),dict)):
+                raise ValueError('Не найдены зависимости намерения цепочки')
+            intent, base, stage = bundle['intent'], parent[0], origin[0]
+            previous = [h.data.get('archived_stage_attempt') for h in data.history
+                        if h.kind == 'stage_attempt' and h.id == base.get('plan_id')]
+            completed = stage['completed']; predecessors = stage['plan'].get('predecessor_snapshot')
+            if (base.get('run_id') != bundle['run_id'] or base.get('source') != source
+                or base.get('routing') != bundle['routing'] or base.get('intent_hash') != intent['parent_intent_hash']
+                or not isinstance(base.get('intent'),dict) or base['intent'].get('target_stage') != 2
+                or base.get('origin_run_id') != intent['origin_run_id'] or stage.get('run_id') != intent['origin_run_id']
+                or stage.get('plan_hash') != intent['plan_hash'] or stage['plan'].get('role') != 'style_reviewer'
+                or stage['plan'].get('stage_index') != 2 or stage['plan'].get('source_snapshot') != source
+                or stage['plan'].get('routing_snapshot') != {k:v for k,v in bundle['routing'].items() if k != 'review_reuse'}
+                or completed.get('checkpoint_id') != intent['checkpoint_id']
+                or completed.get('checkpoint_hash') != intent['checkpoint_hash']
+                or len(previous) != 1 or not isinstance(previous[0].get('completed'),dict)
+                or not isinstance(predecessors,list) or len(predecessors) != 2
+                or predecessors[1] != previous[0]['completed'].get('record')):
+                raise ValueError('Нарушена связь намерения цепочки с проверками')
+            parents = [h.data for h in data.history if h.kind == 'run' and h.data.get('origin_ref') == bundle['run_id']]
+            if (len(parents) != 1 or parents[0].get('scene_id') != source.get('scene_id')
+                or parents[0].get('operation') != 'review' or parents[0].get('status') != bundle['run_status']):
+                raise ValueError('Не найден запуск намерения цепочки')
         if history.kind == 'review_reuse':
             from .portable_review_reuse import verify as verify_reuse
             if not allow_original_canon or set(history.data) != {'archived_review_reuse'}:
@@ -2546,8 +2607,19 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             intents = [h.data.get('archived_review_reuse_intent') for h in data.history if h.kind == 'review_reuse_intent'
                        and h.data.get('archived_review_reuse_intent',{}).get('run_id') == bundle['run_id']]
             if (len(intents) != 1 or intents[0].get('origin_run_id') != origin.get('run_id')
-                or intents[0].get('plan_id') != origin.get('plan_id') or intents[0].get('source') != bundle['source']
-                or intents[0].get('routing') != bundle['routing']):
+                or intents[0].get('source') != bundle['source'] or intents[0].get('routing') != bundle['routing']):
+                raise ValueError('Не найдено исходное намерение повторной проверки')
+            if bundle.get('format') == 'review-reuse-history-v2':
+                chains = [h.data.get('archived_review_reuse_chain_intent') for h in data.history
+                          if h.kind == 'review_reuse_chain_intent'
+                          and h.data.get('archived_review_reuse_chain_intent',{}).get('run_id') == bundle['run_id']]
+                prior = [h.data.get('archived_review_reuse') for h in data.history
+                         if h.kind == 'review_reuse' and h.id == bundle.get('prior_reuse',{}).get('id')]
+                if (len(chains) != 1 or chains[0].get('parent_intent_id') != intents[0].get('id')
+                    or chains[0].get('plan_id') != origin.get('plan_id') or prior != [bundle.get('prior_reuse')]
+                    or intents[0].get('plan_id') != bundle['prior_reuse']['origin'].get('plan_id')):
+                    raise ValueError('Не найдена полная цепочка повторной проверки')
+            elif intents[0].get('plan_id') != origin.get('plan_id'):
                 raise ValueError('Не найдено исходное намерение повторной проверки')
             if bundle['source'].get('branch_id') is not None and bundle['source']['branch_id'] not in branches:
                 raise ValueError('Не найдена ветка повторной проверки')
@@ -2723,6 +2795,31 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             original = [item["evidence"] for item in bundle.get("events", [])]
             verify_story_events(bundle, revs[report.revision_id].text, original,
                                 require_author=revs[report.revision_id].source == "ai")
+            if bundle.get('format') == 'story-event-reused-extractor-v2':
+                from .portable_story_event import FACT_FIELDS
+                proof = bundle.get('extractor_reuse')
+                if not isinstance(proof,dict) or proof.get('project_id') != data.source_project_id:
+                    raise ValueError('Не подтверждён проект повторного извлечения')
+                for embedded in proof.get('facts',[]):
+                    saved = facts_by_id.get(embedded.get('id')) if isinstance(embedded,dict) else None
+                    if (not saved or any(getattr(saved,key) != embedded[key] for key in FACT_FIELDS if key != 'project_id')):
+                        raise ValueError('Не найдено точное утверждение повторного извлечения')
+                for run_id in (proof.get('origin_run_id'),proof.get('run_id')):
+                    parents=[h.data for h in data.history if h.kind == 'run' and h.data.get('origin_ref') == run_id]
+                    if (len(parents) != 1 or parents[0].get('scene_id') != report.scene_id
+                        or parents[0].get('operation') != 'review'):
+                        raise ValueError('Не найден исходный запуск повторного извлечения')
+                    if run_id == proof.get('origin_run_id') and parents[0].get('status') != proof.get('origin_status'):
+                        raise ValueError('Изменился исходный статус повторного извлечения')
+                    if run_id == proof.get('origin_run_id'):
+                        history_steps = [(s.get('role'),s.get('status')) for s in parents[0].get('steps',[])]
+                        origin_steps = [(s.get('role'),s.get('status')) for s in proof['origin_steps_status']]
+                        if history_steps != origin_steps:
+                            raise ValueError('История исходного запуска не совпадает с доказательствами')
+                    elif not any(s.get('role') == 'extractor' and s.get('status') == 'reused'
+                                 and s.get('target_revision_id') == report.revision_id
+                                 for s in parents[0].get('steps',[])):
+                        raise ValueError('В истории запуска нет повторного извлечения')
             if (len(markers) != len(original)
                 or len({item.get("fact_id") for item in markers}) != len(markers)):
                 raise ValueError("Повреждён список сюжетных событий")

@@ -437,6 +437,11 @@ def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptI
     for sid in ids:
         block_anchored_acceptance(db, project_id, sid, actual[sid])
         block_decision_acceptance(db, project_id, sid, actual[sid])
+    # A branch merge must not replace previously accepted canon merely because
+    # a new extraction happens to match.  Check every scene before touching
+    # any head, so a multi-scene chapter is kept atomic.
+    if any(previous_by_scene[sid] for sid in ids):
+        raise HTTPException(409, "Принятые факты сохранены: перенос доказательств на новую ревизию пока не подтверждён")
     if automatic_consensus:
         # All checks run while the project, branches and heads are locked and
         # before the first change to accepted facts or scene heads.
@@ -457,8 +462,6 @@ def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptI
         ph.draft_revision_id = actual[sid]
         ph.accepted_revision_id = actual[sid]
         bh.accepted_revision_id = actual[sid]
-        for fact in previous_by_scene[sid]:
-            fact.status = "superseded"
         unique = {}
         for fact in sorted(facts_by_scene[sid], key=lambda f: f.id):
             if dedup_key(fact) in unique:

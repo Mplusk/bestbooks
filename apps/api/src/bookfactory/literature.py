@@ -857,8 +857,15 @@ def accept_scene(project_id: str, scene_id: str, body: Accept, db: Session = Dep
                 409,
                 "Изменённые или удалённые факты принятой сцены требуют отдельного изменения канона",
             )
-        for old in previous:
-            old.status = "superseded"
+        if previous:
+            # A matching proposal is not a transferable proof for the old
+            # accepted assertion.  Its original citation and downstream canon
+            # dependencies must survive unchanged.  Until an immutable,
+            # archive-verifiable link exists, refuse the replacement atomically.
+            raise HTTPException(
+                409,
+                "Принятые факты сохранены: перенос доказательств на новую ревизию пока не подтверждён",
+            )
     unique = {}
     for fact in sorted(proposed, key=lambda f: f.id):
         if dedup_key(fact) in unique:

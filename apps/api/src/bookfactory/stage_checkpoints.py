@@ -91,6 +91,20 @@ class StageReuseIntent(Base):
     intent_hash: Mapped[str] = mapped_column(String(64))
 
 
+class StageReuseChainIntent(Base):
+    """Immutable authority for an additional stage of one review reuse run."""
+    __tablename__ = 'stage_reuse_chain_intents'
+    __table_args__ = (UniqueConstraint('run_id', 'stage_index', name='uq_stage_reuse_chain_run_index'),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=literature.uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey('literature_projects.id'), index=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey('editorial_runs.id'), index=True)
+    parent_intent_id: Mapped[str] = mapped_column(ForeignKey('stage_reuse_intents.id'))
+    plan_id: Mapped[str] = mapped_column(ForeignKey('stage_attempt_plans.id'))
+    stage_index: Mapped[int] = mapped_column(Integer)
+    intent: Mapped[dict] = mapped_column(JSON)
+    intent_hash: Mapped[str] = mapped_column(String(64))
+
+
 @event.listens_for(StageCheckpoint, "before_update")
 @event.listens_for(StageCheckpoint, "before_delete")
 @event.listens_for(StageAttemptPlan, "before_update")
@@ -101,6 +115,8 @@ class StageReuseIntent(Base):
 @event.listens_for(StageReuseDecision, "before_delete")
 @event.listens_for(StageReuseIntent, "before_update")
 @event.listens_for(StageReuseIntent, "before_delete")
+@event.listens_for(StageReuseChainIntent, "before_update")
+@event.listens_for(StageReuseChainIntent, "before_delete")
 def _immutable(*_args):
     raise ValueError("Stage checkpoint is immutable")
 
@@ -257,7 +273,7 @@ def finish_review_attempt(db, run, fence, record):
 @router.get("/jobs/{run_id}/stage-checkpoints")
 def list_checkpoints(run_id: str, db: Session = Depends(get_db)):
     from .jobs import Run
-    from . import review_reuse
+    from . import review_reuse, review_reuse_chain
     run = db.get(Run, run_id)
     if not run:
         raise HTTPException(404, "Запуск не найден")
@@ -293,9 +309,10 @@ def list_checkpoints(run_id: str, db: Session = Depends(get_db)):
             content_key = review_content_key(plan.plan)
         except (ValueError,TypeError) as exc:
             raise HTTPException(409, "Сохранённая история этапов повреждена") from exc
-        supported = (REVIEW_CHECKPOINTS_AVAILABLE and review_reuse.REVIEW_REUSE_ENABLED
-                     and run.kind == 'review' and row.stage_index == 1
-                     and value.get('role') == 'continuity_reviewer'
+        supported_role = ((row.stage_index == 1 and value.get('role') == 'continuity_reviewer')
+                          or (review_reuse_chain.ENABLED and row.stage_index == 2 and value.get('role') == 'style_reviewer'))
+        supported = (REVIEW_CHECKPOINTS_AVAILABLE and review_reuse.REVIEW_REUSE_ENABLED and supported_role
+                     and run.kind == 'review'
                      and run.status == 'succeeded' and run.error is None
                      and isinstance(run.source, dict) and not run.source.get('branch_id'))
         if supported:
@@ -304,6 +321,19 @@ def list_checkpoints(run_id: str, db: Session = Depends(get_db)):
                 build(run, plan, dispatch, row, validation)
                 if not review_reuse.origin_identity(run, value.get('role'), records[0]):
                     supported = False
+                if supported and row.stage_index == 2:
+                    previous = db.scalar(select(StageCheckpoint).where(StageCheckpoint.project_id == run.project_id,
+                        StageCheckpoint.run_id == run.id,StageCheckpoint.stage_index == 1))
+                    prior_plan = db.get(StageAttemptPlan,previous.commitment.get('plan_id')) if previous and isinstance(previous.commitment,dict) else None
+                    prior_dispatch = db.get(StageAttemptDispatch,previous.commitment.get('dispatch_id')) if prior_plan else None
+                    prior_validation = db.get(literature.Validation,previous.commitment.get('validation_id')) if prior_plan else None
+                    if (not prior_plan or not prior_dispatch or not prior_validation or len(steps) < 2
+                        or plan.plan.get('predecessor_snapshot') != steps[:2]
+                        or previous.commitment.get('record_hash') != literature.manifest_hash(steps[1])
+                        or not review_reuse.origin_identity(run,'continuity_reviewer',steps[1])):
+                        supported = False
+                    else:
+                        build(run,prior_plan,prior_dispatch,previous,prior_validation)
             except (ValueError,TypeError,KeyError,AttributeError):
                 supported = False
         if not REVIEW_CHECKPOINTS_AVAILABLE or not review_reuse.REVIEW_REUSE_ENABLED:
@@ -318,4 +348,5 @@ def list_checkpoints(run_id: str, db: Session = Depends(get_db)):
                         "resume_candidate": supported, "reuse_requires_preflight": supported, "reuse_reason": reason})
     return {"method": "review-stage-checkpoint-v1", "run_id": run.id, "checkpoints": entries,
             "resume_enabled": bool(REVIEW_CHECKPOINTS_AVAILABLE and review_reuse.REVIEW_REUSE_ENABLED),
-            "limitations": ["Доступен только запрос на повторное использование проверки связности; совпадение контекста и восстановление отчёта проверяются при запуске."]}
+            "style_resume_enabled": bool(REVIEW_CHECKPOINTS_AVAILABLE and review_reuse.REVIEW_REUSE_ENABLED and review_reuse_chain.ENABLED),
+            "limitations": ["Доступность зависит от включённых режимов; совпадение контекста и восстановление отчёта проверяются при запуске."]}

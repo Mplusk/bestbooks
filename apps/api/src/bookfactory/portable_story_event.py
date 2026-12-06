@@ -20,6 +20,8 @@ def fields(obj, names):
 
 def verify(bundle, text, markers, *, require_author=False):
     """Replay original evidence without turning the archived call into a live run."""
+    if isinstance(bundle,dict) and bundle.get('format') == 'story-event-reused-extractor-v2':
+        return _verify_reused_extractor(bundle,text,markers,require_author=require_author)
     if not isinstance(bundle, dict) or set(bundle) != {"run_id", "report_id", "source", "routing", "steps", "events", "authors", "world_snapshot"}:
         raise ValueError("Повреждён пакет доказательств сюжетных событий")
     archive_evidence.check_sensitive(bundle)
@@ -182,6 +184,30 @@ def verify(bundle, text, markers, *, require_author=False):
     return events
 
 
+def _verify_reused_extractor(bundle,text,markers,*,require_author=False):
+    from .portable_extractor_reuse import verify as verify_extractor
+    fields = {'format','run_id','report_id','source','routing','steps','events','authors','world_snapshot','extractor_reuse'}
+    if set(bundle) != fields or not isinstance(bundle.get('source'),dict) or not isinstance(bundle.get('steps'),list):
+        raise ValueError('Повреждён пакет повторного извлечения события')
+    source=bundle['source']; proof=bundle.get('extractor_reuse')
+    if (not isinstance(proof,dict) or not isinstance(text,str) or source.get('text') != text
+        or proof.get('run_id') != bundle['run_id'] or proof.get('source') != source
+        or proof.get('routing') != bundle.get('routing')):
+        raise ValueError('Повторное извлечение не связано с проверкой события')
+    revision=SimpleNamespace(id=source.get('scene_revision_id'),scene_id=source.get('scene_id'),
+                             text=text,sha256=literature.digest(text))
+    verify_extractor(proof,source.get('project_id'),revision)
+    matches=[i for i,step in enumerate(bundle['steps']) if isinstance(step,dict) and step.get('role') == 'extractor']
+    if len(matches) != 1 or bundle['steps'][matches[0]] != proof.get('reused_record'):
+        raise ValueError('Не найдено точное повторное извлечение')
+    # Replay the original actual response under its verified identical source
+    # and routing; the archived record remains marked reused and non-active.
+    replay={k:value for k,value in bundle.items() if k not in {'format','extractor_reuse'}}
+    replay['steps']=list(bundle['steps'])
+    replay['steps'][matches[0]]=proof['record']
+    return verify(replay,text,markers,require_author=require_author)
+
+
 def capture(db, report, text):
     markers = report.coverage["story_events"]
     original = report.coverage.get("archived_story_event_bundle")
@@ -194,12 +220,17 @@ def capture(db, report, text):
     if report.coverage.get("source_manifest_hash") != literature.manifest_hash(run.source):
         raise ValueError("Снимок события не совпадает с итоговым отчётом")
     selected = []
+    extractor_reuse = None
     for role in ("extractor", "continuity_reviewer", "style_reviewer", "final_validate"):
         found = [step for step in run.steps if step.get("role") == role
-                 and (role == "final_validate" or step.get("status") == "succeeded")]
+                 and (role == "final_validate" or step.get("status") == "succeeded"
+                      or (role == 'extractor' and step.get('status') == 'reused'))]
         if not found:
             raise ValueError("Нет ответа проверяющего")
         selected.append(found[-1])
+    if selected[0].get('status') == 'reused':
+        from .portable_extractor_reuse import capture as capture_extractor
+        extractor_reuse = capture_extractor(db,run,selected[0])
     events = []
     for marker in markers:
         fact = db.get(literature.Fact, marker["fact_id"])
@@ -229,5 +260,8 @@ def capture(db, report, text):
     bundle = {"run_id": run.id, "report_id": report.id, "source": run.source,
               "routing": run.routing, "steps": selected, "events": events, "authors": authors,
               "world_snapshot": run.routing.get("story_event_world_snapshot")}
+    if extractor_reuse is not None:
+        bundle['format'] = 'story-event-reused-extractor-v2'
+        bundle['extractor_reuse'] = extractor_reuse
     verify(bundle, text, markers, require_author=bool(revision and revision.source == "ai"))
     return bundle

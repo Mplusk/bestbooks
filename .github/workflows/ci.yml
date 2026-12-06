@@ -49,6 +49,7 @@ jobs:
           docker compose --env-file .env.ci config --quiet
           docker compose --env-file .env.ci config --format json | python3 scripts/check-review-reuse-compose.py false
           BOOKFACTORY_REVIEW_REUSE_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-review-reuse-compose.py true
+          BOOKFACTORY_REVIEW_REUSE_ENABLED=true BOOKFACTORY_REVIEW_REUSE_CHAIN_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-review-reuse-compose.py true true
       - name: Verify server backup retention safety
         run: |
           python3 scripts/tests/test_backup_retention.py
