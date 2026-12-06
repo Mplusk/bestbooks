@@ -775,11 +775,11 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
         assert scene_edit_provenance.valid_single_edit_transition(s,run)
         candidate=s.scalar(select(proof.SceneStageEvidence).where(
             proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.kind=='edit_candidate'))
-        original_data=candidate.data
-        candidate.data={**candidate.data,'plan_hash':'0'*64}
+        from sqlalchemy.orm.attributes import set_committed_value
+        set_committed_value(candidate,'data',{**candidate.data,'plan_hash':'0'*64})
         with s.no_autoflush:
             assert not scene_edit_provenance.valid_single_edit_transition(s,run)
-        candidate.data=original_data
+        s.expire(candidate,['data'])
     jobs.execute.run(run_id)
     with factory() as s:
         run=s.get(jobs.Run,run_id)
