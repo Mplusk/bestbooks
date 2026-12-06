@@ -149,6 +149,25 @@ def test_receipt_is_written_while_project_and_run_are_locked(postgres,monkeypatc
             assert pool.submit(proof.receipt,run_id,1,raw).result(timeout=5) is True
 
 
+def test_wire_rechecks_busy_project_after_dispatch_without_sending(postgres,monkeypatch):
+    project,run_id=seed(postgres,full_context=True,role='editor')
+    monkeypatch.setattr(jobs,'SessionLocal',postgres)
+    with postgres() as s: binding=s.get(jobs.Run,run_id).routing['bindings']['editor']
+    proof.prepare(run_id,1,'editor',binding,'payload','prompt',None)
+    proof.dispatch(run_id,1,'payload','prompt',None)
+    def attempt():
+        try: proof.wire(run_id,1,{})
+        except ValueError as exc: return str(exc)
+        return 'unexpected success'
+    with ThreadPoolExecutor(1) as pool:
+        with postgres.begin() as holder:
+            assert holder.scalar(select(literature.Project).where(literature.Project.id==project).with_for_update())
+            assert 'source changed before transport' in pool.submit(attempt).result(timeout=5)
+    with postgres() as s:
+        assert {r.kind for r in s.scalars(select(proof.SceneStageEvidence).where(
+            proof.SceneStageEvidence.run_id==run_id))}=={'plan','dispatch'}
+
+
 @pytest.mark.parametrize('locked_kind',['scene','head'])
 def test_busy_provisional_rows_requeue_without_network(postgres,monkeypatch,locked_kind):
     project,run_id=seed(postgres)

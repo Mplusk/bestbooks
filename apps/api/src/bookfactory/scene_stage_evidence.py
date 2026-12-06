@@ -74,6 +74,52 @@ def _checked_row(db, run_id, fence, kind):
     return row
 
 
+def _checked_origin(db, plan, delivery):
+    """Check immutable request ownership without locking Run or Project.
+
+    Late responses remain inert evidence even after the fence advances. This
+    does not establish that the response is current or may be applied.
+    """
+    from . import jobs
+    run=db.get(jobs.Run,plan.run_id)
+    intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+        scene_pipeline_intent.ScenePipelineIntent.run_id==plan.run_id))
+    p=plan.data; routing=p.get('routing'); source=p.get('source'); binding=p.get('binding')
+    if (not run or not intent or not isinstance(intent.intent,dict) or not isinstance(routing,dict)
+        or not isinstance(source,dict) or not isinstance(binding,dict)
+        or plan.project_id!=run.project_id or delivery.project_id!=run.project_id
+        or intent.project_id!=run.project_id or intent.run_id!=run.id
+        or literature.manifest_hash(intent.intent)!=intent.intent_hash
+        or intent.intent.get('method')!=scene_pipeline_intent.METHOD
+        or intent.intent.get('source_hash')!=literature.manifest_hash(intent.intent.get('initial_source'))
+        or intent.intent.get('routing_hash')!=literature.manifest_hash(intent.intent.get('initial_routing'))
+        or p.get('intent_id')!=intent.id or p.get('intent_hash')!=intent.intent_hash
+        or p.get('project_id')!=run.project_id or p.get('run_id')!=run.id
+        or p.get('scene_id')!=run.scene_id or p.get('revision_id')!=source.get('scene_revision_id')
+        or p.get('fence')!=plan.fence or intent.intent.get('body_hash')!=run.body_hash
+        or intent.intent.get('project_id')!=run.project_id or intent.intent.get('scene_id')!=run.scene_id
+        or intent.intent.get('run_id')!=run.id or source!=intent.intent.get('initial_source')
+        or delivery.data.get('plan_id')!=plan.id or delivery.data.get('plan_hash')!=plan.data_hash):
+        raise ValueError('Scene stage evidence does not belong to this run')
+    initial=intent.intent.get('initial_routing'); sequence=routing.get('sequence'); stage=p.get('stage_index')
+    if (not isinstance(initial,dict) or not isinstance(initial.get('sequence'),list)
+        or not isinstance(sequence,list) or type(stage) is not int or stage<0 or stage>=len(sequence)
+        or sequence[stage]!=p.get('role') or p.get('role') not in ROLES
+        or sequence[:len(initial['sequence'])]!=initial['sequence']
+        or any(routing.get(k)!=initial.get(k) for k in ('bindings','configuration','preset','sources','software_version'))
+        or not scene_pipeline_intent.non_google_routes(routing)):
+        raise ValueError('Scene stage routing does not match intent')
+    primary=routing.get('bindings',{}).get(p['role'])
+    choices=[primary,*primary.get('fallbacks',[])] if isinstance(primary,dict) else []
+    if binding not in choices:
+        raise ValueError('Scene stage model is not authorized by intent')
+    expected={'method':'scene-stage-dispatch-v1','plan_id':plan.id,'plan_hash':plan.data_hash,
+              'request_hash':p.get('request_hash'),'prompt_hash':p.get('prompt_hash'),'schema_hash':p.get('schema_hash')}
+    if delivery.data!=expected:
+        raise ValueError('Scene stage dispatch does not match its plan')
+    return run,intent
+
+
 def prepare(run_id, fence, role, binding, payload, prompt, schema):
     from . import jobs
     from .stage_checkpoints import review_request_contract_hash
@@ -128,7 +174,18 @@ def wire(run_id, fence, value):
     from .semantic_raw_receipt import verify_wire
     with jobs.SessionLocal.begin() as db:
         plan=_checked_row(db,run_id,fence,'plan'); delivery=_checked_row(db,run_id,fence,'dispatch')
-        archive_receipt_lock(db,plan.project_id,wait=True)
+        _checked_origin(db,plan,delivery)
+        project=db.scalar(select(literature.Project).where(literature.Project.id==plan.project_id)
+                          .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        run=db.scalar(select(jobs.Run).where(jobs.Run.id==run_id)
+                      .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        if (not project or project.status!='active' or not run or run.status!='running' or run.fence!=fence
+            or not scene_pipeline_intent.valid(db,run) or run.source!=plan.data.get('source')
+            or run.routing!=plan.data.get('routing') or run.steps!=plan.data.get('predecessor_snapshot')
+            or jobs.current_run_source(db,run)!=run.source):
+            raise ValueError('Scene stage source changed before transport')
+        if not archive_receipt_lock(db,plan.project_id,wait=False):
+            raise ValueError('Scene stage evidence is being exported')
         if (delivery.project_id!=plan.project_id or delivery.data.get('plan_id')!=plan.id
             or delivery.data.get('plan_hash')!=plan.data_hash):
             raise ValueError('Scene stage dispatch is invalid')
@@ -139,7 +196,7 @@ def wire(run_id, fence, value):
             raise ValueError('Scene stage transport builder changed')
         _append(db,plan.project_id,run_id,fence,'wire',{'method':'scene-stage-wire-v1',
                 'plan_id':plan.id,'plan_hash':plan.data_hash,'dispatch_id':delivery.id,
-                'dispatch_hash':delivery.data_hash,'wire':copy.deepcopy(value)})
+                'dispatch_hash':delivery.data_hash,'verification':'unverified_adapter_metadata','wire':copy.deepcopy(value)})
     return True
 
 
@@ -148,6 +205,7 @@ def receipt(run_id, fence, raw):
     from . import jobs
     with jobs.SessionLocal.begin() as db:
         plan=_checked_row(db,run_id,fence,'plan'); delivery=_checked_row(db,run_id,fence,'dispatch')
+        _checked_origin(db,plan,delivery)
         archive_receipt_lock(db,plan.project_id,wait=True)
         if (plan.project_id!=delivery.project_id or delivery.data.get('plan_id')!=plan.id
             or delivery.data.get('plan_hash')!=plan.data_hash or not isinstance(raw,dict)
@@ -162,10 +220,13 @@ def receipt(run_id, fence, raw):
         if len(raw['raw_response'].encode('utf-8'))>MAX_RAW_RESPONSE_BYTES:
             raise ValueError('Scene stage receipt exceeds the size limit')
         wire_id=None; wire_hash=None
-        if raw['transport']=='provider':
+        route=db.scalar(select(SceneStageEvidence).where(SceneStageEvidence.run_id==run_id,
+                        SceneStageEvidence.fence==fence,SceneStageEvidence.kind=='wire'))
+        if raw['transport']=='provider' or route is not None:
             route=_checked_row(db,run_id,fence,'wire')
             if (route.project_id!=plan.project_id or route.data.get('plan_id')!=plan.id
                 or route.data.get('dispatch_id')!=delivery.id or route.data.get('dispatch_hash')!=delivery.data_hash
+                or route.data.get('verification')!='unverified_adapter_metadata'
                 or not route.data.get('wire',{}).get('within_limit')):
                 raise ValueError('Scene stage transport evidence missing')
             wire_id,wire_hash=route.id,route.data_hash
