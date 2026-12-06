@@ -2796,6 +2796,10 @@ def execute(id):
                          or (sequence[r.stage]=='quality' and scene_edit_provenance.ENABLED
                              and not r.routing.get('specialists')
                              and scene_edit_provenance.valid_style_predecessor(
+                                 db,r,r.source,r.stage,r.fence+1,require_current=True))
+                         or (sequence[r.stage]=='quality_verifier' and scene_edit_provenance.ENABLED
+                             and not r.routing.get('specialists')
+                             and scene_edit_provenance.valid_quality_predecessor(
                                  db,r,r.source,r.stage,r.fence+1,require_current=True))))
                 if not permitted:
                     r.status,r.error,r.lease = 'paused_stale','Нет подтверждённой цепочки смены снимка сцены',0
@@ -2882,6 +2886,14 @@ def execute(id):
             r.status,r.error,r.lease='paused_review','Для литературной проверки нужна другая модель, чем редактор',0
             log(db,r)
             return
+        if (role=='quality_verifier' and pipeline_intent is not None and r.routing.get('provisional_base')
+            and scene_edit_provenance.ENABLED):
+            prior_quality=[step for step in r.steps if step.get('role')=='quality' and step.get('status')=='succeeded']
+            if (len(prior_quality)!=1 or not scene_edit_provenance.different_editor_model(db,r,binding)
+                or quality_identity_overlap({'model':prior_quality[0].get('actual_model')},binding)):
+                r.status,r.error,r.lease='paused_review','Для независимой оценки нужна третья модель',0
+                log(db,r)
+                return
         if (role in {'continuity_reviewer','style_reviewer'} and pipeline_intent is not None
             and r.source!=pipeline_intent.intent.get('initial_source')):
             from .scene_review_provenance import different_writer_model, valid_extractor_predecessor, valid_continuity_predecessor
@@ -3345,6 +3357,20 @@ def execute(id):
                                     primary, _, checked = lqe_independent.assess(r, record)
                                     record["verification_quality"] = checked
                                     record["verified_quality_hash"] = literature.manifest_hash(primary)
+                                    if (scene_stage_evidence.ENABLED and r.routing.get('provisional_base')
+                                        and r.routing.get('scene_pipeline')==scene_pipeline_intent.METHOD
+                                        and scene_edit_provenance.ENABLED):
+                                        try:
+                                            scene_stage_evidence.capture_quality_verifier_result(db,r,fence,record)
+                                        except (ValueError,TypeError,KeyError,AttributeError) as exc:
+                                            raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
+                                        # Final validation/promotion needs a separate
+                                        # portable proof and remains fail-closed.
+                                        r.steps=[*r.steps[:-1],dict(record)]
+                                        r.stage+=1
+                                        r.status,r.error,r.lease='paused_review','Литературные оценки сохранены; итоговый допуск пока недоступен',0
+                                        log(db,r)
+                                        return
                                 else:
                                     if r.routing.get("specialists"):
                                         prior = specialists.previous(r)

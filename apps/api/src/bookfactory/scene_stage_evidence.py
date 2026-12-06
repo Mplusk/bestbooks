@@ -18,7 +18,7 @@ from .db import Base
 
 ENABLED = False
 ROLES = frozenset({'writer', 'extractor', 'continuity_reviewer', 'style_reviewer',
-                   'editor', 'regression_previous', 'regression_original', 'quality'})
+                   'editor', 'regression_previous', 'regression_original', 'quality', 'quality_verifier'})
 KINDS = frozenset({'start','plan','dispatch','wire','receipt','edit_candidate','regression','transition','extract_result','review_result','quality_result'})
 
 
@@ -180,6 +180,8 @@ def _checked_origin(db, plan, delivery):
             or role=='style_reviewer' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_continuity_predecessor(
                 db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)
             or role=='quality' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_style_predecessor(
+                db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)
+            or role=='quality_verifier' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_quality_predecessor(
                 db,run,source,p.get('stage_index'),p.get('fence'),require_current=False))):
             raise ValueError('Scene stage source transition is not authorized')
     expected_start={'method':'scene-stage-start-v1','project_id':run.project_id,'run_id':run.id,'scene_id':run.scene_id,
@@ -232,6 +234,8 @@ def start_attempt(db,run,fence,role,binding):
             or role=='style_reviewer' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_continuity_predecessor(
                 db,run,run.source,run.stage,fence,require_current=True,provisional_scope=True)
             or role=='quality' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_style_predecessor(
+                db,run,run.source,run.stage,fence,require_current=True,provisional_scope=True)
+            or role=='quality_verifier' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_quality_predecessor(
                 db,run,run.source,run.stage,fence,require_current=True,provisional_scope=True))):
             raise ValueError('Scene source transition is not authorized')
     scene=db.get(literature.Scene,run.scene_id); head=_main_head(db,run.project_id,run.scene_id)
@@ -284,6 +288,8 @@ def prepare(run_id, fence, role, binding, payload, prompt, schema):
             or role=='style_reviewer' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_continuity_predecessor(
                 db,run,run.source,run.stage,fence,require_current=True)
             or role=='quality' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_style_predecessor(
+                db,run,run.source,run.stage,fence,require_current=True)
+            or role=='quality_verifier' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_quality_predecessor(
                 db,run,run.source,run.stage,fence,require_current=True))):
                 raise ValueError('Scene source transition is not authorized')
         start=_checked_row(db,run_id,fence,'start')
@@ -616,6 +622,28 @@ def capture_quality_result(db,run,fence,record):
                                      db.get(literature.Revision,run.source.get('scene_revision_id')))
     return _append(db,run.project_id,run.id,fence,'quality_result',{
         'method':'scene-quality-result-v1','plan_id':plan.id,'plan_hash':plan.data_hash,
+        'receipt_id':receipt.id,'receipt_hash':receipt.data_hash,'record':copy.deepcopy(record)})
+
+
+def capture_quality_verifier_result(db,run,fence,record):
+    from . import scene_edit_provenance, scene_lqe_evidence
+    plan=_checked_row(db,run.id,fence,'plan')
+    dispatch=_checked_row(db,run.id,fence,'dispatch')
+    receipt=_checked_row(db,run.id,fence,'receipt')
+    _checked_origin(db,plan,dispatch)
+    if (receipt.project_id!=run.project_id or receipt.data.get('plan_id')!=plan.id
+        or receipt.data.get('plan_hash')!=plan.data_hash or receipt.data.get('dispatch_id')!=dispatch.id
+        or receipt.data.get('dispatch_hash')!=dispatch.data_hash):
+        raise ValueError('Independent literary receipt does not match request')
+    if not scene_edit_provenance.valid_quality_predecessor(db,run,run.source,run.stage,fence,
+                                                           require_current=True,provisional_scope=True):
+        raise ValueError('Literary primary predecessor changed after dispatch')
+    if not scene_edit_provenance.different_editor_model(db,run,{'model':record.get('actual_model')}):
+        raise ValueError('Independent literary model is the editor')
+    scene_lqe_evidence.verify_independent(plan.data,receipt.data.get('response'),record,
+                                         db.get(literature.Revision,run.source.get('scene_revision_id')))
+    return _append(db,run.project_id,run.id,fence,'quality_result',{
+        'method':'scene-quality-verifier-result-v1','plan_id':plan.id,'plan_hash':plan.data_hash,
         'receipt_id':receipt.id,'receipt_hash':receipt.data_hash,'record':copy.deepcopy(record)})
 
 
