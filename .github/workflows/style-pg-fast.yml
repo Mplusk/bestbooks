@@ -1,0 +1,34 @@
+name: Style reuse PostgreSQL audit
+on:
+  push:
+    branches: [codex/pipeline-style-pg-fast]
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg17@sha256:feb68f4f15446397d8cac7f4fe48fe4586de83160d1fc48b46283312d1a33966
+        env:
+          POSTGRES_USER: bestbooks
+          POSTGRES_PASSWORD: ci-test-only-not-for-production
+          POSTGRES_DB: bestbooks
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U bestbooks -d bestbooks"
+          --health-interval 10s --health-timeout 5s --health-retries 12
+    env:
+      DATABASE_URL: postgresql+psycopg://bestbooks:ci-test-only-not-for-production@127.0.0.1:5432/bestbooks
+      BOOKFACTORY_TEST_POSTGRES: postgresql+psycopg://bestbooks:ci-test-only-not-for-production@127.0.0.1:5432/bestbooks
+      BOOKFACTORY_BLOCK_GOOGLE_API: 'true'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - run: pip install uv==0.13.12
+      - run: uv sync --frozen --extra test --directory apps/api
+      - working-directory: apps/api
+        run: uv run --frozen --extra test pytest -q tests/test_review_reuse_chain.py tests/test_review_reuse_postgres.py
