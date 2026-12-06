@@ -72,7 +72,8 @@ def load_migration(monkeypatch,connection):
 def insert(connection,project_id,scene_id):
     row=input_row(); row.project_id=project_id; row.scene_id=scene_id
     row.snapshot={'project_id':project_id,'scene_id':scene_id,'blind_label':'A','text':'Тест'}
-    columns={name:sa.column(name,sa.JSON if name in {'snapshot','routes','configuration','attempts'} else sa.String)
+    columns={name:sa.column(name,sa.JSON if name in {'snapshot','routes','configuration','attempts'} else
+                            sa.Integer if name in {'created_at','due','lease','fence'} else sa.String)
              for name in ('id','project_id','scene_id','request_key','body_hash','snapshot_hash','status','snapshot',
                           'routes','configuration','attempts','created_at','due','lease','fence')}
     table=sa.table('semantic_pair_tasks',*columns.values())
@@ -127,3 +128,50 @@ def test_postgres_migration_freezes_json_and_allows_status(postgres,monkeypatch)
     with engine.begin() as conn:
         assert conn.scalar(sa.text("SELECT status FROM semantic_pair_tasks WHERE id='test-task'"))=='running'
         with pytest.raises(RuntimeError,match='semantic comparison evidence'): load_migration(monkeypatch,conn).downgrade()
+
+
+def test_postgres_downgrade_never_falls_through_to_another_schema(postgres, monkeypatch):
+    engine=postgres.kw['bind']
+    with engine.begin() as conn:
+        schema=conn.scalar(sa.text('SELECT current_schema()'))
+        assert re.fullmatch(r'bf_test_[0-9a-f]{32}',schema or '')
+        sibling=schema+'_other'
+        conn.execute(sa.text('CREATE SCHEMA "'+sibling+'"'))
+        conn.execute(sa.text('CREATE TABLE "'+sibling+'".semantic_pair_tasks (id VARCHAR PRIMARY KEY)'))
+        conn.execute(sa.text('DROP TABLE "'+schema+'".semantic_pair_tasks'))
+    try:
+        with pytest.raises(DBAPIError):
+            with engine.begin() as conn:
+                conn.execute(sa.text('SET LOCAL search_path TO "'+schema+'", "'+sibling+'"'))
+                load_migration(monkeypatch,conn).downgrade()
+        with engine.begin() as conn:
+            assert sa.inspect(conn).has_table('semantic_pair_tasks',schema=sibling)
+    finally:
+        with engine.begin() as conn:
+            conn.execute(sa.text('DROP SCHEMA "'+sibling+'" CASCADE'))
+
+
+def test_postgres_stage_downgrade_never_falls_through_to_another_schema(postgres, monkeypatch):
+    engine=postgres.kw['bind']
+    with engine.begin() as conn:
+        schema=conn.scalar(sa.text('SELECT current_schema()'))
+        assert re.fullmatch(r'bf_test_[0-9a-f]{32}',schema or '')
+        sibling=schema+'_other'
+        conn.execute(sa.text('CREATE SCHEMA "'+sibling+'"'))
+        conn.execute(sa.text('CREATE TABLE "'+sibling+'".stage_checkpoints (id VARCHAR PRIMARY KEY)'))
+        conn.execute(sa.text('DROP TABLE "'+schema+'".stage_checkpoints'))
+    try:
+        with pytest.raises(DBAPIError):
+            with engine.begin() as conn:
+                conn.execute(sa.text('SET LOCAL search_path TO "'+schema+'", "'+sibling+'"'))
+                path=Path(__file__).parents[1]/'alembic'/'versions'/'0058_stage_checkpoints.py'
+                spec=importlib.util.spec_from_file_location('stage_schema_migration_test',path)
+                module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+                monkeypatch.setattr(module,'op',Operations(MigrationContext.configure(conn)))
+                module.downgrade()
+        with engine.begin() as conn:
+            assert sa.inspect(conn).has_table('stage_checkpoints',schema=sibling)
+            assert sa.inspect(conn).has_table('stage_attempt_plans',schema=schema)
+    finally:
+        with engine.begin() as conn:
+            conn.execute(sa.text('DROP SCHEMA "'+sibling+'" CASCADE'))

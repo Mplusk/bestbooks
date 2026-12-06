@@ -87,37 +87,36 @@ def upgrade():
 
 
 def downgrade():
-    if op.get_bind().dialect.name == "postgresql":
-        op.execute("LOCK TABLE stage_reuse_intents, stage_reuse_decisions, stage_checkpoints, stage_attempt_dispatches, stage_attempt_plans IN ACCESS EXCLUSIVE MODE")
-    intents = sa.table("stage_reuse_intents", sa.column("id", sa.String))
+    bind = op.get_bind()
+    schema = None
+    quoted = None
+    if bind.dialect.name == "postgresql":
+        schema = bind.exec_driver_sql("SELECT current_schema()").scalar_one()
+        if not schema:
+            raise RuntimeError("No current schema for stage evidence downgrade")
+        quoted = bind.dialect.identifier_preparer.quote_schema(schema)
+        names = ("stage_reuse_intents", "stage_reuse_decisions", "stage_checkpoints",
+                 "stage_attempt_dispatches", "stage_attempt_plans")
+        op.execute("LOCK TABLE " + ", ".join(f"{quoted}.{name}" for name in names) + " IN ACCESS EXCLUSIVE MODE")
+    intents = sa.table("stage_reuse_intents", sa.column("id", sa.String), schema=schema)
     if op.get_bind().execute(sa.select(intents.c.id).limit(1)).first():
         raise RuntimeError("Cannot discard stage reuse intent evidence")
-    decisions = sa.table("stage_reuse_decisions", sa.column("id", sa.String))
+    decisions = sa.table("stage_reuse_decisions", sa.column("id", sa.String), schema=schema)
     if op.get_bind().execute(sa.select(decisions.c.id).limit(1)).first():
         raise RuntimeError("Cannot discard stage reuse evidence")
-    table = sa.table("stage_checkpoints", sa.column("id", sa.String))
+    table = sa.table("stage_checkpoints", sa.column("id", sa.String), schema=schema)
     if op.get_bind().execute(sa.select(table.c.id).limit(1)).first():
         raise RuntimeError("Cannot discard stage checkpoint evidence")
-    plans = sa.table("stage_attempt_plans", sa.column("id", sa.String))
+    plans = sa.table("stage_attempt_plans", sa.column("id", sa.String), schema=schema)
     if op.get_bind().execute(sa.select(plans.c.id).limit(1)).first():
         raise RuntimeError("Cannot discard stage attempt evidence")
-    dispatches = sa.table("stage_attempt_dispatches", sa.column("id", sa.String))
+    dispatches = sa.table("stage_attempt_dispatches", sa.column("id", sa.String), schema=schema)
     if op.get_bind().execute(sa.select(dispatches.c.id).limit(1)).first():
         raise RuntimeError("Cannot discard stage dispatch evidence")
-    op.drop_index("ix_stage_reuse_decisions_run_id", table_name="stage_reuse_decisions")
-    op.drop_index("ix_stage_reuse_decisions_project_id", table_name="stage_reuse_decisions")
-    op.drop_table("stage_reuse_decisions")
-    op.drop_index("ix_stage_reuse_intents_run_id", table_name="stage_reuse_intents")
-    op.drop_index("ix_stage_reuse_intents_project_id", table_name="stage_reuse_intents")
-    op.drop_table("stage_reuse_intents")
-    op.drop_index("ix_stage_checkpoints_run_id", table_name="stage_checkpoints")
-    op.drop_index("ix_stage_checkpoints_project_id", table_name="stage_checkpoints")
-    op.drop_table("stage_checkpoints")
-    op.drop_index("ix_stage_attempt_dispatches_run_id", table_name="stage_attempt_dispatches")
-    op.drop_index("ix_stage_attempt_dispatches_project_id", table_name="stage_attempt_dispatches")
-    op.drop_table("stage_attempt_dispatches")
-    op.drop_index("ix_stage_attempt_plans_run_id", table_name="stage_attempt_plans")
-    op.drop_index("ix_stage_attempt_plans_project_id", table_name="stage_attempt_plans")
-    op.drop_table("stage_attempt_plans")
-    if op.get_bind().dialect.name == "postgresql":
-        op.execute("DROP FUNCTION prevent_stage_evidence_mutation()")
+    for name in ("stage_reuse_decisions", "stage_reuse_intents", "stage_checkpoints",
+                 "stage_attempt_dispatches", "stage_attempt_plans"):
+        op.drop_index("ix_" + name + "_run_id", table_name=name, schema=schema)
+        op.drop_index("ix_" + name + "_project_id", table_name=name, schema=schema)
+        op.drop_table(name, schema=schema)
+    if bind.dialect.name == "postgresql":
+        op.execute(f"DROP FUNCTION IF EXISTS {quoted}.prevent_stage_evidence_mutation()")

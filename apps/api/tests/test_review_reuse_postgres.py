@@ -42,8 +42,10 @@ def build(postgres, monkeypatch):
     with postgres.begin() as s:
         s.add(jobs.Run(id=old_id,project_id=project,scene_id=scene['id'],kind='review',body_hash='x'*64,
                        status='succeeded',stage=2,source=source,routing=routing,steps=[record],instructions=''))
+        s.flush()
         s.add(stage_checkpoints.StageAttemptPlan(id=plan_id,project_id=project,run_id=old_id,fence=1,stage_index=1,
             plan=plan,plan_hash=plan_hash))
+        s.flush()
         s.add(stage_checkpoints.StageAttemptDispatch(id=dispatch_id,project_id=project,run_id=old_id,fence=1,
             plan_id=plan_id,dispatch=dispatch,dispatch_hash=dispatch_hash))
         s.add(literature.Validation(id=report_id,project_id=project,scene_id=scene['id'],revision_id=scene['revision_id'],

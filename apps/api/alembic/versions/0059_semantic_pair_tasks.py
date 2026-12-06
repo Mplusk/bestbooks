@@ -55,11 +55,23 @@ def upgrade():
         BEGIN SELECT RAISE(ABORT, 'Cannot modify frozen semantic comparison input'); END''')
 
 def downgrade():
-    if op.get_bind().dialect.name == 'postgresql':
-        op.execute('LOCK TABLE semantic_pair_tasks IN ACCESS EXCLUSIVE MODE')
-    table=sa.table('semantic_pair_tasks',sa.column('id',sa.String))
+    bind = op.get_bind()
+    schema = None
+    quoted = None
+    if bind.dialect.name == 'postgresql':
+        # Pin every operation to the current schema. An unqualified name could
+        # otherwise resolve through search_path to another tenant's table.
+        schema = bind.exec_driver_sql('SELECT current_schema()').scalar_one()
+        if not schema:
+            raise RuntimeError('No current schema for semantic comparison downgrade')
+        quoted = bind.dialect.identifier_preparer.quote_schema(schema)
+        op.execute(f'LOCK TABLE {quoted}.semantic_pair_tasks IN ACCESS EXCLUSIVE MODE')
+    table=sa.table('semantic_pair_tasks',sa.column('id',sa.String),schema=schema)
     if op.get_bind().execute(sa.select(table.c.id).limit(1)).first():
         raise RuntimeError('Cannot discard semantic comparison evidence')
-    op.drop_table('semantic_pair_tasks')
-    if op.get_bind().dialect.name == 'postgresql':
-        op.execute('DROP FUNCTION protect_semantic_pair_frozen_input()')
+    op.drop_table('semantic_pair_tasks',schema=schema)
+    if bind.dialect.name == 'postgresql':
+        # A test or tenant schema may contain the table without its trigger.
+        # Never resolve an unqualified function name through search_path: that
+        # could target a function belonging to another schema (e.g. public).
+        op.execute(f'DROP FUNCTION IF EXISTS {quoted}.protect_semantic_pair_frozen_input()')
