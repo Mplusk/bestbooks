@@ -79,6 +79,12 @@ def test_synthetic_live_review_bundle_roundtrip_is_inert(tmp_path, monkeypatch):
             with pytest.raises(ValueError):
                 semantic_guard_bundle.verify(broken,project,db.get(literature.Revision,scene['revision_id']))
             broken=copy.deepcopy(bundle)
+            broken['report']['coverage']['fact_states']=[]
+            broken['steps'][-1]['output']['coverage']=copy.deepcopy(broken['report']['coverage'])
+            broken['evidence_hash']=literature.manifest_hash({k:v for k,v in broken.items() if k!='evidence_hash'})
+            with pytest.raises(ValueError,match='архив доказательств'):
+                semantic_guard_bundle.verify(broken,project,db.get(literature.Revision,scene['revision_id']))
+            broken=copy.deepcopy(bundle)
             broken['report']['coverage']['triage']={'version':'triage-v1','hard_blockers':[],'soft_warnings':[{'quote':'fake'}]}
             broken['steps'][-1]['output']['coverage']=copy.deepcopy(broken['report']['coverage'])
             broken['evidence_hash']=literature.manifest_hash({k:v for k,v in broken.items() if k!='evidence_hash'})

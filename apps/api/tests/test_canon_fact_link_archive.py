@@ -112,6 +112,18 @@ def test_link_preserves_fact_and_archive_restores_inert_evidence(site, monkeypat
     url = P+f'/projects/{project}/scenes/{scene["id"]}/canon-fact-correspondence'
     params = {'before_revision_id':scene['revision_id'],'after_revision_id':updated['revision_id'],
               'before_report_id':old_report_id,'after_report_id':new_report_id}
+    # A report with the newer fact-state evidence must not produce a link until
+    # its distinct portable evidence path has been integrated and tested.
+    for identifier in (old_report_id,new_report_id):
+        with factory.begin() as db:
+            state_report = db.get(literature.Validation,identifier)
+            original_coverage = dict(state_report.coverage)
+            state_report.coverage = {**original_coverage,'fact_states':[]}
+        rejected = client.post(url,params=params)
+        assert rejected.status_code == 409 and 'архив доказательств' in rejected.json()['detail']
+        with factory.begin() as db:
+            db.get(literature.Validation,identifier).coverage = original_coverage
+            assert db.scalars(select(CanonFactLink)).all() == []
     original_commit = Session.commit
     def fail_after_link_flush(db):
         if any(isinstance(obj, CanonFactLink) for obj in db.new):
