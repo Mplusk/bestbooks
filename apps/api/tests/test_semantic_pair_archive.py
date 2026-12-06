@@ -41,6 +41,16 @@ def test_synthetic_completed_snapshot_validates_without_restoring_worker():
     assert archive.verify_package(copy.deepcopy(data)) is True
 
 
+def test_stale_received_answer_is_archived_inertly_and_tamper_checked():
+    data=package(); first=data['attempts'][0]
+    data['attempts']=[{'state':'received_stale','plan':first['plan'],'record':first['record'],
+                       'record_hash':literature.manifest_hash(first['record'])}]
+    data['status']='stale'; data['result']=None
+    assert archive.verify_package(copy.deepcopy(data)) is True
+    data['attempts'][0]['record']['output']['rationale']='подмена'
+    with pytest.raises(ValueError): archive.verify_package(data)
+
+
 @pytest.mark.parametrize('bad',['quote','source','request','route','model','output','result','extra'])
 def test_tampering_rejected(bad):
     data=package()

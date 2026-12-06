@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom';
 import { api } from './api';
 import { specialistRoles } from './specialistRoles';
 import './TaskStageGraph.css';
+import { useState } from 'react';
+import { ShadowDagPhases } from './ShadowDagPhases';
 
 type SavedResult = { source: string; origin_run_id: string | null; transport: string;
   provider: string | null; actual_model: string | null };
@@ -39,6 +41,7 @@ const states: Record<string, string> = {
 };
 
 export function TaskStageGraph({ runId }: { runId: string }) {
+  const [showPhases,setShowPhases]=useState(false);
   const q = useQuery({ queryKey: ['job-stage-graph', runId], enabled: !!runId, retry: false,
     queryFn: () => api<unknown>('/jobs/' + encodeURIComponent(runId) + '/stage-graph'), refetchInterval: 5000 });
   const graph = isGraph(q.data, runId) ? q.data : null;
@@ -47,6 +50,9 @@ export function TaskStageGraph({ runId }: { runId: string }) {
     ? execution.nodes.filter((v: unknown): v is Record<string, unknown> => object(v) && v.type === 'server_validation') : [];
   return <section aria-label="Последовательность этапов задачи" className="task-stage-graph">
     <h2>Последовательность этапов</h2>
+    <details onToggle={event=>setShowPhases(event.currentTarget.open)}><summary>Посмотреть семь фаз</summary>
+      {showPhases && <ShadowDagPhases key={runId} runId={runId}/>}
+    </details>
     <p>Показан сохранённый порядок, не полный граф зависимостей. Произвольное возобновление и актуальность результатов здесь не подтверждаются.</p>
     {q.isLoading && <p role="status">Загружаем этапы…</p>}
     {q.isFetching && !q.isLoading && graph && <p role="status">Обновляем последовательность; пока показаны последние полученные данные.</p>}

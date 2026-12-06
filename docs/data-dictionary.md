@@ -74,6 +74,7 @@ erDiagram
     stage_attempt_plans
     stage_checkpoints
     stage_reuse_decisions
+    stage_reuse_intents
     storyline_deadlines
     style_card_revisions
     text_ru_checks
@@ -260,6 +261,10 @@ erDiagram
     editorial_runs ||--o{ stage_checkpoints : "run_id"
     literature_projects ||--o{ stage_reuse_decisions : "project_id"
     editorial_runs ||--o{ stage_reuse_decisions : "run_id"
+    editorial_runs ||--o{ stage_reuse_intents : "origin_run_id"
+    stage_attempt_plans ||--o{ stage_reuse_intents : "plan_id"
+    literature_projects ||--o{ stage_reuse_intents : "project_id"
+    editorial_runs ||--o{ stage_reuse_intents : "run_id"
     literature_books ||--o{ storyline_deadlines : "due_book_id"
     world_entities ||--o{ storyline_deadlines : "entity_id"
     literature_projects ||--o{ storyline_deadlines : "project_id"
@@ -1153,6 +1158,7 @@ erDiagram
 | `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
 | `request_key` | VARCHAR(128) | нет | — |
 | `body_hash` | VARCHAR(64) | нет | — |
+| `snapshot_hash` | VARCHAR(64) | нет | — |
 | `status` | VARCHAR(32) | нет | — |
 | `snapshot` | JSON | нет | — |
 | `routes` | JSON | нет | — |
@@ -1210,6 +1216,19 @@ erDiagram
 | `stage_index` | INTEGER | нет | — |
 | `decision` | JSON | нет | — |
 | `decision_hash` | VARCHAR(64) | нет | — |
+
+## stage_reuse_intents
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `origin_run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `plan_id` | VARCHAR(36) | нет | stage_attempt_plans.id |
+| `stage_index` | INTEGER | нет | — |
+| `intent` | JSON | нет | — |
+| `intent_hash` | VARCHAR(64) | нет | — |
 
 ## storyline_deadlines
 

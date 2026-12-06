@@ -1,12 +1,24 @@
 // @vitest-environment jsdom
 import {afterEach,expect,it,vi} from 'vitest';
 import {cleanup,fireEvent,render,screen} from '@testing-library/react';
-import {SemanticPairCheck} from './SemanticPairCheck';
+import {SemanticPairCheck,orientQuotes} from './SemanticPairCheck';
 
 const props={projectId:'p',sceneId:'s',beforeId:'a',afterId:'b',beforeText:'Было.',afterText:'Стало.',disabled:false};
 const response={id:'task-id',scene_id:'s',before_revision_id:'a',after_revision_id:'b',status:'unknown_remote_outcome',
-  is_current:true,can_reuse_checks:false,portable:false,attempts:[],result:null};
+  is_current:true,can_reuse_checks:false,portable:false,attempts:[],result:null,candidate_label:'B',orientation_source:'random'};
 afterEach(()=>{cleanup();sessionStorage.clear();vi.restoreAllMocks();vi.unstubAllGlobals();});
+
+it('maps blind comparison quotations to the correct revisions in both orientations',()=>{
+  expect(orientQuotes('A','новый фрагмент','старый фрагмент')).toEqual({before_quote:'старый фрагмент',after_quote:'новый фрагмент'});
+  expect(orientQuotes('B','старый фрагмент','новый фрагмент')).toEqual({before_quote:'старый фрагмент',after_quote:'новый фрагмент'});
+});
+
+it('rejects a conflicting historical orientation',async()=>{
+  vi.stubGlobal('fetch',vi.fn(async ()=>Response.json({...response,candidate_label:'A',orientation_source:'legacy_fixed'})));
+  render(<SemanticPairCheck {...props}/>);fireEvent.click(screen.getByText('Запустить сверку двух версий'));
+  expect(await screen.findByRole('alert')).toBeTruthy();
+  expect(screen.queryByText('Исход запроса неизвестен')).toBeNull();
+});
 
 it('reuses the persisted key after a lost response and reload',async()=>{
   const keys:string[]=[]; let first=true;
@@ -52,4 +64,15 @@ it('keeps the previous key when editing temporarily disables comparison',async()
   view.rerender(<SemanticPairCheck {...props} disabled/>);view.rerender(<SemanticPairCheck {...props}/>);
   fireEvent.click(screen.getByText('Проверить отправку по прежнему ключу'));
   expect(keys.length).toBe(2);expect(keys[1]).toBe(keys[0]);
+});
+
+it.each([
+  {status:'stale',is_current:false,state:'received_stale',message:'Контекст или версия изменились'},
+  {status:'unknown_remote_outcome',is_current:true,state:'received_late',message:'Исход запроса неизвестен'},
+])('does not show unverified $state as a current result',async ({status,is_current,state,message})=>{
+  vi.stubGlobal('fetch',vi.fn(async ()=>Response.json({...response,status,is_current,
+    attempts:[{state,record:{output:{unverified:'Не показывать как результат'}}}]})));
+  render(<SemanticPairCheck {...props}/>);fireEvent.click(screen.getByText('Запустить сверку двух версий'));
+  expect(await screen.findByText(new RegExp(message))).toBeTruthy();
+  expect(screen.queryByText('Не показывать как результат')).toBeNull();
 });

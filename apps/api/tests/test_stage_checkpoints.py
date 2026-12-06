@@ -3,7 +3,7 @@ import json
 from sqlalchemy import select
 import pytest
 from bookfactory import db, jobs, literature
-from bookfactory.stage_checkpoints import StageAttemptPlan, StageAttemptDispatch, StageCheckpoint, StageReuseDecision, prepare_review_attempt, confirm_review_dispatch, finish_review_attempt, list_checkpoints
+from bookfactory.stage_checkpoints import StageAttemptPlan, StageAttemptDispatch, StageCheckpoint, StageReuseDecision, StageReuseIntent, prepare_review_attempt, confirm_review_dispatch, finish_review_attempt, list_checkpoints
 from test_private_workspace import site, login, P  # noqa: F401
 
 
@@ -283,6 +283,7 @@ def test_migration_upgrade_and_nonempty_downgrade(site, monkeypatch):
     engine = factory.kw['bind']
     with engine.begin() as connection:
         StageReuseDecision.__table__.drop(connection)
+        StageReuseIntent.__table__.drop(connection)
         StageCheckpoint.__table__.drop(connection)
         StageAttemptDispatch.__table__.drop(connection)
         StageAttemptPlan.__table__.drop(connection)

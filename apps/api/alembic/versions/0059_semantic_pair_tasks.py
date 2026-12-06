@@ -14,6 +14,7 @@ def upgrade():
         sa.Column('scene_id', sa.String(36), sa.ForeignKey('literature_scenes.id'), nullable=False),
         sa.Column('request_key', sa.String(128), nullable=False),
         sa.Column('body_hash', sa.String(64), nullable=False),
+        sa.Column('snapshot_hash', sa.String(64), nullable=False),
         sa.Column('status', sa.String(32), nullable=False),
         sa.Column('snapshot', sa.JSON, nullable=False),
         sa.Column('routes', sa.JSON, nullable=False),
@@ -28,6 +29,30 @@ def upgrade():
         sa.UniqueConstraint('project_id', 'request_key', name='uq_semantic_pair_key'))
     for column in ('project_id','scene_id','status','due'):
         op.create_index('ix_semantic_pair_tasks_'+column, 'semantic_pair_tasks', [column])
+    if op.get_bind().dialect.name == 'postgresql':
+        op.execute('''CREATE FUNCTION protect_semantic_pair_frozen_input() RETURNS trigger AS $$
+        BEGIN
+          IF NEW.id IS DISTINCT FROM OLD.id OR NEW.project_id IS DISTINCT FROM OLD.project_id
+            OR NEW.scene_id IS DISTINCT FROM OLD.scene_id OR NEW.request_key IS DISTINCT FROM OLD.request_key
+            OR NEW.body_hash IS DISTINCT FROM OLD.body_hash OR NEW.snapshot_hash IS DISTINCT FROM OLD.snapshot_hash
+            OR NEW.created_at IS DISTINCT FROM OLD.created_at
+            OR NEW.snapshot::jsonb IS DISTINCT FROM OLD.snapshot::jsonb
+            OR NEW.routes::jsonb IS DISTINCT FROM OLD.routes::jsonb
+            OR NEW.configuration::jsonb IS DISTINCT FROM OLD.configuration::jsonb THEN
+            RAISE EXCEPTION 'Cannot modify frozen semantic comparison input';
+          END IF;
+          RETURN NEW;
+        END;
+        $$ LANGUAGE plpgsql''')
+        op.execute('''CREATE TRIGGER semantic_pair_frozen_input BEFORE UPDATE ON semantic_pair_tasks
+                      FOR EACH ROW EXECUTE FUNCTION protect_semantic_pair_frozen_input()''')
+    elif op.get_bind().dialect.name == 'sqlite':
+        op.execute('''CREATE TRIGGER semantic_pair_frozen_input BEFORE UPDATE ON semantic_pair_tasks
+        WHEN NEW.id IS NOT OLD.id OR NEW.project_id IS NOT OLD.project_id OR NEW.scene_id IS NOT OLD.scene_id
+          OR NEW.request_key IS NOT OLD.request_key OR NEW.body_hash IS NOT OLD.body_hash
+          OR NEW.snapshot_hash IS NOT OLD.snapshot_hash OR NEW.created_at IS NOT OLD.created_at OR NEW.snapshot IS NOT OLD.snapshot
+          OR NEW.routes IS NOT OLD.routes OR NEW.configuration IS NOT OLD.configuration
+        BEGIN SELECT RAISE(ABORT, 'Cannot modify frozen semantic comparison input'); END''')
 
 def downgrade():
     if op.get_bind().dialect.name == 'postgresql':
@@ -36,3 +61,5 @@ def downgrade():
     if op.get_bind().execute(sa.select(table.c.id).limit(1)).first():
         raise RuntimeError('Cannot discard semantic comparison evidence')
     op.drop_table('semantic_pair_tasks')
+    if op.get_bind().dialect.name == 'postgresql':
+        op.execute('DROP FUNCTION protect_semantic_pair_frozen_input()')

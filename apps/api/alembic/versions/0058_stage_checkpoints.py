@@ -46,6 +46,20 @@ def upgrade():
     op.create_index("ix_stage_checkpoints_project_id", "stage_checkpoints", ["project_id"])
     op.create_index("ix_stage_checkpoints_run_id", "stage_checkpoints", ["run_id"])
     op.create_table(
+        "stage_reuse_intents",
+        sa.Column("id", sa.String(36), primary_key=True),
+        sa.Column("project_id", sa.String(36), sa.ForeignKey("literature_projects.id"), nullable=False),
+        sa.Column("run_id", sa.String(36), sa.ForeignKey("editorial_runs.id"), nullable=False),
+        sa.Column("origin_run_id", sa.String(36), sa.ForeignKey("editorial_runs.id"), nullable=False),
+        sa.Column("plan_id", sa.String(36), sa.ForeignKey("stage_attempt_plans.id"), nullable=False),
+        sa.Column("stage_index", sa.Integer, nullable=False), sa.Column("intent", sa.JSON, nullable=False),
+        sa.Column("intent_hash", sa.String(64), nullable=False),
+        sa.UniqueConstraint("run_id", name="uq_stage_reuse_intent_run"),
+        sa.UniqueConstraint("project_id", "origin_run_id", "plan_id", "stage_index", name="uq_stage_reuse_intent_origin"),
+    )
+    op.create_index("ix_stage_reuse_intents_project_id", "stage_reuse_intents", ["project_id"])
+    op.create_index("ix_stage_reuse_intents_run_id", "stage_reuse_intents", ["run_id"])
+    op.create_table(
         "stage_reuse_decisions",
         sa.Column("id", sa.String(36), primary_key=True),
         sa.Column("project_id", sa.String(36), sa.ForeignKey("literature_projects.id"), nullable=False),
@@ -68,11 +82,16 @@ def upgrade():
         ON stage_attempt_dispatches FOR EACH ROW EXECUTE FUNCTION prevent_stage_evidence_mutation()""")
         op.execute("""CREATE TRIGGER stage_reuse_immutable BEFORE UPDATE OR DELETE
         ON stage_reuse_decisions FOR EACH ROW EXECUTE FUNCTION prevent_stage_evidence_mutation()""")
+        op.execute("""CREATE TRIGGER stage_reuse_intent_immutable BEFORE UPDATE OR DELETE
+        ON stage_reuse_intents FOR EACH ROW EXECUTE FUNCTION prevent_stage_evidence_mutation()""")
 
 
 def downgrade():
     if op.get_bind().dialect.name == "postgresql":
-        op.execute("LOCK TABLE stage_reuse_decisions, stage_checkpoints, stage_attempt_dispatches, stage_attempt_plans IN ACCESS EXCLUSIVE MODE")
+        op.execute("LOCK TABLE stage_reuse_intents, stage_reuse_decisions, stage_checkpoints, stage_attempt_dispatches, stage_attempt_plans IN ACCESS EXCLUSIVE MODE")
+    intents = sa.table("stage_reuse_intents", sa.column("id", sa.String))
+    if op.get_bind().execute(sa.select(intents.c.id).limit(1)).first():
+        raise RuntimeError("Cannot discard stage reuse intent evidence")
     decisions = sa.table("stage_reuse_decisions", sa.column("id", sa.String))
     if op.get_bind().execute(sa.select(decisions.c.id).limit(1)).first():
         raise RuntimeError("Cannot discard stage reuse evidence")
@@ -88,6 +107,9 @@ def downgrade():
     op.drop_index("ix_stage_reuse_decisions_run_id", table_name="stage_reuse_decisions")
     op.drop_index("ix_stage_reuse_decisions_project_id", table_name="stage_reuse_decisions")
     op.drop_table("stage_reuse_decisions")
+    op.drop_index("ix_stage_reuse_intents_run_id", table_name="stage_reuse_intents")
+    op.drop_index("ix_stage_reuse_intents_project_id", table_name="stage_reuse_intents")
+    op.drop_table("stage_reuse_intents")
     op.drop_index("ix_stage_checkpoints_run_id", table_name="stage_checkpoints")
     op.drop_index("ix_stage_checkpoints_project_id", table_name="stage_checkpoints")
     op.drop_table("stage_checkpoints")

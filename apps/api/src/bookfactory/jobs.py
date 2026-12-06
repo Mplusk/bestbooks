@@ -14,11 +14,43 @@ from threading import Event as ThreadEvent, Thread
 from typing import Literal
 
 _review_request_prepared = ContextVar("review_request_prepared", default=None)
+_review_reuse_prepared = ContextVar("review_reuse_prepared", default=None)
+_semantic_raw_response = ContextVar("semantic_raw_response", default=None)
+_semantic_wire_receipt = ContextVar("semantic_wire_receipt", default=None)
+
+
+class SemanticPreflightNotSent(Exception):
+    """Local input budget rejected the request before adapter delivery."""
+
+
+@contextmanager
+def semantic_raw_response_scope(callback, wire_callback=None):
+    token = _semantic_raw_response.set(callback)
+    wire_token = _semantic_wire_receipt.set(wire_callback)
+    try:
+        yield
+    finally:
+        _semantic_wire_receipt.reset(wire_token)
+        _semantic_raw_response.reset(token)
 
 
 @contextmanager
 def _review_checkpoint_scope(run, fence, role, binding):
     callbacks = None
+    reuse_callback = None
+    marker = run.routing.get('review_reuse') if isinstance(run.routing, dict) else None
+    if marker and role == 'continuity_reviewer' and run.stage == marker.get('stage_index'):
+        def lookup(payload, prompt, schema):
+            from . import review_reuse
+            if not review_reuse.REVIEW_REUSE_ENABLED:
+                return None
+            with SessionLocal() as db:
+                current = db.get(Run, run.id)
+                if (not current or current.fence != fence or current.status != 'running'
+                    or current.routing.get('review_reuse') != marker or current_run_source(db,current) != current.source):
+                    return None
+                return review_reuse.verified_candidate(db,current,marker.get('plan_id'),role,binding,payload,prompt,schema)
+        reuse_callback = lookup
     # Historical runs without an explicit frozen sequence retain their old
     # pipeline behaviour and are not represented as checkpoint evidence.
     if (stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE and run.kind == "review" and isinstance(run.routing.get("sequence"), list)
@@ -29,10 +61,12 @@ def _review_checkpoint_scope(run, fence, role, binding):
             lambda payload, prompt, schema: confirm_review_dispatch(run.id, fence, payload, prompt, schema),
         )
     token = _review_request_prepared.set(callbacks)
+    reuse_token = _review_reuse_prepared.set(reuse_callback)
     try:
         yield
     finally:
         _review_request_prepared.reset(token)
+        _review_reuse_prepared.reset(reuse_token)
 
 from celery import Celery
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -2254,6 +2288,52 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
             schema = specialist["schema"]
     transport = "provider" if type(api) in {OpenAIAdapter, GeminiAdapter, GigaChatAdapter, DeepSeekAdapter, OllamaAdapter} else "test"
     response = {}
+    raw_callback = _semantic_raw_response.get()
+    raw_emitted = False
+    def save_raw_response(result):
+        nonlocal raw_emitted
+        raw_record = {'role': role, 'provider': c.provider, 'model': model,
+                      'actual_model': result.model, 'response_id': result.response_id,
+                      'transport': transport, 'raw_response': result.text,
+                      'source_hash': hashlib.sha256(payload.encode()).hexdigest(),
+                      'prompt_sha256': hashlib.sha256(sys_prompt.encode()).hexdigest(),
+                      'schema_sha256': hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest() if schema else None}
+        if not isinstance(result.text, str) or raw_callback(raw_record) is not True:
+            raise ProviderError('semantic_response_capture_failed')
+        raw_emitted = True
+    if raw_callback is not None:
+        api.on_semantic_raw_response = save_raw_response
+    wire_callback = _semantic_wire_receipt.get()
+    if wire_callback is not None:
+        def save_wire(adapter_kind, wire_system, wire_payload, wire_schema, wire_options):
+            from .stage_checkpoints import review_request_contract_hash
+            from .semantic_raw_receipt import input_budget
+            budget=input_budget(binding,cap,limit,limits.get('context_tokens',64000),wire_system,wire_payload,wire_schema)
+            wire = {'method':'semantic-provider-input-v1', 'adapter':adapter_kind,
+                    'provider':c.provider,'requested_model':model,'family':binding['family'],
+                    'system_sha256':hashlib.sha256(wire_system.encode()).hexdigest(),
+                    'payload_sha256':hashlib.sha256(wire_payload.encode()).hexdigest(),
+                    'schema_sha256':hashlib.sha256(json.dumps(wire_schema,sort_keys=True).encode()).hexdigest() if wire_schema else None,
+                    'options_sha256':hashlib.sha256(json.dumps(wire_options,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest(),
+                    'internal_prompt_sha256':hashlib.sha256(sys_prompt.encode()).hexdigest(),
+                    'request_builder_sha256':review_request_contract_hash(),**budget}
+            if wire_callback(wire) is not True:
+                raise ProviderError('semantic_wire_capture_failed')
+            if not budget['within_limit']:
+                raise SemanticPreflightNotSent('context_overflow_required')
+        api.on_semantic_wire = save_wire
+    reuse_lookup = _review_reuse_prepared.get()
+    if reuse_lookup is not None:
+        try:
+            candidate = reuse_lookup(payload, sys_prompt, schema)
+            if candidate is None:
+                raise ProviderError('review_reuse_stale')
+            # Private request material stays in the worker's memory only; it
+            # is removed before the Run record is written.
+            return {'role':role, 'status':'reuse_candidate', 'provider':c.provider, 'model':model,
+                    '_private_review_inputs':{'payload':payload, 'prompt':sys_prompt, 'schema':schema}}
+        finally:
+            api.close()
     # Review payloads are frozen at this point; record them before even a
     # provider-side token count can transmit the text over the network.
     prepared = _review_request_prepared.get()
@@ -2265,12 +2345,18 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
             raise
     token_material = sys_prompt + payload + json.dumps(schema or {})
     counter_available = True
-    try:
-        count = api.count_tokens(model, token_material)
-    except Exception:
-        # UTF-8 byte length is a conservative upper-bound approximation for prose.
+    if wire_callback is not None:
+        # A provider-side tokenizer may itself send the manuscript. Semantic
+        # comparisons reserve only the generation delivery; stay local here.
         count = len(token_material.encode())
         counter_available = False
+    else:
+        try:
+            count = api.count_tokens(model, token_material)
+        except Exception:
+            # UTF-8 byte length is a conservative upper-bound approximation for prose.
+            count = len(token_material.encode())
+            counter_available = False
     writer_evidence = {}
     if role == "writer" and "writer_context" in source:
         from .writer_context import TRIM_METHOD, trimmed_variants
@@ -2324,7 +2410,7 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
                                        writer_context_applied_sha256=None, writer_context_removed=["writer_context"],
                                        writer_context_count_method=method)
     try:
-        if count > cap * 0.9:
+        if count > cap * 0.9 and wire_callback is None:
             raise ProviderError("context_overflow_required")
         if prepared is not None:
             prepared[1](payload, sys_prompt, schema)
@@ -2338,6 +2424,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
             stream=role == "writer",
         )
         response = dict(actual_model=result.model, response_id=result.response_id, transport=transport)
+        if raw_callback is not None and not raw_emitted:
+            save_raw_response(result)
         # GigaChat structured responses may omit body `id`.  Preserve only the
         # UUID obtained by the adapter from the actual response header, keeping
         # it separate from body IDs. Test adapters remain transport=test and
@@ -2446,6 +2534,16 @@ def execute(id):
         r = locked(db, id)
         if not r or r.status != "queued":
             return
+        reuse_intent = db.scalar(select(stage_checkpoints.StageReuseIntent).where(stage_checkpoints.StageReuseIntent.run_id == r.id))
+        if reuse_intent is not None or (isinstance(r.routing,dict) and 'review_reuse' in r.routing):
+            from . import review_reuse
+            marker = r.routing.get('review_reuse') if isinstance(r.routing,dict) else None
+            if (not review_reuse.REVIEW_REUSE_ENABLED or not isinstance(marker,dict)
+                or not review_reuse.valid_intent(db,r) or marker.get('origin_run_id') != r.retry_of
+                or not review_reuse.non_google_routes(r.routing)):
+                r.status, r.error, r.lease = 'paused_review', 'Повторная проверка недоступна или назначена модель Google', 0
+                log(db, r)
+                return
         active = list(
             db.scalars(
                 select(Run).where(
@@ -2562,6 +2660,7 @@ def execute(id):
         r.preview = None
         log(db, r)
     retry_delay_seconds = None
+    private_reuse = None
     try:
         with heartbeat(id, fence):
             previous = [
@@ -2634,6 +2733,7 @@ def execute(id):
                          "extraction_span_method": r.routing.get("extraction_span_method")},
                         preview.add,
                     )
+                private_reuse = record.pop('_private_review_inputs', None)
                 preview.flush()
         error = None
     except Exception as exc:
@@ -2662,7 +2762,7 @@ def execute(id):
             r.due, r.lease = now() + 5, 0
             log(db, r)
             return
-        if not error:
+        if not error and private_reuse is None:
             from .capabilities import observe
 
             observe(db, c.id, binding["model"], binding["family"], record.get("actual_model"))
@@ -2726,6 +2826,14 @@ def execute(id):
                 if r.routing.get("provisional_base") or (role in PAIRS and r.kind != "compare"):
                     scope.enter_context(lqe_edits.provisional(db, r))
                 with db.begin_nested():
+                    if private_reuse is not None:
+                        # The Run is already locked. Never wait for a project
+                        # lock held by a path that may need this Run; keep the
+                        # acquired project lock through source check and commit.
+                        project_lock = db.scalar(select(literature.Project).where(literature.Project.id == r.project_id)
+                                                 .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+                        if not project_lock or project_lock.status != 'active':
+                            raise HTTPException(409, 'CHECKPOINT_INTEGRITY')
                     if r.routing.get("batch_draft") is not None:
                         from .batch_draft_guard import validate_campaign_pins
                         try:
@@ -2862,11 +2970,24 @@ def execute(id):
                             log(db, r)
                             return
                     elif role in REVIEWERS:
-                        record["validation_id"] = literature.save_ai_review(
-                            db, r.project_id, r.scene_id, rev, role, record["output"], branch_id
-                        )
-                        r.steps = [*r.steps[:-1], dict(record)]
-                        if r.kind == "review" and stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE:
+                        if private_reuse is not None:
+                            from . import review_reuse
+                            marker = r.routing.get('review_reuse')
+                            if not review_reuse.REVIEW_REUSE_ENABLED or not isinstance(marker,dict):
+                                raise HTTPException(409, 'CHECKPOINT_INTEGRITY')
+                            r.steps = r.steps[:-1]
+                            try:
+                                record = review_reuse.materialize(db,r,marker['plan_id'],role,binding,
+                                    private_reuse['payload'],private_reuse['prompt'],private_reuse['schema'],fence)
+                            except (ValueError, KeyError) as exc:
+                                raise HTTPException(409, 'CHECKPOINT_INTEGRITY') from exc
+                            r.steps = [*r.steps, dict(record)]
+                        else:
+                            record["validation_id"] = literature.save_ai_review(
+                                db, r.project_id, r.scene_id, rev, role, record["output"], branch_id
+                            )
+                            r.steps = [*r.steps[:-1], dict(record)]
+                        if private_reuse is None and r.kind == "review" and stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE:
                             from .stage_checkpoints import finish_review_attempt
                             from sqlalchemy.exc import SQLAlchemyError
                             try:

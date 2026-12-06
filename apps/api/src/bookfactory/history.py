@@ -51,6 +51,14 @@ def safe_data(kind, data, include_payload):
         return {"archived_semantic_pair": data["archived_semantic_pair"]} if (
             include_payload and isinstance(data, dict) and set(data) == {"archived_semantic_pair"}
         ) else {}
+    if kind == "review_reuse":
+        return {"archived_review_reuse": data["archived_review_reuse"]} if (
+            include_payload and isinstance(data, dict) and set(data) == {"archived_review_reuse"}
+        ) else {}
+    if kind == "review_reuse_intent":
+        return {"archived_review_reuse_intent": data["archived_review_reuse_intent"]} if (
+            include_payload and isinstance(data, dict) and set(data) == {"archived_review_reuse_intent"}
+        ) else {}
     if kind in {"scene_disclosure", "scene_triage"}:
         key = "archived_scene_disclosure_bundle" if kind == "scene_disclosure" else "archived_scene_triage_bundle"
         return {key: data[key]} if (

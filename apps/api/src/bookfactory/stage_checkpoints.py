@@ -61,6 +61,20 @@ class StageReuseDecision(Base):
     decision_hash: Mapped[str] = mapped_column(String(64))
 
 
+class StageReuseIntent(Base):
+    __tablename__ = "stage_reuse_intents"
+    __table_args__ = (UniqueConstraint("run_id", name="uq_stage_reuse_intent_run"),
+                      UniqueConstraint("project_id", "origin_run_id", "plan_id", "stage_index", name="uq_stage_reuse_intent_origin"))
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=literature.uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("literature_projects.id"), index=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("editorial_runs.id"), index=True)
+    origin_run_id: Mapped[str] = mapped_column(ForeignKey("editorial_runs.id"))
+    plan_id: Mapped[str] = mapped_column(ForeignKey("stage_attempt_plans.id"))
+    stage_index: Mapped[int] = mapped_column(Integer)
+    intent: Mapped[dict] = mapped_column(JSON)
+    intent_hash: Mapped[str] = mapped_column(String(64))
+
+
 @event.listens_for(StageCheckpoint, "before_update")
 @event.listens_for(StageCheckpoint, "before_delete")
 @event.listens_for(StageAttemptPlan, "before_update")
@@ -69,6 +83,8 @@ class StageReuseDecision(Base):
 @event.listens_for(StageAttemptDispatch, "before_delete")
 @event.listens_for(StageReuseDecision, "before_update")
 @event.listens_for(StageReuseDecision, "before_delete")
+@event.listens_for(StageReuseIntent, "before_update")
+@event.listens_for(StageReuseIntent, "before_delete")
 def _immutable(*_args):
     raise ValueError("Stage checkpoint is immutable")
 

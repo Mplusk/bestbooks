@@ -49,10 +49,25 @@ def test_independent_execution_reserves_and_persists_both(monkeypatch):
     monkeypatch.setattr(jobs, 'call', call)
     monkeypatch.setattr(lqe_regression, 'evaluate_pair', lambda *a, **k: {'status':'PASS'})
     result = runner.run(old,new,scope,context,routes,current=lambda s: True,
-                        prepare=lambda p: plans.append(p) or True, finish=lambda p: stored.append(p) or True)
+                        prepare=lambda p: plans.append(p) or True, capture=lambda p,r: True, finish=lambda p: stored.append(p) or True)
     assert calls == ['model-a','model-b'] and len(plans) == len(stored) == 2
     assert result['status'] == 'needs_review' and not result['can_reuse_checks'] and not result['canonical']
     assert all(item['record']['transport']=='test' for item in result['evidence'])
+
+
+def test_frozen_resolved_model_version_is_allowed(monkeypatch):
+    old,new,scope,context,routes=inputs()
+    routes[0][0]['resolved_model']='model-a-2026'
+    permit_test_identities(monkeypatch)
+    def call(binding, connection, role, source, instructions, previous, config):
+        return {'role':role,'status':'succeeded','provider':binding['provider'],'model':binding['model'],
+                'actual_model':binding.get('resolved_model') or binding['model'],'transport':'test',
+                'output':{},**runner._manifest(source,config)}
+    monkeypatch.setattr(jobs,'call',call)
+    monkeypatch.setattr(lqe_regression,'evaluate_pair',lambda *a,**k:{'status':'PASS'})
+    result=runner.run(old,new,scope,context,routes,current=lambda s:True,prepare=lambda p:True,
+                      capture=lambda p,r:True,finish=lambda p:True)
+    assert result['evidence'][0]['record']['actual_model']=='model-a-2026'
 
 
 @pytest.mark.parametrize('bad', ['google','same','stale','unreserved'])
@@ -63,7 +78,7 @@ def test_refuses_unsafe_input_before_call(monkeypatch, bad):
     monkeypatch.setattr(jobs, 'call', lambda *a, **kw: pytest.fail('must not call model'))
     with pytest.raises(ValueError):
         runner.run(old,new,scope,context,routes,current=lambda s: bad != 'stale',
-                   prepare=lambda p: bad != 'unreserved',finish=lambda p: True)
+                   prepare=lambda p: bad != 'unreserved',capture=lambda p,r: True,finish=lambda p: True)
 
 
 def test_unknown_outcome_keeps_reservation_open(monkeypatch):
@@ -72,7 +87,7 @@ def test_unknown_outcome_keeps_reservation_open(monkeypatch):
     monkeypatch.setattr(jobs, 'call', unknown)
     with pytest.raises(RuntimeError):
         runner.run(old,new,scope,context,routes,current=lambda s: True,
-                   prepare=lambda p: plans.append(p) or True,finish=lambda p: completed.append(p) or True)
+                   prepare=lambda p: plans.append(p) or True,capture=lambda p,r: True,finish=lambda p: completed.append(p) or True)
     assert len(plans) == 1 and not completed
 
 
@@ -93,6 +108,6 @@ def test_post_call_failures_do_not_complete_or_reuse(monkeypatch, bad):
     monkeypatch.setattr(jobs, 'call', call)
     monkeypatch.setattr(lqe_regression, 'evaluate_pair', lambda *a, **k: {'status': 'INCONCLUSIVE' if bad == 'unverified_quotes' else 'PASS'})
     with pytest.raises(ValueError):
-        runner.run(old,new,scope,context,routes,current=current,prepare=lambda p: True,
+        runner.run(old,new,scope,context,routes,current=current,prepare=lambda p: True,capture=lambda p,r: True,
                    finish=lambda p: completed.append(p) or True)
     assert len(calls) == 1 and not completed

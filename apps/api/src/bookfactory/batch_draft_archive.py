@@ -1,7 +1,7 @@
 """Prevent portable export from silently dropping live batch evidence."""
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import OperationalError
 
 
@@ -12,11 +12,14 @@ def require_portable_batch_state(db, project_id):
     a cancelled batch remains nonportable when a run or pin exists. Full DB
     backups are independent and are not changed here.
     """
+    from .branches import Branch
     from .campaigns import Campaign
 
     try:
         with db.begin_nested():
-            rows = db.scalars(select(Campaign).where(Campaign.project_id == project_id)
+            project_branches = set(db.scalars(select(Branch.id).where(Branch.project_id == project_id)).all())
+            rows = db.scalars(select(Campaign).where(or_(
+                              Campaign.project_id == project_id, Campaign.branch_id.in_(project_branches)))
                               .order_by(Campaign.id).with_for_update(nowait=True)
                               .execution_options(populate_existing=True)).all()
     except OperationalError as exc:
@@ -28,13 +31,18 @@ def require_portable_batch_state(db, project_id):
         if snapshot.get("campaign_workflow_mode") != "batch_draft":
             continue
         pins = snapshot.get("batch_pins")
-        if row.status != "cancelled" or row.job_id is not None or row.cursor != 0 or pins != []:
+        if (row.project_id != project_id or row.branch_id not in project_branches
+            or row.status != "cancelled" or row.job_id is not None
+            or row.cursor != 0 or pins != []):
             raise HTTPException(409, "Экспорт недоступен: история пакетной кампании не переносится в архив")
 
 
 def require_portable_stage_reuse_state(db, project_id):
     """Stage reuse decisions are not yet represented in portable archives."""
+    from .jobs import Run
     from .stage_checkpoints import StageReuseDecision
 
-    if db.scalar(select(StageReuseDecision.id).where(StageReuseDecision.project_id == project_id).limit(1)):
+    project_runs = select(Run.id).where(Run.project_id == project_id)
+    if db.scalar(select(StageReuseDecision.id).where(or_(
+        StageReuseDecision.project_id == project_id, StageReuseDecision.run_id.in_(project_runs))).limit(1)):
         raise HTTPException(409, "История повторного использования этапов пока не переносится")

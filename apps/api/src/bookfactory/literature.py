@@ -1261,12 +1261,15 @@ def require_current_scene_review_method(db, project_id, scene_id, report, *, req
     if report.coverage.get("source_manifest_hash") != wanted:
         raise HTTPException(409, "Повреждено происхождение итоговой проверки")
     selected = {}
+    from .review_reuse import valid_materialized
     for role in ("extractor", "continuity_reviewer", "style_reviewer"):
         candidates = [s for s in run.steps if isinstance(s, dict) and s.get("role") == role
                       and s.get("target_revision_id") == report.revision_id
                       and ((s.get("status") == "succeeded" and s.get("source_manifest_hash") == wanted)
                            or (role == "extractor" and s.get("status") == "reused"
-                               and valid_reused_extraction(db, run, s)))]
+                               and valid_reused_extraction(db, run, s))
+                           or (role in {"continuity_reviewer", "style_reviewer"} and s.get("status") == "reused"
+                               and valid_materialized(db, run, role, s)))]
         if not candidates:
             raise HTTPException(409, "Не подтверждены исходные вызовы проверки")
         selected[role] = candidates[-1]
@@ -1383,7 +1386,12 @@ def independent_scene_review(db, run, revision, selected, steps):
 
     reviewers = []
     for role in ("continuity_reviewer", "style_reviewer"):
-        reviewer = scene_step_identity(run, role, selected.get(role) or {})
+        step = selected.get(role) or {}
+        if step.get('status') == 'reused':
+            from .review_reuse import reviewer_identity
+            reviewer = reviewer_identity(db, run, role, step)
+        else:
+            reviewer = scene_step_identity(run, role, step)
         if not reviewer:
             return False
         reviewers.append(reviewer)
@@ -1511,6 +1519,7 @@ def final_validate(
         incomplete.append("branch_time_anchor_scope")
     roles = ("extractor", "continuity_reviewer", "style_reviewer")
     selected = {}
+    from .review_reuse import valid_materialized
     for role in roles:
         candidates = [
             s
@@ -1522,6 +1531,10 @@ def final_validate(
                 or (
                     role == "extractor" and s.get("status") == "reused" and run is not None
                     and valid_reused_extraction(db, run, s)
+                )
+                or (
+                    role in {"continuity_reviewer", "style_reviewer"} and s.get("status") == "reused" and run is not None
+                    and valid_materialized(db, run, role, s)
                 )
             )
         ]

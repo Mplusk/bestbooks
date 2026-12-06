@@ -4,9 +4,159 @@ import json
 import copy
 from types import SimpleNamespace
 
+from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy import select
 from . import literature, stage_checkpoints
 from .jobs import Run
+from .db import get_db
+
+router = APIRouter(tags=['review-reuse'])
+# Keep disabled until external-provider, PostgreSQL and portable provenance
+# tests pass. No automatic fallback sends a new paid request when reuse fails.
+REVIEW_REUSE_ENABLED = False
+
+
+def _intent_value(run, marker):
+    if (not isinstance(marker,dict) or set(marker) != {'origin_run_id','plan_id','stage_index'}
+        or not isinstance(run.request_key,str) or not run.request_key or not isinstance(run.body_hash,str)
+        or run.retry_of != marker['origin_run_id'] or type(marker['stage_index']) is not int):
+        raise ValueError('Некорректное намерение повторной проверки')
+    try:
+        routing = json.loads(json.dumps(run.routing,allow_nan=False))
+    except (ValueError,TypeError) as exc:
+        raise ValueError('Некорректный снимок назначений') from exc
+    return {'method':'review-reuse-intent-v1','project_id':run.project_id,'run_id':run.id,
+            'origin_run_id':marker['origin_run_id'],'plan_id':marker['plan_id'],'stage_index':marker['stage_index'],
+            'body_hash':run.body_hash,'key_sha256':hashlib.sha256(run.request_key.encode()).hexdigest(),
+            'source_hash':literature.manifest_hash(run.source),'routing_hash':literature.manifest_hash(routing)}
+
+
+def create_intent(db, run, marker):
+    value = _intent_value(run,marker)
+    row = stage_checkpoints.StageReuseIntent(id=literature.uid(),project_id=run.project_id,run_id=run.id,
+        origin_run_id=marker['origin_run_id'],plan_id=marker['plan_id'],stage_index=marker['stage_index'],
+        intent=value,intent_hash=literature.manifest_hash(value))
+    db.add(row); db.flush()
+    return row
+
+
+def valid_intent(db, run):
+    try:
+        row = db.scalar(select(stage_checkpoints.StageReuseIntent).where(stage_checkpoints.StageReuseIntent.run_id == run.id))
+        marker = run.routing.get('review_reuse') if isinstance(run.routing,dict) else None
+        plan = db.get(stage_checkpoints.StageAttemptPlan,row.plan_id) if row else None
+        return bool(row and plan and plan.project_id == run.project_id and plan.run_id == row.origin_run_id
+                    and plan.stage_index == row.stage_index and row.project_id == run.project_id and isinstance(row.intent,dict)
+                    and row.origin_run_id == marker.get('origin_run_id') and row.plan_id == marker.get('plan_id')
+                    and row.stage_index == marker.get('stage_index') and row.intent == _intent_value(run,marker)
+                    and row.intent_hash == literature.manifest_hash(row.intent))
+    except (AttributeError,KeyError,TypeError,ValueError):
+        return False
+
+
+def non_google_routes(routing):
+    """All potentially executed stages and every fallback must be non-Google."""
+    if not isinstance(routing,dict) or not isinstance(routing.get('sequence'),list) or not isinstance(routing.get('bindings'),dict):
+        return False
+    allowed = {'openai','deepseek','gigachat','ollama'}
+    for role in routing['sequence']:
+        binding = routing['bindings'].get(role)
+        if not isinstance(binding,dict) or not isinstance(binding.get('fallbacks',[]),list):
+            return False
+        for choice in [binding,*binding.get('fallbacks',[])]:
+            if not isinstance(choice,dict) or not isinstance(choice.get('provider'),str) or choice['provider'].casefold() not in allowed:
+                return False
+    return True
+
+
+@router.post('/jobs/{run_id}/resume-review-from/{stage_index}', status_code=202)
+def resume_review(run_id: str, stage_index: int, idempotency_key: str = Header(min_length=1, max_length=128), db=Depends(get_db)):
+    from . import jobs
+    if not REVIEW_REUSE_ENABLED:
+        raise HTTPException(409, 'Повторное использование проверяющего пока недоступно')
+    old = db.get(Run, run_id)
+    if not old:
+        raise HTTPException(404, 'Задание не найдено')
+    # Serialise different keys for one project before acquiring any Run lock.
+    # Other paths may lock Run first, so that second lock must not wait.
+    literature.project(db, old.project_id, writable=True)
+    old = db.scalar(select(Run).where(Run.id == run_id).with_for_update(skip_locked=True)
+                    .execution_options(populate_existing=True))
+    if not old:
+        raise HTTPException(409, 'Исходная задача изменяется; повторите запрос')
+    if (old.kind != 'review' or old.status != 'succeeded' or old.error is not None
+        or not isinstance(old.source,dict) or old.source.get('branch_id') or stage_index != 1):
+        raise HTTPException(409, 'Доступна только повторная проверка основной ветки с завершённым извлечением')
+    cp = db.scalar(select(stage_checkpoints.StageCheckpoint).where(
+        stage_checkpoints.StageCheckpoint.project_id == old.project_id,
+        stage_checkpoints.StageCheckpoint.run_id == old.id,
+        stage_checkpoints.StageCheckpoint.stage_index == stage_index))
+    if not cp or not isinstance(cp.commitment,dict):
+        raise HTTPException(409, 'Не найдена контрольная точка проверяющего')
+    plan = db.get(stage_checkpoints.StageAttemptPlan, cp.commitment.get('plan_id'))
+    if (not plan or plan.run_id != old.id or plan.project_id != old.project_id or plan.stage_index != stage_index
+        or not isinstance(plan.plan,dict) or plan.plan.get('role') != 'continuity_reviewer'):
+        raise HTTPException(409, 'Неподдерживаемый этап проверки')
+    # Do not persist an immutable intent for corrupted or incomplete evidence.
+    # list_checkpoints verifies the plan, dispatch, record, and Validation.
+    checked = stage_checkpoints.list_checkpoints(old.id, db)
+    if not any(item.get('stage_index') == stage_index and item.get('role') == 'continuity_reviewer'
+               for item in checked.get('checkpoints', [])):
+        raise HTTPException(409, 'Контрольная точка проверяющего повреждена')
+    # The checkpoint's linked Validation must still be a faithful rendering of
+    # the exact output, not merely a row with matching IDs.
+    from .portable_stage_checkpoint import build as build_stage_evidence
+    dispatch = db.get(stage_checkpoints.StageAttemptDispatch, cp.commitment.get('dispatch_id'))
+    validation = db.get(literature.Validation, cp.commitment.get('validation_id'))
+    try:
+        if not dispatch or not validation:
+            raise ValueError('Неполная история проверки')
+        build_stage_evidence(old,plan,dispatch,cp,validation)
+    except (ValueError,TypeError,KeyError,AttributeError) as exc:
+        raise HTTPException(409, 'Не подтверждён исходный отчёт проверяющего') from exc
+    body = jobs.TaskInput(project_id=old.project_id, scene_id=old.scene_id, kind='review',
+        instructions=old.instructions, reuse_extraction_run_id=old.id,
+        reuse_expected_revision_id=old.source.get('scene_revision_id'))
+    marker = {'origin_run_id':old.id, 'plan_id':plan.id, 'stage_index':stage_index}
+    body_hash = hashlib.sha256(body.model_dump_json(exclude_none=True).encode()).hexdigest()
+    existing_run = db.scalar(select(Run).where(Run.project_id == old.project_id, Run.request_key == idempotency_key))
+    if existing_run:
+        if (existing_run.body_hash != body_hash or existing_run.retry_of != old.id
+            or not isinstance(existing_run.routing,dict) or existing_run.routing.get('review_reuse') != marker
+            or not valid_intent(db,existing_run)):
+            raise HTTPException(409, 'Ключ запроса уже связан с другой задачей')
+        return jobs.show(existing_run, True)
+    if db.scalar(select(stage_checkpoints.StageReuseIntent.id).where(
+        stage_checkpoints.StageReuseIntent.project_id == old.project_id,
+        stage_checkpoints.StageReuseIntent.origin_run_id == old.id,
+        stage_checkpoints.StageReuseIntent.plan_id == plan.id,
+        stage_checkpoints.StageReuseIntent.stage_index == stage_index).limit(1)):
+        raise HTTPException(409, 'Повтор этой проверки уже создан; откройте исходную задачу')
+    other_runs = db.scalars(select(Run).where(Run.project_id == old.project_id,
+                                              Run.scene_id == old.scene_id, Run.retry_of == old.id)).all()
+    for other in other_runs:
+        if isinstance(other.routing,dict) and other.routing.get('review_reuse') == marker:
+            raise HTTPException(409, 'Повтор этой проверки уже создан; откройте задачу ' + other.id)
+    current = jobs.start(db, body, key=idempotency_key, retry_of=old.id, commit=False)
+    if not non_google_routes(current.routing):
+        raise HTTPException(409, 'Для повторной проверки назначьте только модели без Google, включая резервные')
+    existing = current.routing.get('review_reuse') if isinstance(current.routing,dict) else None
+    if existing is not None and existing != marker:
+        raise HTTPException(409, 'Ключ запроса уже связан с другой контрольной точкой')
+    # SQL JSON columns normalise tuples and dictionary keys when persisted.
+    # Compare exactly the JSON value that will be stored, not Python-only
+    # tuple/list differences in the freshly constructed object.
+    try:
+        persisted_routing = json.loads(json.dumps({k:v for k,v in current.routing.items() if k != 'review_reuse'}, allow_nan=False))
+    except (TypeError, ValueError):
+        raise HTTPException(409, 'Некорректный снимок назначений') from None
+    if (current.retry_of != old.id or current.stage != stage_index or current.source != plan.plan.get('source_snapshot')
+        or persisted_routing != plan.plan.get('routing_snapshot')):
+        raise HTTPException(409, 'Исходный контекст или назначения изменились')
+    current.routing = {**current.routing, 'review_reuse':marker}
+    create_intent(db,current,marker)
+    db.commit()
+    return jobs.show(current, True)
 
 
 def _verified_predecessor(db, current, old, plan):
@@ -45,18 +195,21 @@ def _candidate_for_hashes(db, current, plan_id, role, binding, hashes, require_b
     p = plan.plan
     old = db.get(Run, plan.run_id)
     project = db.get(literature.Project, current.project_id)
+    routing = {k:v for k,v in current.routing.items() if k != 'review_reuse'} if isinstance(current.routing,dict) else None
+    marker = current.routing.get('review_reuse') if isinstance(current.routing,dict) else None
     if (not old or not project or project.status != 'active' or old.id == current.id or old.kind != 'review' or current.kind != 'review'
         or old.project_id != current.project_id or old.scene_id != current.scene_id
         or plan.project_id != current.project_id or old.status not in {'succeeded', 'paused_review'} or old.error is not None
+        or marker != {'origin_run_id':old.id,'plan_id':plan.id,'stage_index':plan.stage_index}
         or current.status != 'running' or current.stage != plan.stage_index
         or not isinstance(old.steps, list) or not isinstance(current.steps, list)
         or any(not isinstance(s, dict) or s.get('error') == 'unknown_remote_outcome'
                or s.get('status') in {'failed', 'deferred', 'unknown_remote_outcome', 'invalid_quote', 'checkpoint_invalid'} for s in old.steps)
         or p.get('role') != role or role not in {'continuity_reviewer', 'style_reviewer'}
         or (require_builder and p.get('request_builder_sha256') != stage_checkpoints.review_request_contract_hash())
-        or p.get('source_snapshot') != current.source or p.get('routing_snapshot') != current.routing
+        or p.get('source_snapshot') != current.source or p.get('routing_snapshot') != routing
         or p.get('source_manifest_hash') != literature.manifest_hash(current.source)
-        or p.get('routing_hash') != literature.manifest_hash(current.routing)
+        or p.get('routing_hash') != literature.manifest_hash(routing)
         or p.get('binding_hash') != literature.manifest_hash(binding)
         or binding.get('provider') not in {'ollama', 'deepseek', 'openai', 'gigachat'}
         or any(p.get(key) != value for key, value in hashes.items())):
@@ -85,6 +238,10 @@ def _candidate_for_hashes(db, current, plan_id, role, binding, hashes, require_b
                and literature.manifest_hash(s) == checkpoint.commitment.get('record_hash')]
     if len(records) != 1 or not literature.scene_step_identity(old, role, records[0]):
         return None
+    from .jobs import quality_identity_overlap
+    expected_model = binding.get('resolved_model') or binding.get('model')
+    if not quality_identity_overlap({'model':expected_model}, {'model':records[0].get('actual_model')}):
+        return None
     return {'origin_run_id':old.id, 'origin_plan_id':plan.id, 'origin_checkpoint_id':checkpoint.id,
             'origin_record_hash':checkpoint.commitment['record_hash'], 'record':records[0]}
 
@@ -95,8 +252,15 @@ def materialize(db, current, plan_id, role, binding, payload, prompt, schema, fe
     This function is not connected to a worker or HTTP route.  The caller
     must hold the run lock and append the returned record in this transaction.
     """
+    plan = db.get(stage_checkpoints.StageAttemptPlan, plan_id)
+    # Caller holds the current Run and project. A busy origin must not create
+    # a lock cycle with another transaction; fail closed instead of waiting.
+    origin = db.scalar(select(Run).where(Run.id == plan.run_id).with_for_update(skip_locked=True)
+                       .execution_options(populate_existing=True)) if plan else None
+    if not origin:
+        raise ValueError('Исходная проверка изменяется или недоступна')
     candidate = verified_candidate(db, current, plan_id, role, binding, payload, prompt, schema)
-    if not candidate or current.fence != fence:
+    if not candidate or current.fence != fence or not valid_intent(db,current):
         raise ValueError('Не подтверждено повторное использование проверки')
     old = candidate['record']
     old_validation = db.get(literature.Validation, old.get('validation_id'))
@@ -130,6 +294,7 @@ def materialize(db, current, plan_id, role, binding, payload, prompt, schema, fe
 def valid_materialized(db, run, role, record):
     """Re-verify origin and materialized side effects without a provider call."""
     try:
+        if not valid_intent(db,run): return False
         row = db.get(stage_checkpoints.StageReuseDecision, record.get('reuse_decision_id'))
         if not row or not isinstance(row.decision, dict): return False
         d = row.decision

@@ -1,4 +1,4 @@
-"""Two independent advisory comparisons. Not wired to an HTTP endpoint or worker.
+"""Two independent advisory comparisons used by the private task worker.
 
 Integrators must implement the callbacks transactionally. In particular,
 `prepare` must durably reserve a single delivery before returning; a crash or
@@ -24,7 +24,9 @@ def _sha(value):
 
 
 def _manifest(source, config):
-    # Keep exactly in step with jobs.call's PAIRS payload and instruction path.
+    # Hash the internal prompt before provider adapter transformations. It is
+    # not a hash of the network system message; the separate wire receipt
+    # records the provider input after schema instructions are added.
     payload = json.dumps({k: v for k, v in source.items() if k != "accepted_scene_anchor_evidence"}, ensure_ascii=False)
     prompts = config.get("prompts", {})
     prompt = prompts.get("base_instruction", jobs.EDITORIAL_INSTRUCTION)
@@ -36,7 +38,11 @@ def _manifest(source, config):
             "schema_sha256": _sha(json.dumps(schema, sort_keys=True))}
 
 
-def run(before, after, scope, context, reviewers, *, current, prepare, finish, config=None):
+class Stale(ValueError):
+    """The frozen source or authorisation changed; received output stays inert."""
+
+
+def run(before, after, scope, context, reviewers, *, current, prepare, capture, finish, config=None, capture_raw=None, capture_wire=None, blind_label=None):
     """Evaluate exact revisions; use only with a transactional caller.
 
     `reviewers` consists of (frozen_binding, connection) pairs. All callbacks
@@ -45,10 +51,15 @@ def run(before, after, scope, context, reviewers, *, current, prepare, finish, c
     """
     from .semantic_diff_evidence import build_source
 
-    if not all(callable(cb) for cb in (current, prepare, finish)):
+    if not all(callable(cb) for cb in (current, prepare, capture, finish)):
         raise ValueError("Transactional callbacks required")
     source = build_source(scope["project_id"], scope["scene_id"], scope.get("branch_id"),
                           before, after, scope["head_revision_id"], context)
+    if blind_label is not None:
+        if blind_label not in {'A','B'}:
+            raise ValueError('Invalid blind orientation')
+        source['blind_label']=blind_label
+    candidate_label=blind_label or 'B'
     if not isinstance(reviewers, (list, tuple)) or len(reviewers) != 2:
         raise ValueError("Two reviewers required")
     config = copy.deepcopy(config or {})
@@ -72,29 +83,39 @@ def run(before, after, scope, context, reviewers, *, current, prepare, finish, c
     if not isinstance(model_context, dict):
         raise ValueError("Invalid approved model context")
     # A and B have neutral labels; later output still refers to these pinned texts.
-    pair_source = lqe_regression.blind_pair(before.text, after.text, [], copy.deepcopy(model_context), "B")
+    pair_source = lqe_regression.blind_pair(before.text, after.text, [], copy.deepcopy(model_context), candidate_label)
     request_hashes = _manifest(pair_source, config)
     snapshot_hash = literature.manifest_hash(source)
     evidence = []
     for index, (binding, connection) in enumerate(routes):
         if current(source) is not True:
-            raise ValueError("Input is stale")
+            raise Stale("Input is stale")
         plan = {"index": index, "source_manifest_hash": snapshot_hash, **request_hashes,
                 "route": binding, "method": "semantic-pair-advisory-v1"}
         if prepare(copy.deepcopy(plan)) is not True:
             raise ValueError("Attempt not durably reserved")
         # Exceptions/unknown remote outcomes leave the reservation unfinished.
-        record = jobs.call(binding, connection, ROLE, copy.deepcopy(pair_source), "", [], config)
+        # The real adapter persists its unparsed response before schema parsing.
+        # Synthetic tests which replace jobs.call may omit this optional hook.
+        callback = (lambda raw: capture_raw(copy.deepcopy(plan), raw)) if capture_raw is not None else None
+        wire_callback = (lambda wire: capture_wire(copy.deepcopy(plan), wire)) if capture_wire is not None else None
+        with jobs.semantic_raw_response_scope(callback, wire_callback):
+            record = jobs.call(binding, connection, ROLE, copy.deepcopy(pair_source), "", [], config)
+        # Preserve the returned bytes before deciding whether the source is
+        # still current. This record remains untrusted and cannot grant reuse.
+        if not isinstance(record,dict) or capture(copy.deepcopy(plan),copy.deepcopy(record)) is not True:
+            raise ValueError("Received response could not be preserved")
         if current(source) is not True:
-            raise ValueError("Input changed during call")
+            raise Stale("Input changed during call")
         if (not isinstance(record, dict) or any(record.get(k) != v for k, v in request_hashes.items())
             or record.get("role") != ROLE or record.get("provider") != binding["provider"]
             or record.get("model") != binding["model"]):
             raise ValueError("Request or route does not match reservation")
         identity = literature.scene_step_identity(SimpleNamespace(routing={"bindings": {ROLE: binding}}), ROLE, record)
-        if not identity:
+        expected_model = model_name(binding.get("resolved_model") or binding.get("model"))
+        if not identity or not expected_model or model_name(record.get("actual_model")) != expected_model:
             raise ValueError("Model identity or transport unconfirmed")
-        result = lqe_regression.evaluate_pair(before.text, after.text, [], "B", record.get("output"), require_fix=False)
+        result = lqe_regression.evaluate_pair(before.text, after.text, [], candidate_label, record.get("output"), require_fix=False)
         if result.get("status") == "INCONCLUSIVE":
             raise ValueError("Unverified quotations or incomplete comparison")
         item = {"plan": plan, "record": copy.deepcopy(record), "comparison": result}
@@ -104,6 +125,6 @@ def run(before, after, scope, context, reviewers, *, current, prepare, finish, c
     if not literature.distinct_scene_reviewers(evidence[0][0], evidence[1][0]):
         raise ValueError("Actual models are not independent")
     if current(source) is not True:
-        raise ValueError("Input changed after comparison")
+        raise Stale("Input changed after comparison")
     return {"method": "semantic-pair-advisory-v1", "status": "needs_review", "source": source,
             "evidence": [item for _, item in evidence], "can_reuse_checks": False, "canonical": False}

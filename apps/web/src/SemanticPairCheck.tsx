@@ -3,16 +3,21 @@ import { api, json, ApiError } from './api';
 
 const object=(v:unknown):v is Record<string,unknown>=>!!v && typeof v==='object' && !Array.isArray(v);
 const dimensions:Record<string,string>={meaning:'Смысл',plot_facts:'Сюжетные факты',author_style:'Авторский стиль',emotion:'Эмоции',characters:'Персонажи',causality:'Причинные связи',literary_devices:'Художественные приёмы',spelling:'Грамотность',contradictions:'Противоречия',audience:'Возраст читателя',author_intent:'Авторский замысел',significant_losses:'Значимые потери'};
-type Dimension={dimension:string; stronger:string; quote_a:string; quote_b:string; explanation:string};
+type Dimension={dimension:string; stronger:string; quote_a:string; quote_b:string; before_quote:string; after_quote:string; explanation:string};
 type Critic={provider:string; actual_model:string; dimensions:Dimension[]};
 type Task={id:string;status:string;is_current:boolean;critics:Critic[]};
 function unique(text:string,quote:unknown):quote is string {
   return typeof quote==='string' && !!quote.trim() && text.indexOf(quote)>=0 && text.indexOf(quote,text.indexOf(quote)+1)<0;
 }
+export function orientQuotes(candidate:'A'|'B',quoteA:string,quoteB:string) {
+  return candidate==='A' ? {before_quote:quoteB,after_quote:quoteA} : {before_quote:quoteA,after_quote:quoteB};
+}
 function parse(v:unknown,scene:string,beforeId:string,afterId:string,beforeText:string,afterText:string):Task|null {
   if (!object(v) || typeof v.id!=='string' || !v.id || v.scene_id!==scene || v.before_revision_id!==beforeId || v.after_revision_id!==afterId
-    || !['queued','running','succeeded','failed','unknown_remote_outcome'].includes(String(v.status))
-    || typeof v.is_current!=='boolean' || v.can_reuse_checks!==false || v.portable!==false || !Array.isArray(v.attempts) || v.attempts.length>2) return null;
+    || !['queued','running','succeeded','failed','stale','unknown_remote_outcome'].includes(String(v.status))
+    || typeof v.is_current!=='boolean' || v.can_reuse_checks!==false || v.portable!==false || !Array.isArray(v.attempts) || v.attempts.length>2
+    || (v.candidate_label!=='A' && v.candidate_label!=='B') || !['random','legacy_fixed'].includes(String(v.orientation_source))) return null;
+  if (v.orientation_source==='legacy_fixed' && v.candidate_label!=='B') return null;
   const critics:Critic[]=[];
   if (v.status==='succeeded' && v.is_current) {
     const result=v.result;
@@ -21,6 +26,8 @@ function parse(v:unknown,scene:string,beforeId:string,afterId:string,beforeText:
       || result.source.before_revision_id!==beforeId || result.source.after_revision_id!==afterId
       || result.source.before_text!==beforeText || result.source.after_text!==afterText
       || !Array.isArray(result.evidence) || result.evidence.length!==2) return null;
+    if (v.orientation_source==='random' && result.source.blind_label!==v.candidate_label) return null;
+    if (v.orientation_source==='legacy_fixed' && Object.hasOwn(result.source,'blind_label')) return null;
     for (const item of result.evidence) {
       if (!object(item) || !object(item.record) || item.record.status!=='succeeded' || item.record.transport!=='provider'
         || !['openai','deepseek','gigachat','ollama'].includes(String(item.record.provider))
@@ -29,9 +36,11 @@ function parse(v:unknown,scene:string,beforeId:string,afterId:string,beforeText:
       const observed:Dimension[]=[]; const seen=new Set<string>();
       for (const d of item.record.output.dimensions) {
         if (!object(d) || typeof d.dimension!=='string' || !Object.hasOwn(dimensions,d.dimension) || seen.has(d.dimension)
-          || !['A','B','equal','uncertain'].includes(String(d.stronger)) || !unique(beforeText,d.quote_a) || !unique(afterText,d.quote_b)
+          || !['A','B','equal','uncertain'].includes(String(d.stronger)) || typeof d.quote_a!=='string' || typeof d.quote_b!=='string'
           || typeof d.explanation!=='string' || !d.explanation.trim()) return null;
-        seen.add(d.dimension); observed.push(d as Dimension);
+        const ordered=orientQuotes(v.candidate_label,d.quote_a,d.quote_b);
+        if (!unique(beforeText,ordered.before_quote) || !unique(afterText,ordered.after_quote)) return null;
+        seen.add(d.dimension); observed.push({...d,...ordered} as Dimension);
       }
       critics.push({provider:item.record.provider as string,actual_model:item.record.actual_model,dimensions:observed});
     }
@@ -96,7 +105,7 @@ export function SemanticPairCheck({projectId,sceneId,beforeId,afterId,beforeText
     },4000);
     return ()=>window.clearTimeout(timer);
   },[task,path,sceneId,beforeId,afterId,beforeText,afterText,disabled]);
-  const status:Record<string,string>={queued:'В очереди',running:'Выполняется',succeeded:'Ответы сохранены',failed:'Проверка остановлена',unknown_remote_outcome:'Исход запроса неизвестен'};
+  const status:Record<string,string>={queued:'В очереди',running:'Выполняется',succeeded:'Ответы сохранены',failed:'Проверка остановлена',stale:'Контекст изменился',unknown_remote_outcome:'Исход запроса неизвестен'};
   return <section aria-label="Сравнение двумя моделями">
     <h4>Независимая сверка двумя моделями</h4>
     <p>Потребуются два вызова настроенных моделей; Google API для этого запуска запрещён. Результат носит рекомендательный характер: смысл и допуск к публикации не гарантируются, прежние проверки не переносятся.</p>
@@ -109,7 +118,7 @@ export function SemanticPairCheck({projectId,sceneId,beforeId,afterId,beforeText
         {task.status==='failed' && <p>Сверка остановлена. Автоматического повтора не будет.</p>}
         {task.critics.map(c=><details key={c.actual_model}><summary>{c.provider} · {c.actual_model}</summary>
           {c.dimensions.map(d=><div key={d.dimension}><strong>{dimensions[d.dimension]}</strong><p>{d.explanation}</p>
-            <p>Предыдущая версия: <q>{d.quote_a}</q></p><p>Текущая версия: <q>{d.quote_b}</q></p></div>)}
+            <p>Предыдущая версия: <q>{d.before_quote}</q></p><p>Текущая версия: <q>{d.after_quote}</q></p></div>)}
         </details>)}
       </>}
     </div>}

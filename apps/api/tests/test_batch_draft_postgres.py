@@ -115,6 +115,7 @@ def test_batch_archive_does_not_wait_for_busy_campaign(postgres):
     app = FastAPI()
     app.include_router(literature.router, prefix='/api/v1')
     app.include_router(campaigns.router, prefix='/api/v1')
+    app.include_router(branches.router, prefix='/api/v1')
     def override():
         with postgres() as db:
             yield db
@@ -124,9 +125,10 @@ def test_batch_archive_does_not_wait_for_busy_campaign(postgres):
         base = '/api/v1/projects/' + project['id']
         book = client.post(base + '/books', json={'title': 'Книга'}).json()
         chapter = client.post(base + '/books/' + book['id'] + '/chapters', json={'title': 'Глава'}).json()
+        branch = client.post(base + '/branches', json={'title': 'Черновики'}).json()
     campaign_id = literature.uid()
     with postgres.begin() as db:
-        db.add(campaigns.Campaign(id=campaign_id, project_id=project['id'], chapter_id=chapter['id'],
+        db.add(campaigns.Campaign(id=campaign_id, project_id=project['id'], chapter_id=chapter['id'], branch_id=branch['id'],
             request_key='synthetic', body_hash='synthetic', scene_ids=[], kind='write', status='cancelled',
             cursor=0, config_snapshot={'campaign_workflow_mode': 'batch_draft', 'batch_pins': []}))
     with postgres() as holder:

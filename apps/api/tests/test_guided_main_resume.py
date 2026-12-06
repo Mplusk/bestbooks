@@ -113,8 +113,12 @@ def test_guided_calls_real_verifier_and_rejects_missing_model_provenance(client)
         assert db.get(campaigns.Campaign, ids['campaign']).cursor == 0
 
 
-def test_http_accept_then_resume_with_unmocked_verifier_and_synthetic_traces(client):
-    """Both HTTP actions use the real guards; traces below are invented fixtures, not model calls."""
+@pytest.mark.parametrize('simulate_test_identities', [False, True])
+def test_http_accept_then_resume_with_unmocked_verifier_and_synthetic_traces(client, monkeypatch, simulate_test_identities):
+    """Fixtures retain transport=test; only identity guards are simulated in the positive path."""
+    if simulate_test_identities:
+        from semantic_test_identity import permit_test_identities
+        permit_test_identities(monkeypatch)
     ids = seed(client)
     with client.factory.begin() as db:
         scene = db.get(literature.Scene, ids['scene'])
@@ -149,7 +153,7 @@ def test_http_accept_then_resume_with_unmocked_verifier_and_synthetic_traces(cli
         ):
             bindings[role] = {'provider': provider, 'model': name}
             step = {'role': role, 'status': 'succeeded', 'provider': provider,
-                    'model': name, 'actual_model': name, 'transport': 'provider',
+                    'model': name, 'actual_model': name, 'transport': 'test',
                     'target_revision_id': revision_id, 'source_manifest_hash': source_hash,
                     'output': {'facts': []} if role == 'extractor' else {'findings': []}}
             if role == 'extractor':
@@ -162,6 +166,9 @@ def test_http_accept_then_resume_with_unmocked_verifier_and_synthetic_traces(cli
     url = f"/api/v1/projects/{ids['project']}/scenes/{ids['scene']}/accept"
     response = client.post(url, json={'expected_revision_id': revision_id,
                                     'check_id': ids['report'], 'expected_canon_head_id': None})
+    if not simulate_test_identities:
+        assert response.status_code == 409, response.text
+        return
     assert response.status_code == 200, response.text
     resumed = client.post('/api/v1/campaigns/' + ids['campaign'] + '/resume')
     assert resumed.status_code == 200, resumed.text

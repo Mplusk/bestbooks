@@ -46,10 +46,12 @@ def test_complete_and_uncertain_attempt_round_trip(tmp_path, monkeypatch):
             task = s.scalar(select(SemanticPairTask))
             revision = s.get(literature.Revision, scene['revision_id'])
             missing_branch_source = {**source, 'branch_id':'missing-branch'}
-            task.snapshot = build_source(project, scene['id'], 'missing-branch', revision, revision, revision.id, missing_branch_source)
+            s.execute(update(SemanticPairTask).where(SemanticPairTask.id==task.id).values(
+                snapshot=build_source(project, scene['id'], 'missing-branch', revision, revision, revision.id, missing_branch_source)))
         assert source_client.get(f'/api/v1/projects/{project}/archive-export?include_evidence=true').status_code == 409
         with source_factory.begin() as s:
-            s.scalar(select(SemanticPairTask)).snapshot = snapshot
+            task=s.scalar(select(SemanticPairTask))
+            s.execute(update(SemanticPairTask).where(SemanticPairTask.id==task.id).values(snapshot=snapshot))
         binding = {'provider':'fixture', 'model':'fixture', 'family':'test', 'credential_generation':1}
         routing = {'sequence':['continuity_reviewer'], 'bindings':{'continuity_reviewer':binding}}
         schema, prompt, payload = {'type':'object'}, 'system', '{}'

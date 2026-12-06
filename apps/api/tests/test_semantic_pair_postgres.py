@@ -2,9 +2,11 @@
 from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Barrier
+import time
 from types import SimpleNamespace
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from bookfactory import jobs, literature, semantic_pair_runner, semantic_pair_tasks, lqe_regression
 from bookfactory.db import get_db
 from test_postgres_integration import postgres  # noqa:F401
@@ -70,7 +72,8 @@ def test_edit_during_call_blocks_result_and_second_call(postgres,monkeypatch):
         release.set(); first.result(timeout=10)
     with postgres() as db:
         row=db.get(semantic_pair_tasks.SemanticPairTask,task)
-        assert row.status=='unknown_remote_outcome' and len(row.attempts)==1 and row.attempts[0]['state']=='reserved'
+        assert row.status=='stale' and len(row.attempts)==1 and row.attempts[0]['state']=='received_stale'
+        assert row.attempts[0]['record']['transport']=='test'
     assert calls==[1] and client.get(path+'/semantic-pair/'+task).json()['is_current'] is False
     client.close()
 
@@ -90,4 +93,34 @@ def test_two_different_keys_cannot_enqueue_same_pair(postgres,monkeypatch):
     with ThreadPoolExecutor(2) as pool:
         statuses=list(pool.map(submit,('key-1','key-2')))
     assert sorted(statuses)==[202,409]
+    client.close()
+
+
+def test_received_answer_waits_for_row_lock_without_repeating_provider(postgres,monkeypatch):
+    client,path,scene,task=build(postgres,monkeypatch); entered=Event(); release=Event(); calls=[]
+    def fake(binding,conn,role,source,instructions,previous,configuration):
+        calls.append(binding['model'])
+        if len(calls)==1:
+            entered.set(); assert release.wait(10)
+        return {'role':role,'status':'succeeded','provider':binding['provider'],'model':binding['model'],
+                'actual_model':binding['model'],'transport':'test','output':{},**semantic_pair_runner._manifest(source,configuration)}
+    monkeypatch.setattr(jobs,'call',fake)
+    with ThreadPoolExecutor(1) as pool:
+        worker=pool.submit(semantic_pair_tasks.execute,task)
+        assert entered.wait(10)
+        with postgres() as holder:
+            holder.scalar(select(semantic_pair_tasks.SemanticPairTask).where(
+                semantic_pair_tasks.SemanticPairTask.id==task).with_for_update())
+            release.set()
+            # First local lock attempt times out; the next must succeed after
+            # releasing the row without sending the model request again.
+            time.sleep(2.2)
+            assert not worker.done()
+            holder.rollback()
+        worker.result(timeout=15)
+    with postgres() as db:
+        row=db.get(semantic_pair_tasks.SemanticPairTask,task)
+        assert row.status=='succeeded' and len(row.attempts)==2
+        assert all(item['record']['transport']=='test' for item in row.attempts)
+    assert calls==['one','two']
     client.close()

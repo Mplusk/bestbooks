@@ -138,3 +138,16 @@ def get_stage_graph(run_id: str, db: Session = Depends(get_db)):
         return describe(run)
     except ValueError as exc:
         raise HTTPException(409, "Сохранённая последовательность запуска повреждена") from exc
+
+
+@router.get("/jobs/{run_id}/shadow-dag")
+def get_shadow_dag(run_id: str, db: Session = Depends(get_db)):
+    """Owner-only via router registration; never schedules or reuses work."""
+    from .shadow_dag import build
+    run = db.get(Run, run_id)
+    if not run:
+        raise HTTPException(404, "Запуск не найден")
+    try:
+        return build(run, describe(run))
+    except (ValueError,TypeError,KeyError,UnicodeEncodeError) as exc:
+        raise HTTPException(409, "Недостаточно данных для отображения графа") from exc

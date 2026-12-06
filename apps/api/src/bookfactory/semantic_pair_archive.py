@@ -11,6 +11,10 @@ FIELDS = ('id','project_id','scene_id','status','snapshot','routes','configurati
 
 def capture(row):
     package={'method':METHOD, **{key:copy.deepcopy(getattr(row,key)) for key in FIELDS}}
+    if hasattr(row,'snapshot_hash'):
+        from .semantic_pair_integrity import verify
+        verify(row)
+        package.update(body_hash=row.body_hash,snapshot_hash=row.snapshot_hash)
     verify_package(package)
     return package
 
@@ -18,50 +22,86 @@ def capture(row):
 def verify_package(data):
     """Reject corrupt local evidence; hashes do not authenticate its sender."""
     def reject(): raise ValueError('Повреждён архив семантического сравнения')
-    if not isinstance(data,dict) or set(data)!={'method',*FIELDS} or data.get('method')!=METHOD: reject()
+    if (not isinstance(data,dict) or set(data) not in ({'method',*FIELDS}, {'method',*FIELDS,'body_hash','snapshot_hash'})
+        or data.get('method')!=METHOD): reject()
     if any(not isinstance(data.get(k),str) or not data[k] or len(data[k])>128 for k in ('id','project_id','scene_id')): reject()
-    if data['status'] not in {'queued','running','succeeded','failed','unknown_remote_outcome'}: reject()
+    if data['status'] not in {'queued','running','succeeded','failed','stale','unknown_remote_outcome'}: reject()
     if type(data['created_at']) is not int or data['created_at']<0: reject()
     if data['error'] is not None and (not isinstance(data['error'],str) or len(data['error'])>160): reject()
     source,routes,config,attempts,result=(data[k] for k in ('snapshot','routes','configuration','attempts','result'))
     if not isinstance(source,dict) or not isinstance(routes,dict) or set(routes)!={'continuity_reviewer','style_reviewer'} or not isinstance(config,dict): reject()
+    if 'snapshot_hash' in data:
+        from .semantic_pair_integrity import fingerprint_fields
+        try:
+            if fingerprint_fields(data['project_id'],data['scene_id'],data['body_hash'],source,routes,config)!=data['snapshot_hash']: reject()
+        except (ValueError,TypeError,KeyError): reject()
     try:
         before=SimpleNamespace(id=source['before_revision_id'],scene_id=data['scene_id'],text=source['before_text'],
                                parent_id=None,sha256=source['before_sha256'])
         after=SimpleNamespace(id=source['after_revision_id'],scene_id=data['scene_id'],text=source['after_text'],
                               parent_id=before.id if before.id!=source['after_revision_id'] else None,sha256=source['after_sha256'])
         rebuilt=build_source(data['project_id'],data['scene_id'],source['branch_id'],before,after,after.id,source['context'])
+        label=source.get('blind_label','B')
+        if label not in {'A','B'}: reject()
+        if 'blind_label' in source: rebuilt['blind_label']=label
         if rebuilt!=source: reject()
         model_context=source['context'].get('semantic_model_context',{})
         if not isinstance(model_context,dict): reject()
-        pair=lqe_regression.blind_pair(before.text,after.text,[],model_context,'B')
+        pair=lqe_regression.blind_pair(before.text,after.text,[],model_context,label)
         hashes=semantic_pair_runner._manifest(pair,config)
     except (ValueError,KeyError,TypeError,AttributeError,UnicodeError): reject()
     if not isinstance(attempts,list) or len(attempts)>2: reject()
     roles=('continuity_reviewer','style_reviewer')
     identities=[]
     for index,item in enumerate(attempts):
-        if not isinstance(item,dict) or item.get('state') not in {'reserved','completed'}: reject()
-        if set(item)!=({'state','plan'} if item['state']=='reserved' else {'state','plan','record','comparison'}): reject()
-        if item['state']=='reserved' and index!=len(attempts)-1: reject()
+        if not isinstance(item,dict) or item.get('state') not in {'reserved','not_sent','raw_received','raw_late','received','received_stale','received_late','completed'}: reject()
+        fields=({'state','plan'} if item['state'] in {'reserved','not_sent'} else
+                {'state','plan','raw','raw_hash'} if item['state'] in {'raw_received','raw_late'} else
+                {'state','plan','record','record_hash'} if item['state'] in {'received','received_stale','received_late'} else
+                {'state','plan','record','comparison'})
+        if item['state'] not in {'raw_received','raw_late'} and ('raw' in item or 'raw_hash' in item):
+            fields=fields|{'raw','raw_hash'}
+        if 'wire' in item or 'wire_hash' in item:
+            fields=fields|{'wire','wire_hash'}
+        if 'delivery_fence' in item:
+            fields=fields|{'delivery_fence'}
+            if type(item['delivery_fence']) is not int or item['delivery_fence']<1: reject()
+        elif item['state'] in {'received_late','raw_late','raw_received','not_sent'}: reject()
+        if set(item)!=fields: reject()
+        if item['state']!='completed' and index!=len(attempts)-1: reject()
+        if item['state'] in {'received_late','raw_late'} and data['status']!='unknown_remote_outcome': reject()
+        if item['state']=='not_sent' and (data['status']!='failed' or not isinstance(item.get('wire'),dict)
+                                          or item['wire'].get('within_limit') is not False): reject()
         plan=item['plan']; binding=routes[roles[index]]
         if not isinstance(plan,dict) or not isinstance(binding,dict) or binding.get('provider') not in semantic_pair_runner.ALLOWED_PROVIDERS: reject()
         expected={'index':index,'source_manifest_hash':literature.manifest_hash(source),**hashes,
                   'route':binding,'method':'semantic-pair-advisory-v1'}
         if plan!=expected: reject()
+        if 'wire' in item:
+            from .semantic_raw_receipt import verify_wire
+            try: verify_wire(item['wire'],item['wire_hash'],plan)
+            except (ValueError,TypeError,KeyError): reject()
+        if 'raw' in item:
+            from .semantic_raw_receipt import verify as verify_raw
+            try: verify_raw(item['raw'],item['raw_hash'],plan,item.get('record'))
+            except (ValueError,TypeError,KeyError): reject()
+        if item['state'] in {'received','received_stale','received_late'}:
+            if not isinstance(item['record'],dict) or item['record_hash']!=literature.manifest_hash(item['record']): reject()
         if item['state']=='completed':
             record=item['record']
             if not isinstance(record,dict) or record.get('role')!=semantic_pair_runner.ROLE or any(record.get(k)!=v for k,v in hashes.items()): reject()
             identity=literature.scene_step_identity(SimpleNamespace(routing={'bindings':{semantic_pair_runner.ROLE:binding}}),semantic_pair_runner.ROLE,record)
-            if not identity: reject()
-            assessment=lqe_regression.evaluate_pair(before.text,after.text,[],'B',record.get('output'),require_fix=False)
+            from .lqe_independent import model_name
+            expected_model=model_name(binding.get('resolved_model') or binding.get('model'))
+            if not identity or not expected_model or model_name(record.get('actual_model'))!=expected_model: reject()
+            assessment=lqe_regression.evaluate_pair(before.text,after.text,[],label,record.get('output'),require_fix=False)
             if assessment.get('status')=='INCONCLUSIVE' or assessment!=item['comparison']: reject()
             identities.append(identity)
     if len(identities)==2 and not literature.distinct_scene_reviewers(*identities): reject()
     if data['status']=='succeeded':
         if len(identities)!=2 or not isinstance(result,dict): reject()
         expected={'method':'semantic-pair-advisory-v1','status':'needs_review','source':source,
-                  'evidence':[{key:value for key,value in item.items() if key!='state'} for item in attempts],
+                  'evidence':[{key:value for key,value in item.items() if key not in {'state','delivery_fence','raw','raw_hash','wire','wire_hash'}} for item in attempts],
                   'can_reuse_checks':False,'canonical':False}
         if result!=expected: reject()
     elif result is not None: reject()

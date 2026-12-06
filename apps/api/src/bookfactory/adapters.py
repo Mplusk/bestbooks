@@ -22,6 +22,13 @@ class ProviderError(Exception):
     """Sanitized failure code suitable for persistence and UI."""
 
 
+def _semantic_wire(self, adapter_kind, instruction, payload, schema, options):
+    """Optional semantic-only hook, before delivery and without headers."""
+    callback = getattr(self, 'on_semantic_wire', None)
+    if callback is not None:
+        callback(adapter_kind, instruction, payload, schema, options)
+
+
 def google_api_blocked():
     # Missing or unknown values fail closed. Only an explicit false enables it.
     return os.getenv("BOOKFACTORY_BLOCK_GOOGLE_API", "true").strip().lower() != "false"
@@ -238,6 +245,8 @@ class GigaChatAdapter:
                 {"role": "user", "content": payload}], "max_tokens": limit, "stream": stream}
         if schema:
             body["response_format"] = {"type": "json_schema", "schema": schema, "strict": True}
+        _semantic_wire(self, 'gigachat', instruction, payload, schema,
+                       {key:value for key,value in body.items() if key != 'messages'})
         headers = self.headers()
         provider_request_id = None
         def response_request_id(response):
@@ -282,6 +291,9 @@ class GigaChatAdapter:
                 raise ProviderError("empty_result")
             text = choices[0].get("message", {}).get("content") or ""
             finish, actual, ident, usage = choices[0].get("finish_reason"), result.get("model"), result.get("id"), result.get("usage") or {}
+        receipt = getattr(self, "on_semantic_raw_response", None)
+        if receipt is not None and isinstance(text, str):
+            receipt(Result(text, actual, ident, usage))
         if finish != "stop":
             raise ProviderError("incomplete")
         if not isinstance(text, str) or not text.strip():
@@ -345,6 +357,8 @@ class ChatCompletionsAdapter:
         body = {"model": model, "messages": [{"role": "system", "content": instruction},
                 {"role": "user", "content": payload}], "max_tokens": limit, "stream": stream,
                 **self.request_options(model, schema, stream)}
+        _semantic_wire(self, 'chat_completions', instruction, payload, schema,
+                       {key:value for key,value in body.items() if key != 'messages'})
         url = self.endpoint + "/chat/completions"
         if stream:
             chunks, usage, actual, ident, finish = [], {}, None, None, None
@@ -387,6 +401,9 @@ class ChatCompletionsAdapter:
                 raise ProviderError("safety_block")
             text = message.get("content") or ""
             finish, actual, ident, usage = choices[0].get("finish_reason"), result.get("model"), result.get("id"), result.get("usage") or {}
+        receipt = getattr(self, "on_semantic_raw_response", None)
+        if receipt is not None and isinstance(text, str):
+            receipt(Result(text, actual, ident, usage))
         if finish != "stop":
             raise self.incomplete(finish, actual, ident, usage)
         if not isinstance(text, str) or not text.strip():
@@ -597,6 +614,8 @@ class OpenAIAdapter:
                     "schema": schema,
                 }
             }
+        _semantic_wire(self, 'openai_responses', instruction, payload, schema,
+                       {key:value for key,value in args.items() if key not in {'instructions','input'}})
         if stream:
             with ExitStack() as stack:
                 events = request_hop(
@@ -617,6 +636,10 @@ class OpenAIAdapter:
                     raise ProviderError("unknown_remote_outcome") from exc
         else:
             response = request_hop(self, lambda: self.client.responses.create(**args), "responses")
+        receipt = getattr(self, "on_semantic_raw_response", None)
+        response_text = getattr(response, "output_text", None)
+        if receipt is not None and isinstance(response_text, str):
+            receipt(Result(response_text, getattr(response, "model", None), getattr(response, "id", None), {}))
         if response.status != "completed":
             raise ProviderError("incomplete")
         for item in response.output:

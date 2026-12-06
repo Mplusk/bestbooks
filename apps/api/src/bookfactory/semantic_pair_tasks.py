@@ -1,8 +1,9 @@
 """Private queued comparison; results remain advisory and non-portable."""
 import copy
+import secrets
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import JSON, ForeignKey, Integer, String, UniqueConstraint, select
+from sqlalchemy import JSON, ForeignKey, Integer, String, UniqueConstraint, event, inspect, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import jobs, literature, semantic_pair_runner, settings
@@ -20,6 +21,7 @@ class SemanticPairTask(Base):
     scene_id: Mapped[str] = mapped_column(ForeignKey('literature_scenes.id'), index=True)
     request_key: Mapped[str] = mapped_column(String(128))
     body_hash: Mapped[str] = mapped_column(String(64))
+    snapshot_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(32), index=True)
     snapshot: Mapped[dict] = mapped_column(JSON)
     routes: Mapped[dict] = mapped_column(JSON)
@@ -31,6 +33,23 @@ class SemanticPairTask(Base):
     due: Mapped[int] = mapped_column(Integer, index=True)
     lease: Mapped[int] = mapped_column(Integer)
     fence: Mapped[int] = mapped_column(Integer)
+
+
+@event.listens_for(SemanticPairTask, 'before_insert')
+def _freeze_comparison_before_insert(_mapper, _connection, row):
+    from .semantic_pair_integrity import fingerprint
+    computed=fingerprint(row)
+    if row.snapshot_hash is not None and row.snapshot_hash!=computed:
+        raise ValueError('Повреждён исходный снимок сравнения')
+    row.snapshot_hash=computed
+
+
+@event.listens_for(SemanticPairTask, 'before_update')
+def _prevent_comparison_snapshot_update(_mapper, _connection, row):
+    state=inspect(row)
+    if any(state.attrs[key].history.has_changes() for key in (
+        'id','created_at','project_id','scene_id','request_key','body_hash','snapshot','routes','configuration','snapshot_hash')):
+        raise ValueError('Исходные данные сравнения неизменяемы')
 
 
 class Start(BaseModel):
@@ -81,8 +100,13 @@ def _source(db, project_id, scene_id, before_id, after_id, branch_id):
 
 
 def _view(row, *, current=True):
+    from .semantic_pair_integrity import verify
+    try: verify(row)
+    except ValueError as exc: raise HTTPException(409, 'Исходный снимок сравнения повреждён') from exc
     return {'id':row.id, 'status':row.status, 'scene_id':row.scene_id,
             'before_revision_id':row.snapshot['before_revision_id'], 'after_revision_id':row.snapshot['after_revision_id'],
+            'candidate_label':row.snapshot.get('blind_label','B'),
+            'orientation_source':'random' if 'blind_label' in row.snapshot else 'legacy_fixed',
             'attempts':row.attempts if current else [], 'result':row.result if current else None, 'error':row.error,
             'is_current':current, 'historical_evidence_exists':bool(row.attempts),
             'can_reuse_checks':False, 'portable':False}
@@ -93,6 +117,7 @@ def _current_view(db, row):
     try:
         scene, _, _, source = _source(db,row.project_id,row.scene_id,row.snapshot['before_revision_id'],
                                       row.snapshot['after_revision_id'],row.snapshot['branch_id'])
+        if 'blind_label' in row.snapshot: source['blind_label']=row.snapshot['blind_label']
         config=settings.snapshot(db)
         config['limits']['values']['network_attempts']=1
         current=source==row.snapshot and _routes(db,row.project_id,scene.book_id)==row.routes and config==row.configuration
@@ -115,12 +140,30 @@ def start(project_id:str, scene_id:str, body:Start, idempotency_key:str=Header(m
     # purchased again under a fresh idempotency key.
     previous = db.scalars(select(SemanticPairTask).where(
         SemanticPairTask.project_id==project_id, SemanticPairTask.scene_id==scene_id,
-        SemanticPairTask.body_hash==key, SemanticPairTask.status.in_(('queued','running','unknown_remote_outcome','failed'))
-    )).all()
+        SemanticPairTask.body_hash==key, SemanticPairTask.status.in_(('queued','running','unknown_remote_outcome','failed','stale','succeeded'))
+    ).order_by(SemanticPairTask.created_at.desc(),SemanticPairTask.id.desc())).all()
+    retry_limits = None
     for existing in previous:
-        if existing.status != 'failed' or not isinstance(existing.attempts,list) or existing.attempts:
+        from .semantic_pair_integrity import verify
+        try: verify(existing)
+        except ValueError as exc: raise HTTPException(409, 'Исходный снимок сравнения повреждён') from exc
+        not_sent=(existing.status=='failed' and isinstance(existing.attempts,list) and len(existing.attempts)==1
+                  and isinstance(existing.attempts[0],dict) and existing.attempts[0].get('state')=='not_sent')
+        if not_sent:
+            if retry_limits is None:
+                retry_limits=copy.deepcopy(settings.snapshot(db).get('limits',{}).get('values',{}))
+                retry_limits['network_attempts']=1
+            if retry_limits==existing.configuration.get('limits',{}).get('values'):
+                raise HTTPException(409, 'Для нового запуска сначала измените лимиты контекста')
+            continue
+        if existing.status in {'queued','running','unknown_remote_outcome','stale'} or (existing.status == 'failed' and
+            (not isinstance(existing.attempts,list) or existing.attempts)):
             raise HTTPException(409, 'Проверка этой пары уже выполняется или её исход неизвестен; откройте задачу '+existing.id)
+    completed=next((item for item in previous if item.status=='succeeded'),None)
+    if completed:
+        return _current_view(db,completed)
     scene, _, _, source = _source(db, project_id, scene_id, body.before_revision_id, body.after_revision_id, body.branch_id)
+    source['blind_label']=secrets.choice(('A','B'))
     routes = _routes(db, project_id, scene.book_id)
     config = settings.snapshot(db)
     # A reservation represents exactly one delivery, never an adapter retry.
@@ -145,6 +188,11 @@ def execute(task_id):
     with SessionLocal.begin() as db:
         row=db.scalar(select(SemanticPairTask).where(SemanticPairTask.id==task_id).with_for_update(skip_locked=True))
         if not row or row.status!='queued': return
+        from .semantic_pair_integrity import verify
+        try: verify(row)
+        except ValueError:
+            row.status='failed'; row.error='Исходный снимок сравнения повреждён'; row.lease=0
+            return
         row.status='running'; row.fence+=1; row.lease=jobs.now()+99
         fence=row.fence
         snapshot, routes, config=copy.deepcopy(row.snapshot),copy.deepcopy(row.routes),copy.deepcopy(row.configuration)
@@ -153,8 +201,12 @@ def execute(task_id):
         row=db.get(SemanticPairTask,task_id)
         if not row or row.status!='running' or row.fence!=fence or row.snapshot!=snapshot or row.routes!=routes or row.configuration!=config:
             return False
+        from .semantic_pair_integrity import verify
+        try: verify(row)
+        except ValueError: return False
         try:
             scene, _, _, current=_source(db,project_id,scene_id,snapshot['before_revision_id'],snapshot['after_revision_id'],snapshot['branch_id'])
+            if 'blind_label' in snapshot: current['blind_label']=snapshot['blind_label']
             latest = settings.snapshot(db)
             latest['limits']['values']['network_attempts'] = 1
             return current==snapshot and _routes(db,project_id,scene.book_id)==routes and latest==config
@@ -165,14 +217,113 @@ def execute(task_id):
         with SessionLocal.begin() as db:
             row=db.scalar(select(SemanticPairTask).where(SemanticPairTask.id==task_id).with_for_update(skip_locked=True))
             if not row or not valid(db) or len(row.attempts)!=plan['index']: return False
-            row.attempts=[*row.attempts, {'state':'reserved','plan':plan}]
+            row.attempts=[*row.attempts, {'state':'reserved','plan':plan,'delivery_fence':fence}]
             return True
+    def capture_wire(plan, wire):
+        from .semantic_raw_receipt import verify_wire
+        checksum=literature.manifest_hash(wire)
+        verify_wire(wire,checksum,plan)
+        with SessionLocal.begin() as db:
+            row=db.scalar(select(SemanticPairTask).where(SemanticPairTask.id==task_id).with_for_update(skip_locked=True))
+            if (not row or not valid(db) or not row.attempts or row.attempts[-1].get('state')!='reserved'
+                or row.attempts[-1].get('plan')!=plan or row.attempts[-1].get('delivery_fence')!=fence
+                or 'wire' in row.attempts[-1] or 'wire_hash' in row.attempts[-1]): return False
+            row.attempts=[*row.attempts[:-1],{**row.attempts[-1],'wire':wire,'wire_hash':checksum}]
+            return True
+    def capture_raw(plan, raw):
+        from sqlalchemy import text
+        from sqlalchemy.exc import DBAPIError
+        if not isinstance(raw,dict) or not isinstance(raw.get('raw_response'),str): return False
+        from .semantic_raw_receipt import verify as verify_raw, MAX_RAW_RESPONSE_BYTES
+        try:
+            oversized=len(raw['raw_response'].encode('utf-8')) > MAX_RAW_RESPONSE_BYTES
+        except UnicodeError:
+            oversized=True
+        if not oversized:
+            verify_raw(raw, literature.manifest_hash(raw), plan)
+        for attempt in range(3):
+            try:
+                with SessionLocal.begin() as db:
+                    if db.get_bind().dialect.name=='postgresql': db.execute(text("SET LOCAL lock_timeout = '2s'"))
+                    row=db.scalar(select(SemanticPairTask).where(SemanticPairTask.id==task_id).with_for_update())
+                    from .semantic_pair_integrity import verify
+                    try: verify(row)
+                    except ValueError: return False
+                    if (not row or not row.attempts or row.attempts[-1].get('state')!='reserved'
+                        or row.attempts[-1].get('plan')!=plan or row.attempts[-1].get('delivery_fence')!=fence):
+                        return False
+                    late=(row.status=='unknown_remote_outcome' and row.fence==fence+1)
+                    if not late and (row.status!='running' or row.fence!=fence): return False
+                    if oversized:
+                        if not late:
+                            row.status='unknown_remote_outcome'; row.fence+=1; row.lease=0
+                        row.error='Ответ слишком велик или имеет неверную кодировку; содержимое не сохранено, повтор остановлен'
+                        return False
+                    wire={k:row.attempts[-1][k] for k in ('wire','wire_hash') if k in row.attempts[-1]}
+                    if raw.get('transport')=='provider' and set(wire)!={'wire','wire_hash'}: return False
+                    if wire:
+                        from .semantic_raw_receipt import verify_wire
+                        verify_wire(wire.get('wire'),wire.get('wire_hash'),plan)
+                    row.attempts=[*row.attempts[:-1],{'state':'raw_late' if late else 'raw_received',
+                        'plan':plan,'raw':raw,'raw_hash':literature.manifest_hash(raw),'delivery_fence':fence,**wire}]
+                    return not late
+            except DBAPIError:
+                if attempt==2: return False
+        return False
+    def capture(plan,record):
+        from sqlalchemy import text
+        from sqlalchemy.exc import DBAPIError
+        # Unlike preflight, capture takes no project lock. Briefly wait for the
+        # task row and retry only the local database write, never the provider.
+        for attempt in range(3):
+            try:
+                with SessionLocal.begin() as db:
+                    if db.get_bind().dialect.name=='postgresql': db.execute(text("SET LOCAL lock_timeout = '2s'"))
+                    row=db.scalar(select(SemanticPairTask).where(SemanticPairTask.id==task_id).with_for_update())
+                    from .semantic_pair_integrity import verify
+                    try: verify(row)
+                    except ValueError: return False
+                    if (not row or not row.attempts or row.attempts[-1].get('state') not in {'reserved','raw_received'}
+                        or row.attempts[-1].get('plan')!=plan or row.attempts[-1].get('delivery_fence')!=fence):
+                        return False
+                    late=(row.status=='unknown_remote_outcome' and row.fence==fence+1)
+                    if not late and (row.status!='running' or row.fence!=fence): return False
+                    raw = {k:row.attempts[-1][k] for k in ('raw','raw_hash') if k in row.attempts[-1]}
+                    wire = {k:row.attempts[-1][k] for k in ('wire','wire_hash') if k in row.attempts[-1]}
+                    from .semantic_raw_receipt import requires_receipt
+                    if requires_receipt(record) and set(raw)!={'raw','raw_hash'}: return False
+                    if requires_receipt(record) and set(wire)!={'wire','wire_hash'}: return False
+                    if raw:
+                        from .semantic_raw_receipt import verify as verify_raw
+                        verify_raw(raw.get('raw'),raw.get('raw_hash'),plan,record)
+                    row.attempts=[*row.attempts[:-1],{'state':'received_late' if late else 'received',
+                        'plan':plan,'record':record,'record_hash':literature.manifest_hash(record),'delivery_fence':fence,**raw,**wire}]
+                    # Preserve watchdog's unknown state and never validate a late response.
+                    return not late
+            except DBAPIError:
+                if attempt==2: return False
+        return False
     def finish(item):
         with SessionLocal.begin() as db:
             row=db.scalar(select(SemanticPairTask).where(SemanticPairTask.id==task_id).with_for_update(skip_locked=True))
-            if not row or not valid(db) or not row.attempts or row.attempts[-1].get('state')!='reserved' or row.attempts[-1].get('plan')!=item['plan']:
+            if not row or not valid(db):
+                raise semantic_pair_runner.Stale('Source changed before storing validated result')
+            if (not row.attempts or row.attempts[-1].get('state')!='received'
+                or row.attempts[-1].get('plan')!=item['plan'] or row.attempts[-1].get('record')!=item['record']
+                or row.attempts[-1].get('record_hash')!=literature.manifest_hash(item['record'])):
                 return False
-            row.attempts=[*row.attempts[:-1],{'state':'completed',**item}]
+            raw = {k:row.attempts[-1][k] for k in ('raw','raw_hash') if k in row.attempts[-1]}
+            wire = {k:row.attempts[-1][k] for k in ('wire','wire_hash') if k in row.attempts[-1]}
+            from .semantic_raw_receipt import requires_receipt
+            if requires_receipt(item['record']) and set(raw)!={'raw','raw_hash'}: return False
+            if requires_receipt(item['record']) and set(wire)!={'wire','wire_hash'}: return False
+            if raw:
+                from .semantic_raw_receipt import verify as verify_raw
+                verify_raw(raw.get('raw'),raw.get('raw_hash'),item['plan'],item['record'])
+            if wire:
+                from .semantic_raw_receipt import verify_wire
+                verify_wire(wire.get('wire'),wire.get('wire_hash'),item['plan'])
+            row.attempts=[*row.attempts[:-1],{'state':'completed',**item,'delivery_fence':fence,**raw,**wire}]
             return True
     try:
         with SessionLocal() as db:
@@ -187,15 +338,47 @@ def execute(task_id):
         with jobs.heartbeat(task_id,fence,model=SemanticPairTask):
             result=semantic_pair_runner.run(old,new,{'project_id':project_id,'scene_id':scene_id,
                 'branch_id':snapshot['branch_id'],'head_revision_id':snapshot['after_revision_id']},snapshot['context'],connections,
-                current=current,prepare=prepare,finish=finish,config=config)
+                current=current,prepare=prepare,capture=capture,capture_raw=capture_raw,capture_wire=capture_wire,finish=finish,config=config,
+                blind_label=snapshot.get('blind_label'))
         with SessionLocal.begin() as db:
             row=db.scalar(select(SemanticPairTask).where(SemanticPairTask.id==task_id).with_for_update(skip_locked=True))
             if row and valid(db) and len(row.attempts)==2 and all(x.get('state')=='completed' for x in row.attempts):
+                from .semantic_raw_receipt import verify as verify_raw, verify_wire, requires_receipt
+                for item in row.attempts:
+                    if requires_receipt(item.get('record')) and not {'raw','raw_hash'}.issubset(item):
+                        raise ValueError('Не сохранён исходный ответ')
+                    if requires_receipt(item.get('record')) and not {'wire','wire_hash'}.issubset(item):
+                        raise ValueError('Не сохранён исходный запрос')
+                    if 'raw' in item or 'raw_hash' in item:
+                        verify_raw(item.get('raw'),item.get('raw_hash'),item.get('plan'),item.get('record'))
+                    if 'wire' in item or 'wire_hash' in item:
+                        verify_wire(item.get('wire'),item.get('wire_hash'),item.get('plan'))
+                expected=[{k:v for k,v in item.items() if k not in {'state','delivery_fence','raw','raw_hash','wire','wire_hash'}}
+                          for item in row.attempts]
+                if not isinstance(result,dict) or result.get('evidence')!=expected:
+                    raise ValueError('Ответы изменились до фиксации результата')
                 row.status='succeeded'; row.result=result; row.lease=0
-            else: raise ValueError('stale at finish')
-    except Exception:
+            else: raise semantic_pair_runner.Stale('stale at finish')
+    except Exception as exc:
         with SessionLocal.begin() as db:
             row=db.scalar(select(SemanticPairTask).where(SemanticPairTask.id==task_id).with_for_update(skip_locked=True))
             if row and row.status=='running' and row.fence==fence:
-                row.status='unknown_remote_outcome' if any(a.get('state')=='reserved' for a in row.attempts) else 'failed'
-                row.error='Проверка остановлена; автоматический повтор выключен'; row.lease=0
+                if isinstance(exc,semantic_pair_runner.Stale):
+                    row.status='stale'
+                    row.attempts=[{**a,'state':'received_stale'} if a.get('state')=='received' else a for a in row.attempts]
+                elif (isinstance(exc,jobs.SemanticPreflightNotSent) and row.attempts and row.attempts[-1].get('state')=='reserved'
+                      and isinstance(row.attempts[-1].get('wire'),dict)
+                      and row.attempts[-1]['wire'].get('within_limit') is False):
+                    from .semantic_raw_receipt import verify_wire
+                    try:
+                        verify_wire(row.attempts[-1]['wire'],row.attempts[-1].get('wire_hash'),row.attempts[-1].get('plan'))
+                    except (ValueError,TypeError):
+                        row.status='unknown_remote_outcome'
+                    else:
+                        row.status='failed'
+                        row.attempts=[*row.attempts[:-1],{**row.attempts[-1],'state':'not_sent'}]
+                        row.error='Контекст с резервом ответа превышает лимит; вызов модели не выполнен'
+                else:
+                    row.status='unknown_remote_outcome' if any(a.get('state')=='reserved' for a in row.attempts) else 'failed'
+                if not row.error: row.error='Проверка остановлена; автоматический повтор выключен'
+                row.lease=0

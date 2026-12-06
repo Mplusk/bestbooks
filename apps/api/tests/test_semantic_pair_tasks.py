@@ -7,6 +7,8 @@ from semantic_test_identity import permit_test_identities
 
 
 def ready(site,monkeypatch):
+    # Most fixtures below use a fixed B comparison; dedicated tests exercise A/B.
+    monkeypatch.setattr(taskmod,'secrets',SimpleNamespace(choice=lambda _choices:'B'))
     client,mailbox,factory=site
     login(client,mailbox)
     project=client.post(P+'/projects',json={'title':'Мир'}).json()['id']
@@ -72,6 +74,327 @@ def test_unknown_after_reserved_attempt_is_not_replayed(site,monkeypatch):
     assert calls==[1] and data['status']=='unknown_remote_outcome' and data['attempts'][0]['state']=='reserved'
 
 
+def test_invalid_json_is_captured_before_parsing_and_survives_archive(site, monkeypatch, tmp_path):
+    import io, json, zipfile
+    from sqlalchemy import select
+    from bookfactory import capabilities
+    from bookfactory.adapters import Result
+    from bookfactory.history import ArchiveHistory
+    from test_restore_original_ids import client_for, post_archive
+
+    client,factory,path,body,routes=ready(site,monkeypatch)
+    task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'raw'},json=body).json()['id']
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
+    monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
+    monkeypatch.setattr(capabilities,'generation_limits',lambda *args,**kwargs:(64000,8000))
+    calls=[]
+    class MalformedTransport:
+        def count_tokens(self,*args): return 1
+        def generate(self,model,family,system,payload,limit,schema,stream=False):
+            calls.append(model)
+            return Result('неполный синтетический JSON {',model,'synthetic-response',{})
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _connection: MalformedTransport())
+    taskmod.execute(task)
+    taskmod.execute(task)
+    assert calls == ['one']
+    with factory() as db:
+        row=db.get(taskmod.SemanticPairTask,task)
+        assert row.status=='failed' and row.result is None and len(row.attempts)==1
+        attempt=row.attempts[0]
+        assert attempt['state']=='raw_received' and attempt['raw']['transport']=='test'
+        assert attempt['raw']['raw_response']=='неполный синтетический JSON {'
+        from bookfactory.semantic_pair_archive import capture
+        package=capture(row)
+    data=client.get(path.rsplit('/scenes/',1)[0]+'/archive-export?include_evidence=true')
+    assert data.status_code==200,data.text
+    target,engine=client_for(tmp_path/'raw-response.db')
+    try:
+        restored=post_archive(target,data.content)
+        assert restored.status_code==201,restored.text
+        from sqlalchemy.orm import Session
+        with Session(engine) as db:
+            assert db.get(taskmod.SemanticPairTask,task) is None
+            row=db.scalar(select(ArchiveHistory).where(ArchiveHistory.kind=='semantic_pair'))
+            assert row and row.data['archived_semantic_pair']==package
+        repeated=target.get('/api/v1/projects/'+package['project_id']+'/archive-export?include_evidence=true')
+        assert repeated.status_code==200,repeated.text
+        with zipfile.ZipFile(io.BytesIO(repeated.content)) as archive:
+            document=json.loads(archive.read('project.json'))
+            stored=next(h['data']['archived_semantic_pair'] for h in document['history'] if h['kind']=='semantic_pair')
+            assert stored==package
+    finally:
+        target.close(); engine.dispose()
+
+
+def test_real_call_preserves_raw_alongside_verified_synthetic_records(site, monkeypatch):
+    import json
+    from bookfactory import capabilities
+    from bookfactory.adapters import Result
+    from test_lqe_regression import passing_review
+
+    permit_test_identities(monkeypatch)
+    client,factory,path,body,routes=ready(site,monkeypatch)
+    task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'raw-success'},json=body).json()['id']
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
+    monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
+    monkeypatch.setattr(capabilities,'generation_limits',lambda *args,**kwargs:(64000,8000))
+    calls=[]
+    class SyntheticTransport:
+        def count_tokens(self,*args): return 1
+        def generate(self,model,family,system,payload,limit,schema,stream=False):
+            calls.append(model)
+            return Result(json.dumps(passing_review(json.loads(payload),'B'),ensure_ascii=False),model,'synthetic',{})
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _connection: SyntheticTransport())
+    taskmod.execute(task)
+    assert calls==['one','two']
+    with factory() as db:
+        row=db.get(taskmod.SemanticPairTask,task)
+        assert row.status=='succeeded' and len(row.attempts)==2
+        assert all(a['state']=='completed' and a['raw']['transport']=='test' and a['record']['transport']=='test' for a in row.attempts)
+        from bookfactory.semantic_pair_archive import capture
+        assert capture(row)['attempts']==row.attempts
+    data=client.get(path.rsplit('/scenes/',1)[0]+'/archive-export?include_evidence=true')
+    assert data.status_code==200,data.text
+
+
+def test_late_raw_is_saved_without_acceptance_or_retry(site, monkeypatch):
+    from bookfactory import capabilities
+    from bookfactory.adapters import Result
+
+    client,factory,path,body,routes=ready(site,monkeypatch)
+    task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'raw-late'},json=body).json()['id']
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
+    monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
+    monkeypatch.setattr(capabilities,'generation_limits',lambda *args,**kwargs:(64000,8000))
+    calls=[]
+    class LateTransport:
+        def count_tokens(self,*args): return 1
+        def generate(self,model,family,system,payload,limit,schema,stream=False):
+            calls.append(model)
+            with factory.begin() as db:
+                row=db.get(taskmod.SemanticPairTask,task)
+                row.status='unknown_remote_outcome'; row.fence+=1
+            return Result('поздний синтетический ответ',model,'synthetic',{})
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _connection: LateTransport())
+    taskmod.execute(task); taskmod.execute(task)
+    with factory() as db:
+        row=db.get(taskmod.SemanticPairTask,task)
+        assert calls==['one'] and row.status=='unknown_remote_outcome' and row.result is None
+        assert row.attempts[0]['state']=='raw_late' and row.attempts[0]['raw']['transport']=='test'
+        assert row.attempts[0]['raw']['raw_response']=='поздний синтетический ответ'
+        from bookfactory.semantic_pair_archive import capture
+        assert capture(row)['attempts'][0]['state']=='raw_late'
+
+
+@pytest.mark.parametrize('bad', ['invalid_json', 'length', 'identity', 'invalid_envelope', 'oversized', 'late'])
+def test_real_ollama_adapter_receipts_before_rejection(site, monkeypatch, bad):
+    import hashlib, json, httpx
+    from bookfactory import capabilities
+    from bookfactory.adapters import OllamaAdapter
+
+    client,factory,path,body,routes=ready(site,monkeypatch)
+    # Actual OpenAI-compatible adapters require this family; no provider is contacted.
+    for route in routes.values(): route.update(family='chatCompletions',input_limit=64000)
+    task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'adapter-raw'},json=body).json()['id']
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
+    monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
+    monkeypatch.setattr(capabilities,'generation_limits',lambda *args,**kwargs:(64000,8000))
+    calls=[]
+    payload='я' * (1024*1024//2 + 1) if bad=='oversized' else 'синтетический неполный ответ {'
+    def handle(request):
+        calls.append(request.url.path)
+        sent=json.loads(request.content)
+        with factory() as db:
+            attempt=db.get(taskmod.SemanticPairTask,task).attempts[-1]
+            assert attempt['state']=='reserved' and 'wire' in attempt
+            wire=attempt['wire']
+            assert wire['system_sha256']==hashlib.sha256(sent['messages'][0]['content'].encode()).hexdigest()
+            assert wire['payload_sha256']==hashlib.sha256(sent['messages'][1]['content'].encode()).hexdigest()
+            assert wire['internal_prompt_sha256']!=wire['system_sha256']
+            assert 'secret' not in json.dumps(wire)
+        if bad=='invalid_envelope': return httpx.Response(200,content=b'not-an-http-json-envelope')
+        if bad=='late':
+            with factory.begin() as db:
+                row=db.get(taskmod.SemanticPairTask,task)
+                row.status='unknown_remote_outcome'; row.fence+=1
+        return httpx.Response(200,json={'id':'synthetic','model':'other-model' if bad=='identity' else 'one',
+            'choices':[{'message':{'content':payload},'finish_reason':'length' if bad=='length' else 'stop'}]})
+    class TestOllama(OllamaAdapter):
+        def __init__(self): self.client=httpx.Client(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(jobs,'adapter',lambda _connection: TestOllama())
+    taskmod.execute(task); taskmod.execute(task)
+    with factory() as db:
+        row=db.get(taskmod.SemanticPairTask,task)
+        assert calls==['/v1/chat/completions'] and row.result is None
+        if bad in {'invalid_envelope','oversized'}:
+            assert row.status=='unknown_remote_outcome' and row.attempts[0]['state']=='reserved'
+            if bad=='oversized':
+                assert 'слишком велик' in row.error and 'raw' not in row.attempts[0]
+        elif bad=='late':
+            assert row.status=='unknown_remote_outcome' and row.attempts[0]['state']=='raw_late'
+            assert row.attempts[0]['raw']['raw_response']==payload and row.attempts[0]['raw']['transport']=='test'
+            from bookfactory.semantic_pair_archive import capture
+            assert capture(row)['attempts'][0]['state']=='raw_late'
+        else:
+            assert row.status=='failed' and row.attempts[0]['state']=='raw_received'
+            assert row.attempts[0]['raw']['raw_response']==payload and row.attempts[0]['raw']['transport']=='test'
+            if bad=='identity': assert row.attempts[0]['raw']['actual_model']=='other-model'
+            from bookfactory.semantic_pair_archive import capture
+            assert capture(row)['attempts'][0]['state']=='raw_received'
+
+
+@pytest.mark.parametrize('bad', ['raw','checksum','missing'])
+def test_corrupt_raw_cannot_become_successful_semantic_result(site,monkeypatch,bad):
+    import copy, json, httpx
+    from bookfactory import capabilities
+    from bookfactory.adapters import OllamaAdapter
+    from test_lqe_regression import passing_review
+    if bad=='missing':
+        # Exercise the production receipt-required policy while the synthetic
+        # adapter itself continues to identify its transport honestly as test.
+        from bookfactory import semantic_raw_receipt
+        monkeypatch.setattr(semantic_raw_receipt,'requires_receipt',lambda _record: True)
+
+    client,factory,path,body,routes=ready(site,monkeypatch)
+    for route in routes.values(): route.update(family='chatCompletions',input_limit=64000)
+    task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'raw-tamper'},json=body).json()['id']
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
+    monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
+    monkeypatch.setattr(capabilities,'generation_limits',lambda *args,**kwargs:(64000,8000))
+    calls=[]
+    def handle(request):
+        calls.append(request.url.path)
+        pair=json.loads(json.loads(request.content)['messages'][1]['content'])
+        output=json.dumps(passing_review(pair,'B'),ensure_ascii=False)
+        return httpx.Response(200,json={'id':'synthetic','model':'one','choices':[{'message':{'content':output},'finish_reason':'stop'}]})
+    class TamperedOllama(OllamaAdapter):
+        def __init__(self): self.client=httpx.Client(transport=httpx.MockTransport(handle))
+        def generate(self,*args,**kwargs):
+            result=super().generate(*args,**kwargs)
+            with factory.begin() as db:
+                row=db.get(taskmod.SemanticPairTask,task)
+                attempts=copy.deepcopy(row.attempts)
+                if bad=='raw': attempts[-1]['raw']['raw_response']='подмена'
+                elif bad=='checksum': attempts[-1]['raw_hash']='0'*64
+                else:
+                    attempts[-1].pop('raw'); attempts[-1].pop('raw_hash')
+                row.attempts=attempts
+            return result
+    monkeypatch.setattr(jobs,'adapter',lambda _connection: TamperedOllama())
+    taskmod.execute(task); taskmod.execute(task)
+    with factory() as db:
+        row=db.get(taskmod.SemanticPairTask,task)
+        assert calls==['/v1/chat/completions'] and row.status=='failed' and row.result is None
+        assert row.attempts[-1]['state']=='raw_received'
+        if bad!='missing': assert row.attempts[-1]['raw']['transport']=='test'
+    archive=client.get(path.rsplit('/scenes/',1)[0]+'/archive-export?include_evidence=true')
+    assert archive.status_code==409
+
+
+@pytest.mark.parametrize('context_cap',[1000,10000])
+def test_context_overflow_is_known_not_sent_and_retry_needs_new_limits(site,monkeypatch,context_cap):
+    import httpx
+    from bookfactory import capabilities, settings
+    from bookfactory.adapters import OllamaAdapter
+
+    client,factory,path,body,routes=ready(site,monkeypatch)
+    for route in routes.values(): route.update(family='chatCompletions',input_limit=64000)
+    first=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'overflow'},json=body)
+    assert first.status_code==202,first.text
+    task=first.json()['id']
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
+    monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
+    monkeypatch.setattr(capabilities,'generation_limits',lambda *args,**kwargs:(context_cap,1000))
+    calls=[]
+    def handle(request): calls.append(request.url.path); raise AssertionError('no request permitted')
+    class TestOllama(OllamaAdapter):
+        def __init__(self): self.client=httpx.Client(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(jobs,'adapter',lambda _connection: TestOllama())
+    taskmod.execute(task); taskmod.execute(task)
+    with factory() as db:
+        row=db.get(taskmod.SemanticPairTask,task)
+        assert not calls and row.status=='failed' and row.attempts[0]['state']=='not_sent'
+        assert row.attempts[0]['wire']['within_limit'] is False
+        assert 'вызов модели не выполнен' in row.error
+        from bookfactory.semantic_pair_archive import capture
+        assert capture(row)['attempts'][0]['state']=='not_sent'
+    same=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'overflow'},json=body)
+    assert same.status_code==202 and same.json()['id']==task and same.json()['status']=='failed'
+    assert client.post(path+'/semantic-pair',headers={'Idempotency-Key':'new-without-change'},json=body).status_code==409
+    original_snapshot=settings.snapshot
+    def increased_limits(db):
+        value=original_snapshot(db)
+        value['limits']['values']['context_tokens']+=1
+        return value
+    monkeypatch.setattr(settings,'snapshot',increased_limits)
+    after=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'new-with-change'},json=body)
+    assert after.status_code==202 and after.json()['id']!=task
+    archive=client.get(path.rsplit('/scenes/',1)[0]+'/archive-export?include_evidence=true')
+    assert archive.status_code==200,archive.text
+
+
+def test_same_error_after_http_is_not_misclassified_as_not_sent(site,monkeypatch):
+    import httpx
+    from bookfactory import capabilities
+    from bookfactory.adapters import OllamaAdapter, ProviderError
+
+    client,factory,path,body,routes=ready(site,monkeypatch)
+    for route in routes.values(): route.update(family='chatCompletions',input_limit=64000)
+    task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'spoof'},json=body).json()['id']
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
+    monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
+    monkeypatch.setattr(capabilities,'generation_limits',lambda *args,**kwargs:(64000,1000))
+    calls=[]
+    def handle(request): calls.append(request.url.path); return httpx.Response(400,json={'error':'synthetic'})
+    class TestOllama(OllamaAdapter):
+        def __init__(self): self.client=httpx.Client(transport=httpx.MockTransport(handle))
+        def generate(self,*args,**kwargs):
+            try: return super().generate(*args,**kwargs)
+            except ProviderError as exc: raise ProviderError('context_overflow_required') from exc
+    monkeypatch.setattr(jobs,'adapter',lambda _connection: TestOllama())
+    taskmod.execute(task); taskmod.execute(task)
+    with factory() as db:
+        row=db.get(taskmod.SemanticPairTask,task)
+        assert calls==['/v1/chat/completions'] and row.status=='unknown_remote_outcome'
+        assert row.attempts[0]['state']=='reserved' and row.attempts[0]['wire']['within_limit'] is True
+
+
+def test_late_answer_after_fence_loss_is_inert_and_does_not_clear_unknown(site,monkeypatch):
+    client,factory,path,body,routes=ready(site,monkeypatch)
+    task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'key'},json=body).json()['id']
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
+    monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
+    calls=[]
+    def fake(binding,conn,role,source,instructions,previous,configuration):
+        calls.append(1)
+        # Simulate watchdog fencing the worker after dispatch and before return.
+        with factory.begin() as db:
+            row=db.get(taskmod.SemanticPairTask,task); row.status='unknown_remote_outcome'; row.fence+=1
+        return {'role':role,'status':'succeeded','provider':binding['provider'],'model':binding['model'],
+                'actual_model':binding['model'],'transport':'test','output':{'late':'synthetic'},**semantic_pair_runner._manifest(source,configuration)}
+    monkeypatch.setattr(jobs,'call',fake)
+    taskmod.execute(task); taskmod.execute(task)
+    with factory() as db:
+        row=db.get(taskmod.SemanticPairTask,task)
+        assert row.status=='unknown_remote_outcome' and row.fence==2 and row.result is None
+        assert row.attempts[0]['state']=='received_late' and row.attempts[0]['delivery_fence']==1
+        assert row.attempts[0]['record']['output']=={'late':'synthetic'}
+        from bookfactory.semantic_pair_archive import capture
+        assert capture(row)['attempts'][0]['state']=='received_late'
+    assert calls==[1]
+
+
 def test_stale_revision_before_worker_does_not_call_model(site,monkeypatch):
     client,factory,path,body,routes=ready(site,monkeypatch)
     task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'key'},json=body).json()['id']
@@ -107,6 +430,90 @@ def test_new_key_cannot_repeat_active_or_unknown_pair(site,monkeypatch,status):
         if status=='failed': row.attempts=[{'state':'completed'}]
     response=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'another'},json=body)
     assert response.status_code==409 and task in response.json()['detail']
+
+
+def test_new_key_returns_successful_same_pair_without_new_task(site,monkeypatch):
+    client,factory,path,body,routes=ready(site,monkeypatch)
+    task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'key'},json=body).json()['id']
+    with factory.begin() as db:
+        db.get(taskmod.SemanticPairTask,task).status='succeeded'
+    response=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'another'},json=body)
+    assert response.status_code==202 and response.json()['id']==task and response.json()['status']=='succeeded'
+    with factory() as db:
+        from sqlalchemy import select
+        assert len(db.scalars(select(taskmod.SemanticPairTask)).all())==1
+
+
+def test_received_answer_is_preserved_inert_if_revision_changes_during_call(site,monkeypatch):
+    client,factory,path,body,routes=ready(site,monkeypatch)
+    task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'key'},json=body).json()['id']
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
+    monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
+    calls=[]
+    def fake(binding,conn,role,source,instructions,previous,configuration):
+        calls.append(binding['model'])
+        assert client.put(path,json={'text':'Изменено во время вызова.','expected_revision_id':body['after_revision_id']}).status_code==200
+        return {'role':role,'status':'succeeded','provider':binding['provider'],'model':binding['model'],
+                'actual_model':binding['model'],'transport':'test','output':{'synthetic':'response'},**semantic_pair_runner._manifest(source,configuration)}
+    monkeypatch.setattr(jobs,'call',fake)
+    taskmod.execute(task)
+    with factory() as db:
+        row=db.get(taskmod.SemanticPairTask,task)
+        assert row.status=='stale' and len(row.attempts)==1 and row.attempts[0]['state']=='received_stale'
+        assert row.attempts[0]['record']['output']=={'synthetic':'response'} and row.attempts[0]['record']['transport']=='test'
+        from bookfactory.semantic_pair_archive import capture
+        assert capture(row)['attempts'][0]['record']['output']=={'synthetic':'response'}
+    assert calls==['one']
+    data=client.get(path+'/semantic-pair/'+task).json()
+    assert not data['is_current'] and not data['can_reuse_checks'] and data['result'] is None
+
+
+def test_unexpected_actual_model_without_resolved_alias_is_rejected(site,monkeypatch):
+    permit_test_identities(monkeypatch)
+    client,factory,path,body,routes=ready(site,monkeypatch)
+    task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'key'},json=body).json()['id']
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
+    monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
+    calls=[]
+    def fake(binding,conn,role,source,instructions,previous,configuration):
+        calls.append(1)
+        return {'role':role,'status':'succeeded','provider':binding['provider'],'model':binding['model'],
+                'actual_model':'unexpected-model','transport':'test','output':{},**semantic_pair_runner._manifest(source,configuration)}
+    monkeypatch.setattr(jobs,'call',fake)
+    taskmod.execute(task)
+    with factory() as db:
+        row=db.get(taskmod.SemanticPairTask,task)
+        assert row.status=='failed' and row.attempts[0]['state']=='received' and row.result is None
+        assert row.attempts[0]['record']['actual_model']=='unexpected-model'
+    assert calls==[1]
+
+
+@pytest.mark.parametrize('when',['before','during'])
+def test_project_must_remain_active_before_each_delivery(site,monkeypatch,when):
+    client,factory,path,body,routes=ready(site,monkeypatch)
+    task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'key'},json=body).json()['id']
+    from bookfactory import literature
+    with factory() as db: project_id=db.get(taskmod.SemanticPairTask,task).project_id
+    def archive():
+        with factory.begin() as db: db.get(literature.Project,project_id).status='archived'
+    if when=='before': archive()
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
+    monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
+    calls=[]
+    def fake(binding,conn,role,source,instructions,previous,configuration):
+        calls.append(1); archive()
+        return {'role':role,'status':'succeeded','provider':binding['provider'],'model':binding['model'],
+                'actual_model':binding['model'],'transport':'test','output':{},**semantic_pair_runner._manifest(source,configuration)}
+    monkeypatch.setattr(jobs,'call',fake)
+    taskmod.execute(task)
+    with factory() as db:
+        row=db.get(taskmod.SemanticPairTask,task)
+        assert row.status==('failed' if when=='before' else 'stale')
+        if when=='during': assert row.attempts[0]['state']=='received_stale'
+    assert len(calls)==(0 if when=='before' else 1)
 
 
 def test_google_route_rejected_before_probe_or_provider_call(site,monkeypatch):

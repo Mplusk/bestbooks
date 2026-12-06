@@ -32,11 +32,13 @@ def test_candidate_requires_exact_request_and_live_origin(site, monkeypatch):
         old.steps = [extractor, dict(record)]
         assert finish_review_attempt(s, old, 4, record)
         old.status = 'succeeded'
+        plan = s.scalar(select(StageAttemptPlan).where(StageAttemptPlan.run_id == old_id))
+        marker = {'origin_run_id':old_id,'plan_id':plan.id,'stage_index':1}
         current = jobs.Run(id=literature.uid(),project_id=old.project_id,scene_id=old.scene_id,kind='review',
-                           body_hash='y'*64,status='running',stage=1,source=copy.deepcopy(old.source),
-                           routing=copy.deepcopy(old.routing),steps=[{**extractor, 'status':'reused',
+                           body_hash='y'*64,request_key='reuse-test',retry_of=old_id,status='running',stage=1,source=copy.deepcopy(old.source),
+                           routing={**copy.deepcopy(old.routing),'review_reuse':marker},steps=[{**extractor, 'status':'reused',
                                'origin_run_id':old_id, 'reused_for_manifest_hash':literature.manifest_hash(source)}])
-        s.add(current); current_id=current.id
+        s.add(current); s.flush(); review_reuse.create_intent(s,current,marker); current_id=current.id
     # Extraction's independent validator has a separate integration suite; this
     # fixture checks that the reviewer gate invokes it and checks the origin.
     monkeypatch.setattr(jobs, 'valid_reused_extraction', lambda db, run, step: step.get('origin_run_id') == old_id)
