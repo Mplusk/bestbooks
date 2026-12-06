@@ -167,6 +167,33 @@ def test_new_source_or_archived_project_blocks_before_stage(trace_job,monkeypatc
     assert calls==[]
 
 
+def test_extractor_answer_is_not_applied_when_scene_changes_during_call(trace_job,monkeypatch):
+    client,factory,project,_,old_id,_=trace_job
+    run_id,scene_id=start_local(client,factory,old_id,project)
+    jobs.execute.run(run_id)
+    with factory() as s:
+        old_revision=s.get(jobs.Run,run_id).source['scene_revision_id']
+    calls=[]
+    class Transport:
+        attempt_log=[]
+        def count_tokens(self,*_): return 1
+        def generate(self,model,family,*args,**kwargs):
+            calls.append('generate')
+            changed=client.put(P+f'/projects/{project}/scenes/{scene_id}',json={
+                'expected_revision_id':old_revision,'text':'Новая версия.'})
+            assert changed.status_code==200,changed.text
+            return Result(json.dumps({'facts':[]}), 'version-'+model,'fixture',{})
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _c:Transport())
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status=='paused_stale' and run.stage==1
+        assert not any(step.get('extraction') for step in run.steps)
+    assert client.get(P+f'/projects/{project}/scenes/{scene_id}').json()['revision_id'] != old_revision
+    assert calls==['generate']
+
+
 def test_local_evidence_is_inert_through_two_archive_restores(trace_job,tmp_path):
     client,factory,project,_,old_id,_=trace_job
     run_id,_=start_local(client,factory,old_id,project)
