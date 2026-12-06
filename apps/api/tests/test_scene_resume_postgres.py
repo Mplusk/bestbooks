@@ -133,6 +133,20 @@ def test_resume_validation_refreshes_connection_across_sessions(trace_job, monke
         assert cached.generation == 1
         assert not scene_resume.valid(reader, run, intent)
         assert cached.generation == 2
+    # A cached origin must also be refreshed: a different transaction can
+    # invalidate its completion before the materialized checkpoint executes.
+    with factory.begin() as writer:
+        writer.get(providers.Connection, connection_id).generation = 1
+    with factory() as reader:
+        run = reader.get(jobs.Run, new_id)
+        intent = reader.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id == new_id))
+        cached_origin = reader.get(jobs.Run, old_id)
+        assert cached_origin.status == 'succeeded'
+        with factory.begin() as writer:
+            writer.get(jobs.Run, old_id).status = 'paused_review'
+        assert cached_origin.status == 'succeeded'
+        assert not scene_resume.valid(reader, run, intent)
+        assert cached_origin.status == 'paused_review'
     jobs.execute.run(new_id)
     with factory() as db:
         current = db.get(jobs.Run, new_id)

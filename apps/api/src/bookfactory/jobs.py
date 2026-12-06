@@ -3178,7 +3178,8 @@ def execute(id):
                         # The accepted head is not part of current_run_source.
                         # Hold both rows until the response transaction commits.
                         if scene.accepted_revision_id!=accepted or head.accepted_revision_id!=accepted:
-                            r.status,r.error,r.lease='paused_stale','Принятая версия изменилась до применения ответа',0
+                            r.status='unknown_remote_outcome' if error=='unknown_remote_outcome' else 'paused_stale'
+                            r.error,r.lease='Принятая версия изменилась до применения ответа',0
                             log(db,r)
                             return
                         if role in {'continuity_reviewer','style_reviewer'}:
@@ -3196,7 +3197,8 @@ def execute(id):
                                'continuity_reviewer':scene_edit_provenance.valid_extraction_predecessor,
                                'style_reviewer':scene_edit_provenance.valid_continuity_predecessor}[role]
                         if not check(db,r,r.source,r.stage,fence,require_current=True):
-                            r.status,r.error,r.lease='paused_stale','Зависимости этапа изменились до применения ответа',0
+                            r.status='unknown_remote_outcome' if error=='unknown_remote_outcome' else 'paused_stale'
+                            r.error,r.lease='Зависимости этапа изменились до применения ответа',0
                             log(db,r)
                             return
         if provisional_accepted is not None:
@@ -3213,7 +3215,8 @@ def execute(id):
                 return
             if (project_guard.status!='active' or scene_guard.accepted_revision_id!=provisional_accepted[1]
                 or head_guard.accepted_revision_id!=provisional_accepted[2]):
-                r.status,r.error,r.lease='paused_stale','Принятая версия изменилась до применения ответа',0
+                r.status='unknown_remote_outcome' if error=='unknown_remote_outcome' else 'paused_stale'
+                r.error,r.lease='Принятая версия изменилась до применения ответа',0
                 log(db,r)
                 return
         pending = r.status
