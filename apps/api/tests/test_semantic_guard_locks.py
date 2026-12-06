@@ -53,6 +53,11 @@ def test_optional_capture_failure_rolls_back_only_evidence(tmp_path,monkeypatch)
 
 @pytest.mark.parametrize('busy', ['project', 'run'])
 def test_optional_capture_skips_busy_rows_before_flushing(postgres,monkeypatch,busy):
+    """Check only helper try-locks; this does not prove worker finalization.
+
+    Roll back the deliberately dirty Run while the holder is still locked:
+    committing it here could itself wait on PostgreSQL's Project FK lock.
+    """
     project,run_id=seed(postgres)
     monkeypatch.setattr(evidence,'RECORDING_ENABLED',True)
     calls=[]
@@ -67,12 +72,7 @@ def test_optional_capture_skips_busy_rows_before_flushing(postgres,monkeypatch,b
             # SQLAlchemy clears dirty state when begin_nested autoflushes. The
             # failed try-lock must leave this ordinary change unflushed.
             assert run in db.dirty
-            if busy == 'project':
-                # Finalization does not depend on capturing optional evidence.
-                db.commit()
-            else:
-                # Another transaction owns Run; never wait to write it.
-                db.rollback()
+            db.rollback()
             return result
     with ThreadPoolExecutor(1) as pool:
         with postgres.begin() as holder:
@@ -81,4 +81,4 @@ def test_optional_capture_skips_busy_rows_before_flushing(postgres,monkeypatch,b
             assert pool.submit(worker).result(timeout=5) is False
     assert calls == []
     with postgres() as db:
-        assert db.get(jobs.Run,run_id).status == ('succeeded' if busy == 'project' else 'running')
+        assert db.get(jobs.Run,run_id).status == 'running'
