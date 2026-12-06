@@ -20,8 +20,11 @@ from test_lqe_regression import passing_review
 @pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')
 @pytest.mark.parametrize('target',['extractor','continuity_reviewer','style_reviewer'])
 @pytest.mark.parametrize('change',['revision','accepted_head','archive','fact'])
-def test_late_postedit_response_is_only_history(trace_job,monkeypatch,change,target):
+@pytest.mark.parametrize('unknown',[False,True])
+def test_late_postedit_response_is_only_history(trace_job,monkeypatch,change,target,unknown):
     if change=='fact' and target=='extractor': pytest.skip('proposal not yet extracted')
+    if unknown and (target,change)!=('continuity_reviewer','fact'):
+        pytest.skip('unknown predecessor guard is tested once')
     from bookfactory import capabilities, permits, providers
     client,factory,project,_,old_id,_=trace_job
     with factory() as s:
@@ -49,6 +52,9 @@ def test_late_postedit_response_is_only_history(trace_job,monkeypatch,change,tar
             calls.append(model); n=len(calls)
             if n=={'extractor':3,'continuity_reviewer':4,'style_reviewer':5}[target]:
                 sent.set(); assert release.wait(10)
+                if unknown:
+                    from bookfactory.adapters import ProviderError
+                    raise ProviderError('unknown_remote_outcome')
             if n==1: output={'edits':[{'original':'свет','replacement':'цвет'}]}
             elif n==2:
                 pair=json.loads(payload); label='A' if pair['versions']['A']==edited else 'B'
@@ -89,16 +95,19 @@ def test_late_postedit_response_is_only_history(trace_job,monkeypatch,change,tar
         future.result(timeout=10)
     with factory() as s:
         run=s.get(jobs.Run,run_id)
-        assert run.stage==expected_stage and run.status in {'paused_stale','paused_review','cancelled'}
+        assert run.stage==expected_stage and run.status in ({'unknown_remote_outcome'} if unknown else {'paused_stale','paused_review','cancelled'})
         if change!='accepted_head': assert s.get(literature.Scene,scene['id']).accepted_revision_id==accepted
         rows=s.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
                        proof.SceneStageEvidence.fence==expected_stage)).all()
-        assert {r.kind for r in rows}=={'start','plan','dispatch','receipt'}
-        assert next(r for r in rows if r.kind=='receipt').data['response']['transport']=='test'
+        assert {r.kind for r in rows}==({'start','plan','dispatch'} if unknown else {'start','plan','dispatch','receipt'})
+        if not unknown:
+            assert next(r for r in rows if r.kind=='receipt').data['response']['transport']=='test'
 
 
-def test_legacy_provisional_response_stops_when_accepted_head_changes(trace_job,monkeypatch):
-    """Use a test transport; no pipeline feature flags or real provider."""
+@pytest.mark.parametrize('experimental',[False,True])
+@pytest.mark.parametrize('unknown',[False,True])
+def test_legacy_provisional_response_stops_when_accepted_head_changes(trace_job,monkeypatch,experimental,unknown):
+    """Test both paths; uncertain delivery must retain its unknown status."""
     import copy
     from bookfactory import capabilities, permits, providers
     client,factory,project,_,old_id,_=trace_job
@@ -133,6 +142,9 @@ def test_legacy_provisional_response_stops_when_accepted_head_changes(trace_job,
                 with factory.begin() as s:
                     branch=main_branch(s,project); head=s.get(BranchHead,(branch.id,scene['id']))
                     head.accepted_revision_id=base; s.get(literature.Scene,scene['id']).accepted_revision_id=base
+                if unknown:
+                    from bookfactory.adapters import ProviderError
+                    raise ProviderError('unknown_remote_outcome')
                 output={'facts':[{'subject':'письмо','predicate':'location','value':'полка',
                                   'quote':'На полке лежало письмо','modality':'narrated_observation'}]}
             return Result(json.dumps(output,ensure_ascii=False),model,'test-result')
@@ -142,19 +154,23 @@ def test_legacy_provisional_response_stops_when_accepted_head_changes(trace_job,
     with factory.begin() as s:
         original_run=s.get(jobs.Run,run_id); assert original_run.stage==3
         base=original_run.routing['provisional_base']
-        routing=copy.deepcopy(original_run.routing); routing.pop('scene_pipeline')
-        legacy=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene['id'],kind='review',
-            body_hash='9'*64,status='queued',stage=3,source=copy.deepcopy(original_run.source),
-            routing=routing,steps=copy.deepcopy(original_run.steps),fence=0)
-        s.add(legacy); legacy_id=legacy.id
-    monkeypatch.setattr(proof,'ENABLED',False)
-    monkeypatch.setattr(scene_edit_provenance,'ENABLED',False)
-    monkeypatch.setattr(scene_writer_provenance,'ENABLED',False)
+        if experimental:
+            legacy_id=run_id
+        else:
+            routing=copy.deepcopy(original_run.routing); routing.pop('scene_pipeline')
+            legacy=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene['id'],kind='review',
+                body_hash='9'*64,status='queued',stage=3,source=copy.deepcopy(original_run.source),
+                routing=routing,steps=copy.deepcopy(original_run.steps),fence=0)
+            s.add(legacy); legacy_id=legacy.id
+    if not experimental:
+        monkeypatch.setattr(proof,'ENABLED',False)
+        monkeypatch.setattr(scene_edit_provenance,'ENABLED',False)
+        monkeypatch.setattr(scene_writer_provenance,'ENABLED',False)
     jobs.execute.run(legacy_id)
     with factory() as s:
         run=s.get(jobs.Run,legacy_id)
         assert len(calls)==3
-        assert run.stage==3 and run.status=='paused_stale'
+        assert run.stage==3 and run.status==('unknown_remote_outcome' if unknown else 'paused_stale')
         assert not any(step.get('extraction') for step in run.steps)
 
 
