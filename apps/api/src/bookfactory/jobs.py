@@ -2767,6 +2767,15 @@ def execute(id):
                 raise HTTPException(409, "Google недоступен для этой проверки")
             branch_id = r.source.get("branch_id")
             if r.routing.get("provisional_base"):
+                if r.routing.get('scene_pipeline') == scene_pipeline_intent.METHOD:
+                    from .branches import Branch, BranchHead
+                    scene = db.scalar(select(literature.Scene).where(literature.Scene.id==r.scene_id,
+                        literature.Scene.project_id==r.project_id).with_for_update(skip_locked=True).execution_options(populate_existing=True))
+                    branch = db.scalar(select(Branch).where(Branch.project_id==r.project_id,Branch.is_main.is_(True)))
+                    head = (db.scalar(select(BranchHead).where(BranchHead.branch_id==branch.id,BranchHead.scene_id==r.scene_id)
+                            .with_for_update(skip_locked=True).execution_options(populate_existing=True)) if branch else None)
+                    if scene is None or head is None:
+                        return
                 scope.enter_context(lqe_edits.provisional(db, r))
             current = current_run_source(db, r)
             if current != r.source:
@@ -2804,6 +2813,14 @@ def execute(id):
         r.status, r.fence, r.lease = "running", r.fence + 1, now() + 90
         fence = r.fence
         r.preview = None
+        if (scene_stage_evidence.ENABLED and role in scene_stage_evidence.ROLES
+            and r.routing.get('scene_pipeline') == scene_pipeline_intent.METHOD):
+            try:
+                scene_stage_evidence.start_attempt(db,r,fence,role,binding)
+            except (ValueError,TypeError,KeyError,AttributeError,IndexError):
+                r.status,r.error,r.lease='paused_stale','Не подтверждён запуск этапа',0
+                log(db,r)
+                return
         log(db, r)
     retry_delay_seconds = None
     private_reuse = None
@@ -2917,6 +2934,35 @@ def execute(id):
                 else:
                     r.status, r.error, r.lease = 'paused_review', 'Проект архивирован; повторная проверка остановлена', 0
                     log(db, r)
+                    return
+        pipeline_intent = db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+            scene_pipeline_intent.ScenePipelineIntent.run_id == r.id))
+        if pipeline_intent is not None or (isinstance(r.routing,dict) and 'scene_pipeline' in r.routing):
+            # Run is already locked: never wait for a Project which might be
+            # held by a transaction waiting for this Run. A lost race leaves
+            # the Run running; the dispatcher records unknown outcome rather
+            # than automatically delivering the response again.
+            project = db.scalar(select(literature.Project).where(literature.Project.id == r.project_id)
+                                .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+            if project is None:
+                return
+            if project.status != 'active' or not scene_pipeline_intent.valid(db,r,pipeline_intent):
+                r.status = 'unknown_remote_outcome' if error == 'unknown_remote_outcome' else 'paused_stale'
+                r.error = 'Проект архивирован или снимок запуска изменился до применения ответа'
+                r.lease = 0
+                log(db,r)
+                return
+            if role in {'writer', *PAIRS}:
+                # save_ai_draft/provisional otherwise wait for scene/head
+                # under Run+Project while an author path can hold those rows
+                # in the opposite order. Do not write anything on contention.
+                from .branches import Branch, BranchHead
+                scene = db.scalar(select(literature.Scene).where(literature.Scene.id==r.scene_id,
+                    literature.Scene.project_id==r.project_id).with_for_update(skip_locked=True).execution_options(populate_existing=True))
+                branch = db.scalar(select(Branch).where(Branch.project_id==r.project_id,Branch.is_main.is_(True)))
+                head = (db.scalar(select(BranchHead).where(BranchHead.branch_id==branch.id,BranchHead.scene_id==r.scene_id)
+                        .with_for_update(skip_locked=True).execution_options(populate_existing=True)) if branch else None)
+                if scene is None or head is None:
                     return
         pending = r.status
         if error == "local_capacity":
@@ -3061,6 +3107,12 @@ def execute(id):
                             report = (lqe_edits.stage(db, r, record) if role == "editor"
                                       else lqe_edits.compare(db, r, record))
                             record["regression"] = report
+                            if (role == 'editor' and report['status'] == 'PENDING' and scene_stage_evidence.ENABLED
+                                and r.routing.get('scene_pipeline') == scene_pipeline_intent.METHOD):
+                                try:
+                                    scene_stage_evidence.capture_edit_candidate(db,r,fence,record)
+                                except (ValueError,TypeError,KeyError,AttributeError) as exc:
+                                    raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
                             if report["status"] in {"REVIEW", "REJECT"}:
                                 r.steps = [*r.steps[:-1], dict(record)]
                                 # Full evidence stays on the step. PostgreSQL limits the
@@ -3082,6 +3134,18 @@ def execute(id):
                                 return
                             if report["status"] == "PASS":
                                 edit = lqe_edits.editor_step(r)
+                                old_source = r.source
+                                old_scene = db.get(literature.Scene,r.scene_id)
+                                old_accepted = old_scene.accepted_revision_id if old_scene else None
+                                regression_candidate = None
+                                if (scene_stage_evidence.ENABLED
+                                    and r.routing.get('scene_pipeline') == scene_pipeline_intent.METHOD):
+                                    if role != 'regression_previous':
+                                        raise HTTPException(409,'CHECKPOINT_INTEGRITY')
+                                    try:
+                                        regression_candidate=scene_stage_evidence.capture_first_regression(db,r,fence,record)
+                                    except (ValueError,TypeError,KeyError,AttributeError,IndexError) as exc:
+                                        raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
                                 r.routing = {**r.routing, "provisional_base": r.routing.get("provisional_base", rev)}
                                 record["result_revision_id"] = literature.save_ai_draft(
                                     db, r.project_id, r.scene_id, rev, edit["candidate"], edit["provider"], branch_id,
@@ -3092,6 +3156,11 @@ def execute(id):
                                     ))
                                 r.steps = [*r.steps[:-1], dict(record)]
                                 r.source = scene_context(db, r.project_id, r.scene_id, branch_id)
+                                if regression_candidate is not None:
+                                    try:
+                                        scene_stage_evidence.capture_edit_transition(db,r,fence,record,old_source,old_accepted,regression_candidate)
+                                    except (ValueError,TypeError,KeyError,AttributeError) as exc:
+                                        raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
                                 more = [*PIPELINES["review"], *specialists.passes(r.routing["bindings"]), "quality", "quality_verifier"]
                                 if r.routing.get('scene_pipeline') == 'local-preflight-v1':
                                     from .scene_pipeline_preflight import ROLE
@@ -3101,6 +3170,9 @@ def execute(id):
                             r.routing = {**r.routing, "sequence": [*r.routing["sequence"], *more]}
                         r.steps = [*r.steps[:-1], dict(record)]
                     elif role == "writer":
+                        previous_source = r.source
+                        old_scene = db.get(literature.Scene, r.scene_id)
+                        old_accepted = old_scene.accepted_revision_id if old_scene else None
                         if r.source["text"].strip():
                             raise HTTPException(409, "Existing prose requires review")
                         if any(
@@ -3125,6 +3197,12 @@ def execute(id):
                         )
                         r.steps = [*r.steps[:-1], dict(record)]
                         r.source = scene_context(db, r.project_id, r.scene_id, branch_id)
+                        if (scene_stage_evidence.ENABLED
+                            and r.routing.get('scene_pipeline') == scene_pipeline_intent.METHOD):
+                            try:
+                                scene_stage_evidence.capture_writer_transition(db,r,fence,record,previous_source,old_accepted)
+                            except (ValueError,TypeError,KeyError,AttributeError) as exc:
+                                raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
                     elif role == "extractor":
                         checked = literature.save_ai_extractions(
                             db, r.project_id, r.scene_id, rev, record["output"]["facts"], branch_id

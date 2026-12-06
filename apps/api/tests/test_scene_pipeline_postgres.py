@@ -15,7 +15,7 @@ from bookfactory.branches import BranchHead
 from test_postgres_integration import postgres  # noqa:F401
 
 
-def seed(factory,full_context=False,role='extractor'):
+def seed(factory,full_context=False,role='extractor',queued=False):
     with factory() as s:
         project=literature.create_project(literature.ProjectCreate(title='Мир'),s)['id']
         book=literature.create_book(project,literature.BookCreate(title='Книга'),s)['id']
@@ -26,9 +26,10 @@ def seed(factory,full_context=False,role='extractor'):
         routing={'scene_pipeline':'local-preflight-v1','sequence':([scene_pipeline_preflight.ROLE,'extractor'] if role=='extractor' else [role]),
                  'bindings':{role:{'provider':'ollama','model':'model-a','family':'test','fallbacks':[]}},'configuration':{}}
         run=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene['id'],kind='review',
-                     body_hash='a'*64,status=('queued' if role=='extractor' else 'running'),
-                     fence=(0 if role=='extractor' else 1),stage=0,source=source,routing=routing,steps=[])
+                     body_hash='a'*64,status=('queued' if role=='extractor' or queued else 'running'),
+                     fence=(0 if role=='extractor' or queued else 1),stage=0,source=source,routing=routing,steps=[])
         s.add(run); s.flush(); scene_pipeline_intent.attach(s,run)
+        if role!='extractor' and not queued: proof.start_attempt(s,run,1,role,routing['bindings'][role])
         run_id=run.id; s.commit()
         return project,run_id
 
@@ -103,6 +104,99 @@ def test_changed_scene_after_delivery_does_not_apply_old_answer(postgres,monkeyp
         assert not any(step.get('extraction') for step in run.steps)
 
 
+def test_busy_project_after_response_never_waits_or_applies(postgres,monkeypatch):
+    from bookfactory import capabilities, permits, providers
+    project,run_id=seed(postgres,full_context=True)
+    monkeypatch.setattr(jobs,'SessionLocal',postgres)
+    monkeypatch.setattr(jobs,'heartbeat',lambda *_:nullcontext())
+    monkeypatch.setattr(permits,'permit',lambda *_:nullcontext())
+    monkeypatch.setattr(providers,'require_operation',lambda *_a,**_k:None)
+    monkeypatch.setattr(capabilities,'observe',lambda *_a,**_k:None)
+    monkeypatch.setattr(jobs,'get_binding',lambda *_:(SimpleNamespace(id='synthetic',provider='ollama',generation=1),None,'test'))
+    sent=Event(); release=Event()
+    def fake_call(binding,connection,role,source,*args,**kwargs):
+        sent.set()
+        assert release.wait(5)
+        return {'role':role,'status':'succeeded','provider':'ollama','model':'model-a',
+                'actual_model':'model-a','transport':'test','output':{'facts':[]}}
+    monkeypatch.setattr(jobs,'call',fake_call)
+    jobs.execute.run(run_id)
+    with ThreadPoolExecutor(1) as pool:
+        future=pool.submit(jobs.execute.run,run_id)
+        try:
+            assert sent.wait(5)
+            with postgres.begin() as holder:
+                assert holder.scalar(select(literature.Project).where(literature.Project.id==project).with_for_update())
+                release.set()
+                future.result(timeout=5)
+        finally:
+            release.set()
+    with postgres() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status=='running' and run.stage==1
+        assert not any(step.get('role')=='extractor' for step in run.steps)
+
+
+@pytest.mark.parametrize('role',['writer','regression_previous'])
+@pytest.mark.parametrize('locked_kind',['scene','head'])
+def test_busy_draft_rows_after_response_never_wait_or_apply(postgres,monkeypatch,role,locked_kind):
+    from bookfactory import capabilities, lqe_edits, permits, providers
+    project,run_id=seed(postgres,full_context=True,role=role,queued=True)
+    monkeypatch.setattr(jobs,'SessionLocal',postgres)
+    monkeypatch.setattr(jobs,'heartbeat',lambda *_:nullcontext())
+    monkeypatch.setattr(permits,'permit',lambda *_:nullcontext())
+    monkeypatch.setattr(providers,'require_operation',lambda *_a,**_k:None)
+    monkeypatch.setattr(capabilities,'observe',lambda *_a,**_k:None)
+    monkeypatch.setattr(lqe_edits,'comparison_input',lambda *_:{})
+    monkeypatch.setattr(jobs,'get_binding',lambda *_:(SimpleNamespace(id='synthetic',provider='ollama',generation=1),None,'test'))
+    with postgres() as s: scene_id=s.get(jobs.Run,run_id).scene_id
+    sent=Event(); release=Event()
+    def fake_call(binding,connection,actual_role,source,*args,**kwargs):
+        sent.set()
+        assert release.wait(5)
+        return {'role':actual_role,'status':'succeeded','provider':'ollama','model':'model-a',
+                'actual_model':'model-a','transport':'test','output':'Черновик' if actual_role=='writer' else {}}
+    monkeypatch.setattr(jobs,'call',fake_call)
+    with ThreadPoolExecutor(1) as pool:
+        future=pool.submit(jobs.execute.run,run_id)
+        try:
+            assert sent.wait(5)
+            with postgres.begin() as holder:
+                model=literature.Scene if locked_kind=='scene' else BranchHead
+                field=literature.Scene.id if locked_kind=='scene' else BranchHead.scene_id
+                assert holder.scalar(select(model).where(field==scene_id).with_for_update())
+                release.set()
+                future.result(timeout=5)
+        finally:
+            release.set()
+    with postgres() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status=='running' and run.stage==0 and run.steps==[]
+
+
+@pytest.mark.parametrize('locked_kind',['scene','head'])
+def test_busy_draft_rows_before_provisional_never_call_model(postgres,monkeypatch,locked_kind):
+    from bookfactory import providers
+    project,run_id=seed(postgres,full_context=True,role='regression_previous',queued=True)
+    with postgres.begin() as s:
+        run=s.get(jobs.Run,run_id); scene_id=run.scene_id
+        run.routing={**run.routing,'provisional_base':run.source['scene_revision_id']}
+    monkeypatch.setattr(jobs,'SessionLocal',postgres)
+    monkeypatch.setattr(providers,'require_operation',lambda *_a,**_k:None)
+    monkeypatch.setattr(jobs,'get_binding',lambda *_:(SimpleNamespace(id='synthetic',provider='ollama',generation=1),None,'test'))
+    calls=[]; monkeypatch.setattr(jobs,'call',lambda *_a,**_k:calls.append('network'))
+    with ThreadPoolExecutor(1) as pool:
+        with postgres.begin() as holder:
+            model=literature.Scene if locked_kind=='scene' else BranchHead
+            field=literature.Scene.id if locked_kind=='scene' else BranchHead.scene_id
+            assert holder.scalar(select(model).where(field==scene_id).with_for_update())
+            pool.submit(jobs.execute.run,run_id).result(timeout=5)
+    with postgres() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status=='queued' and run.stage==0 and run.steps==[]
+    assert calls==[]
+
+
 def test_receipt_serializes_with_archive_without_waiting_on_project_or_run(postgres,monkeypatch):
     project,run_id=seed(postgres,full_context=True,role='editor')
     monkeypatch.setattr(jobs,'SessionLocal',postgres)
@@ -129,7 +223,7 @@ def test_receipt_serializes_with_archive_without_waiting_on_project_or_run(postg
         assert future.result(timeout=5) is True
     with postgres() as s:
         assert {r.kind for r in s.scalars(select(proof.SceneStageEvidence).where(
-            proof.SceneStageEvidence.run_id==run_id))}=={'plan','dispatch','receipt'}
+            proof.SceneStageEvidence.run_id==run_id))}=={'start','plan','dispatch','receipt'}
 
 
 def test_receipt_is_written_while_project_and_run_are_locked(postgres,monkeypatch):
@@ -165,7 +259,7 @@ def test_wire_rechecks_busy_project_after_dispatch_without_sending(postgres,monk
             assert 'source changed before transport' in pool.submit(attempt).result(timeout=5)
     with postgres() as s:
         assert {r.kind for r in s.scalars(select(proof.SceneStageEvidence).where(
-            proof.SceneStageEvidence.run_id==run_id))}=={'plan','dispatch'}
+            proof.SceneStageEvidence.run_id==run_id))}=={'start','plan','dispatch'}
 
 
 @pytest.mark.parametrize('locked_kind',['scene','head'])

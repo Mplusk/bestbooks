@@ -17,7 +17,45 @@ from .archive_evidence import check_sensitive
 from .db import Base
 
 ENABLED = False
-ROLES = frozenset({'editor', 'regression_previous', 'regression_original'})
+ROLES = frozenset({'writer', 'editor', 'regression_previous', 'regression_original'})
+KINDS = frozenset({'start','plan','dispatch','wire','receipt','edit_candidate','regression','transition'})
+
+
+def stable_writer_context(source):
+    # Keep every context field unless its change is verified separately below.
+    # New or text-derived fields fail closed until an explicit verifier exists.
+    derived={'text','scene_revision_id','provider','style_scene_word_count','ollama_author'}
+    return {key:value for key,value in source.items() if key not in derived}
+
+
+def verified_writer_fields(before,after,before_revision,after_revision,author):
+    from .lqe_independent import model_name
+    def count(text):
+        return sum(any(character.isalnum() for character in token) for token in text.split())
+    if (before.get('provider')!=before_revision.provider or after.get('provider')!=after_revision.provider
+        or after_revision.provider!=author.get('provider')
+        or before.get('style_scene_word_count')!=count(before_revision.text)
+        or after.get('style_scene_word_count')!=count(after_revision.text)):
+        return False
+    attributed=after.get('ollama_author')
+    if attributed is not None:
+        expected={'model':model_name(author.get('model')),'actual_model':model_name(author.get('actual_model'))}
+        if after_revision.provider!='ollama' or attributed!=expected or not all(expected.values()): return False
+    return True
+
+
+def matching_actual_model(plan,raw):
+    from .lqe_independent import model_name
+    binding=plan.get('binding') if isinstance(plan,dict) else None
+    if not isinstance(binding,dict) or not isinstance(raw,dict): return False
+    expected=binding.get('resolved_model') or binding.get('model')
+    return bool(model_name(expected) and model_name(expected)==model_name(raw.get('actual_model')))
+
+
+def _main_head(db,project_id,scene_id):
+    from .branches import Branch, BranchHead
+    branch=db.scalar(select(Branch).where(Branch.project_id==project_id,Branch.is_main.is_(True)))
+    return db.get(BranchHead,(branch.id,scene_id)) if branch else None
 
 
 def archive_receipt_lock(db, project_id, *, wait):
@@ -59,6 +97,8 @@ def _hashes(payload, prompt, schema):
 
 
 def _append(db, project_id, run_id, fence, kind, value):
+    if kind not in KINDS:
+        raise ValueError('Unsupported scene stage evidence type')
     check_sensitive(value)
     row=SceneStageEvidence(project_id=project_id,run_id=run_id,fence=fence,kind=kind,
                            data=copy.deepcopy(value),data_hash=literature.manifest_hash(value))
@@ -82,12 +122,21 @@ def _checked_origin(db, plan, delivery):
     """
     from . import jobs
     run=db.get(jobs.Run,plan.run_id)
+    start=_checked_row(db,plan.run_id,plan.fence,'start')
     intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
         scene_pipeline_intent.ScenePipelineIntent.run_id==plan.run_id))
     p=plan.data; routing=p.get('routing'); source=p.get('source'); binding=p.get('binding')
-    if (not run or not intent or not isinstance(intent.intent,dict) or not isinstance(routing,dict)
+    if (set(p)!={'method','project_id','run_id','scene_id','revision_id','stage_index','fence','role','intent_id',
+                 'intent_hash','source','routing','binding','accepted_revision_id','predecessor_snapshot','payload',
+                 'prompt','schema','request_builder_sha256','request_hash','prompt_hash','schema_hash'}
+        or p.get('method')!='scene-stage-plan-v1' or not isinstance(p.get('payload'),str)
+        or not isinstance(p.get('prompt'),str) or (p.get('schema') is not None and not isinstance(p['schema'],dict))
+        or not isinstance(p.get('request_builder_sha256'),str) or len(p['request_builder_sha256'])!=64
+        or any(c not in '0123456789abcdef' for c in p['request_builder_sha256'])
+        or any(p.get(k)!=v for k,v in _hashes(p['payload'],p['prompt'],p['schema']).items())
+        or not run or not intent or not isinstance(intent.intent,dict) or not isinstance(routing,dict)
         or not isinstance(source,dict) or not isinstance(binding,dict)
-        or plan.project_id!=run.project_id or delivery.project_id!=run.project_id
+        or plan.project_id!=run.project_id or delivery.project_id!=run.project_id or start.project_id!=run.project_id
         or intent.project_id!=run.project_id or intent.run_id!=run.id
         or literature.manifest_hash(intent.intent)!=intent.intent_hash
         or intent.intent.get('method')!=scene_pipeline_intent.METHOD
@@ -101,6 +150,13 @@ def _checked_origin(db, plan, delivery):
         or intent.intent.get('run_id')!=run.id or source!=intent.intent.get('initial_source')
         or delivery.data.get('plan_id')!=plan.id or delivery.data.get('plan_hash')!=plan.data_hash):
         raise ValueError('Scene stage evidence does not belong to this run')
+    expected_start={'method':'scene-stage-start-v1','project_id':run.project_id,'run_id':run.id,'scene_id':run.scene_id,
+        'fence':plan.fence,'stage_index':p.get('stage_index'),'role':p.get('role'),'intent_id':intent.id,
+        'intent_hash':intent.intent_hash,'body_hash':run.body_hash,'accepted_revision_id':p.get('accepted_revision_id'),
+        'source':source,'routing':routing,
+        'binding':binding,'predecessor_snapshot':p.get('predecessor_snapshot')}
+    if start.data!=expected_start:
+        raise ValueError('Scene stage attempt has no matching immutable start')
     initial=intent.intent.get('initial_routing'); sequence=routing.get('sequence'); stage=p.get('stage_index')
     if (not isinstance(initial,dict) or not isinstance(initial.get('sequence'),list)
         or not isinstance(sequence,list) or type(stage) is not int or stage<0 or stage>=len(sequence)
@@ -120,6 +176,34 @@ def _checked_origin(db, plan, delivery):
     return run,intent
 
 
+def start_attempt(db,run,fence,role,binding):
+    """Record dispatch authority in the same transaction that starts Run."""
+    if (role not in ROLES or run.status!='running' or run.fence!=fence
+        or not scene_pipeline_intent.valid(db,run) or run.routing.get('sequence',[])[run.stage]!=role):
+        raise ValueError('Scene stage start is not authorized')
+    intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+        scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
+    if not intent or run.source!=intent.intent.get('initial_source'):
+        raise ValueError('Scene source transition is not authorized')
+    scene=db.get(literature.Scene,run.scene_id); head=_main_head(db,run.project_id,run.scene_id)
+    if (not scene or scene.project_id!=run.project_id or not head
+        or scene.accepted_revision_id!=head.accepted_revision_id or run.source.get('branch_id') is not None):
+        raise ValueError('Accepted scene head is not confirmed')
+    if scene.accepted_revision_id is not None:
+        accepted=db.get(literature.Revision,scene.accepted_revision_id)
+        if not accepted or accepted.scene_id!=run.scene_id or accepted.sha256!=literature.digest(accepted.text):
+            raise ValueError('Accepted scene revision is invalid')
+    primary=run.routing.get('bindings',{}).get(role)
+    choices=[primary,*primary.get('fallbacks',[])] if isinstance(primary,dict) else []
+    if binding not in choices: raise ValueError('Scene stage binding is not authorized')
+    value={'method':'scene-stage-start-v1','project_id':run.project_id,'run_id':run.id,'scene_id':run.scene_id,
+           'fence':fence,'stage_index':run.stage,'role':role,'intent_id':intent.id,'intent_hash':intent.intent_hash,
+           'body_hash':run.body_hash,'accepted_revision_id':scene.accepted_revision_id,
+           'source':copy.deepcopy(run.source),'routing':copy.deepcopy(run.routing),
+           'binding':copy.deepcopy(binding),'predecessor_snapshot':copy.deepcopy(run.steps)}
+    return _append(db,run.project_id,run.id,fence,'start',value)
+
+
 def prepare(run_id, fence, role, binding, payload, prompt, schema):
     from . import jobs
     from .stage_checkpoints import review_request_contract_hash
@@ -137,10 +221,18 @@ def prepare(run_id, fence, role, binding, payload, prompt, schema):
         intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run_id))
         if run.source != intent.intent.get('initial_source'):
             raise ValueError('Scene source transition is not authorized')
+        start=_checked_row(db,run_id,fence,'start')
+        if (start.project_id!=project_id or start.data.get('role')!=role or start.data.get('binding')!=binding
+            or start.data.get('source')!=run.source or start.data.get('routing')!=run.routing
+            or start.data.get('predecessor_snapshot')!=run.steps or start.data.get('intent_id')!=intent.id
+            or start.data.get('intent_hash')!=intent.intent_hash or start.data.get('body_hash')!=run.body_hash
+            or start.data.get('stage_index')!=run.stage or start.data.get('fence')!=fence):
+            raise ValueError('Scene stage attempt has no matching immutable start')
         value={'method':'scene-stage-plan-v1','project_id':project_id,'run_id':run_id,'scene_id':run.scene_id,
                'revision_id':run.source.get('scene_revision_id'),'stage_index':run.stage,'fence':fence,'role':role,
                'intent_id':intent.id,'intent_hash':intent.intent_hash,'source':copy.deepcopy(run.source),
                'routing':copy.deepcopy(run.routing),'binding':copy.deepcopy(binding),
+               'accepted_revision_id':start.data.get('accepted_revision_id'),
                'predecessor_snapshot':copy.deepcopy(run.steps),'payload':payload,'prompt':prompt,'schema':copy.deepcopy(schema),
                'request_builder_sha256':review_request_contract_hash(),**_hashes(payload,prompt,schema)}
         _append(db,project_id,run_id,fence,'plan',value)
@@ -184,6 +276,10 @@ def wire(run_id, fence, value):
             or run.routing!=plan.data.get('routing') or run.steps!=plan.data.get('predecessor_snapshot')
             or jobs.current_run_source(db,run)!=run.source):
             raise ValueError('Scene stage source changed before transport')
+        scene=db.get(literature.Scene,run.scene_id); head=_main_head(db,run.project_id,run.scene_id)
+        if (not scene or not head or scene.accepted_revision_id!=plan.data.get('accepted_revision_id')
+            or head.accepted_revision_id!=plan.data.get('accepted_revision_id')):
+            raise ValueError('Accepted scene head changed before transport')
         if not archive_receipt_lock(db,plan.project_id,wait=False):
             raise ValueError('Scene stage evidence is being exported')
         if (delivery.project_id!=plan.project_id or delivery.data.get('plan_id')!=plan.id
@@ -234,3 +330,229 @@ def receipt(run_id, fence, raw):
                 'plan_id':plan.id,'plan_hash':plan.data_hash,'dispatch_id':delivery.id,
                 'dispatch_hash':delivery.data_hash,'wire_id':wire_id,'wire_hash':wire_hash,'response':copy.deepcopy(raw)})
     return True
+
+
+def capture_writer_transition(db, run, fence, record, before_source, before_accepted):
+    """Record an inert draft transition in the same transaction as the draft.
+
+    It is not a permission to reuse checks or advance to the next snapshot.
+    """
+    plan=_checked_row(db,run.id,fence,'plan')
+    delivery=_checked_row(db,run.id,fence,'dispatch')
+    response=_checked_row(db,run.id,fence,'receipt')
+    _checked_origin(db,plan,delivery)
+    raw=response.data.get('response')
+    before=db.get(literature.Revision,before_source.get('scene_revision_id'))
+    after=db.get(literature.Revision,record.get('result_revision_id'))
+    scene=db.get(literature.Scene,run.scene_id)
+    head=_main_head(db,run.project_id,run.scene_id)
+    if (plan.data.get('role')!='writer' or plan.data.get('source')!=before_source
+        or response.project_id!=run.project_id or response.data.get('plan_id')!=plan.id
+        or response.data.get('plan_hash')!=plan.data_hash or response.data.get('dispatch_id')!=delivery.id
+        or response.data.get('dispatch_hash')!=delivery.data_hash or not isinstance(raw,dict)
+        or raw.get('raw_response')!=record.get('output') or raw.get('transport')!=record.get('transport')
+        or not matching_actual_model(plan.data,raw)
+        or raw.get('provider')!=record.get('provider') or raw.get('model')!=record.get('model')
+        or raw.get('actual_model')!=record.get('actual_model') or not before or not after or not scene
+        or before.scene_id!=run.scene_id or after.scene_id!=run.scene_id or after.parent_id!=before.id
+        or before.sha256!=literature.digest(before.text) or after.sha256!=literature.digest(after.text)
+        or after.text!=record.get('output') or run.source.get('scene_revision_id')!=after.id
+        or run.source.get('text')!=after.text or scene.accepted_revision_id!=before_accepted
+        or plan.data.get('accepted_revision_id')!=before_accepted
+        or scene.revision_id!=after.id or not head or head.draft_revision_id!=after.id
+        or head.accepted_revision_id!=before_accepted or before_source.get('branch_id') is not None
+        or not verified_writer_fields(before_source,run.source,before,after,record)
+        or stable_writer_context(before_source)!=stable_writer_context(run.source)):
+        raise ValueError('Writer draft transition is not supported by its receipt')
+    value={'method':'scene-writer-transition-candidate-v1','status':'unverified_candidate',
+           'project_id':run.project_id,'scene_id':run.scene_id,'run_id':run.id,'fence':fence,
+           'plan_id':plan.id,'plan_hash':plan.data_hash,'receipt_id':response.id,'receipt_hash':response.data_hash,
+           'before_revision_id':before.id,'after_revision_id':after.id,'before_source':copy.deepcopy(before_source),
+           'after_source':copy.deepcopy(run.source),'accepted_revision_id':before_accepted}
+    return _append(db,run.project_id,run.id,fence,'transition',value)
+
+
+def verify_edit_candidate(plan, raw, record):
+    """Reconstruct a local edit from the frozen predecessor and exact reply."""
+    from types import SimpleNamespace
+    from . import lqe_edits
+    if not isinstance(plan,dict) or not isinstance(raw,dict) or not isinstance(record,dict):
+        raise ValueError('Missing editor candidate evidence')
+    source=plan.get('source'); prior=plan.get('predecessor_snapshot')
+    if not isinstance(source,dict) or not isinstance(prior,list) or not isinstance(source.get('protected'),list):
+        raise ValueError('Invalid editor source')
+    response=lqe_edits.Edits.model_validate_json(raw.get('raw_response','')).model_dump()
+    frozen=SimpleNamespace(source=source,steps=prior,routing=plan.get('routing') or {})
+    issues=lqe_edits.targets(frozen)
+    candidate=lqe_edits.apply(source['text'],lqe_edits.Edits.model_validate(response).edits,issues,source['protected'])
+    labels=record.get('labels'); report=record.get('regression')
+    if (plan.get('role')!='editor' or raw.get('role')!='editor' or record.get('role')!='editor'
+        or not matching_actual_model(plan,raw)
+        or record.get('status')!='succeeded' or record.get('revision_id')!=source.get('scene_revision_id')
+        or record.get('stage_index')!=plan.get('stage_index') or record.get('source_manifest_hash')!=literature.manifest_hash(source)
+        or response!=record.get('output') or candidate!=record.get('candidate')
+        or any(record.get(k)!=raw.get(k) for k in ('provider','model','actual_model','transport'))
+        or record.get('targets')!=[x['message'] for x in issues]
+        or record.get('target_quotes')!=[x['quote'] for x in issues]
+        or record.get('target_categories')!=[x.get('category','') for x in issues]
+        or not isinstance(labels,dict) or set(labels)!={'regression_previous','regression_original'}
+        or any(value not in {'A','B'} for value in labels.values())
+        or not isinstance(report,dict) or report.get('status')!='PENDING'
+        or report.get('previous_revision_id')!=source.get('scene_revision_id')
+        or report.get('baseline_revision_id')!=source.get('scene_revision_id')
+        or report.get('reasons')!=[] or report.get('comparisons')!=[]):
+        raise ValueError('Editor candidate does not match frozen evidence')
+    old_words=lqe_edits.words(source['text']); new_words=lqe_edits.words(candidate)
+    if not old_words or not new_words:
+        raise ValueError('Editor candidate has no comparable text')
+    change=100*lqe_edits.distance(old_words,new_words)/len(old_words)
+    values=plan.get('routing',{}).get('configuration',{}).get('policies',{}).get('values',{})
+    if (report.get('step_percent')!=change or report.get('cumulative_percent')!=change
+        or change>values.get('lqe_step_percent',15) or change>values.get('lqe_total_percent',30)):
+        raise ValueError('Editor change bounds do not match the candidate')
+    statistics={key:lqe_edits.analyze_text(text) for key,text in
+                (('previous',source['text']),('original',source['text']),('candidate',candidate))}
+    from .voice_signals import METHOD as VOICE_METHOD, observations
+    if plan.get('routing',{}).get('voice_precheck_method')==VOICE_METHOD:
+        for key,text in (('previous',source['text']),('original',source['text']),('candidate',candidate)):
+            statistics[key]['voice_observations']=observations(text)
+    if report.get('statistics')!=statistics:
+        raise ValueError('Editor statistics do not match the candidate')
+    return True
+
+
+def capture_edit_candidate(db, run, fence, record):
+    plan=_checked_row(db,run.id,fence,'plan')
+    delivery=_checked_row(db,run.id,fence,'dispatch')
+    response=_checked_row(db,run.id,fence,'receipt')
+    _checked_origin(db,plan,delivery)
+    if (response.project_id!=run.project_id or response.data.get('plan_id')!=plan.id
+        or response.data.get('plan_hash')!=plan.data_hash or response.data.get('dispatch_id')!=delivery.id
+        or response.data.get('dispatch_hash')!=delivery.data_hash):
+        raise ValueError('Editor receipt does not match plan')
+    verify_edit_candidate(plan.data,response.data.get('response'),record)
+    return _append(db,run.project_id,run.id,fence,'edit_candidate',{
+        'method':'scene-editor-candidate-v1','status':'unverified_candidate',
+        'plan_id':plan.id,'plan_hash':plan.data_hash,'receipt_id':response.id,
+        'receipt_hash':response.data_hash,'record':copy.deepcopy(record)})
+
+
+def verify_first_regression(plan, raw, editor, record):
+    """Recompute the first, same-baseline regression without trusting PASS."""
+    from .lqe_regression import PairReview, evaluate_pair
+    from .planning import different_models
+    from .lqe_independent import model_name
+    source=plan.get('source'); routing=plan.get('routing'); edit=editor.get('record') if isinstance(editor,dict) else None
+    if (not isinstance(source,dict) or not isinstance(routing,dict) or not isinstance(edit,dict)
+        or plan.get('role')!='regression_previous' or raw.get('role')!='regression_previous'
+        or not matching_actual_model(plan,raw)
+        or record.get('role')!='regression_previous' or edit.get('role')!='editor'):
+        raise ValueError('Regression evidence is incomplete')
+    report=edit.get('regression'); labels=edit.get('labels'); candidate=edit.get('candidate')
+    if (not isinstance(report,dict) or report.get('status')!='PENDING'
+        or report.get('baseline_revision_id')!=source.get('scene_revision_id')
+        or report.get('previous_revision_id')!=source.get('scene_revision_id')
+        or not isinstance(labels,dict) or labels.get('regression_previous') not in {'A','B'}
+        or not isinstance(candidate,str) or not different_models(edit,raw)
+        or not model_name(edit.get('actual_model')) or not model_name(raw.get('actual_model'))
+        or model_name(edit['actual_model'])==model_name(raw['actual_model'])):
+        raise ValueError('Only an independent first-baseline comparison is supported')
+    output=PairReview.model_validate_json(raw.get('raw_response','')).model_dump()
+    if (output!=record.get('output') or record.get('status')!='succeeded'
+        or record.get('revision_id')!=source.get('scene_revision_id')
+        or record.get('stage_index')!=plan.get('stage_index')
+        or record.get('source_manifest_hash')!=literature.manifest_hash(source)
+        or any(record.get(k)!=raw.get(k) for k in ('provider','model','actual_model','transport'))):
+        raise ValueError('Regression result does not match the saved receipt')
+    try: payload=json.loads(plan['payload'])
+    except (TypeError,KeyError,ValueError) as exc: raise ValueError('Invalid comparison payload') from exc
+    label=labels['regression_previous']; other='B' if label=='A' else 'A'
+    if (not isinstance(payload,dict) or payload.get('versions')!={label:candidate,other:source['text']}
+        or payload.get('targets')!=edit.get('targets')):
+        raise ValueError('Regression request does not compare the frozen versions')
+    values=routing.get('configuration',{}).get('policies',{}).get('values',{})
+    verdict=evaluate_pair(source['text'],candidate,edit['targets'],label,output,
+        uncertainty=values.get('lqe_uncertainty',2),require_fix=True,weights=values.get('lqe_weights'),
+        thresholds=values.get('lqe_thresholds'),minimum=values.get('lqe_minimum',90))
+    if verdict.get('status')=='PASS':
+        side='quote_b' if label=='A' else 'quote_a'
+        for item in output['targets']:
+            quote=edit['target_quotes'][item['index']]; evidence=item[side]
+            start,offset=source['text'].find(quote),source['text'].find(evidence)
+            if start<0 or start!=source['text'].rfind(quote) or start>=offset+len(evidence) or offset>=start+len(quote):
+                verdict.update(status='INCONCLUSIVE',reasons=['Цитата критика не подтверждает исходное замечание'])
+                break
+    expected=copy.deepcopy(report)
+    expected['comparisons'].append({'reference_revision_id':source['scene_revision_id'],'candidate_label':label,
+        'reviewer':record['provider'],'model':record.get('actual_model') or record['model'],
+        'review':output,'verdict':verdict})
+    expected['reasons']=verdict['reasons']
+    expected['status']={'FAIL':'REJECT','INCONCLUSIVE':'REVIEW','PASS':'PASS'}[verdict['status']]
+    if expected!=record.get('regression'):
+        raise ValueError('Regression verdict is inconsistent with its original reply')
+    return expected
+
+
+def capture_first_regression(db,run,fence,record):
+    from . import lqe_edits
+    plan=_checked_row(db,run.id,fence,'plan'); delivery=_checked_row(db,run.id,fence,'dispatch')
+    response=_checked_row(db,run.id,fence,'receipt')
+    _checked_origin(db,plan,delivery)
+    if (response.project_id!=run.project_id or response.data.get('plan_id')!=plan.id
+        or response.data.get('plan_hash')!=plan.data_hash or response.data.get('dispatch_id')!=delivery.id
+        or response.data.get('dispatch_hash')!=delivery.data_hash):
+        raise ValueError('Regression receipt does not match plan')
+    current=lqe_edits.editor_step(run)
+    matches=[row for row in db.scalars(select(SceneStageEvidence).where(
+        SceneStageEvidence.run_id==run.id,SceneStageEvidence.kind=='edit_candidate'))
+        if row.project_id==run.project_id and isinstance(row.data,dict) and row.data.get('record')==current]
+    if len(matches)!=1: raise ValueError('No unique immutable editor candidate')
+    editor=matches[0]
+    if editor.data_hash!=literature.manifest_hash(editor.data): raise ValueError('Editor candidate corrupted')
+    editor_plan=_checked_row(db,run.id,editor.fence,'plan')
+    editor_delivery=_checked_row(db,run.id,editor.fence,'dispatch')
+    editor_receipt=_checked_row(db,run.id,editor.fence,'receipt')
+    _checked_origin(db,editor_plan,editor_delivery)
+    if (editor.data.get('plan_id')!=editor_plan.id or editor.data.get('plan_hash')!=editor_plan.data_hash
+        or editor.data.get('receipt_id')!=editor_receipt.id or editor.data.get('receipt_hash')!=editor_receipt.data_hash
+        or editor_receipt.data.get('plan_id')!=editor_plan.id
+        or editor_receipt.data.get('dispatch_id')!=editor_delivery.id
+        or editor_receipt.data.get('dispatch_hash')!=editor_delivery.data_hash
+        or current not in plan.data.get('predecessor_snapshot',[])):
+        raise ValueError('Editor provenance does not match regression input')
+    verify_edit_candidate(editor_plan.data,editor_receipt.data.get('response'),current)
+    verify_first_regression(plan.data,response.data.get('response'),editor.data,record)
+    return _append(db,run.project_id,run.id,fence,'regression',{
+        'method':'scene-regression-candidate-v1','status':'unverified_candidate',
+        'plan_id':plan.id,'plan_hash':plan.data_hash,'receipt_id':response.id,'receipt_hash':response.data_hash,
+        'editor_id':editor.id,'editor_hash':editor.data_hash,'editor_fence':editor.fence,
+        'editor_data':copy.deepcopy(editor.data),'record':copy.deepcopy(record)})
+
+
+def capture_edit_transition(db,run,fence,record,before_source,before_accepted,regression):
+    before=db.get(literature.Revision,before_source.get('scene_revision_id'))
+    after=db.get(literature.Revision,record.get('result_revision_id'))
+    scene=db.get(literature.Scene,run.scene_id)
+    head=_main_head(db,run.project_id,run.scene_id)
+    editor=regression.data.get('editor_data',{}).get('record',{})
+    plan=_checked_row(db,run.id,fence,'plan')
+    if (regression.kind!='regression' or regression.project_id!=run.project_id
+        or regression.run_id!=run.id or regression.fence!=fence or not isinstance(editor,dict)
+        or regression.data.get('record',{}).get('regression',{}).get('status')!='PASS'
+        or not before or not after or not scene or not head or before.scene_id!=run.scene_id
+        or after.scene_id!=run.scene_id or after.parent_id!=before.id
+        or before.sha256!=literature.digest(before.text) or after.sha256!=literature.digest(after.text)
+        or after.text!=editor.get('candidate') or run.source.get('scene_revision_id')!=after.id
+        or run.source.get('text')!=after.text or scene.accepted_revision_id!=before_accepted
+        or plan.data.get('accepted_revision_id')!=before_accepted
+        or scene.revision_id!=after.id or head.draft_revision_id!=after.id or head.accepted_revision_id!=before_accepted
+        or before_source.get('branch_id') is not None
+        or not verified_writer_fields(before_source,run.source,before,after,editor)
+        or stable_writer_context(before_source)!=stable_writer_context(run.source)):
+        raise ValueError('Edited draft transition does not match frozen regression')
+    return _append(db,run.project_id,run.id,fence,'transition',{
+        'method':'scene-editor-transition-candidate-v1','status':'unverified_candidate',
+        'project_id':run.project_id,'scene_id':run.scene_id,'run_id':run.id,'fence':fence,
+        'regression_id':regression.id,'regression_hash':regression.data_hash,
+        'before_revision_id':before.id,'after_revision_id':after.id,'before_source':copy.deepcopy(before_source),
+        'after_source':copy.deepcopy(run.source),'accepted_revision_id':before_accepted})
