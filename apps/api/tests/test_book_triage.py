@@ -151,3 +151,21 @@ def test_head_change_between_report_and_final_read_clears_evidence(client, monke
     card = client.get(path(project["id"], book["id"])).json()["scenes"][0]
     assert card["report_state"] == "scene_changed_during_read"
     assert card["report_id"] is None and card["run_id"] is None and card["items"] == []
+
+
+def test_deleted_or_moved_unversioned_scene_is_not_mistaken_for_unchanged(monkeypatch):
+    from types import SimpleNamespace
+
+    scene = SimpleNamespace(id="s", title="Сцена", revision_id=None)
+    class FakeSession:
+        calls = 0
+        def scalars(self, _):
+            self.calls += 1
+            class Rows:
+                def all(inner):
+                    return [scene] if self.calls == 1 else []
+            return Rows()
+    monkeypatch.setattr(literature, "project", lambda *_: None)
+    monkeypatch.setattr(literature, "book", lambda *_: None)
+    result = book_triage.book_triage("p", "b", after=None, limit=10, db=FakeSession())
+    assert result["scenes"][0]["report_state"] == "scene_changed_during_read"

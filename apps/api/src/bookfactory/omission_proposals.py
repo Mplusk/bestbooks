@@ -60,6 +60,7 @@ def validate_portable_evidence(original, snapshot, revision_text):
         raise ValueError("Повреждена архивная запись пропущенного факта")
     if not isinstance(original, dict) or not isinstance(snapshot, dict) or not isinstance(revision_text, str):
         reject()
+    from .correction_snapshot import revision_matches
     evidence, payload = original.get("evidence"), original.get("payload")
     if (not isinstance(evidence, dict) or not isinstance(payload, dict)
         or type(original.get("version")) is not int or original["version"] < 1
@@ -72,7 +73,7 @@ def validate_portable_evidence(original, snapshot, revision_text):
         or snapshot.get("snapshot_hash") != original["snapshot_hash"]
         or manifest_hash({k: v for k, v in snapshot.items() if k != "snapshot_hash"}) != snapshot["snapshot_hash"]
         or any(snapshot.get(key) != original[key] for key in ("project_id", "scene_id", "revision_id"))
-        or hashlib.sha256(revision_text.encode()).hexdigest() != snapshot.get("revision_sha256")):
+        or not revision_matches(snapshot, revision_text)):
         reject()
     issue = evidence.get("omission")
     if (not isinstance(issue, dict) or manifest_hash(issue) != original["omission_hash"]

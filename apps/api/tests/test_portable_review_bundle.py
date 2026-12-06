@@ -10,12 +10,12 @@ import pytest
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 from bookfactory import corrected_span_coverage, correction_snapshot, fact_span_coverage
-from bookfactory.literature import manifest_hash
+from bookfactory.literature import digest, manifest_hash
 from bookfactory.portable_review_bundle import verify
 
 
 def bundle_fixture(text="Тим нашёл письмо.", intention=None):
-    rev = SimpleNamespace(id="r", scene_id="s", text=text, sha256=hashlib.sha256(text.encode()).hexdigest())
+    rev = SimpleNamespace(id="r", scene_id="s", text=text, sha256=digest(text))
     source = {"project_id": "p", "scene_id": "s", "scene_revision_id": "r", "text": text}
     source_hash = manifest_hash(source)
     raw = {"facts": [{"subject": "Тим", "predicate": "location", "value": "почта", "quote": text}]}
@@ -76,8 +76,9 @@ def bundle_fixture(text="Тим нашёл письмо.", intention=None):
             "extractor_run": original, "origin_run": None, "parent_run": parent, "derivative_run": derivative}, text
 
 
-def test_frozen_review_bundle_requires_both_independent_provider_calls():
-    bundle, text = bundle_fixture()
+@pytest.mark.parametrize("text", ["Тим нашёл письмо.", "Тим нашёл письмо.\r\nПора домой.", "Тим нашёл е\u0308лку."])
+def test_frozen_review_bundle_requires_both_independent_provider_calls(text):
+    bundle, text = bundle_fixture(text)
     assert verify(bundle, text)
     # Export encoding must retain the exact, independently verifiable calls.
     assert verify(json.loads(json.dumps(bundle, ensure_ascii=False)), text)
@@ -232,8 +233,11 @@ def test_portable_intention_review_requires_exact_entities_and_models():
         with pytest.raises(ValueError): verify_intention(bundle, bad, text)
 
 
-@pytest.mark.parametrize("intention", [False, True])
-def test_reviewed_omission_archive_roundtrip_rechecks_original_answers(isolated_engine, monkeypatch, intention, tmp_path):
+@pytest.mark.parametrize("intention,text", [
+    (False, "Тим нашёл письмо."), (True, "Тим нашёл письмо."),
+    (False, "Тим нашёл письмо.\r\nПора домой."), (False, "Тим нашёл е\u0308лку."),
+])
+def test_reviewed_omission_archive_roundtrip_rechecks_original_answers(isolated_engine, monkeypatch, intention, text, tmp_path):
     """Provider-shaped data are synthetic; no remote transport is contacted."""
     import io
     import zipfile
@@ -248,7 +252,7 @@ def test_reviewed_omission_archive_roundtrip_rechecks_original_answers(isolated_
     if intention:
         bundle, text, intention_run = intention_bundle_fixture()
     else:
-        bundle, text = bundle_fixture()
+        bundle, text = bundle_fixture(text)
         intention_run = None
     factory = sessionmaker(isolated_engine, expire_on_commit=False)
     with factory.begin() as db:
@@ -258,7 +262,7 @@ def test_reviewed_omission_archive_roundtrip_rechecks_original_answers(isolated_
         db.flush()
         db.add(literature.Scene(id="s", project_id="p", book_id="b", title="Сцена", revision_id="r"))
         db.flush()
-        db.add(literature.Revision(id="r", scene_id="s", text=text, sha256=hashlib.sha256(text.encode()).hexdigest()))
+        db.add(literature.Revision(id="r", scene_id="s", text=text, sha256=literature.digest(text)))
         db.add(Entity(id="tim", project_id="p", name="Тим", kind="character", aliases=[]))
         if intention:
             db.add(Entity(id="letter", project_id="p", name="письмо", kind="item", aliases=[]))

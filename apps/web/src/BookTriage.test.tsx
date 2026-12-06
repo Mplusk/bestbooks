@@ -69,3 +69,38 @@ it('does not present an unverified quotation as exact', async () => {
   expect(await panel.findByText('Точное совпадение цитаты не подтверждено.')).toBeTruthy();
   expect(panel.queryByText(/Полная цитата найдена/)).toBeNull();
 });
+it('keeps focus and allows returning when the next page fails', async () => {
+  show(vi.fn(async (url: RequestInfo | URL) => String(url).includes('after=s2')
+    ? new Response('{}', {status:503}) : Response.json(report)));
+  const next = await screen.findByRole('button', {name:'Следующая страница замечаний'});
+  next.focus();
+  fireEvent.click(next);
+  expect(document.activeElement).toBe(screen.getByRole('heading', {name:'Сохранённые замечания'}));
+  expect((await screen.findByRole('alert')).textContent).toContain('Их наличие и актуальность неизвестны');
+  fireEvent.click(screen.getByRole('button', {name:'Предыдущая страница замечаний'}));
+  expect(await screen.findByText('Не хватает проверки')).toBeTruthy();
+});
+it('hides cached data while a page is being refreshed', async () => {
+  let firstPageCalls = 0;
+  let complete: ((value: Response) => void) | undefined;
+  show(vi.fn(async (url: RequestInfo | URL) => {
+    if (String(url).includes('after=s2')) return Response.json({...report, next_after:null, scenes:[]});
+    if (++firstPageCalls === 1) return Response.json(report);
+    return new Promise<Response>(resolve => { complete = resolve; });
+  }));
+  fireEvent.click(await screen.findByRole('button', {name:'Следующая страница замечаний'}));
+  fireEvent.click(await screen.findByRole('button', {name:'Предыдущая страница замечаний'}));
+  expect(screen.getByRole('status').textContent).toContain('Загружаем');
+  expect(screen.queryByText('Не хватает проверки')).toBeNull();
+  complete!(Response.json(report));
+  expect(await screen.findByText('Не хватает проверки')).toBeTruthy();
+});
+it('refreshes current page only after an explicit request', async () => {
+  const fetcher = vi.fn(async () => Response.json(report));
+  show(fetcher);
+  const refresh = await screen.findByRole('button', {name:'Обновить замечания'});
+  fireEvent.click(refresh);
+  expect(document.activeElement).toBe(screen.getByRole('heading', {name:'Сохранённые замечания'}));
+  expect(await screen.findByText('Не хватает проверки')).toBeTruthy();
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});

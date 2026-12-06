@@ -57,7 +57,9 @@ def verify(bundle, revision_text):
             or not isinstance(original_report.get("coverage"), dict)
             or original_report["coverage"].get("extraction_snapshot_v1") != snapshot):
             reject()
-        revision = SimpleNamespace(id=record["revision_id"], scene_id=record["scene_id"], text=revision_text)
+        from .literature import digest as revision_digest
+        revision = SimpleNamespace(id=record["revision_id"], scene_id=record["scene_id"], text=revision_text,
+                                   sha256=revision_digest(revision_text))
         runs = []
         for key in ("extractor_run", "parent_run", "derivative_run"):
             raw = bundle[key]

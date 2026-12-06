@@ -174,7 +174,8 @@ def test_corrupted_archive_does_not_create_project(tmp_path):
         eb.dispose()
 
 
-def test_issue_history_roundtrip_is_inert_and_rejects_tampering(tmp_path):
+@pytest.mark.parametrize("scene_text", ["Кот нашёл письмо.", "Кот нашёл письмо.\r\nДомой.", "Кот нашёл е\u0308лку."])
+def test_issue_history_roundtrip_is_inert_and_rejects_tampering(tmp_path, scene_text):
     from sqlalchemy.orm import Session
     from bookfactory import archive_evidence, issue_registry, jobs
     clients = [client_for(tmp_path / f"history-{n}.db") for n in range(3)]
@@ -183,7 +184,7 @@ def test_issue_history_roundtrip_is_inert_and_rejects_tampering(tmp_path):
         p = a.post("/api/v1/projects", json={"title": "Мир"}).json()["id"]
         book = a.post(f"/api/v1/projects/{p}/books", json={"title": "Книга"}).json()["id"]
         scene = a.post(f"/api/v1/projects/{p}/books/{book}/scenes",
-                       json={"title": "Сцена", "text": "Кот нашёл письмо."}).json()["id"]
+                       json={"title": "Сцена", "text": scene_text}).json()["id"]
         with Session(ea) as db:
             revision = db.get(literature.Revision, db.get(literature.Scene, scene).revision_id)
             snapshot = {"revision_id": revision.id, "omissions": [
@@ -200,10 +201,16 @@ def test_issue_history_roundtrip_is_inert_and_rejects_tampering(tmp_path):
         assert response.status_code == 200, response.text
         with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
             parts = {name: archive.read(name) for name in archive.namelist()}
+        source = json.loads(parts["evidence.json"])["batches"][0][0]["lineage"]["root"]["source"]
+        if literature.digest(scene_text) != hashlib.sha256(scene_text.encode()).hexdigest():
+            assert source["revision_hash_method"] == "normalized-and-raw-v1"
+            assert source["revision_raw_sha256"] == hashlib.sha256(scene_text.encode()).hexdigest()
+        else:
+            assert "revision_hash_method" not in source and "revision_raw_sha256" not in source
         assert all(b"private-routing-marker" not in raw and b"private-request-marker" not in raw
                    for raw in parts.values())
         assert b.post("/api/v1/archives/import", files={"file": ("a.zip", response.content)}).status_code == 422
-        for damage in ("missing", "quote", "run", "secret"):
+        for damage in ("missing", "quote", "run", "secret", "raw_hash"):
             changed = dict(parts)
             value = json.loads(parts["evidence.json"])
             item = value["batches"][0][0]
@@ -212,6 +219,13 @@ def test_issue_history_roundtrip_is_inert_and_rejects_tampering(tmp_path):
             else:
                 if damage == "quote":
                     item["lineage"]["root"]["source"]["quote"] = "Пёс"
+                elif damage == "raw_hash":
+                    from bookfactory import issue_lineage
+                    source = item["lineage"]["root"]["source"]
+                    source["revision_hash_method"] = "normalized-and-raw-v1"
+                    source["revision_raw_sha256"] = "0" * 64
+                    item["lineage"]["id"] = issue_lineage._hash(item["lineage"]["root"])
+                    item["runs"][0]["issue_run_id"] = issue_lineage._hash([item["lineage"]["id"], item["runs"][0]["id"]])
                 elif damage == "run":
                     item["runs"][0]["id"] = "other"
                 else:

@@ -11,8 +11,8 @@ import hashlib
 from fastapi import HTTPException
 
 from .fact_span_coverage import METHOD as SPAN_METHOD, assess, manifest
-from .literature import distinct_scene_reviewers, manifest_hash, scene_step_identity
-from .correction_snapshot import METHOD as SNAPSHOT_METHOD
+from .literature import digest as revision_digest, distinct_scene_reviewers, manifest_hash, scene_step_identity
+from .correction_snapshot import revision_matches
 
 METHOD = "independent-corrected-spans-v1"
 
@@ -32,10 +32,10 @@ def build_effective_snapshot(snapshot, revision, omission_proposals=None):
     parent_hash = manifest_hash({k: v for k, v in snapshot.items() if k != "snapshot_hash"})
     raw_output, ids = snapshot.get("original_output"), snapshot.get("original_fact_ids")
     decisions, omissions = snapshot.get("decisions"), snapshot.get("omissions")
-    if (snapshot.get("method") != SNAPSHOT_METHOD or snapshot.get("status") != "pending_review"
+    if (not revision_matches(snapshot, revision.text) or getattr(revision, "sha256", None) != revision_digest(revision.text)
+        or snapshot.get("status") != "pending_review"
         or snapshot.get("snapshot_hash") != parent_hash or snapshot.get("revision_id") != revision.id
         or snapshot.get("scene_id") != revision.scene_id
-        or snapshot.get("revision_sha256") != hashlib.sha256(revision.text.encode()).hexdigest()
         or not isinstance(raw_output, dict) or snapshot.get("original_output_hash") != manifest_hash(raw_output)
         or not isinstance(raw_output.get("facts"), list) or not isinstance(ids, list)
         or len(ids) != len(raw_output["facts"]) or any(not isinstance(i, str) or not i for i in ids)
@@ -184,11 +184,11 @@ def verify(run, snapshot, revision):
     digest = manifest_hash({k: v for k, v in snapshot.items() if k != "snapshot_hash"})
     raw_output = snapshot.get("original_output")
     effective = snapshot.get("effective_facts")
-    if (snapshot.get("method") != SNAPSHOT_METHOD or snapshot.get("status") != "pending_review"
+    if (not revision_matches(snapshot, revision.text) or getattr(revision, "sha256", None) != revision_digest(revision.text)
+        or snapshot.get("status") != "pending_review"
         or snapshot.get("snapshot_hash") != digest or snapshot.get("project_id") != run.project_id
         or snapshot.get("scene_id") != run.scene_id or run.scene_id != revision.scene_id
         or snapshot.get("revision_id") != revision.id
-        or snapshot.get("revision_sha256") != hashlib.sha256(revision.text.encode()).hexdigest()
         or run.source.get("correction_snapshot") != snapshot
         or run.source.get("scene_revision_id") != revision.id or run.source.get("text") != revision.text
         or run.source.get("project_id") != run.project_id or run.source.get("scene_id") != run.scene_id

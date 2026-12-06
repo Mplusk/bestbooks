@@ -92,7 +92,9 @@ def verify(bundle, revision_text):
             or context.get("decision_id") != proposal.get("decision_id")
             or context.get("atom_hash") != proposal.get("atom_hash")):
             raise ValueError("Unbound source or state")
-        revision = SimpleNamespace(id=source["scene_revision_id"], scene_id=source["scene_id"], text=revision_text)
+        from .literature import digest as revision_digest
+        revision = SimpleNamespace(id=source["scene_revision_id"], scene_id=source["scene_id"], text=revision_text,
+                                   sha256=revision_digest(revision_text))
         return verify_effect(None, state["project_id"], revision, derivative, effect,
                              source["event_proposal"], source["world"].get("frame"), entities, events)
     except (HTTPException, KeyError, TypeError, AttributeError, IndexError, ValueError) as exc:
@@ -126,7 +128,9 @@ def verify_full(bundle, revision_text):
         source, derivative_source = effect["source"], derivative["source"]
         context, coverage = source["effect_review_context"], report["coverage"]
         snapshot = coverage["extraction_snapshot_v1"]
-        revision = SimpleNamespace(id=source["scene_revision_id"], scene_id=source["scene_id"], text=revision_text)
+        from .literature import digest as revision_digest
+        revision = SimpleNamespace(id=source["scene_revision_id"], scene_id=source["scene_id"], text=revision_text,
+                                   sha256=revision_digest(revision_text))
         project_id = source["project_id"]
         if (report.get("id") != context["validation_id"] or report.get("project_id") != project_id
             or report.get("scene_id") != revision.scene_id or report.get("revision_id") != revision.id

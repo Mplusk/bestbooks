@@ -130,7 +130,7 @@ def book_triage(project_id: str, book_id: str, after: str | None = Query(default
         literature.Scene.id.in_([card["scene_id"] for card in cards]))
         .execution_options(populate_existing=True)).all()}
     for card in cards:
-        if current.get(card["scene_id"]) != card["revision_id"]:
+        if card["scene_id"] not in current or current[card["scene_id"]] != card["revision_id"]:
             card.update(report_id=None, run_id=None, report_state="scene_changed_during_read", items=[], items_truncated=False)
     return {"project_id": project_id, "book_id": book_id, "scenes": cards,
             "next_after": scenes[-1].id if more and scenes else None,

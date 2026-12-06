@@ -8,8 +8,8 @@ import hashlib
 
 from fastapi import HTTPException
 
-from .literature import distinct_scene_reviewers, manifest_hash, scene_step_identity
-from .correction_snapshot import METHOD
+from .literature import digest as revision_digest, distinct_scene_reviewers, manifest_hash, scene_step_identity
+from .correction_snapshot import revision_matches
 
 
 def verify(run, snapshot, revision, baseline_source_hash):
@@ -20,10 +20,10 @@ def verify(run, snapshot, revision, baseline_source_hash):
         reject()
     unsigned = {k: v for k, v in snapshot.items() if k != "snapshot_hash"}
     digest = manifest_hash(unsigned)
-    if (snapshot.get("method") != METHOD or snapshot.get("status") != "pending_review"
+    if (not revision_matches(snapshot, revision.text) or getattr(revision, "sha256", None) != revision_digest(revision.text)
+        or snapshot.get("status") != "pending_review"
         or snapshot.get("snapshot_hash") != digest or snapshot.get("revision_id") != revision.id
         or snapshot.get("project_id") != run.project_id or snapshot.get("scene_id") != run.scene_id
-        or snapshot.get("revision_sha256") != hashlib.sha256(revision.text.encode()).hexdigest()
         or not isinstance(snapshot.get("original_output"), dict)
         or snapshot.get("original_output_hash") != manifest_hash(snapshot["original_output"])
         or snapshot.get("source_manifest_hash") != baseline_source_hash

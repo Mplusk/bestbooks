@@ -216,7 +216,7 @@ def test_snapshot_checkpoint_history_rejects_busy_row_and_refreshes_after_releas
         book = literature.create_book(project, literature.BookCreate(title="Book"), db)["id"]
         scene = literature.create_scene(project, book, literature.SceneCreate(title="Scene", text="Утро."), db)
         import hashlib
-        snapshot = {"project_id": project, "scene_id": scene["id"], "revision_id": scene["revision_id"],
+        snapshot = {"method": "extraction-candidate-v1", "project_id": project, "scene_id": scene["id"], "revision_id": scene["revision_id"],
                     "revision_sha256": hashlib.sha256("Утро.".encode()).hexdigest()}
         snapshot["snapshot_hash"] = literature.manifest_hash(snapshot)
         db.add(jobs.Run(id="snapshot-lock", project_id=project, scene_id=scene["id"],

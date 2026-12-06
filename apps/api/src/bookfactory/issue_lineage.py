@@ -14,17 +14,23 @@ def _hash(value):
 
 
 def _evidence(project_id, scene_id, revision, start, end):
+    from .literature import digest
     text = revision.text
     if (not isinstance(project_id, str) or not project_id or not isinstance(scene_id, str) or not scene_id
         or revision.scene_id != scene_id or not isinstance(revision.id, str) or not revision.id
-        or not isinstance(text, str) or hashlib.sha256(text.encode("utf-8")).hexdigest() != revision.sha256
+        or not isinstance(text, str) or digest(text) != revision.sha256
         or type(start) is not int or type(end) is not int or start < 0 or end <= start or end > len(text)):
         raise ValueError("Invalid issue source")
     quote = text[start:end]
     if not quote.strip() or text.count(quote) != 1:
         raise ValueError("Issue quotation is not unique")
-    return {"project_id": project_id, "scene_id": scene_id, "revision_id": revision.id,
-            "revision_sha256": revision.sha256, "start": start, "end": end, "quote": quote}
+    source = {"project_id": project_id, "scene_id": scene_id, "revision_id": revision.id,
+              "revision_sha256": revision.sha256, "start": start, "end": end, "quote": quote}
+    raw_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    if raw_hash != revision.sha256:
+        source["revision_hash_method"] = "normalized-and-raw-v1"
+        source["revision_raw_sha256"] = raw_hash
+    return source
 
 
 def open_omission(project_id, scene_id, revision, start, end):
@@ -47,8 +53,10 @@ def verify(lineage, project_id, scene_id, revisions):
         if not isinstance(item, dict):
             raise ValueError("Invalid issue link")
         source = item if position == 0 else item.get("source")
-        if (not isinstance(source, dict) or set(source) != {"project_id", "scene_id", "revision_id",
-            "revision_sha256", "start", "end", "quote"}):
+        keys = {"project_id", "scene_id", "revision_id", "revision_sha256", "start", "end", "quote"}
+        if not isinstance(source, dict) or set(source) not in (
+            keys, keys | {"revision_hash_method", "revision_raw_sha256"}
+        ):
             raise ValueError("Invalid issue source")
         revision = revisions.get(source["revision_id"])
         if revision is None or source != _evidence(project_id, scene_id, revision, source["start"], source["end"]):

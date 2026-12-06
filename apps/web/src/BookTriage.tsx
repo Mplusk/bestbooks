@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { api } from './api';
@@ -27,6 +27,7 @@ function isPage(value: unknown, projectId: string, bookId: string): value is Tri
 
 export function BookTriage({ projectId, bookId }: { projectId: string; bookId: string }) {
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
+  const heading = useRef<HTMLHeadingElement>(null);
   const cursor = cursors[cursors.length - 1];
   const base = `/projects/${encodeURIComponent(projectId)}`;
   const q = useQuery({
@@ -36,13 +37,15 @@ export function BookTriage({ projectId, bookId }: { projectId: string; bookId: s
   const data = isPage(q.data, projectId, bookId) ? q.data : null;
   const scoped = new URLSearchParams({ project: projectId, book: bookId });
   return <section aria-label="Сохранённые замечания книги">
-    <h3>Сохранённые замечания</h3>
+    <h3 ref={heading} tabIndex={-1}>Сохранённые замечания</h3>
     <p>Это неполный обзор, а не публикационный допуск. Актуальность канона и контекста и качество выводов моделей не проверены.</p>
-    {q.isLoading && <p role="status">Загружаем сохранённые отчёты…</p>}
+    {q.isFetching && <p role="status">Загружаем сохранённые отчёты…</p>}
     {q.error ? <div role="alert"><p>Не удалось загрузить сохранённые замечания. Их наличие и актуальность неизвестны.</p>
       <button type="button" className="button" onClick={() => void q.refetch()}>Повторить загрузку замечаний</button></div>
-      : !q.isLoading && !data ? <p role="alert">Получены неполные или неподдерживаемые данные отчёта.</p>
-      : data && <>
+      : q.isFetching ? null
+      : !data ? <p role="alert">Получены неполные или неподдерживаемые данные отчёта.</p>
+      : <>
+        <button type="button" className="button" onClick={() => { heading.current?.focus(); void q.refetch(); }}>Обновить замечания</button>
         {data.limitations.length > 0 && <ul>{data.limitations.map((limit, index) => <li key={index}>{limit}</li>)}</ul>}
         {!data.scenes.length && <p>На этой странице нет сцен. Готовность книги не проверена.</p>}
         {data.scenes.map(scene => <article key={scene.scene_id} className="finding">
@@ -65,10 +68,10 @@ export function BookTriage({ projectId, bookId }: { projectId: string; bookId: s
             </>}
           <p><Link to={`${base}/scenes/${encodeURIComponent(scene.scene_id)}`}>Открыть сцену</Link></p>
         </article>)}
-        <div className="board-card-actions">
-          {cursors.length > 1 && <button type="button" className="button" onClick={() => setCursors(old => old.slice(0, -1))}>Предыдущая страница замечаний</button>}
-          {typeof data.next_after === 'string' && data.next_after && data.next_after !== cursor && <button type="button" className="button" onClick={() => setCursors(old => [...old, data.next_after])}>Следующая страница замечаний</button>}
-        </div>
       </>}
+    <div className="board-card-actions">
+      {cursors.length > 1 && <button type="button" className="button" onClick={() => { heading.current?.focus(); setCursors(old => old.slice(0, -1)); }}>Предыдущая страница замечаний</button>}
+      {!q.error && !q.isFetching && data && typeof data.next_after === 'string' && data.next_after && data.next_after !== cursor && <button type="button" className="button" onClick={() => { heading.current?.focus(); setCursors(old => [...old, data.next_after]); }}>Следующая страница замечаний</button>}
+    </div>
   </section>;
 }

@@ -714,13 +714,18 @@ def lock_snapshot_attempt_history(db, project_id, scene_id, prior):
     if {run.id for run in locked_runs} != {run.id for run in prior}:
         raise HTTPException(409, "История проверки сейчас изменяется; повторите запрос позже")
     for run in locked_runs:
+        from .correction_snapshot import revision_matches
         source = run.source
         snapshot = source.get("correction_snapshot") if isinstance(source, dict) else None
+        revision_id = source.get("scene_revision_id") if isinstance(source, dict) else None
+        revision = db.get(literature.Revision, revision_id) if isinstance(revision_id, str) else None
         if (not isinstance(snapshot, dict)
             or any(snapshot.get(key) != value for key, value in (("project_id", project_id),
                    ("scene_id", scene_id), ("revision_id", source.get("scene_revision_id"))))
             or not isinstance(source.get("text"), str)
-            or snapshot.get("revision_sha256") != hashlib.sha256(source["text"].encode()).hexdigest()
+            or not revision or revision.scene_id != scene_id or revision.text != source["text"]
+            or revision.sha256 != literature.digest(revision.text)
+            or not revision_matches(snapshot, source["text"])
             or snapshot.get("snapshot_hash") != literature.manifest_hash({
                 key: value for key, value in snapshot.items() if key != "snapshot_hash"})):
             raise HTTPException(409, "Не подтверждена история попыток для сцены")

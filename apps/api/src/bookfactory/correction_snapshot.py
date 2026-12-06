@@ -7,9 +7,24 @@ are true.  Never use this snapshot to authorise acceptance by itself.
 import copy
 import hashlib
 
-from .literature import manifest_hash
+from .literature import digest, manifest_hash
 
 METHOD = "extraction-candidate-v1"
+NORMALIZED_METHOD = "extraction-candidate-v2"
+
+
+def revision_matches(snapshot, text):
+    """Keep v1's exact legacy check; v2 pins both normalized and raw text."""
+    if not isinstance(snapshot, dict) or not isinstance(text, str):
+        return False
+    raw_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    if snapshot.get("method") == METHOD:
+        return ("revision_raw_sha256" not in snapshot and raw_hash == digest(text)
+                and snapshot.get("revision_sha256") == raw_hash)
+    if snapshot.get("method") == NORMALIZED_METHOD:
+        return (raw_hash != digest(text) and snapshot.get("revision_sha256") == digest(text)
+                and snapshot.get("revision_raw_sha256") == raw_hash)
+    return False
 
 
 def build(project_id, scene_id, review_run_id, revision, source_manifest_hash, extractor, decisions, omissions):
@@ -28,7 +43,7 @@ def build(project_id, scene_id, review_run_id, revision, source_manifest_hash, e
         or getattr(revision, "scene_id", None) != scene_id or extractor.get("target_revision_id") != revision.id
         or not isinstance(origin_source_hash, str) or len(origin_source_hash) != 64
         or not isinstance(source_manifest_hash, str) or len(source_manifest_hash) != 64
-        or revision.sha256 != hashlib.sha256(revision.text.encode("utf-8")).hexdigest()):
+        or revision.sha256 != digest(revision.text)):
         raise ValueError("Invalid revision or source")
     if not isinstance(decisions, list) or not isinstance(omissions, list):
         raise ValueError("Invalid candidate evidence")
@@ -69,5 +84,9 @@ def build(project_id, scene_id, review_run_id, revision, source_manifest_hash, e
         "original_output": copy.deepcopy(output), "original_output_hash": manifest_hash(output),
         "original_fact_ids": list(ids), "decisions": copy.deepcopy(decisions), "omissions": missing,
     }
+    raw_hash = hashlib.sha256(revision.text.encode("utf-8")).hexdigest()
+    if raw_hash != revision.sha256:
+        snapshot["method"] = NORMALIZED_METHOD
+        snapshot["revision_raw_sha256"] = raw_hash
     snapshot["snapshot_hash"] = manifest_hash(snapshot)
     return snapshot

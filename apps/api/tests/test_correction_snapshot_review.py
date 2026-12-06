@@ -15,7 +15,7 @@ from bookfactory.literature import manifest_hash
 
 def scenario():
     text = "Тим нашёл письмо."
-    revision = SimpleNamespace(id="r", scene_id="s", text=text)
+    revision = SimpleNamespace(id="r", scene_id="s", text=text, sha256=hashlib.sha256(text.encode()).hexdigest())
     omission = {"quote": text, "start_offset": 0, "end_offset": len(text),
                 "quote_sha256": hashlib.sha256(text.encode()).hexdigest()}
     snapshot = {"method": "extraction-candidate-v1", "status": "pending_review",
