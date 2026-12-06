@@ -7,12 +7,15 @@ from . import archive_evidence, batch_disclosure, literature, scene_disclosure
 METHOD = 'batch-disclosure-history-v1'
 
 
-def capture(intent, results):
+def capture(intent, results, task=None, wires=None, release=None):
     value = {'method':METHOD,'id':intent.id,'project_id':intent.project_id,'run_id':intent.run_id,
              'source_run_id':intent.source_run_id,'snapshot':copy.deepcopy(intent.snapshot),
              'snapshot_sha256':intent.snapshot_sha256,
              'results':[{k:copy.deepcopy(getattr(row,k)) for k in
                          ('id','project_id','intent_id','ordinal','result','result_sha256')} for row in results]}
+    if task is not None:
+        from .portable_batch_dispatch import capture as capture_dispatch
+        value['dispatch_history'] = capture_dispatch(task,wires or [],release)
     return {'value':value,'sha256':literature.manifest_hash(value)}
 
 
@@ -20,7 +23,8 @@ def verify(bundle, project_id, revisions):
     if not isinstance(bundle,dict) or set(bundle) != {'value','sha256'} or not isinstance(bundle['value'],dict):
         raise ValueError('Повреждена история раскрытия пакетного черновика')
     value = bundle['value']
-    if (set(value) != {'method','id','project_id','run_id','source_run_id','snapshot','snapshot_sha256','results'}
+    if (set(value) not in ({'method','id','project_id','run_id','source_run_id','snapshot','snapshot_sha256','results'},
+                          {'method','id','project_id','run_id','source_run_id','snapshot','snapshot_sha256','results','dispatch_history'})
         or value['method'] != METHOD or value['project_id'] != project_id
         or any(not isinstance(value[k],str) or not value[k] for k in ('id','run_id','source_run_id'))
         or literature.manifest_hash(value) != bundle['sha256']
@@ -61,4 +65,7 @@ def verify(bundle, project_id, revisions):
             raise ValueError('Второй ответ не мог следовать за отрицательным первым')
         if not literature.distinct_scene_reviewers(ordered[0]['result'],ordered[1]['result']):
             raise ValueError('Не подтверждена независимость ответов')
+    if 'dispatch_history' in value:
+        from .portable_batch_dispatch import verify as verify_dispatch
+        verify_dispatch(value['dispatch_history'],value,ordered)
     return {'status':'historical_unverified','can_disclose':False}

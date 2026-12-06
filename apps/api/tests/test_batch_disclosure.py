@@ -67,6 +67,16 @@ def test_portable_dispatch_replays_inputs_and_receipts_only_as_inert_history():
         for row in rows: row['data_sha256']=literature.manifest_hash(row['data'])
         bad['sha256']=literature.manifest_hash(bad['value'])
         with pytest.raises(ValueError): portable_batch_dispatch.verify(bad,intent,result_rows)
+    # Unknown stays unknown even if a late raw response and an operator's
+    # external-stop attestation are present: neither authorizes a model call.
+    task.status='unknown_remote_outcome'; task.ordinal=1; task.fence=2
+    release=SimpleNamespace(id='release',project_id='p',task_id='task',fence=2,
+                            attestation='Исполнители остановлены и проверены оператором.',created_at=1)
+    unknown=portable_batch_dispatch.capture(task,wires[:2],release)
+    assert portable_batch_dispatch.verify(unknown,intent,[])['can_disclose'] is False
+    bad=copy.deepcopy(unknown); bad['value']['release']['fence']=1
+    bad['sha256']=literature.manifest_hash(bad['value'])
+    with pytest.raises(ValueError): portable_batch_dispatch.verify(bad,intent,[])
 
 
 def test_disabled_batch_disclosure_worker_never_contacts_model(monkeypatch):

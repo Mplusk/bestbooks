@@ -8,12 +8,14 @@ from . import archive_evidence, batch_disclosure, literature, scene_disclosure
 METHOD = 'batch-dispatch-history-v1'
 
 
-def capture(task, wires):
+def capture(task, wires, release=None):
     value = {'method': METHOD, 'task': {k: copy.deepcopy(getattr(task, k)) for k in
              ('id', 'project_id', 'intent_id', 'status', 'ordinal', 'fence', 'lease', 'error')},
              'wires': [{k: copy.deepcopy(getattr(row, k)) for k in
                        ('id', 'project_id', 'task_id', 'ordinal', 'fence', 'kind', 'data', 'data_sha256')}
-                       for row in wires]}
+                       for row in wires],
+             'release': None if release is None else {k:copy.deepcopy(getattr(release,k)) for k in
+                         ('id','project_id','task_id','fence','attestation','created_at')}}
     return {'value': value, 'sha256': literature.manifest_hash(value)}
 
 
@@ -22,7 +24,7 @@ def verify(bundle, intent, results):
     if not isinstance(bundle, dict) or set(bundle) != {'value', 'sha256'}:
         raise ValueError('Повреждена история отправок')
     value = bundle['value']
-    if (not isinstance(value, dict) or set(value) != {'method', 'task', 'wires'}
+    if (not isinstance(value, dict) or set(value) != {'method', 'task', 'wires', 'release'}
         or value['method'] != METHOD or bundle['sha256'] != literature.manifest_hash(value)):
         raise ValueError('Повреждён снимок отправок')
     archive_evidence.check_sensitive(value)
@@ -36,6 +38,15 @@ def verify(bundle, intent, results):
         or type(task['lease']) is not int or task['lease'] < 0
         or task['error'] is not None and not isinstance(task['error'], str)):
         raise ValueError('Повреждено состояние отправки')
+    release = value['release']
+    if release is not None and (not isinstance(release,dict)
+        or set(release) != {'id','project_id','task_id','fence','attestation','created_at'}
+        or not isinstance(release['id'],str) or not release['id']
+        or release['project_id'] != task['project_id'] or release['task_id'] != task['id']
+        or release['fence'] != task['fence'] or task['status'] != 'unknown_remote_outcome'
+        or not isinstance(release['attestation'],str) or not 30 <= len(release['attestation']) <= 2000
+        or type(release['created_at']) is not int or release['created_at'] < 0):
+        raise ValueError('Повреждено свидетельство остановки исполнителя')
     if not isinstance(wires, list) or len(wires) > 4:
         raise ValueError('Повреждён перечень отправок')
     identity = SimpleNamespace(id=intent['id'], snapshot=intent['snapshot'], snapshot_sha256=intent['snapshot_sha256'])

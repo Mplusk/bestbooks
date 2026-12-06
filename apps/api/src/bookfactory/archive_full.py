@@ -781,6 +781,13 @@ def require_no_archived_canonical_export(rows):
         raise HTTPException(409, "Экспорт архивных канонических пропусков пока не поддерживается")
 
 
+def require_no_batch_dispatch_export(tasks, wires, releases):
+    # This gate stays in place until the complete portable replay and database
+    # concurrency tests pass; tests may explicitly exercise the future path.
+    if tasks or wires or releases:
+        raise HTTPException(409, 'Экспорт истории отправки раскрытия ещё не поддерживается')
+
+
 @router.get("/projects/{project_id}/archive-export")
 def export_archive(
     project_id: str, db: Session = Depends(get_db), include_history_payload: bool = False,
@@ -801,7 +808,7 @@ def export_archive(
         AutoFactStateOrigin.commit_id.in_(select(CanonCommit.id).where(CanonCommit.project_id == project_id)),
     ))).all()
     include_evidence = include_evidence or db.get(archive_evidence.RestoredEvidence, project_id) is not None
-    from .batch_disclosure import BatchDisclosureIntent, BatchDisclosureResult, BatchDisclosureTask, BatchDisclosureWire
+    from .batch_disclosure import BatchDisclosureIntent, BatchDisclosureResult, BatchDisclosureTask, BatchDisclosureWire, BatchDisclosureRelease
     from .jobs import Run
     disclosure_intents = db.scalars(select(BatchDisclosureIntent).where(or_(
         BatchDisclosureIntent.project_id == project_id,
@@ -809,15 +816,19 @@ def export_archive(
         BatchDisclosureIntent.source_run_id.in_(select(Run.id).where(Run.project_id == project_id)),
     ))).all()
     disclosure_ids = {row.id for row in disclosure_intents}
-    # Dispatch receipts do not yet have a portable replay contract; never
-    # export an archive that silently drops a task or an ambiguous wire.
-    if db.scalar(select(BatchDisclosureTask.id).where(or_(
+    dispatch_tasks = db.scalars(select(BatchDisclosureTask).where(or_(
         BatchDisclosureTask.project_id == project_id,
         BatchDisclosureTask.intent_id.in_(disclosure_ids),
-    )).limit(1)) or db.scalar(select(BatchDisclosureWire.id).where(
-        BatchDisclosureWire.project_id == project_id
-    ).limit(1)):
-        raise HTTPException(409, 'Экспорт истории отправки раскрытия ещё не поддерживается')
+    ))).all()
+    task_ids = {row.id for row in dispatch_tasks}
+    dispatch_wires = db.scalars(select(BatchDisclosureWire).where(or_(
+        BatchDisclosureWire.project_id == project_id,BatchDisclosureWire.task_id.in_(task_ids)))).all()
+    dispatch_releases = db.scalars(select(BatchDisclosureRelease).where(or_(
+        BatchDisclosureRelease.project_id == project_id,BatchDisclosureRelease.task_id.in_(task_ids)))).all()
+    require_no_batch_dispatch_export(dispatch_tasks,dispatch_wires,dispatch_releases)
+    if (any(row.project_id != project_id or row.intent_id not in disclosure_ids for row in dispatch_tasks)
+        or any(row.project_id != project_id or row.task_id not in task_ids for row in [*dispatch_wires,*dispatch_releases])):
+        raise HTTPException(409,'История отправки относится к другому проекту')
     disclosure_results = db.scalars(select(BatchDisclosureResult).where(or_(
         BatchDisclosureResult.project_id == project_id,
         BatchDisclosureResult.intent_id.in_(disclosure_ids),
@@ -1570,7 +1581,27 @@ def export_archive(
                     .with_for_update(skip_locked=True).execution_options(populate_existing=True)))
                 if ids != {row.id for row in results} or any(row.project_id != project_id for row in results):
                     raise ValueError('Результаты раскрытия заняты или относятся к другому проекту')
-                bundle = capture_batch_disclosure(intent, results)
+                matching = [row for row in dispatch_tasks if row.intent_id == intent.id]
+                if len(matching) > 1:
+                    raise ValueError('Повторяется задача отправки')
+                task = None
+                wires = []
+                release = None
+                if matching:
+                    task = db.scalar(select(BatchDisclosureTask).where(BatchDisclosureTask.id == matching[0].id)
+                        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+                    if not task or task.project_id != project_id or task.status == 'running':
+                        raise ValueError('Отправка занята или ещё выполняется')
+                    wires = list(db.scalars(select(BatchDisclosureWire).where(BatchDisclosureWire.task_id == task.id)
+                        .with_for_update(skip_locked=True).execution_options(populate_existing=True)))
+                    releases = list(db.scalars(select(BatchDisclosureRelease).where(BatchDisclosureRelease.task_id == task.id)
+                        .with_for_update(skip_locked=True).execution_options(populate_existing=True)))
+                    if ({row.id for row in wires} != {row.id for row in dispatch_wires if row.task_id == task.id}
+                        or {row.id for row in releases} != {row.id for row in dispatch_releases if row.task_id == task.id}
+                        or len(releases)>1):
+                        raise ValueError('История отправки занята или изменилась')
+                    release = releases[0] if releases else None
+                bundle = capture_batch_disclosure(intent,results,task,wires,release)
                 history.append({'id':intent.id,'kind':'batch_disclosure','data':{'archived_batch_disclosure':bundle}})
         except (ValueError,TypeError,KeyError,AttributeError) as exc:
             raise HTTPException(409, 'Нельзя перенести историю раскрытия без подтверждённых данных') from exc
