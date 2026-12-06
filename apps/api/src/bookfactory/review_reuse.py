@@ -152,6 +152,10 @@ def non_google_routes(routing):
 
 @router.post('/jobs/{run_id}/resume-review-from/{stage_index}', status_code=202)
 def resume_review(run_id: str, stage_index: int, idempotency_key: str = Header(min_length=1, max_length=128), db=Depends(get_db)):
+    return _resume_review(run_id, stage_index, idempotency_key, db)
+
+
+def _resume_review(run_id, stage_index, idempotency_key, db, *, commit=True):
     from . import jobs
     old = db.get(Run, run_id)
     if not old:
@@ -263,7 +267,8 @@ def resume_review(run_id: str, stage_index: int, idempotency_key: str = Header(m
             review_reuse_chain.attach(db,current,style_plan)
         except (ValueError,TypeError,KeyError,AttributeError) as exc:
             raise HTTPException(409, 'Не подтверждены зависимости проверки стиля') from exc
-    db.commit()
+    if commit:
+        db.commit()
     return jobs.show(current, True)
 
 

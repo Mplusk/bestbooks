@@ -2736,6 +2736,16 @@ def execute(id):
         r = locked(db, id)
         if not r or r.status != "queued":
             return
+        from . import scene_resume
+        resume_intent=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
+        if resume_intent is not None:
+            project_lock=_lock_review_reuse_project(db,r)
+            if project_lock is None:
+                return
+            if project_lock.status!='active' or not scene_resume.valid(db,r,resume_intent):
+                r.status,r.error,r.lease='paused_review','Не подтверждены зависимости возобновления',0
+                log(db,r)
+                return
         pipeline_intent = db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
             scene_pipeline_intent.ScenePipelineIntent.run_id == r.id))
         if pipeline_intent is not None or (isinstance(r.routing,dict) and 'scene_pipeline' in r.routing):

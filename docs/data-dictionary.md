@@ -74,6 +74,7 @@ erDiagram
     routing_revisions
     scene_disclosure_tasks
     scene_pipeline_intents
+    scene_resume_intents
     scene_stage_evidence
     semantic_pair_tasks
     stage_attempt_dispatches
@@ -275,6 +276,9 @@ erDiagram
     literature_scenes ||--o{ scene_disclosure_tasks : "target_scene_id"
     literature_projects ||--o{ scene_pipeline_intents : "project_id"
     editorial_runs ||--o{ scene_pipeline_intents : "run_id"
+    editorial_runs ||--o{ scene_resume_intents : "origin_run_id"
+    literature_projects ||--o{ scene_resume_intents : "project_id"
+    editorial_runs ||--o{ scene_resume_intents : "run_id"
     literature_projects ||--o{ semantic_pair_tasks : "project_id"
     literature_scenes ||--o{ semantic_pair_tasks : "scene_id"
     stage_attempt_plans ||--o{ stage_attempt_dispatches : "plan_id"
@@ -1236,6 +1240,18 @@ erDiagram
 | `id` | VARCHAR(36) | нет | PK |
 | `project_id` | VARCHAR(36) | нет | literature_projects.id |
 | `run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `intent` | JSON | нет | — |
+| `intent_hash` | VARCHAR(64) | нет | — |
+
+## scene_resume_intents
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `origin_run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `target_stage` | INTEGER | нет | — |
 | `intent` | JSON | нет | — |
 | `intent_hash` | VARCHAR(64) | нет | — |
 

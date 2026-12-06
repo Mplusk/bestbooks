@@ -1,0 +1,195 @@
+"""Synthetic transport; these tests never establish a live provider response."""
+import copy
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import select
+
+from bookfactory import jobs, literature, scene_resume
+from test_private_workspace import P, site, login  # noqa:F401
+from test_job_model_trace import trace_job  # noqa:F401
+
+
+def test_resume_route_is_disabled_by_default_and_requires_auth(site):
+    client,mailbox,_=site
+    path=P+'/jobs/missing/resume-from/1'
+    assert client.post(path,headers={'Idempotency-Key':'key'}).status_code==401
+    login(client,mailbox)
+    assert client.post(path,headers={'Idempotency-Key':'key'}).status_code==409
+
+
+def test_intent_binds_source_route_prefix_and_origin(site,monkeypatch):
+    client,mailbox,factory=site
+    login(client,mailbox)
+    project=client.post(P+'/projects',json={'title':'Проект'}).json()['id']
+    book=client.post(P+f'/projects/{project}/books',json={'title':'Книга'}).json()['id']
+    scene=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Сцена','text':'Текст.'}).json()
+    source={'project_id':project,'scene_id':scene['id'],'scene_revision_id':scene['revision_id'],'text':'Текст.','branch_id':None}
+    binding={'provider':'ollama','model':'synthetic','fallbacks':[]}
+    route={'sequence':['extractor','continuity_reviewer','style_reviewer'],
+           'bindings':{r:binding for r in ('extractor','continuity_reviewer','style_reviewer')}}
+    original_step={'role':'extractor','status':'succeeded','transport':'test'}
+    with factory.begin() as s:
+        old=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene['id'],kind='review',body_hash='a'*64,
+            status='succeeded',source=copy.deepcopy(source),routing=copy.deepcopy(route),steps=[original_step])
+        new=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene['id'],kind='review',body_hash='b'*64,
+            status='queued',request_key='key',retry_of=old.id,stage=1,source=copy.deepcopy(source),routing=copy.deepcopy(route),
+            steps=[{'role':'extractor','status':'reused','transport':'test','origin_run_id':old.id,
+                    'reused_for_manifest_hash':literature.manifest_hash(source)}])
+        s.add_all([old,new]);s.flush()
+        value=scene_resume._snapshot(old,new,1,'key')
+        row=scene_resume.SceneResumeIntent(project_id=project,run_id=new.id,origin_run_id=old.id,target_stage=1,
+            intent=value,intent_hash=literature.manifest_hash(value))
+        s.add(row);s.flush(); old_id,new_id,row_id=old.id,new.id,row.id
+    monkeypatch.setattr(scene_resume,'ENABLED',True)
+    monkeypatch.setattr(jobs,'valid_reused_extraction',lambda *_:True)
+    with factory() as s:
+        old,new,row=s.get(jobs.Run,old_id),s.get(jobs.Run,new_id),s.get(scene_resume.SceneResumeIntent,row_id)
+        assert scene_resume.valid(s,new,row)
+        from bookfactory.portable_scene_resume import build, verify
+        archived=build(s,row)
+        altered=copy.deepcopy(archived);altered['intent']['prefix'][0]['origin_run_id']='tampered'
+        altered['intent_hash']=literature.manifest_hash(altered['intent'])
+        with pytest.raises(ValueError): verify(altered)
+        new.steps=[{**new.steps[0],'transport':'provider'}]
+        assert not scene_resume.valid(s,new,row)
+        new.steps=copy.deepcopy(value['prefix'])
+        new.source={**new.source,'text':'Подмена'}
+        assert not scene_resume.valid(s,new,row)
+        new.source=copy.deepcopy(source);new.routing={**new.routing,'sequence':['extractor']}
+        assert not scene_resume.valid(s,new,row)
+        new.routing=copy.deepcopy(route);old.steps=[{**old.steps[0],'transport':'provider'}]
+        assert not scene_resume.valid(s,new,row)
+
+
+def test_unsupported_target_fails_before_creating_run(site,monkeypatch):
+    client,mailbox,factory=site;login(client,mailbox)
+    monkeypatch.setattr(scene_resume,'ENABLED',True)
+    project=client.post(P+'/projects',json={'title':'Проект'}).json()['id']
+    book=client.post(P+f'/projects/{project}/books',json={'title':'Книга'}).json()['id']
+    scene=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Сцена','text':'Текст.'}).json()
+    with factory.begin() as s:
+        old=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene['id'],kind='review',body_hash='a'*64,
+                     status='succeeded',source={},routing={},steps=[]);s.add(old);s.flush();old_id=old.id
+    assert client.post(P+f'/jobs/{old_id}/resume-from/4',headers={'Idempotency-Key':'key'}).status_code==409
+    with factory() as s:
+        assert not s.scalar(select(scene_resume.SceneResumeIntent.id))
+        assert len(s.scalars(select(jobs.Run)).all())==1
+
+
+def test_resume_migration_prevents_modification_and_downgrade(site,monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+    client,mailbox,factory=site;login(client,mailbox)
+    engine=factory.kw['bind']
+    if engine.dialect.name!='sqlite': pytest.skip('SQLite-specific trigger')
+    p=Path(__file__).parents[1]/'alembic'/'versions'/'0068_scene_resume_intents.py'
+    spec=importlib.util.spec_from_file_location('resume_migration',p)
+    migration=importlib.util.module_from_spec(spec);spec.loader.exec_module(migration)
+    with engine.begin() as conn:
+        scene_resume.SceneResumeIntent.__table__.drop(conn)
+        monkeypatch.setattr(migration,'op',Operations(MigrationContext.configure(conn)))
+        migration.upgrade()
+    project=client.post(P+'/projects',json={'title':'Проект'}).json()['id']
+    book=client.post(P+f'/projects/{project}/books',json={'title':'Книга'}).json()['id']
+    scene=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Сцена','text':'Текст.'}).json()
+    with factory.begin() as s:
+        a=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene['id'],kind='review',body_hash='a'*64,
+                   status='succeeded',source={},routing={},steps=[])
+        b=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene['id'],kind='review',body_hash='b'*64,
+                   status='queued',source={},routing={},steps=[])
+        s.add_all([a,b]);s.flush()
+        s.add(scene_resume.SceneResumeIntent(project_id=project,run_id=b.id,origin_run_id=a.id,target_stage=0,
+                                             intent={},intent_hash='0'*64))
+    for sql in ("UPDATE scene_resume_intents SET intent_hash='changed'",'DELETE FROM scene_resume_intents'):
+        with pytest.raises(DBAPIError):
+            with engine.begin() as conn: conn.execute(text(sql))
+    with engine.begin() as conn:
+        monkeypatch.setattr(migration,'op',Operations(MigrationContext.configure(conn)))
+        with pytest.raises(RuntimeError,match='Cannot discard'): migration.downgrade()
+
+
+@pytest.mark.parametrize('target',[0,1,2,3])
+def test_review_resume_materializes_checkpoint_without_model_call(trace_job,monkeypatch,target,tmp_path):
+    import json
+    from bookfactory import review_reuse, review_reuse_chain, stage_checkpoints
+    from bookfactory.adapters import Result
+    from semantic_test_identity import permit_test_identities
+    client,factory,project,_,old_id,_=trace_job
+    monkeypatch.setattr(scene_resume,'ENABLED',True)
+    monkeypatch.setattr(stage_checkpoints,'REVIEW_CHECKPOINTS_AVAILABLE',True)
+    monkeypatch.setattr(review_reuse,'REVIEW_REUSE_ENABLED',True)
+    monkeypatch.setattr(review_reuse_chain,'ENABLED',True)
+    permit_test_identities(monkeypatch)
+    monkeypatch.setattr(jobs,'reusable_extractor_identity',lambda *_:True)
+    calls=[]
+    class TestAdapter:
+        attempt_log=[]
+        def count_tokens(self,*_): return 1
+        def generate(self,model,family,*args,**kwargs):
+            calls.append(model)
+            output={'facts':[]} if model=='selected' else {'findings':[],'summary':'ok',
+                'extraction_coverage':{'status':'PASS','reason':'ok'},
+                'plan_compliance':{'status':'PASS','reason':'ok','quote':'Рассвет.'},'extraction_span_assessments':[]}
+            return Result(json.dumps(output),'version-'+model,'test-response',{})
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _:TestAdapter())
+    jobs.execute.run(old_id);jobs.execute.run(old_id)
+    if target==3: jobs.execute.run(old_id)
+    with factory.begin() as s:
+        old=s.get(jobs.Run,old_id)
+        assert old.stage==(3 if target==3 else 2) and old.steps[2 if target==3 else 1]['transport']=='test'
+        old.status='succeeded';old.error=None
+    calls.clear()
+    if target==2:
+        with monkeypatch.context() as guards:
+            guards.setattr(scene_resume,'_snapshot',lambda *_: (_ for _ in ()).throw(ValueError('synthetic failure')))
+            failed=client.post(P+f'/jobs/{old_id}/resume-from/{target}',headers={'Idempotency-Key':'failed-resume'})
+            assert failed.status_code==409
+        with factory() as s:
+            assert set(s.scalars(select(jobs.Run.id)))=={old_id}
+            assert not s.scalar(select(scene_resume.SceneResumeIntent.id))
+            assert not s.scalar(select(stage_checkpoints.StageReuseIntent.id))
+    response=client.post(P+f'/jobs/{old_id}/resume-from/{target}',headers={'Idempotency-Key':'new-resume'})
+    assert response.status_code==202,response.text
+    new_id=response.json()['id']
+    repeat=client.post(P+f'/jobs/{old_id}/resume-from/{target}',headers={'Idempotency-Key':'new-resume'})
+    assert repeat.status_code==202 and repeat.json()['id']==new_id
+    assert not calls
+    if target in (2,3): jobs.execute.run(new_id)
+    if target==3: jobs.execute.run(new_id)
+    with factory() as s:
+        current=s.get(jobs.Run,new_id)
+        assert current.stage==({0:0,1:1,2:2,3:3}[target]),(current.status,current.error)
+        if target: assert current.steps[target-1]['status']=='reused' and current.steps[target-1]['transport']=='test'
+        row=s.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==new_id))
+        assert row and row.target_stage==target and scene_resume.valid(s,current,row)
+    assert not calls
+    archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+    assert archive.status_code==200,archive.text
+    if target in (2,3):
+        import io,zipfile
+        from bookfactory.archive_full import Archive,validate_archive
+        with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+            data=Archive.model_validate_json(zipped.read('project.json'))
+        data.history=[item for item in data.history if item.kind != ('review_reuse_intent' if target==2 else 'review_reuse_chain_intent')]
+        with pytest.raises(ValueError): validate_archive(data,allow_original_canon=True)
+    from test_restore_original_ids import client_for, post_archive
+    from bookfactory.history import ArchiveHistory
+    from sqlalchemy.orm import Session
+    restored,engine=client_for(tmp_path/f'resume-{target}.db')
+    try:
+        imported=post_archive(restored,archive.content)
+        assert imported.status_code==201,imported.text
+        with Session(engine) as s:
+            assert s.scalar(select(scene_resume.SceneResumeIntent.id)) is None
+            assert s.scalar(select(jobs.Run.id)) is None
+            history=s.scalar(select(ArchiveHistory).where(ArchiveHistory.kind=='scene_resume_intent'))
+            assert history.data['archived_scene_resume_intent']['target_stage']==target
+        assert restored.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
+    finally:
+        restored.close();engine.dispose()
