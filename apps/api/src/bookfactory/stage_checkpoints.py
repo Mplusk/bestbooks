@@ -257,6 +257,7 @@ def finish_review_attempt(db, run, fence, record):
 @router.get("/jobs/{run_id}/stage-checkpoints")
 def list_checkpoints(run_id: str, db: Session = Depends(get_db)):
     from .jobs import Run
+    from . import review_reuse
     run = db.get(Run, run_id)
     if not run:
         raise HTTPException(404, "Запуск не найден")
@@ -292,8 +293,27 @@ def list_checkpoints(run_id: str, db: Session = Depends(get_db)):
             content_key = review_content_key(plan.plan)
         except (ValueError,TypeError) as exc:
             raise HTTPException(409, "Сохранённая история этапов повреждена") from exc
+        supported = (REVIEW_CHECKPOINTS_AVAILABLE and review_reuse.REVIEW_REUSE_ENABLED
+                     and run.kind == 'review' and row.stage_index == 1
+                     and value.get('role') == 'continuity_reviewer'
+                     and run.status == 'succeeded' and run.error is None
+                     and isinstance(run.source, dict) and not run.source.get('branch_id'))
+        if supported:
+            try:
+                from .portable_stage_checkpoint import build
+                build(run, plan, dispatch, row, validation)
+            except (ValueError,TypeError,KeyError,AttributeError):
+                supported = False
+        if not REVIEW_CHECKPOINTS_AVAILABLE or not review_reuse.REVIEW_REUSE_ENABLED:
+            reason = 'Повторное использование контрольных точек выключено'
+        elif not supported:
+            reason = 'Для этого этапа или состояния исходной задачи повторное использование недоступно'
+        else:
+            reason = 'Возможен запрос на повторное использование; источник, модель и зависимости будут проверены перед запуском'
         entries.append({"stage_index": row.stage_index, "role": value.get("role"),
                         "hash": row.commitment_hash, "content_key": content_key,
-                        "transport": value.get("transport"), "reusable": False})
+                        "transport": value.get("transport"), "reusable": None if supported else False,
+                        "resume_candidate": supported, "reuse_requires_preflight": supported, "reuse_reason": reason})
     return {"method": "review-stage-checkpoint-v1", "run_id": run.id, "checkpoints": entries,
-            "limitations": ["Фиксация истории не восстанавливает побочные эффекты и не запускает этапы."]}
+            "resume_enabled": bool(REVIEW_CHECKPOINTS_AVAILABLE and review_reuse.REVIEW_REUSE_ENABLED),
+            "limitations": ["Доступен только запрос на повторное использование проверки связности; совпадение контекста и восстановление отчёта проверяются при запуске."]}
