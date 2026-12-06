@@ -330,6 +330,11 @@ def test_reviewed_semantic_changes_explain_modality_without_reuse(scenario):
     result=guard.assess_semantic_changes(None,'p','s',old,new,'old-report','new-report')
     assert result['status']=='observed' and result['can_reuse_checks'] is False
     assert result['canon_changed'] is False
+    stages={entry['stage']:entry for entry in result['stage_impact']}
+    assert stages['extractor']['state']=='fresh_evidence_on_after_revision'
+    assert stages['quality']['state']=='not_established'
+    assert stages['publication_gate']['state']=='not_established'
+    assert all(not stage['reuse_from_before'] for stage in stages.values())
     observations=result['fact_difference']['interpretation']['paired_changes']
     assert len(observations)==1 and observations[0]['changed_fields']==['modality']
     assert observations[0]['before']['modality']=='narrated_intention'
@@ -376,3 +381,14 @@ def test_reviewed_semantic_changes_reject_unverified_reports(scenario,monkeypatc
     result=guard.assess_semantic_changes(None,'p','s',old,new,'old-report','new-report')
     assert result['status']=='stale' and result['reason']=='invalid_or_unverified_evidence'
     assert result['can_reuse_checks'] is False
+
+
+def test_unchanged_assertion_with_changed_quote_surfaces_evidence():
+    old=extraction(); new=extraction()
+    new['output']['facts'][0]['quote']='Соня услышала решение Тима.'
+    result=guard._fact_difference(old,new)
+    assert result['observation']=='no_difference_detected'
+    assert result['changed_evidence_count']==1
+    assert result['changed_evidence'][0]['before_quote']=='Тим решил показать письмо'
+    assert result['changed_evidence'][0]['after_quote']=='Соня услышала решение Тима.'
+    assert result['interpretation']['can_reuse_checks'] is False

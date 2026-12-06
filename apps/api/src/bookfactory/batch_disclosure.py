@@ -406,6 +406,34 @@ def create_task(db, intent):
     return task
 
 
+def prepare_review(db, run):
+    """Prepare immutable input and a dormant task, without sending any prose."""
+    from . import jobs
+    if not WORKER_AVAILABLE:
+        raise ValueError('Проверка раскрытия пока недоступна')
+    marker = run.routing.get('batch_draft') if isinstance(run.routing,dict) else None
+    if (not isinstance(marker,dict) or type(marker.get('cursor')) is not int or marker['cursor'] < 1
+        or not isinstance(marker.get('pins'),list) or len(marker['pins']) != marker['cursor']):
+        raise ValueError('Нет закреплённого предыдущего черновика')
+    pin=marker['pins'][-1]
+    if not isinstance(pin,dict): raise ValueError('Повреждён предыдущий черновик')
+    previous=db.get(jobs.Run,pin.get('run_id'))
+    scene=db.get(literature.Scene,run.scene_id)
+    if not previous or not scene or scene.project_id != run.project_id or not isinstance(previous.source,dict):
+        raise ValueError('Не найдены исходные данные черновика')
+    text=previous.source.get('text')
+    if not isinstance(text,str): raise ValueError('Не найден текст черновика')
+    snapshot={'method':METHOD,'project_id':run.project_id,'campaign_id':marker.get('campaign_id'),
+              'branch_id':run.source.get('branch_id'),'cursor':marker['cursor'],
+              'previous_pin':copy.deepcopy(pin),'previous_source':copy.deepcopy(previous.source),
+              'previous_steps':copy.deepcopy(previous.steps),'target_source':copy.deepcopy(run.source),
+              'previous_text':text,'sections':scene_disclosure.sections(text),
+              'bindings':scene_disclosure.freeze_routes(db,run.project_id,scene.book_id),
+              'contract':scene_disclosure.contract()}
+    intent=record_intent(db,run,snapshot)
+    return intent,create_task(db,intent)
+
+
 def dispatch_input(intent, ordinal, fence):
     snapshot = intent.snapshot
     if intent.snapshot_sha256 != literature.manifest_hash(snapshot):

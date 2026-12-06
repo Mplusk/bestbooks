@@ -72,6 +72,14 @@ def _fact_difference(before, after):
 
     removed = items(before, old.keys() - new.keys())
     added = items(after, new.keys() - old.keys())
+    old_items=items(before,old.keys() & new.keys())
+    new_items=items(after,old.keys() & new.keys())
+    def assertion_key(item):
+        return json.dumps([item.get(field) for field in FACT_FIELDS],ensure_ascii=False,separators=(',',':'))
+    new_by_key={assertion_key(item):item for item in new_items}
+    changed_quotes=[{'assertion':{field:item.get(field) for field in FACT_FIELDS},
+                     'before_quote':item.get('quote'),'after_quote':new_by_key[assertion_key(item)].get('quote')}
+                    for item in old_items if item.get('quote')!=new_by_key[assertion_key(item)].get('quote')]
     # Keep responses bounded while still returning the total and acknowledging
     # truncation. The underlying reviews remain the authoritative evidence.
     limit = 50
@@ -81,7 +89,8 @@ def _fact_difference(before, after):
             "removed_count": len(removed), "added_count": len(added),
             "removed": removed[:limit], "added": added[:limit],
             "interpretation": _interpret_changes(removed, added, limit),
-            "truncated": len(removed) > limit or len(added) > limit,
+            "changed_evidence_count":len(changed_quotes),"changed_evidence":changed_quotes[:limit],
+            "truncated": len(removed) > limit or len(added) > limit or len(changed_quotes)>limit,
             "limitations": ["Различие извлечений может быть связано с пропущенным фактом.",
                             "Совпадение извлечений не доказывает неизменность смысла."]}
 
@@ -279,6 +288,16 @@ def assess_semantic_changes(db, project_id, scene_id, before, after, before_repo
         if old_context!=new_context:
             return _reason('context_changed')
         diff=_fact_difference(old_extractor,new_extractor)
+        # A reviewed candidate supplies fresh evidence for these stages only;
+        # it does not prove that the manuscript or book may be published.
+        stage_impact=[{'stage':name,'state':'fresh_evidence_on_after_revision',
+                       'basis':'Независимая проверка текущей ревизии и её извлечений подтверждена.',
+                       'reuse_from_before':False}
+                      for name in ('extractor','continuity_reviewer','style_reviewer','final_validate')]
+        stage_impact.extend({'stage':name,'state':'not_established',
+                             'basis':'Сравнение извлечений не подтверждает литературный этап.',
+                             'reuse_from_before':False}
+                            for name in ('quality','quality_verifier','publication_gate'))
         return {'method':'reviewed-semantic-impact-v1','status':'observed',
                 'before_revision_id':before.id,'after_revision_id':after.id,
                 'before_revision_hash':before.sha256,'after_revision_hash':after.sha256,
@@ -286,7 +305,7 @@ def assess_semantic_changes(db, project_id, scene_id, before, after, before_repo
                 'before_run_id':old_run.id,'after_run_id':new_run.id,
                 'before_extraction_hash':literature.manifest_hash(old_extractor),
                 'after_extraction_hash':literature.manifest_hash(new_extractor),
-                'change':impact['change'],'fact_difference':diff,
+                'change':impact['change'],'fact_difference':diff,'stage_impact':stage_impact,
                 'can_reuse_checks':False,'canon_changed':False,
                 'limitations':['Результат объясняет только проверенные извлечения, а не весь смысл текста.',
                                'Сопоставление может пропустить события и не заменяет проверку изменённой ревизии.',

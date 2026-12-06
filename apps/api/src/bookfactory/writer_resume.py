@@ -15,6 +15,29 @@ from . import literature, scene_pipeline_intent, scene_stage_evidence, scene_wri
 METHOD = 'writer-resume-v1'
 
 
+def reviewers_resolved_independent(db, origin, routing):
+    """Screen every configured reviewer/fallback against the writer's actual model.
+
+    This is only a pre-dispatch screen. It cannot replace comparison with the
+    actual model returned by each future reviewer, so those calls remain closed.
+    """
+    from .scene_review_provenance import different_writer_model
+    if not isinstance(routing,dict) or not isinstance(routing.get('sequence'),list):
+        return False
+    bindings=routing.get('bindings')
+    if not isinstance(bindings,dict): return False
+    for role in ('continuity_reviewer','style_reviewer','quality','quality_verifier'):
+        if role not in routing['sequence']: continue
+        binding=bindings.get(role)
+        if not isinstance(binding,dict) or not isinstance(binding.get('fallbacks',[]),list): return False
+        for choice in [binding,*binding.get('fallbacks',[])]:
+            if (not isinstance(choice,dict) or not isinstance(choice.get('resolved_model'),str)
+                or not choice['resolved_model'].strip()
+                or not different_writer_model(db,origin,{'resolved_model':choice['resolved_model']})):
+                return False
+    return True
+
+
 def snapshot(db, origin, current, key, *, require_current=True):
     if (origin.id == current.id or origin.kind != 'write' or current.kind != 'write'
         or origin.project_id != current.project_id or origin.scene_id != current.scene_id
@@ -33,7 +56,8 @@ def snapshot(db, origin, current, key, *, require_current=True):
                ('bindings', 'configuration', 'preset', 'sources', 'software_version'))
         or (require_current and (not scene_writer_provenance.ENABLED or not scene_stage_evidence.ENABLED))
         or not scene_writer_provenance.valid_single_writer_history(
-            db, origin, origin.source, origin.stage, origin.fence, require_current=require_current)):
+            db, origin, origin.source, origin.stage, origin.fence, require_current=require_current)
+        or not reviewers_resolved_independent(db,origin,current.routing)):
         raise ValueError('Не подтверждён переход после написания')
     rows = db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
         scene_stage_evidence.SceneStageEvidence.run_id == origin.id,

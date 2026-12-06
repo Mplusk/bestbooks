@@ -23,8 +23,8 @@ from test_lqe_regression import passing_review
 @pytest.mark.parametrize('unknown',[False,True])
 def test_late_postedit_response_is_only_history(trace_job,monkeypatch,change,target,unknown):
     if change=='fact' and target=='extractor': pytest.skip('proposal not yet extracted')
-    if unknown and (target,change)!=('continuity_reviewer','fact'):
-        pytest.skip('unknown predecessor guard is tested once')
+    if unknown and (target,change) not in {('continuity_reviewer','fact'),('extractor','accepted_head')}:
+        pytest.skip('unknown evidence is tested with changed head and dependencies')
     from bookfactory import capabilities, permits, providers
     client,factory,project,_,old_id,_=trace_job
     with factory() as s:
@@ -46,7 +46,7 @@ def test_late_postedit_response_is_only_history(trace_job,monkeypatch,change,tar
     monkeypatch.setattr(jobs,'get_binding',lambda _db,b:(SimpleNamespace(id='synthetic',provider=b['provider'],generation=1),None,'test'))
     sent,release=Event(),Event(); calls=[]; edited=original.replace('свет','цвет')
     class Transport:
-        attempt_log=[]
+        def __init__(self): self.attempt_log=[]
         def count_tokens(self,*_): return 1
         def generate(self,model,family,instruction,payload,*args,**kwargs):
             calls.append(model); n=len(calls)
@@ -54,7 +54,10 @@ def test_late_postedit_response_is_only_history(trace_job,monkeypatch,change,tar
                 sent.set(); assert release.wait(10)
                 if unknown:
                     from bookfactory.adapters import ProviderError
-                    raise ProviderError('unknown_remote_outcome')
+                    exc=ProviderError('unknown_remote_outcome')
+                    self.attempt_log.append({'operation':'generate','attempt':1})
+                    exc.bookfactory_result={'response_id':'88beaa90-17fd-45fc-939c-2ef75e2d913c'}
+                    raise exc
             if n==1: output={'edits':[{'original':'свет','replacement':'цвет'}]}
             elif n==2:
                 pair=json.loads(payload); label='A' if pair['versions']['A']==edited else 'B'
@@ -107,12 +110,20 @@ def test_late_postedit_response_is_only_history(trace_job,monkeypatch,change,tar
         assert {r.kind for r in rows}==({'start','plan','dispatch'} if unknown else {'start','plan','dispatch','receipt'})
         if not unknown:
             assert next(r for r in rows if r.kind=='receipt').data['response']['transport']=='test'
+        else:
+            assert run.error=='unknown_remote_outcome'
+            assert run.steps[-1]['error']=='unknown_remote_outcome'
+            assert run.steps[-1]['transport']=='test' and run.steps[-1]['response_id']=='88beaa90-17fd-45fc-939c-2ef75e2d913c'
+            assert run.steps[-1]['attempts']==[{'operation':'generate','attempt':1}]
 
 
 @pytest.mark.parametrize('experimental',[False,True])
 @pytest.mark.parametrize('unknown',[False,True])
-def test_legacy_provisional_response_stops_when_accepted_head_changes(trace_job,monkeypatch,experimental,unknown):
+@pytest.mark.parametrize('identifier',[None,'88beaa90-17fd-45fc-939c-2ef75e2d913c','not-a-uuid','x'*2048],
+                         ids=['missing','uuid','non_uuid','too_long'])
+def test_legacy_provisional_response_stops_when_accepted_head_changes(trace_job,monkeypatch,experimental,unknown,identifier):
     """Test both paths; uncertain delivery must retain its unknown status."""
+    if identifier is not None and not unknown: pytest.skip('identifier variation applies to unknown only')
     import copy
     from bookfactory import capabilities, permits, providers
     client,factory,project,_,old_id,_=trace_job
@@ -135,7 +146,7 @@ def test_legacy_provisional_response_stops_when_accepted_head_changes(trace_job,
     monkeypatch.setattr(jobs,'get_binding',lambda _db,b:(SimpleNamespace(id='synthetic',provider=b['provider'],generation=1),None,'test'))
     calls=[]; edited=original.replace('свет','цвет')
     class Transport:
-        attempt_log=[]
+        def __init__(self): self.attempt_log=[]
         def count_tokens(self,*_): return 1
         def generate(self,model,family,instruction,payload,*args,**kwargs):
             calls.append(model); n=len(calls)
@@ -149,7 +160,10 @@ def test_legacy_provisional_response_stops_when_accepted_head_changes(trace_job,
                     head.accepted_revision_id=base; s.get(literature.Scene,scene['id']).accepted_revision_id=base
                 if unknown:
                     from bookfactory.adapters import ProviderError
-                    raise ProviderError('unknown_remote_outcome')
+                    exc=ProviderError('unknown_remote_outcome')
+                    self.attempt_log.append({'operation':'generate','attempt':1})
+                    exc.bookfactory_result={'response_id':identifier,'raw_response':'must never be persisted'}
+                    raise exc
                 output={'facts':[{'subject':'письмо','predicate':'location','value':'полка',
                                   'quote':'На полке лежало письмо','modality':'narrated_observation'}]}
             return Result(json.dumps(output,ensure_ascii=False),model,'test-result')
@@ -177,6 +191,12 @@ def test_legacy_provisional_response_stops_when_accepted_head_changes(trace_job,
         assert len(calls)==3
         assert run.stage==3 and run.status==('unknown_remote_outcome' if unknown else 'paused_stale')
         assert not any(step.get('extraction') for step in run.steps)
+        if unknown:
+            assert run.error=='unknown_remote_outcome' and run.steps[-1]['error']=='unknown_remote_outcome'
+            assert run.steps[-1]['transport']=='test'
+            assert run.steps[-1].get('response_id')==(identifier if identifier=='88beaa90-17fd-45fc-939c-2ef75e2d913c' else None)
+            assert run.steps[-1]['attempts']==[{'operation':'generate','attempt':1}]
+            assert 'raw_response' not in run.steps[-1]
 
 
 @pytest.mark.parametrize('target',['writer','editor','regression_previous'])

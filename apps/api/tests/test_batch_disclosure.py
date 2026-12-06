@@ -215,7 +215,8 @@ def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypa
         monkeypatch.setattr(scene_disclosure, 'validate_result', test_identity)
         monkeypatch.setattr(literature, 'distinct_scene_reviewers', lambda a,b: a['actual_model'] != b['actual_model'])
         monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',True)
-        task = batch_disclosure.create_task(db,intent)
+        prepared,task = batch_disclosure.prepare_review(db,run)
+        assert prepared.id == intent.id and prepared.snapshot == snapshot
         assert batch_disclosure.create_task(db,intent).id == task.id
         first_call = batch_disclosure.claim(db,task.id,100)
         assert first_call and first_call['ordinal'] == 1

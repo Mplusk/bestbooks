@@ -1933,6 +1933,13 @@ def action(
     pipeline_intent = db.scalar(select(scene_pipeline_intent.ScenePipelineIntent.id).where(scene_pipeline_intent.ScenePipelineIntent.run_id == id))
     pipeline = pipeline_intent is not None or (isinstance(r.routing,dict) and 'scene_pipeline' in r.routing)
     status = r.status
+    batch = isinstance(r.routing,dict) and 'batch_draft' in r.routing
+    if batch and action == 'retry':
+        raise HTTPException(409, 'Пакетный запуск нельзя повторить как новую задачу; проверьте историю кампании')
+    if batch and action == 'resume':
+        from .campaigns import uncertain_campaign_run
+        if uncertain_campaign_run(r):
+            raise HTTPException(409, 'История запуска содержит неизвестный исход или исчерпанный лимит попыток')
     if reuse or pipeline:
         if (r.fence, r.status, r.routing) != original:
             raise HTTPException(409, "Задание изменилось; повторите команду позже")
@@ -2662,6 +2669,17 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
                           and str(exc) == "incomplete" and isinstance(prior, dict) else {})
             if isinstance(api, OllamaAdapter) and isinstance(exc, ProviderError) and str(exc) == "incomplete" and isinstance(prior, dict):
                 diagnostic = OllamaAdapter.incomplete_details(prior.get("provider_finish_reason"), prior.get("usage"))
+            if normalize_error(exc) == 'unknown_remote_outcome':
+                # Only a bounded, actually supplied UUID may survive an
+                # ambiguous delivery. Do not copy arbitrary provider fields.
+                candidates = [prior.get('response_id') if isinstance(prior,dict) else None, response.get('response_id')]
+                response = {key:value for key,value in response.items() if key != 'response_id'}
+                for ident in candidates:
+                    if isinstance(ident,str) and re.fullmatch(
+                        r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}',ident
+                    ):
+                        diagnostic['response_id'] = ident
+                        break
             exc.bookfactory_result = {"transport": transport, "requested_output_limit": limit, **diagnostic, **response, **writer_evidence}
         except (AttributeError, TypeError):
             pass
@@ -2737,6 +2755,17 @@ def execute(id):
         r = locked(db, id)
         if not r or r.status != "queued":
             return
+        if isinstance(r.routing,dict) and 'batch_draft' in r.routing:
+            from .campaigns import uncertain_campaign_run
+            if uncertain_campaign_run(r):
+                unknown = r.error == 'unknown_remote_outcome' or any(
+                    isinstance(step,dict) and (step.get('status') == 'unknown_remote_outcome'
+                                                or step.get('error') == 'unknown_remote_outcome')
+                    for step in (r.steps if isinstance(r.steps,list) else []))
+                r.status,r.error,r.lease = ('unknown_remote_outcome' if unknown else 'paused_review'), \
+                    ('unknown_remote_outcome' if unknown else 'История запуска не допускает повтор'),0
+                log(db,r)
+                return
         from . import scene_resume
         resume_intent=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
         if resume_intent is not None:
@@ -3168,7 +3197,11 @@ def execute(id):
                     return
         pipeline_intent = db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
             scene_pipeline_intent.ScenePipelineIntent.run_id == r.id))
-        if not archived_unknown and (pipeline_intent is not None or (isinstance(r.routing,dict) and 'scene_pipeline' in r.routing)):
+        if error == 'unknown_remote_outcome' and not _lock_review_reuse_project(db,r):
+            # Keep the existing no-wait discipline. On contention the lease
+            # expires into unknown; never redeliver the ambiguous request.
+            return
+        if error != 'unknown_remote_outcome' and (pipeline_intent is not None or (isinstance(r.routing,dict) and 'scene_pipeline' in r.routing)):
             # Run is already locked: never wait for a Project which might be
             # held by a transaction waiting for this Run. A lost race leaves
             # the Run running; the dispatcher records unknown outcome rather
@@ -3230,7 +3263,7 @@ def execute(id):
                             r.error,r.lease='Зависимости этапа изменились до применения ответа',0
                             log(db,r)
                             return
-        if provisional_accepted is not None and not archived_unknown:
+        if provisional_accepted is not None and error != 'unknown_remote_outcome':
             from .branches import Branch, BranchHead
             project_guard=db.scalar(select(literature.Project).where(literature.Project.id==r.project_id)
                 .with_for_update(skip_locked=True).execution_options(populate_existing=True))
