@@ -237,6 +237,34 @@ def test_batch_preflight_never_calls_model_for_unqualified_or_edited_scene(clien
     assert campaign['status'] == 'paused_provider' and not calls
 
 
+@pytest.mark.parametrize('history_error',[None,'unknown_remote_outcome','attempt_budget_exhausted','retry_after_unrepresentable'])
+def test_batch_resume_preserves_checkpoint_and_rejects_uncertain_history(client,monkeypatch,history_error):
+    monkeypatch.setattr(campaigns,'BATCH_DRAFT_AVAILABLE',True)
+    project=client.post('/api/v1/projects',json={'title':'Тест'}).json()
+    base='/api/v1/projects/'+project['id']
+    book=client.post(base+'/books',json={'title':'Книга'}).json()
+    scene=client.post(base+'/books/'+book['id']+'/scenes',json={'title':'Сцена','text':''}).json()
+    chapter=client.post(base+'/books/'+book['id']+'/chapters',json={'title':'Глава'}).json()
+    branch=client.post(base+'/branches',json={'title':'Черновик'}).json()
+    campaign_id,run_id=literature.uid(),literature.uid()
+    with client.factory.begin() as db:
+        db.add(campaigns.Campaign(id=campaign_id,project_id=project['id'],chapter_id=chapter['id'],
+            branch_id=branch['id'],request_key='uncertain',body_hash='test',scene_ids=[scene['id']],kind='write',
+            config_snapshot={'campaign_workflow_mode':'batch_draft','batch_pins':[]},cursor=0,
+            job_id=run_id,status='paused_user'))
+        db.add(jobs.Run(id=run_id,project_id=project['id'],scene_id=scene['id'],kind='write',body_hash='test',
+            status='paused_user',stage=2,error=None,source={},routing={},
+            steps=[{'role':'writer','status':history_error or 'succeeded','transport':'test'}]))
+    called=[]; monkeypatch.setattr(jobs,'call',lambda *_args,**_kwargs: called.append('network'))
+    assert client.post('/api/v1/campaigns/'+campaign_id+'/resume').status_code == (409 if history_error else 200)
+    with client.factory() as db:
+        run=db.get(jobs.Run,run_id); campaign=db.get(campaigns.Campaign,campaign_id)
+        assert run.status == ('paused_user' if history_error else 'queued') and run.stage == 2
+        assert campaign.status == ('paused_user' if history_error else 'running') and campaign.cursor == 0 and campaign.job_id == run_id
+        assert run.steps[0]['status'] == (history_error or 'succeeded')
+    assert not called
+
+
 def test_real_executor_discards_stale_writer_result_on_test_transport(client, monkeypatch):
     monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', True)
     from contextlib import nullcontext

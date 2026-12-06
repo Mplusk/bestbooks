@@ -1,0 +1,44 @@
+"""Concurrent campaign recovery with real PostgreSQL, no provider calls."""
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+import pytest
+from fastapi import HTTPException
+from bookfactory import branches, campaigns, jobs, literature
+from test_postgres_integration import postgres  # noqa:F401
+
+
+@pytest.mark.parametrize('unknown',[False,True])
+def test_batch_resume_is_single_transition_and_unknown_never_requeues(postgres,monkeypatch,unknown):
+    monkeypatch.setattr(campaigns,'BATCH_DRAFT_AVAILABLE',True)
+    calls=[]; monkeypatch.setattr(jobs,'call',lambda *_a,**_k: calls.append('network'))
+    with postgres() as db:
+        project=literature.create_project(literature.ProjectCreate(title='Тест'),db)['id']
+        book=literature.create_book(project,literature.BookCreate(title='Книга'),db)['id']
+        scene=literature.create_scene(project,book,literature.SceneCreate(title='Сцена',text=''),db)
+        branch=branches.main_branch(db,project).id
+    campaign_id,run_id=literature.uid(),literature.uid()
+    with postgres.begin() as db:
+        chapter=campaigns.Chapter(id=literature.uid(),project_id=project,book_id=book,title='Глава',order=0)
+        db.add(chapter); db.flush()
+        db.add(campaigns.Campaign(id=campaign_id,project_id=project,chapter_id=chapter.id,branch_id=branch,
+            request_key='concurrency',body_hash='test',scene_ids=[scene['id']],kind='write',
+            config_snapshot={'campaign_workflow_mode':'batch_draft','batch_pins':[]},cursor=0,
+            job_id=run_id,status='paused_user'))
+        db.add(jobs.Run(id=run_id,project_id=project,scene_id=scene['id'],kind='write',body_hash='test',
+            status='paused_user',stage=2,error=None,source={},routing={},
+            steps=[{'role':'writer','status':'unknown_remote_outcome' if unknown else 'succeeded','transport':'test'}]))
+    ready=Barrier(2,timeout=10)
+    def resume():
+        with postgres() as db:
+            ready.wait()
+            try: return campaigns.campaign_action(campaign_id,'resume',db)['status']
+            except HTTPException as error: db.rollback(); return error.status_code
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results=list(pool.map(lambda _:resume(),range(2)))
+    assert sorted(str(result) for result in results) == (['409','409'] if unknown else ['409','running'])
+    with postgres() as db:
+        run=db.get(jobs.Run,run_id); campaign=db.get(campaigns.Campaign,campaign_id)
+        assert run.stage == 2 and campaign.cursor == 0 and campaign.job_id == run_id
+        assert run.status == ('paused_user' if unknown else 'queued')
+    assert not calls

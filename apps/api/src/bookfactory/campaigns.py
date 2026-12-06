@@ -726,6 +726,8 @@ def campaign_action(
                 return show(obj)
             if run.status not in ("paused_user", "paused_provider"):
                 raise HTTPException(409, "Этот запуск нельзя продолжить автоматически")
+            if obj.config_snapshot.get("campaign_workflow_mode") == "batch_draft" and uncertain_campaign_run(run):
+                raise HTTPException(409, "История запуска содержит неизвестный исход или исчерпанный лимит попыток")
             if obj.config_snapshot.get("campaign_workflow_mode") and run.error == "unknown_remote_outcome":
                 raise HTTPException(409, "Исход предыдущего запроса неизвестен; автоматический повтор остановлен")
             if run.error in {"attempt_budget_exhausted", "retry_after_unrepresentable"}:
