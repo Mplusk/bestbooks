@@ -8,7 +8,7 @@ import json
 
 from bookfactory import (literature, branches, campaigns, chapter_audits, jobs,
                          chapter_audit_ledger as ledger, automatic_consensus as gate,
-                         portable_story_event, lqe_independent, lqe_chapters, revalidation)
+                         portable_story_event, lqe_independent, lqe_chapters, revalidation, qualification)
 from bookfactory.fact_span_coverage import METHOD
 from bookfactory.review_triage import build as build_triage
 from test_campaigns import client  # noqa:F401
@@ -44,7 +44,9 @@ def test_automatic_promotion_preserves_previously_accepted_unrelated_fact(client
     monkeypatch.setattr(lqe_chapters,'after_chapter',lambda *_:None)
     monkeypatch.setattr(revalidation,'enqueue_snapshot_change',lambda *_:None)
     monkeypatch.setattr(gate,'AUTO_CONSENSUS_PROMOTION_AVAILABLE',True)
+    monkeypatch.setattr(gate,'enabled',lambda _:gate.AUTO_CONSENSUS_PROMOTION_AVAILABLE)
     monkeypatch.setattr(ledger,'provider_transport',lambda value:value=='test')
+    monkeypatch.setattr(qualification,'qualifies_for_automatic_acceptance',lambda *_:True)
     with client.factory.begin() as db:
         manifest=chapter_audits.build_manifest(db,project,chapter,branch); mh=literature.manifest_hash(manifest)
         fact_id=literature.uid(); validation_id=literature.uid(); run_id=literature.uid(); audit_id=literature.uid()

@@ -252,16 +252,30 @@ def accept_chapter(
 
 def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptInput, db: Session, *, automatic_consensus=False):
     """Validate the frozen chapter and promote all scene heads in one transaction."""
+    locked_book_id = None
     if automatic_consensus:
         from .providers import lock_model_configuration, lock_profile_catalog
         lock_model_configuration(db)
-        lock_profile_catalog(db, project_id, chapter(db, project_id, chapter_id).book_id)
+        # A long-lived dispatcher session can retain previous identities.
+        # Preserve its pending work, then reload before choosing the profile.
+        db.flush()
+        db.expire_all()
+        locked_book_id = chapter(db, project_id, chapter_id).book_id
+        lock_profile_catalog(db, project_id, locked_book_id)
     from .branches import Branch, BranchHead, CanonCommit, get_branch
     from .chapter_audits import ChapterAudit, build_manifest
     from .literature import Fact, Validation, manifest_hash
 
     project(db, project_id, True)
+    if automatic_consensus:
+        # Project is now locked. Flush before expiring so pending caller data
+        # is not silently discarded, then rebuild all source identities.
+        db.flush()
+        db.expire_all()
+        project(db, project_id, True)
     obj = chapter(db, project_id, chapter_id)
+    if automatic_consensus and obj.book_id != locked_book_id:
+        raise HTTPException(409, "Книга главы изменилась; повторите проверку")
     branch = get_branch(db, project_id, body.branch_id, True)
     if branch.is_main or not branch.parent_id:
         raise HTTPException(409, "Нужна рабочая ветка с зафиксированным родителем")
@@ -292,6 +306,15 @@ def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptI
     ids = chapter_json(db, obj)["scene_ids"]
     if not ids or set(ids) != set(body.expected_revisions):
         raise HTTPException(409, "Состав главы изменился или ожидания неполны")
+    if automatic_consensus:
+        # Run workers can update results without Project. Project prevents new
+        # scene runs; skip any busy row rather than waiting in reverse order.
+        run_ids = set(db.scalars(select(jobs.Run.id).where(jobs.Run.project_id == project_id,
+                            jobs.Run.scene_id.in_(ids))).all())
+        locked_runs = db.scalars(select(jobs.Run).where(jobs.Run.id.in_(run_ids))
+                            .with_for_update(skip_locked=True).execution_options(populate_existing=True)).all()
+        if {run.id for run in locked_runs} != run_ids:
+            raise HTTPException(409, "Проверка сцены изменяется; повторите позже")
     heads = db.scalars(
         select(BranchHead)
         .where(BranchHead.branch_id == branch.id, BranchHead.scene_id.in_(ids))
@@ -951,18 +974,21 @@ def begin_branch_audit(db: Session, obj: Campaign):
         obj.status = "needs_audit"
         obj.reason = "Проверьте главу и подтвердите перенос в основную ветку."
         return
+    from .automatic_consensus import enabled, require_audit_routes
+    if not enabled(db):
+        obj.status = "needs_audit"
+        obj.reason = "Автопринятие выключено: проверка доказательств требует включённого режима и PostgreSQL."
+        return
+    from .providers import lock_model_configuration, lock_profile_catalog
+    lock_model_configuration(db)
     try:
         owner_project = project(db, obj.project_id, True)
         if owner_project.restored_unverified is not False:
             raise HTTPException(409, "Восстановленный проект требует проверки")
+        lock_profile_catalog(db, obj.project_id, chapter(db, obj.project_id, obj.chapter_id).book_id)
     except HTTPException as exc:
         obj.status = "needs_audit"
         obj.reason = "Автопринятие остановлено: " + str(exc.detail)
-        return
-    from .automatic_consensus import AUTO_CONSENSUS_PROMOTION_AVAILABLE, require_audit_routes
-    if not AUTO_CONSENSUS_PROMOTION_AVAILABLE:
-        obj.status = "needs_audit"
-        obj.reason = "Автопринятие остановлено: происхождение и перенос доказательств аудиторов главы ещё не подтверждены."
         return
     if not qualified_runs(db, obj):
         obj.status = "needs_audit"
@@ -994,6 +1020,12 @@ def finish_autopilot(db: Session, obj: Campaign):
     # Freeze configuration before qualification, not only before promotion.
     from .providers import lock_model_configuration, lock_profile_catalog
     lock_model_configuration(db)
+    db.flush()
+    db.expire_all()
+    if obj.config_snapshot.get("campaign_workflow_mode") == "guided":
+        obj.status = "needs_audit"
+        obj.reason = "Ручной режим: подтвердите перенос главы отдельно."
+        return
     try:
         lock_profile_catalog(db, obj.project_id, chapter(db, obj.project_id, obj.chapter_id).book_id)
     except HTTPException as exc:

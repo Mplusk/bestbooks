@@ -98,3 +98,24 @@ def test_independent_reviews_are_required_after_each_generated_version():
     gemini_source = step("extractor", "gemini", "models/Gemini-1")
     gemini_review = [step(r, "gemini", "gemini-1") for r in ("continuity_reviewer", "style_reviewer")]
     assert not q.independent_review_evidence([gemini_source, *gemini_review])
+
+
+def test_tied_historical_qualification_is_unverified_and_new_attempt_orders_after_it(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    engine=create_engine('sqlite://')
+    q.Qualification.__table__.create(engine)
+    configuration={'synthetic':'configuration'}; key=q.manifest_hash(configuration)
+    monkeypatch.setattr(q,'configuration',lambda *_:configuration)
+    monkeypatch.setattr(q,'now',lambda:1000)
+    try:
+        with Session(engine) as db:
+            db.add_all([q.Qualification(id='a',key=key,source=configuration,status='qualified',
+                results=[],metrics={},at=1000),q.Qualification(id='b',key=key,source=configuration,
+                status='experimental',results=[],metrics={},at=1000)])
+            db.commit()
+            assert q.current(db)['status']=='unverified'
+            created=q.enqueue(q.Scope(),db)
+            assert created['status']=='pending' and created['at']==1001
+            assert q.current(db)['status']=='pending'
+    finally: engine.dispose()

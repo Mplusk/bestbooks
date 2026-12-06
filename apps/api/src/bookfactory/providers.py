@@ -57,6 +57,14 @@ def lock_model_catalogs(db, targets):
             if not isinstance(item,dict) or not item.get('connection_id') or not item.get('model'):
                 raise HTTPException(409, 'Маршрут модели повреждён')
             keys.add((item['connection_id'],item['model']))
+    # SessionLocal retains objects across commits. Lock and refresh each
+    # connection after acquiring the global configuration guard; an older
+    # identity-map copy must never qualify a rotated or disabled key.
+    for connection_id in sorted({key[0] for key in keys}):
+        connection_row=db.scalar(select(Connection).where(Connection.id==connection_id)
+            .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        if connection_row is None:
+            raise HTTPException(409, 'Подключение модели занято или изменилось; повторите проверку')
     for connection_id, model in sorted(keys):
         row=db.scalar(select(Catalog).where(Catalog.connection_id==connection_id, Catalog.model==model)
                       .with_for_update(skip_locked=True).execution_options(populate_existing=True))

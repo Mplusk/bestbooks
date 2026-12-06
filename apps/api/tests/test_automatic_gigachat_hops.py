@@ -197,6 +197,7 @@ def test_live_source_change_after_oauth_stops_next_hop(monkeypatch,change):
             if cls is literature.Project: return ns(status='active',restored_unverified=False)
             raise AssertionError(cls)
     monkeypatch.setattr(automatic_consensus,'AUTO_CONSENSUS_PROMOTION_AVAILABLE',True)
+    monkeypatch.setattr(automatic_consensus,'enabled',lambda _:automatic_consensus.AUTO_CONSENSUS_PROMOTION_AVAILABLE)
     monkeypatch.setattr(automatic_consensus,'require_audit_routes',lambda *_:None)
     monkeypatch.setattr(chapter_audits,'SessionLocal',lambda:DB())
     monkeypatch.setattr(lqe_chapters,'current_manifest',lambda *_:state['manifest'])

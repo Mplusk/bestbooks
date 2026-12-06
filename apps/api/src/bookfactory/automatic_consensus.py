@@ -4,6 +4,7 @@ This gate runs inside chapter acceptance after its project and branch locks.
 It does not issue model calls, create facts or change accepted canon.
 """
 
+import os
 from fastapi import HTTPException
 from sqlalchemy import select
 
@@ -11,9 +12,18 @@ from . import literature, portable_story_event
 from .lqe_independent import model_name
 
 _ALLOWED = {"openai", "deepseek", "gigachat", "ollama"}
-# Chapter-audit call provenance is not yet persisted/archived by the audit
-# worker. Do not allow this guard to authorise writes until that is proven.
-AUTO_CONSENSUS_PROMOTION_AVAILABLE = False
+# Disabled by default. Opt-in is process-wide and must be applied to every
+# relevant worker; only PostgreSQL provides the required transactional locks.
+AUTO_CONSENSUS_PROMOTION_AVAILABLE = os.environ.get('BOOKFACTORY_ENABLE_AUTO_CONSENSUS') == '1'
+
+
+def enabled(db):
+    if not AUTO_CONSENSUS_PROMOTION_AVAILABLE:
+        return False
+    try:
+        return db.get_bind().dialect.name == 'postgresql'
+    except (AttributeError, TypeError):
+        return False
 
 
 def _stop(reason):
@@ -111,8 +121,8 @@ def _check_bundle(bundle, report, revision, facts, project_id, branch_id):
 def require_consensus(db, project_id, branch_id, audit, scene_ids, revisions, reports,
                       facts_by_scene, previous_by_scene, dedup_key):
     """Validate all scenes before mutating any canon rows or branch heads."""
-    if not AUTO_CONSENSUS_PROMOTION_AVAILABLE:
-        _stop("происхождение и перенос доказательств аудиторов главы ещё не подтверждены")
+    if not enabled(db):
+        _stop("автоматическое применение выключено или база не поддерживает защитные блокировки")
     require_audit_routes(audit)
     _audit_provenance(audit, db)
     accepted = db.scalars(select(literature.Fact).where(
@@ -143,6 +153,9 @@ def require_consensus(db, project_id, branch_id, audit, scene_ids, revisions, re
             from .campaigns import uncertain_campaign_run
             if uncertain_campaign_run(run):
                 _stop("исход одной из попыток не подтверждён")
+            from .qualification import qualifies_for_automatic_acceptance
+            if not qualifies_for_automatic_acceptance(db, run, scene.book_id):
+                _stop("квалификация текущего запуска или настройки изменились")
             if (not isinstance(run.routing, dict) or run.routing.get("extraction_span_method") != SPAN_METHOD
                 or not isinstance(report.coverage.get("extraction_span_coverage"), dict)):
                 _stop("полнота извлечения не подтверждена")
