@@ -16,7 +16,7 @@ PROVIDERS = {'ollama', 'openai', 'deepseek', 'gigachat'}
 
 def verify_snapshot(snapshot):
     keys = {'method', 'project_id', 'campaign_id', 'branch_id', 'cursor',
-            'previous_pin', 'previous_source', 'target_source', 'previous_text',
+            'previous_pin', 'previous_source', 'previous_steps', 'target_source', 'previous_text',
             'sections', 'bindings', 'contract'}
     if not isinstance(snapshot, dict) or set(snapshot) != keys or snapshot.get('method') != METHOD:
         raise ValueError('Повреждён снимок раскрытия пакетного черновика')
@@ -41,6 +41,14 @@ def verify_snapshot(snapshot):
         or scene_disclosure.sections(text) != snapshot['sections']
         or snapshot['contract'] != scene_disclosure.contract()):
         raise ValueError('Не подтверждены черновик или целевая сцена')
+    steps = snapshot['previous_steps']
+    if not isinstance(steps, list) or pin.get('steps_sha256') != literature.manifest_hash(steps):
+        raise ValueError('Не подтверждена история написания')
+    writers = [step for step in steps if isinstance(step, dict) and step.get('role') == 'writer'
+               and step.get('status') == 'succeeded' and step.get('result_revision_id') == pin['revision_id']
+               and step.get('output') == text]
+    if len(writers) != 1:
+        raise ValueError('Не подтверждён автор черновика')
     prior_world, future_world = previous.get('world'), target.get('world')
     if not isinstance(prior_world, dict) or not isinstance(future_world, dict):
         raise ValueError('Не подтверждены снимки мира')
@@ -72,6 +80,12 @@ def verify_history(snapshot, first, second):
         review = scene_disclosure.validate_result(snapshot, binding, result)
         if review.status != 'PASS' or any(section.status != 'PASS' for section in review.sections):
             raise ValueError('Не подтверждены все участки черновика')
-    if not literature.distinct_scene_reviewers(first, second):
+    author = next(step for step in snapshot['previous_steps'] if isinstance(step, dict)
+                  and step.get('role') == 'writer' and step.get('status') == 'succeeded'
+                  and step.get('result_revision_id') == snapshot['previous_pin']['revision_id']
+                  and step.get('output') == snapshot['previous_text'])
+    if (not literature.distinct_scene_reviewers(first, second)
+        or not literature.distinct_scene_reviewers(first, author)
+        or not literature.distinct_scene_reviewers(second, author)):
         raise ValueError('Не подтверждены две разные модели')
     return {'status': 'historical_unverified', 'can_disclose': False}

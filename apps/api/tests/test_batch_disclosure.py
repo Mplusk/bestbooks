@@ -14,13 +14,15 @@ def sample():
                 'world':{'frame':{'pov_id':'tim','at':1,'reading_order':1,'layer':'reality'}}}
     target = {'project_id':'p','branch_id':'b','scene_id':'s2','scene_revision_id':'r2','text':'',
               'world':{'frame':{'pov_id':'tim','at':2,'reading_order':2,'layer':'reality'}}}
+    steps = [{'role':'writer','status':'succeeded','result_revision_id':'r1','output':text,
+              'provider':'openai','model':'writer','actual_model':'writer','transport':'test'}]
     pin = {'method':'batch-draft-pin-v2','project_id':'p','branch_id':'b','scene_id':'s1','revision_id':'r1',
            'revision_sha256':literature.digest(text),'raw_text_sha256':hashlib.sha256(text.encode()).hexdigest(),
-           'source_sha256':literature.manifest_hash(previous)}
+           'source_sha256':literature.manifest_hash(previous),'steps_sha256':literature.manifest_hash(steps)}
     bindings = [{'provider':'ollama','model':'a','connection_id':'c1','family':'chat','credential_generation':1},
                 {'provider':'deepseek','model':'b','connection_id':'c2','family':'chat','credential_generation':1}]
     snapshot = {'method':batch_disclosure.METHOD,'project_id':'p','campaign_id':'c','branch_id':'b','cursor':1,
-                'previous_pin':pin,'previous_source':previous,'target_source':target,'previous_text':text,
+                'previous_pin':pin,'previous_source':previous,'previous_steps':steps,'target_source':target,'previous_text':text,
                 'sections':scene_disclosure.sections(text),'bindings':bindings,'contract':scene_disclosure.contract()}
     results = [{'provider':b['provider'],'model':b['model'],'actual_model':b['model'],'transport':'test',
                 'response_id':'synthetic','snapshot_hash':literature.manifest_hash(snapshot),
@@ -48,11 +50,12 @@ def test_history_replays_two_answers_but_never_grants_live_disclosure(monkeypatc
     with pytest.raises(ValueError): batch_disclosure.verify_history(snapshot, *bad)
 
 
-@pytest.mark.parametrize('field', ['text','pin','target','point_of_view','chronology','google','sections'])
+@pytest.mark.parametrize('field', ['text','pin','author','target','point_of_view','chronology','google','sections'])
 def test_snapshot_rejects_changed_inputs(field):
     snapshot, _ = sample()
     if field == 'text': snapshot['previous_text'] += '!'
     if field == 'pin': snapshot['previous_pin']['raw_text_sha256'] = '0'*64
+    if field == 'author': snapshot['previous_steps'][0]['actual_model'] = 'other'
     if field == 'target': snapshot['target_source']['project_id'] = 'other'
     if field == 'point_of_view': snapshot['target_source']['world']['frame']['pov_id'] = 'other'
     if field == 'chronology': snapshot['target_source']['world']['frame']['reading_order'] = 1
