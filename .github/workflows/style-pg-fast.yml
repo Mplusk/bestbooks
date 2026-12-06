@@ -31,4 +31,6 @@ jobs:
       - run: pip install uv==0.13.12
       - run: uv sync --frozen --extra test --directory apps/api
       - working-directory: apps/api
+        run: uv run --frozen --extra test python -c "import psycopg; psycopg.connect('postgresql://bestbooks:ci-test-only-not-for-production@127.0.0.1:5432/bestbooks', autocommit=True).execute('CREATE EXTENSION IF NOT EXISTS vector')"
+      - working-directory: apps/api
         run: uv run --frozen --extra test pytest -q tests/test_review_reuse_chain.py tests/test_review_reuse_postgres.py
