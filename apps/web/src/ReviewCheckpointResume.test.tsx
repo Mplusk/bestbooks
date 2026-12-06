@@ -30,6 +30,23 @@ it('keeps the original idempotency key after a lost response',async()=>{
   fireEvent.click(await screen.findByRole('button',{name:'Проверить отправку с прежним ключом'}));
   await screen.findByRole('link',{name:'Открыть созданную задачу'});expect(keys).toEqual([keys[0],keys[0]]);expect(keys[0]).toBeTruthy();
 });
+it('retains the unknown outcome after a subsequent conflict',async()=>{
+  vi.spyOn(crypto,'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000001');
+  let posts=0; const keys:string[]=[];
+  vi.stubGlobal('fetch',vi.fn(async (url:string,init?:RequestInit)=>{
+    if(url.endsWith('/stage-checkpoints'))return Response.json(available());
+    keys.push(new Headers(init?.headers).get('Idempotency-Key')||'');
+    if(++posts===1)throw new Error('network');
+    if(posts===2)return Response.json({detail:'Задача изменяется'},{status:409});
+    return Response.json({id:'new',retry_of:'old',kind:'review'});
+  }));
+  show();open();fireEvent.click(await screen.findByRole('button',{name:'Продолжить проверку'}));
+  fireEvent.click(await screen.findByRole('button',{name:'Проверить отправку с прежним ключом'}));
+  expect((await screen.findByRole('alert')).textContent).toContain('Задача изменяется');
+  expect(screen.getByText(/Если первая отправка не дошла/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Проверить отправку с прежним ключом'}));
+  await screen.findByRole('link',{name:'Открыть созданную задачу'});expect(new Set(keys).size).toBe(1);
+});
 it('never offers an action for a disabled or unsupported checkpoint',async()=>{
   const value=available();value.resume_enabled=false;value.checkpoints[0].resume_candidate=false;
   value.checkpoints[0].reusable=null;value.checkpoints[0].reuse_requires_preflight=false;value.checkpoints[0].reuse_reason='Режим выключен';

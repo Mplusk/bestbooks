@@ -60,7 +60,7 @@ export function ReviewCheckpointResume({runId}:{runId:string}) {
       sessionStorage.setItem(storageKey,JSON.stringify({key:key.current,taskId:response.id}));
       if(token===generation.current){setTaskId(response.id);setUncertain(false);}
     } catch(e){if(token===generation.current){setError(e instanceof Error?e.message:'Не удалось подтвердить запуск.');
-      setUncertain(!(e instanceof ApiError) || e.status>=500);}}
+      setUncertain(previous=>previous || !(e instanceof ApiError) || e.status>=500);}}
     finally{if(token===generation.current)setBusy(false);}
   }
   return <details onToggle={event=>setOpened(event.currentTarget.open)}><summary>Контрольные точки проверки</summary>
