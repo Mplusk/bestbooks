@@ -47,6 +47,17 @@ it('retains the unknown outcome after a subsequent conflict',async()=>{
   fireEvent.click(screen.getByRole('button',{name:'Проверить отправку с прежним ключом'}));
   await screen.findByRole('link',{name:'Открыть созданную задачу'});expect(new Set(keys).size).toBe(1);
 });
+it('allows recovery with the saved key when the checkpoint is no longer available',async()=>{
+  sessionStorage.setItem('bookfactory.review-resume.v1:old',JSON.stringify({key:'00000000-0000-4000-8000-000000000001',taskId:null}));
+  const unavailable=available();unavailable.resume_enabled=false;unavailable.checkpoints[0].resume_candidate=false;
+  unavailable.checkpoints[0].reuse_requires_preflight=false;unavailable.checkpoints[0].reuse_reason='Режим выключен';
+  const fetcher=vi.fn(async (url:string, init?:RequestInit)=>{void init;return Response.json(url.endsWith('/stage-checkpoints')?unavailable:{id:'new',retry_of:'old',kind:'review'});});
+  vi.stubGlobal('fetch',fetcher);show();open();
+  fireEvent.click(await screen.findByRole('button',{name:'Проверить отправку с прежним ключом'}));
+  await screen.findByRole('link',{name:'Открыть созданную задачу'});
+  const [,init]=fetcher.mock.calls.find(([url])=>url.includes('/resume-review-from/'))!;
+  expect(new Headers(init?.headers).get('Idempotency-Key')).toBe('00000000-0000-4000-8000-000000000001');
+});
 it('never offers an action for a disabled or unsupported checkpoint',async()=>{
   const value=available();value.resume_enabled=false;value.checkpoints[0].resume_candidate=false;
   value.checkpoints[0].reusable=null;value.checkpoints[0].reuse_requires_preflight=false;value.checkpoints[0].reuse_reason='Режим выключен';

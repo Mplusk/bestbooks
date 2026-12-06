@@ -68,7 +68,7 @@ export function ReviewCheckpointResume({runId}:{runId:string}) {
     {opened && !availability && !error && <p role="status">Проверяем доступность…</p>}
     {availability && <p>{availability.reason}</p>}
     {taskId ? <Link to={'/runs?run='+encodeURIComponent(taskId)+'#task-details'}>Открыть созданную задачу</Link> :
-      availability?.enabled && availability.candidate && <button className="button" type="button" disabled={busy||storageError} onClick={()=>void submit()}>
+      (uncertain || (availability?.enabled && availability.candidate)) && <button className="button" type="button" disabled={busy||storageError} onClick={()=>void submit()}>
         {busy?'Отправляем…':uncertain?'Проверить отправку с прежним ключом':'Продолжить проверку'}
       </button>}
     {uncertain && !taskId && <p>Если первая отправка не дошла до сервера, повторная отправка с тем же ключом создаст задачу.</p>}
