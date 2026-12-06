@@ -6,7 +6,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import JSON, Integer, String, select
+from sqlalchemy import JSON, Integer, String, func, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import jobs
@@ -16,7 +16,7 @@ from .db import Base, SessionLocal, get_db
 from .evaluation import corpus_dir, load_cases
 from .literature import manifest_hash
 from .permits import permit
-from .providers import Connection, effective, get_binding, now, uid
+from .providers import Connection, effective, get_binding, now, uid, lock_model_configuration
 from .settings import snapshot
 
 router = APIRouter(prefix="/qualifications", tags=["Квалификация ИИ"])
@@ -117,12 +117,17 @@ def current(db, project_id=None, book_id=None):
             "reason": "Для оценки назначьте автора, редактора, экстрактор и двух проверяющих.",
         }
     key = manifest_hash(config)
-    row = db.scalar(
+    rows = db.scalars(
         select(Qualification)
         .where(Qualification.key == key)
         .order_by(Qualification.at.desc(), Qualification.id.desc())
-        .limit(1)
-    )
+        .execution_options(populate_existing=True)
+        .limit(2)
+    ).all()
+    if len(rows) == 2 and rows[0].at == rows[1].at:
+        return {"status": "unverified", "configuration_hash": key,
+                "reason": "Порядок предыдущих оценок неоднозначен; нужна новая квалификация."}
+    row = rows[0] if rows else None
     return summary(row) if row else {"status": "unverified", "configuration_hash": key}
 
 
@@ -232,6 +237,7 @@ def report(id: str, db: Session = Depends(get_db)):
 def enqueue(body: Scope, db: Session = Depends(get_db)):
     from sqlalchemy import text
 
+    lock_model_configuration(db)
     config = configuration(db, body.project_id, body.book_id)
     if not config:
         raise HTTPException(409, "Назначьте модели для обязательных ролей")
@@ -245,7 +251,11 @@ def enqueue(body: Scope, db: Session = Depends(get_db)):
     )
     if active:
         return summary(active)
-    row = Qualification(key=key, source=config, status="pending", results=[], metrics={})
+    latest = db.scalar(select(func.max(Qualification.at)).where(Qualification.key == key))
+    timestamp = max(now(), (latest + 1) if latest is not None else 0)
+    if timestamp > 2147483647:
+        raise HTTPException(409, "Не удалось безопасно упорядочить оценки квалификации")
+    row = Qualification(key=key, source=config, status="pending", results=[], metrics={}, at=timestamp)
     db.add(row)
     db.commit()
     return summary(row)
@@ -345,6 +355,7 @@ def judge(case, config, connections):
 def evaluate_one(id):
     cases = load_cases("holdout") + load_cases("correct")
     with SessionLocal.begin() as db:
+        lock_model_configuration(db)
         row = db.scalar(select(Qualification).where(Qualification.id == id).with_for_update())
         if not row or row.status != "pending":
             return
@@ -363,6 +374,7 @@ def evaluate_one(id):
         error = normalize_error(exc)
         result = {"result": "inconclusive", "reason": error}
     with SessionLocal.begin() as db:
+        lock_model_configuration(db)
         row = db.scalar(select(Qualification).where(Qualification.id == id).with_for_update())
         if row.status != "running" or len(row.results) != index:
             return
@@ -393,6 +405,7 @@ def evaluate_one(id):
 
 
 def candidate(db):
+    lock_model_configuration(db)
     for row in db.scalars(
         select(Qualification)
         .where(Qualification.status == "running", Qualification.due < now())

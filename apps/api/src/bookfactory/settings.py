@@ -10,7 +10,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from . import lqe_metrics
 from .db import Base, get_db
 from .lqe_profiles import Profile, preset
-from .providers import ROLES, now
+from .providers import ROLES, now, lock_model_configuration
 
 router = APIRouter(prefix="/settings", tags=["Параметры редакции"])
 
@@ -87,6 +87,7 @@ def payload(db, name, defaults):
 
 
 def save(db, name, data):
+    lock_model_configuration(db)
     r = ConfigRevision(name=name, payload=data)
     db.add(r)
     db.commit()
@@ -100,6 +101,7 @@ def policies(db: Session = Depends(get_db)):
 
 @router.put("/policies")
 def set_policies(body: Policy, db: Session = Depends(get_db)):
+    lock_model_configuration(db)
     values = body.model_dump()
     previous = payload(db, "policies", {})["values"]
     for key in ("lqe_minimum", "lqe_thresholds", "lqe_weights"):
@@ -131,6 +133,7 @@ def prompts(db: Session = Depends(get_db)):
 
 @router.put("/prompts")
 def set_prompt(body: PromptBody, db: Session = Depends(get_db)):
+    lock_model_configuration(db)
     if body.role not in ROLES or body.role == "embeddings":
         raise HTTPException(422, "Неизвестная редакционная роль")
     return save(db, "prompts", {**prompts(db)["values"], body.role: body.instruction})

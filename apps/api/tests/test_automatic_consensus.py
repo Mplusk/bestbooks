@@ -13,10 +13,19 @@ class Result:
     def all(self): return self.rows
 
 
+def test_opt_in_requires_postgresql_and_explicit_flag(monkeypatch):
+    db=lambda name:NS(get_bind=lambda:NS(dialect=NS(name=name)))
+    monkeypatch.setattr(gate,'AUTO_CONSENSUS_PROMOTION_AVAILABLE',False)
+    assert not gate.enabled(db('postgresql'))
+    monkeypatch.setattr(gate,'AUTO_CONSENSUS_PROMOTION_AVAILABLE',True)
+    assert not gate.enabled(db('sqlite'))
+    assert gate.enabled(db('postgresql'))
+
+
 class FakeDB:
     def __init__(self, run, revision):
         self.run, self.revision, self.accepted = run, revision, []
-        self.scene = NS(project_id='p', accepted_revision_id=None)
+        self.scene = NS(project_id='p', book_id='book', accepted_revision_id=None)
     def scalars(self, statement):
         from bookfactory.chapter_audit_ledger import ChapterAuditEvidence
         entity = statement.column_descriptions[0]['entity']
@@ -32,6 +41,9 @@ class FakeDB:
 def scenario(monkeypatch):
     # Exercise the isolated checks without enabling production promotion.
     monkeypatch.setattr(gate, 'AUTO_CONSENSUS_PROMOTION_AVAILABLE', True)
+    monkeypatch.setattr(gate, 'enabled', lambda _: gate.AUTO_CONSENSUS_PROMOTION_AVAILABLE)
+    from bookfactory import qualification
+    monkeypatch.setattr(qualification, 'qualifies_for_automatic_acceptance', lambda *_: True)
     audit_provenance = gate._audit_provenance
     monkeypatch.setattr(gate, '_audit_provenance', lambda *_: None)
     fact = NS(id='f', predicate='story_event', modality='narrated_observation', holder=None,
@@ -159,7 +171,7 @@ def test_model_identity_checks_exact_real_route():
 
 def test_promotion_is_disabled_before_any_mutation(scenario, monkeypatch):
     monkeypatch.setattr(gate, 'AUTO_CONSENSUS_PROMOTION_AVAILABLE', False)
-    with pytest.raises(HTTPException, match='аудиторов главы'):
+    with pytest.raises(HTTPException, match='выключено'):
         scenario.check()
     assert scenario.fact.status == 'proposal'
 
@@ -208,7 +220,7 @@ def test_old_queued_automatic_audit_does_not_dispatch(monkeypatch):
 
 
 def test_restored_unverified_project_blocks_audit_creation(monkeypatch):
-    from bookfactory import campaigns
+    from bookfactory import campaigns, providers
     campaign = NS(project_id='p', chapter_id='ch', branch_id='b', audit_id=None,
                   config_snapshot={'campaign_workflow_mode': 'semi_auto',
                                    'policies': {'values': {'mode': 'autopilot'}}},
@@ -216,6 +228,8 @@ def test_restored_unverified_project_blocks_audit_creation(monkeypatch):
     monkeypatch.setattr(campaigns, 'project', lambda *_: NS(restored_unverified=True))
     monkeypatch.setattr(campaigns, 'qualified_runs', lambda *_: pytest.fail('must stop before preparing audit'))
     monkeypatch.setattr(gate, 'AUTO_CONSENSUS_PROMOTION_AVAILABLE', True)
+    monkeypatch.setattr(gate, 'enabled', lambda _: True)
+    monkeypatch.setattr(providers, 'lock_model_configuration', lambda _: None)
     campaigns.begin_branch_audit(None, campaign)
     assert campaign.status == 'needs_audit' and campaign.audit_id is None
     assert 'Восстановленный' in campaign.reason
@@ -344,6 +358,7 @@ def test_automatic_audit_rechecks_gate_between_count_and_generate(monkeypatch):
     completed = []
     monkeypatch.setattr(gate, 'AUTO_CONSENSUS_PROMOTION_AVAILABLE', True)
     monkeypatch.setattr(chapter_audits, 'SessionLocal', Factory())
+    monkeypatch.setattr(gate, 'enabled', lambda _: gate.AUTO_CONSENSUS_PROMOTION_AVAILABLE)
     monkeypatch.setattr(chapter_audits, 'require_automatic_source', lambda *_: None)
     monkeypatch.setattr(chapter_audits.chapter_audit_ledger, 'reserve', lambda *_: 'synthetic-plan')
     monkeypatch.setattr(chapter_audits, 'claim', lambda *_: work)
@@ -406,6 +421,7 @@ def test_rate_limit_does_not_repeat_automatic_audit(automatic, monkeypatch):
     completed = []
     monkeypatch.setattr(gate, 'AUTO_CONSENSUS_PROMOTION_AVAILABLE', True)
     monkeypatch.setattr(chapter_audits, 'SessionLocal', Factory())
+    monkeypatch.setattr(gate, 'enabled', lambda _: gate.AUTO_CONSENSUS_PROMOTION_AVAILABLE)
     monkeypatch.setattr(chapter_audits, 'require_automatic_source', lambda *_: None)
     monkeypatch.setattr(chapter_audits, 'claim', lambda *_: work)
     monkeypatch.setattr(chapter_audits.chapter_audit_ledger, 'reserve', lambda *_: 'synthetic-plan')

@@ -350,8 +350,8 @@ def claim(db, audit_id):
             if (not owner_project or owner_project.status != "active"
                 or owner_project.restored_unverified is not False):
                 raise HTTPException(409, "Восстановленный или недоступный проект требует проверки")
-            from .automatic_consensus import AUTO_CONSENSUS_PROMOTION_AVAILABLE, require_audit_routes
-            if not AUTO_CONSENSUS_PROMOTION_AVAILABLE:
+            from .automatic_consensus import enabled, require_audit_routes
+            if not enabled(db):
                 raise HTTPException(409, "Автоматический аудит остановлен: происхождение и архив доказательств не подтверждены")
             require_audit_routes(row)
         if (
@@ -390,10 +390,10 @@ def claim(db, audit_id):
 def require_automatic_state(db, work):
     """Reject an automatic hop or result if its live inputs no longer match."""
     from .adapters import ProviderError
-    from .automatic_consensus import AUTO_CONSENSUS_PROMOTION_AVAILABLE, require_audit_routes
+    from .automatic_consensus import enabled, require_audit_routes
     from .campaigns import Campaign
     from .literature import Project
-    if not AUTO_CONSENSUS_PROMOTION_AVAILABLE:
+    if not enabled(db):
         raise ProviderError("Автоматический аудит остановлен: происхождение доказательств не подтверждено")
     try:
         from .providers import lock_model_configuration
