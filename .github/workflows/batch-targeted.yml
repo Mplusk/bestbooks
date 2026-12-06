@@ -31,4 +31,6 @@ jobs:
         env:
           DATABASE_URL: sqlite://
           BOOKFACTORY_TEST_POSTGRES: postgresql+psycopg://postgres:local-test-only@localhost:5432/postgres
-        run: .venv/bin/python -m pytest -q tests/test_batch_draft_postgres.py
+        run: |
+          .venv/bin/python -c "import os, psycopg; c=psycopg.connect(os.environ['BOOKFACTORY_TEST_POSTGRES'].replace('postgresql+psycopg:', 'postgresql:'), autocommit=True); c.execute('CREATE EXTENSION IF NOT EXISTS vector'); c.close()"
+          .venv/bin/python -m pytest -q tests/test_batch_draft_postgres.py
