@@ -433,7 +433,7 @@ def values(obj, names):
 def remap_refs(value, ids, field=""):
     # Text can itself look like a UUID; only fields that actually carry
     # references and snapshot dictionary keys are eligible for remapping.
-    if field in {"archived_story_event_bundle", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_scene_preflight", "archived_scene_pipeline_intent"}:
+    if field in {"archived_story_event_bundle", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_scene_preflight", "archived_scene_pipeline_intent", "archived_scene_stage_evidence"}:
         # Original run IDs and hashes are evidence, not local references.
         return value
     if isinstance(value, str):
@@ -1141,7 +1141,7 @@ def export_archive(
     ).all()
     history = [
         {"id": x.id, "kind": x.kind, "data": safe_data(x.kind, x.data,
-            include_history_payload or (include_evidence and x.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "scene_preflight", "scene_pipeline_intent"}))}
+            include_history_payload or (include_evidence and x.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence"}))}
         for x in db.scalars(
             select(ArchiveHistory).where(ArchiveHistory.project_id == project_id)
         ).all()
@@ -1278,6 +1278,14 @@ def export_archive(
     potential = db.scalars(select(Run).where(Run.project_id == project_id)).all()
     from .scene_pipeline_intent import ScenePipelineIntent
     all_project_run_ids = {run.id for run in potential}
+    # Never silently discard an experimental plan, dispatch, wire event or
+    # response receipt while the portable proof package is unfinished.
+    from .scene_stage_evidence import SceneStageEvidence, archive_receipt_lock
+    if not archive_receipt_lock(db,project_id,wait=False):
+        raise HTTPException(409,'Дождитесь сохранения ответа модели перед экспортом')
+    stage_evidence = db.scalars(select(SceneStageEvidence).where(or_(SceneStageEvidence.project_id==project_id,
+                 SceneStageEvidence.run_id.in_(all_project_run_ids))).order_by(SceneStageEvidence.run_id,
+                 SceneStageEvidence.fence,SceneStageEvidence.kind)).all()
     pipeline_intents = db.scalars(select(ScenePipelineIntent).where(or_(ScenePipelineIntent.project_id == project_id,
         ScenePipelineIntent.run_id.in_(all_project_run_ids))).order_by(ScenePipelineIntent.id)).all()
     local_ids = {row.run_id for row in pipeline_intents}
@@ -1287,7 +1295,7 @@ def export_archive(
                        or any(isinstance(step,dict) and step.get('role') == PREFLIGHT_ROLE for step in (run.steps or [])))}
     if marked_ids != local_ids:
         raise HTTPException(409,'Неполная история сценового конвейера')
-    if (local_ids or any(h['kind'] in {'scene_preflight','scene_pipeline_intent'} for h in history)) and not include_evidence:
+    if (stage_evidence or local_ids or any(h['kind'] in {'scene_preflight','scene_pipeline_intent','scene_stage_evidence'} for h in history)) and not include_evidence:
         raise HTTPException(409, 'Для истории локальных проверок необходим архив с доказательствами')
     if local_ids:
         from .portable_scene_preflight import capture as capture_preflight
@@ -1306,6 +1314,15 @@ def export_archive(
                     initial_revision = db.get(Revision,intent.intent.get('initial_source',{}).get('scene_revision_id')) if isinstance(intent.intent,dict) else None
                     history.append({'id':intent.id,'kind':'scene_pipeline_intent',
                         'data':{'archived_scene_pipeline_intent':capture_pipeline_intent(db,intent,run,initial_revision)}})
+                    from .portable_scene_stage import capture as capture_stage
+                    run_evidence=[row for row in stage_evidence if row.run_id==run.id]
+                    if any(row.project_id!=project_id for row in run_evidence):
+                        raise ValueError('История вызова принадлежит другому проекту')
+                    for fence in sorted({row.fence for row in run_evidence}):
+                        bundle=capture_stage([row for row in run_evidence if row.fence==fence],
+                                             capture_pipeline_intent(db,intent,run,initial_revision),initial_revision)
+                        history.append({'id':bundle['id'],'kind':'scene_stage_evidence',
+                                        'data':{'archived_scene_stage_evidence':bundle}})
                     for step in run.steps:
                         if isinstance(step,dict) and step.get('role') == PREFLIGHT_ROLE:
                             revision = db.get(Revision,step.get('revision_id'))
@@ -1313,6 +1330,8 @@ def export_archive(
                                             'data':{'archived_scene_preflight':capture_preflight(run,step,revision,intent)}})
         except (OperationalError,ValueError,TypeError,KeyError,AttributeError) as exc:
             raise HTTPException(409, 'Нельзя перенести историю локальных проверок без потерь') from exc
+    if any(row.project_id!=project_id or row.run_id not in local_ids for row in stage_evidence):
+        raise HTTPException(409,'История вызовов сценового конвейера не связана с запуском')
     # Read run summaries after acquiring the evidence-related Run locks, so
     # summaries and captured provenance cannot describe different versions.
     history += history_from_live(db, project_id, include_history_payload)
@@ -1628,7 +1647,7 @@ def export_archive(
             for x in historical_books
         ],
     )
-    if data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "scene_preflight", "scene_pipeline_intent"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("approved_decision_ids") for r in data.validations):
+    if data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("approved_decision_ids") for r in data.validations):
         try:
             validate_archive(data, allow_original_canon=include_evidence)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -2249,7 +2268,10 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
         "batch_warning": {"archived_batch_warning"},
         "scene_preflight": {"archived_scene_preflight"},
         "scene_pipeline_intent": {"archived_scene_pipeline_intent"},
+        "scene_stage_evidence": {"archived_scene_stage_evidence"},
     }
+    scene_stage_ids=set()
+    scene_stage_attempts=set()
     for history in data.history:
         if history.kind not in allowed_history or set(history.data) - allowed_history[history.kind]:
             raise ValueError("Некорректная историческая запись")
@@ -2305,6 +2327,32 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                 if (not fact or proposal['project_id'] != data.source_project_id
                     or any(getattr(fact,key,None) != proposal[key] for key in FACT_FIELDS if key != 'project_id')):
                     raise ValueError('История извлечения не соответствует предложениям')
+        if history.kind == 'scene_stage_evidence':
+            from .portable_scene_stage import verify as verify_stage_evidence
+            if not allow_original_canon or set(history.data)!={'archived_scene_stage_evidence'}:
+                raise ValueError('История вызова требует восстановления с исходными ID')
+            bundle=history.data['archived_scene_stage_evidence']
+            if not isinstance(bundle,dict) or bundle.get('id')!=history.id:
+                raise ValueError('Не совпадает идентификатор истории вызова')
+            key=(bundle.get('run_id'),bundle.get('fence'))
+            entries=bundle.get('entries')
+            if (not isinstance(bundle.get('run_id'),str) or type(bundle.get('fence')) is not int
+                or not isinstance(entries,list) or key in scene_stage_attempts):
+                raise ValueError('Повторная история одной попытки вызова')
+            entry_ids=[e.get('id') for e in entries if isinstance(e,dict)]
+            if len(entry_ids)!=len(entries) or any(not isinstance(x,str) or x in scene_stage_ids for x in entry_ids):
+                raise ValueError('Повторная запись истории вызова')
+            scene_stage_attempts.add(key); scene_stage_ids.update(entry_ids)
+            plans=[e for e in bundle.get('entries',[]) if isinstance(e,dict) and e.get('kind')=='plan']
+            if len(plans)!=1 or not isinstance(plans[0].get('data'),dict):
+                raise ValueError('Не найден план истории вызова')
+            plan=plans[0]['data']
+            intents=[h.data.get('archived_scene_pipeline_intent') for h in data.history
+                     if h.kind=='scene_pipeline_intent' and h.id==plan.get('intent_id')]
+            revision=revs.get(plan.get('revision_id'))
+            if len(intents)!=1 or not revision:
+                raise ValueError('Не найдена привязка истории вызова')
+            verify_stage_evidence(bundle,intents[0],revision)
         if history.kind == 'scene_pipeline_intent':
             from .portable_scene_pipeline_intent import verify as verify_pipeline_intent
             if not allow_original_canon or set(history.data) != {'archived_scene_pipeline_intent'}:
