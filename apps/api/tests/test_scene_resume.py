@@ -15,7 +15,7 @@ def test_resume_route_is_disabled_by_default_and_requires_auth(site):
     path=P+'/jobs/missing/resume-from/1'
     assert client.post(path,headers={'Idempotency-Key':'key'}).status_code==401
     login(client,mailbox)
-    assert client.post(path,headers={'Idempotency-Key':'key'}).status_code==409
+    assert client.post(path,headers={'Idempotency-Key':'key'}).status_code==404
 
 
 def test_intent_binds_source_route_prefix_and_origin(site,monkeypatch):
@@ -161,6 +161,10 @@ def test_review_resume_materializes_checkpoint_without_model_call(trace_job,monk
     new_id=response.json()['id']
     repeat=client.post(P+f'/jobs/{old_id}/resume-from/{target}',headers={'Idempotency-Key':'new-resume'})
     assert repeat.status_code==202 and repeat.json()['id']==new_id
+    with monkeypatch.context() as guards:
+        guards.setattr(scene_resume,'ENABLED',False)
+        recovered=client.post(P+f'/jobs/{old_id}/resume-from/{target}',headers={'Idempotency-Key':'new-resume'})
+        assert recovered.status_code==202 and recovered.json()['id']==new_id
     assert not calls
     if target==2:
         from bookfactory import providers
@@ -170,8 +174,11 @@ def test_review_resume_materializes_checkpoint_without_model_call(trace_job,monk
         with factory.begin() as s:
             current=s.get(jobs.Run,new_id)
             assert current.status=='paused_review' and current.stage==1 and not calls
+        stale_archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+        assert stale_archive.status_code==200,stale_archive.text
+        with factory.begin() as s:
             s.get(providers.Connection,connection_id).generation-=1
-            current.status='queued';current.error=None
+            current=s.get(jobs.Run,new_id);current.status='queued';current.error=None
     if target in (2,3): jobs.execute.run(new_id)
     if target==3: jobs.execute.run(new_id)
     with factory() as s:

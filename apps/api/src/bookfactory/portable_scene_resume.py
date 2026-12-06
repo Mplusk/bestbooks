@@ -6,7 +6,7 @@ from .jobs import Run
 
 def build(db,row):
     current=db.get(Run,row.run_id)
-    if not current or not scene_resume.valid(db,current,row,require_enabled=False):
+    if not current or not scene_resume.valid(db,current,row,require_enabled=False,require_current_config=False):
         raise ValueError('Не подтверждено намерение возобновления')
     value={'format':'scene-resume-history-v1','id':row.id,'project_id':row.project_id,
            'run_id':row.run_id,'origin_run_id':row.origin_run_id,'target_stage':row.target_stage,

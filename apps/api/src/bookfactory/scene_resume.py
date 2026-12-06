@@ -55,7 +55,7 @@ def _snapshot(origin, current, target, key):
             'prefix':copy.deepcopy(current.steps),'key_hash':hashlib.sha256(key.encode()).hexdigest()}
 
 
-def valid(db, current, row, *, require_enabled=True):
+def valid(db, current, row, *, require_enabled=True, require_current_config=True):
     """Recheck immutable input and each materialised dependency before work."""
     from . import jobs, revalidation, review_reuse_chain
     try:
@@ -86,8 +86,9 @@ def valid(db, current, row, *, require_enabled=True):
             return False
         if row.target_stage:
             if len(value['prefix'])!=1 or not jobs.valid_reused_extraction(db,current,value['prefix'][0]): return False
-            scene=db.get(literature.Scene,current.scene_id)
-            if not scene or not revalidation._routing_is_current(db,current.project_id,scene,origin,current.source): return False
+            if require_current_config:
+                scene=db.get(literature.Scene,current.scene_id)
+                if not scene or not revalidation._routing_is_current(db,current.project_id,scene,origin,current.source): return False
         elif value['prefix']:
             return False
         if row.target_stage in (2,3) and not review_reuse.valid_intent(db,current): return False
@@ -101,8 +102,6 @@ def valid(db, current, row, *, require_enabled=True):
 def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_length=1,max_length=128), db=Depends(get_db)):
     """Resume review at indices 0..3; unsupported stages fail closed."""
     from . import jobs
-    if not ENABLED:
-        raise HTTPException(409,'Возобновление этого конвейера пока недоступно')
     origin=db.get(jobs.Run,run_id)
     if not origin: raise HTTPException(404,'Задание не найдено')
     literature.project(db,origin.project_id,writable=True)
@@ -117,6 +116,8 @@ def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_leng
             or row.intent.get('key_hash')!=hashlib.sha256(idempotency_key.encode()).hexdigest()):
             raise HTTPException(409,'Ключ запроса уже связан с другой задачей')
         return jobs.show(existing,True)
+    if not ENABLED:
+        raise HTTPException(409,'Возобновление этого конвейера пока недоступно')
     if type(stage_index) is not int or stage_index not in range(4):
         raise HTTPException(409,'Этап пока не поддерживается')
     if stage_index in (2,3):
