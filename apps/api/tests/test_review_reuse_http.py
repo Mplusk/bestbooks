@@ -8,7 +8,7 @@ import os
 import subprocess
 import sys
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from bookfactory import jobs, literature, review_reuse, stage_checkpoints
 from bookfactory.adapters import Result
 from semantic_test_identity import permit_test_identities
@@ -167,6 +167,11 @@ def test_http_resume_reuses_review_without_provider_delivery(trace_job, monkeypa
     monkeypatch.setattr(review_reuse, 'REVIEW_REUSE_ENABLED', False)
     with factory.begin() as s:
         s.get(literature.Validation,validation_id).coverage = {**original_coverage,'summary':'changed'}
+        checkpoint = s.scalar(select(stage_checkpoints.StageCheckpoint).where(stage_checkpoints.StageCheckpoint.run_id == old_id))
+        saved_checkpoint_hash = checkpoint.commitment_hash
+        # Test fixture only: model-level append-only guards remain untouched.
+        s.execute(update(stage_checkpoints.StageCheckpoint).where(stage_checkpoints.StageCheckpoint.id == checkpoint.id)
+                  .values(commitment_hash='0'*64))
     repeated = client.post(P + f'/jobs/{old_id}/resume-review-from/1', headers={'Idempotency-Key':'review-resume'})
     assert repeated.status_code == 202 and repeated.json()['id'] == new_id and not deliveries
     jobs.execute.run(new_id)
@@ -175,6 +180,8 @@ def test_http_resume_reuses_review_without_provider_delivery(trace_job, monkeypa
     assert client.post(P + f'/jobs/{new_id}/resume').status_code == 409
     with factory.begin() as s:
         s.get(literature.Validation,validation_id).coverage = original_coverage
+        s.execute(update(stage_checkpoints.StageCheckpoint).where(stage_checkpoints.StageCheckpoint.run_id == old_id)
+                  .values(commitment_hash=saved_checkpoint_hash))
     monkeypatch.setattr(review_reuse, 'REVIEW_REUSE_ENABLED', True)
     with factory.begin() as s:
         s.get(jobs.Run,new_id).fence = 1
