@@ -292,25 +292,24 @@ def validate_completed_stages(run):
         or type(run.stage) is not int or run.stage < 0 or run.stage >= len(sequence)
         or not isinstance(run.steps,list) or any(not isinstance(step,dict) for step in run.steps)):
         raise ValueError('Не подтверждена последовательность этапов')
-    for step in run.steps:
-        if step.get('role') in sequence and step.get('status') in ('succeeded','reused'):
-            if type(step.get('stage_index')) is not int or not 0 <= step['stage_index'] <= run.stage:
-                raise ValueError('Нарушена история выполненных этапов')
-    for index in range(run.stage + 1):
-        finished = [step for step in run.steps if step.get('stage_index') == index
-                    and step.get('status') in ('succeeded','reused')]
-        if index == run.stage:
-            if finished: raise ValueError('Текущий этап уже выполнен')
-            continue
-        if len(finished) != 1 or finished[0].get('role') != sequence[index]:
+    completed = [step for step in run.steps if step.get('role') in sequence
+                 and step.get('status') in ('succeeded','reused')]
+    # Older saved runs may lack stage_index, including after a later upgrade.
+    # Reconstruct only a complete, chronological prefix; every index that is
+    # actually present must agree with its unique position in that prefix.
+    if len(completed) != run.stage:
+        raise ValueError('Нарушена история выполненных этапов')
+    for index,step in enumerate(completed):
+        if ('stage_index' in step and (type(step['stage_index']) is not int or step['stage_index'] != index)):
             raise ValueError('Нарушена история выполненных этапов')
+        if step.get('role') != sequence[index]: raise ValueError('Нарушена история выполненных этапов')
         role = sequence[index]
         if role == 'quality_verifier': role = routing.get('quality_verifier_role')
-        if role == 'quality' and finished[0].get('reviewer_role'): role = finished[0]['reviewer_role']
+        if role == 'quality' and step.get('reviewer_role'): role = step['reviewer_role']
         if role in {'regression_previous','regression_original'}:
             bindings = routing.get('bindings',{})
             role = 'regression_reviewer' if isinstance(bindings,dict) and 'regression_reviewer' in bindings else 'style_reviewer'
-        if not isinstance(role,str) or not literature.scene_step_identity(run,role,finished[0]):
+        if not isinstance(role,str) or not literature.scene_step_identity(run,role,step):
             raise ValueError('Не подтверждена модель выполненного этапа')
 
 

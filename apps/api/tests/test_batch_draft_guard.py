@@ -252,6 +252,37 @@ def test_batch_completed_prefix_rejects_missing_or_unproven_evidence(monkeypatch
     with pytest.raises(ValueError): validate_completed_stages(run)
 
 
+@pytest.mark.parametrize('case',['indexed','legacy','fallback','retry','deferred','local_report','mixed','bad_index'])
+def test_batch_completed_prefix_supports_unambiguous_existing_formats(monkeypatch,case):
+    from bookfactory.batch_draft_guard import validate_completed_stages
+    bindings={'writer':{'provider':'ollama','model':'writer','fallbacks':[]},
+              'extractor':{'provider':'ollama','model':'extractor','fallbacks':[
+                  {'provider':'deepseek','model':'extractor-fallback'}]}}
+    steps=[{'role':'writer','stage_index':0,'status':'succeeded','transport':'test',
+            'provider':'ollama','model':'writer','actual_model':'writer'},
+           {'role':'extractor','stage_index':1,'status':'succeeded','transport':'test',
+            'provider':'ollama','model':'extractor','actual_model':'extractor'}]
+    if case=='legacy':
+        for step in steps: step.pop('stage_index')
+    if case=='mixed': steps[0].pop('stage_index')
+    if case=='bad_index': steps[1]['stage_index']=0
+    if case=='fallback': steps[1].update(fallback_index=0,provider='deepseek',model='extractor-fallback')
+    if case=='retry': steps.insert(1,{'role':'extractor','stage_index':1,'status':'failed','transport':'test'})
+    if case=='deferred': steps.insert(1,{'role':'extractor','stage_index':1,'status':'deferred','transport':'test'})
+    if case=='local_report': steps.append({'role':'final_validate','status':'PASS','output':{}})
+    run=Row(stage=2,steps=steps,routing={'sequence':['writer','extractor','continuity_reviewer'],'bindings':bindings})
+    # Explicitly test-only transport: reproduce route/fallback identity checks
+    # without presenting these records as real provider responses.
+    def test_identity(current,role,step):
+        route=current.routing['bindings'][role]
+        if step.get('fallback_index') is not None: route=route['fallbacks'][step['fallback_index']]
+        return step if step.get('transport')=='test' and all(step.get(k)==route.get(k) for k in ('provider','model')) else None
+    monkeypatch.setattr(literature,'scene_step_identity',test_identity)
+    if case=='bad_index':
+        with pytest.raises(ValueError): validate_completed_stages(run)
+    else: validate_completed_stages(run)
+
+
 @pytest.mark.parametrize('history_error',[None,'unknown_remote_outcome','attempt_budget_exhausted','retry_after_unrepresentable'])
 def test_batch_resume_preserves_checkpoint_and_rejects_uncertain_history(client,monkeypatch,history_error):
     monkeypatch.setattr(campaigns,'BATCH_DRAFT_AVAILABLE',True)
