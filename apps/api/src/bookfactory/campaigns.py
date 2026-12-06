@@ -11,6 +11,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from .db import Base, get_db
 from .literature import Scene, book, now, project, uid
 from . import jobs
+from . import auto_fact_state_origin
 
 router = APIRouter(tags=["chapters", "campaigns"])
 
@@ -479,6 +480,7 @@ def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptI
         for h in parent_heads
     }
     commit_ids = []
+    from .fact_state_review import STATE_PREDICATES
     for sid in ids:
         commit = CanonCommit(
             id=uid(),
@@ -490,8 +492,15 @@ def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptI
             validation_id=reports[sid].id,
             snapshot=snapshot,
             fact_ids=[f.id for f in facts_by_scene[sid]],
+            auto_state_fact_ids=(([f.id for f in facts_by_scene[sid]
+                                   if f.predicate.strip().casefold() in STATE_PREDICATES] or None)
+                                 if automatic_consensus else None),
         )
         db.add(commit)
+        if automatic_consensus:
+            for fact in facts_by_scene[sid]:
+                if fact.predicate.strip().casefold() in STATE_PREDICATES:
+                    auto_fact_state_origin.create(db,project_id,fact,commit,reports[sid],audit)
         parent.canon_head_id = commit.id
         commit_ids.append(commit.id)
     from .revalidation import enqueue_snapshot_change

@@ -1,0 +1,194 @@
+"""Synthetic two-reviewer evidence; no API call or fake provider provenance."""
+import copy
+import pytest
+from fastapi import HTTPException
+from types import SimpleNamespace
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from bookfactory import (literature, semantic, jobs, fact_state_review as state, archive_full,
+                         automatic_consensus as gate, chapter_audit_ledger as ledger, qualification,
+                         fact_span_coverage, review_triage)
+from bookfactory.history import ArchiveHistory
+from test_restore_original_ids import client_for, post_archive
+from test_disclosure_archive_portability import _edit_zip
+
+
+def test_state_evidence_survives_archive_and_tampering_is_rejected(tmp_path,monkeypatch):
+    # Identity policy only is substituted for synthetic transport=test traces.
+    monkeypatch.setattr(literature,'scene_step_identity',lambda _,__,step:step)
+    monkeypatch.setattr(state,'scene_step_identity',lambda _,__,step:step)
+    monkeypatch.setattr(state,'distinct_scene_reviewers',lambda a,b:a['transport']==b['transport']=='test'
+                        and a['actual_model']!=b['actual_model'])
+    monkeypatch.setattr(literature,'distinct_scene_reviewers',state.distinct_scene_reviewers)
+    monkeypatch.setattr(gate,'AUTO_CONSENSUS_PROMOTION_AVAILABLE',True)
+    monkeypatch.setattr(gate,'AUTO_FACT_STATE_AVAILABLE',True)
+    monkeypatch.setattr(gate,'enabled',lambda _:True)
+    monkeypatch.setattr(gate,'_audit_provenance',lambda *_:None)
+    monkeypatch.setattr(ledger,'provider_transport',lambda value:value=='test')
+    monkeypatch.setattr(qualification,'qualifies_for_automatic_acceptance',lambda *_:True)
+    source,source_engine=client_for(tmp_path/'state-source.db')
+    target,target_engine=client_for(tmp_path/'state-target.db')
+    try:
+        project=source.post('/api/v1/projects',json={'title':'Synthetic'}).json()['id']
+        book=source.post(f'/api/v1/projects/{project}/books',json={'title':'B'}).json()['id']
+        text='Кот вошёл в лес.'
+        scene=source.post(f'/api/v1/projects/{project}/books/{book}/scenes',json={'title':'S','text':text}).json()
+        with Session(source_engine) as db:
+            cat=semantic.Entity(id=literature.uid(),project_id=project,kind='character',name='Кот',aliases=[])
+            forest=semantic.Entity(id=literature.uid(),project_id=project,kind='place',name='Лес',aliases=[])
+            fact=literature.Fact(id=literature.uid(),project_id=project,subject='Кот',predicate='location',value='Лес',
+                source_type='model_extraction',status='proposal',source_revision_id=scene['revision_id'],
+                quote=text,quote_sha256=literature.digest(text),start_offset=0,end_offset=len(text),
+                modality='narrated_observation',holder=None,basis_event_id=None)
+            db.add_all([cat,forest,fact]); db.flush(); fact_id=fact.id
+            db.add(semantic.SceneScope(project_id=project,scene_id=scene['id'],at=1,reading_order=1,layer='reality'))
+            db.flush()
+            context=jobs.scene_context(db,project,scene['id']); world=semantic.world_snapshot(db,project)
+            raw={key:getattr(fact,key) for key in state.FIELDS}; candidate=state.item(raw)
+            extractor={'role':'extractor','status':'succeeded','provider':'ollama','model':'extractor',
+                'actual_model':'extractor','transport':'test','source_manifest_hash':literature.manifest_hash(context),
+                'target_revision_id':scene['revision_id'],'output':{'facts':[raw]},
+                'extraction':{'ids':[fact.id],'rejected':[]}}
+            selected={'extractor':extractor}; routes={'extractor':{'provider':'ollama','model':'extractor'}}
+            for role,model in (('continuity_reviewer','model-a'),('style_reviewer','model-b')):
+                routes[role]={'provider':'ollama','model':model}
+                selected[role]={'role':role,'status':'succeeded','provider':'ollama','model':model,
+                    'actual_model':model,'transport':'test','target_revision_id':scene['revision_id'],
+                    'source_manifest_hash':literature.manifest_hash(context),'fact_state_review_method':state.METHOD,
+                    'fact_state_items_hash':literature.manifest_hash([candidate]),
+                    'output':{'findings':[],'fact_state_assessments':[{'item_hash':candidate['item_hash'],'quote':text,
+                        'status':'PASS','identity_reason':'identity','entailment_reason':'content',
+                        'temporal_reason':'time'}]}}
+            run_id,report_id=literature.uid(),literature.uid()
+            run=jobs.Run(id=run_id,project_id=project,scene_id=scene['id'],kind='review',status='succeeded',
+                body_hash='synthetic',source=context,routing={'bindings':routes,'story_event_world_snapshot':world,
+                'fact_state_review_method':state.METHOD,'extraction_span_method':fact_span_coverage.METHOD,
+                'triage_method':'triage-v1'},steps=[])
+            marker=state.assess(fact,context,selected,run,world)
+            coverage={'fact_states':[marker],'fact_state_run_id':run_id,
+                      'source_manifest_hash':literature.manifest_hash(context),
+                      'extraction_span_coverage':{},'not_run':[],'blocked_facts':[],
+                      'triage':review_triage.build([],[],[],text)}
+            report=literature.Validation(id=report_id,project_id=project,scene_id=scene['id'],
+                revision_id=scene['revision_id'],status='PASS',coverage=coverage,issues=[])
+            run.steps=[extractor,selected['continuity_reviewer'],selected['style_reviewer'],
+                {'role':'final_validate','status':'PASS','output':{'id':report_id,
+                'status':'PASS','scene_id':scene['id'],'revision_id':scene['revision_id'],
+                'coverage':coverage,'issues':[]}}]
+            db.add_all([run,report]); db.flush()
+            audit=SimpleNamespace(binding={'provider':'ollama'},verification_binding={'provider':'deepseek'})
+            monkeypatch.setattr(gate,'AUTO_FACT_STATE_AVAILABLE',False)
+            with pytest.raises(HTTPException, match='автопринятие состояний отключено'):
+                gate.require_consensus(db,project,None,audit,[scene['id']],{scene['id']:scene['revision_id']},
+                    {scene['id']:report},{scene['id']:[fact]},{scene['id']:[]},lambda f:f.id)
+            assert fact.status=='proposal'
+            monkeypatch.setattr(gate,'AUTO_FACT_STATE_AVAILABLE',True)
+            old=literature.Fact(id=literature.uid(),project_id=project,subject='Кот',predicate='location',
+                value='Другое место',source_type='model_extraction',status='accepted',
+                source_revision_id=scene['revision_id'],quote=text,quote_sha256=literature.digest(text),
+                start_offset=0,end_offset=len(text),modality='narrated_observation')
+            db.add(old); db.flush()
+            with pytest.raises(HTTPException,match='ранее принятое состояние'):
+                gate.require_consensus(db,project,None,audit,[scene['id']],{scene['id']:scene['revision_id']},
+                    {scene['id']:report},{scene['id']:[fact]},{scene['id']:[]},lambda f:f.id)
+            assert old.status=='accepted' and fact.status=='proposal'
+            db.delete(old); db.flush()  # Synthetic setup only; no production canon is changed.
+            gate.require_consensus(db,project,None,audit,[scene['id']],{scene['id']:scene['revision_id']},
+                {scene['id']:report},{scene['id']:[fact]},{scene['id']:[]},lambda f:f.id)
+            assert fact.status=='proposal'
+            db.commit()
+        assert source.get(f'/api/v1/projects/{project}/archive-export').status_code==409
+        exported=source.get(f'/api/v1/projects/{project}/archive-export?include_evidence=true')
+        assert exported.status_code==200,exported.text
+        altered=_edit_zip(exported.content,lambda data:data['facts'][0].update(value='Другая локация'))
+        assert post_archive(target,altered).status_code==422
+        restored=post_archive(target,exported.content)
+        assert restored.status_code==201,restored.text
+        with Session(target_engine) as db:
+            report=db.get(literature.Validation,report_id)
+            assert report.coverage['fact_states'][0]['fact_id']==fact_id
+            assert report.coverage['archived_fact_state_bundle']['facts'][0]['value']=='Лес'
+            assert db.scalars(select(jobs.Run)).all()==[]
+        assert target.get(f'/api/v1/projects/{project}/archive-export?include_evidence=true').status_code==200
+        # Exercise an accepted state with a synthetic chapter audit journal.
+        # All traces remain transport=test; only identity/transport policy and
+        # qualification are substituted above. No external API is called.
+        import json
+        from bookfactory import branches, campaigns, chapter_audits, independent_audits, auto_fact_state_origin
+        chapter=literature.uid()
+        with Session(source_engine,expire_on_commit=False) as db:
+            db.add(campaigns.Chapter(id=chapter,project_id=project,book_id=book,title='C',order=0))
+            db.add(campaigns.ChapterScene(chapter_id=chapter,scene_id=scene['id'],order=0))
+            db.flush()
+            branch=branches.main_branch(db,project)
+            fact=db.get(literature.Fact,fact_id); report=db.get(literature.Validation,report_id); run=db.get(jobs.Run,run_id)
+            coverage={**report.coverage,'kind':'final_validation','canon_fact_ids':[fact_id],
+                      'independent_review':'PASS','scene_review_method':'two-actual-reviewers-v1',
+                      'base_canon_head_id':None}
+            report.coverage=coverage; steps=copy.deepcopy(run.steps); steps[-1]['output']['coverage']=coverage; run.steps=steps
+            manifest={'project_id':project,'chapter_id':chapter,'branch_id':branch.id,
+                'scenes':[{'scene_id':scene['id'],'revision_id':scene['revision_id'],'text':text,
+                           'sha256':literature.digest(text),'source_hash':coverage['source_manifest_hash']}]}
+            manifest_hash=literature.manifest_hash(manifest); audit_id=literature.uid()
+            bindings=[{'provider':'ollama','model':'audit-a'}, {'provider':'deepseek','model':'audit-b',
+                'independent_review_method':independent_audits.BLIND_AUDIT_METHOD}]
+            body={'summary':'synthetic','findings':[],'intention_coverage':[],**{
+                key:{'status':'PASS','reason':'synthetic'} for key in chapter_audits.DIMENSIONS}}
+            parsed=chapter_audits.ChapterReport.model_validate(body).model_dump(); reviews=[]; pairs=[]
+            for fence,phase,binding in ((1,'primary',bindings[0]),(2,'verification',bindings[1])):
+                plan_id=literature.uid(); ph=phase
+                plan={'version':1,'audit_id':audit_id,'project_id':project,'fence':fence,'phase':ph,
+                      'manifest':manifest,'binding':binding,'instruction':'synthetic','payload':'synthetic',
+                      'schema':{},'output_limit':10,'transport':'test'}
+                plan_hash=literature.manifest_hash(plan)
+                receipt={'version':1,'plan_id':plan_id,'plan_sha256':plan_hash,'transport':'test',
+                    'actual_model':binding['model'],'response_id':'response'+str(fence),
+                    'response_text':json.dumps(body)}
+                pairs += [ledger.ChapterAuditEvidence(id=plan_id,project_id=project,audit_id=audit_id,
+                    fence=fence,kind='plan',evidence=plan,evidence_sha256=plan_hash),
+                    ledger.ChapterAuditEvidence(id=literature.uid(),project_id=project,audit_id=audit_id,
+                    fence=fence,kind='receipt',evidence=receipt,evidence_sha256=literature.manifest_hash(receipt))]
+                review={**parsed,'ledger_fence':fence,'provider':binding['provider'],'actual_provider':binding['provider'],
+                    'model':binding['model'],'requested_model':binding['model'],'actual_model':binding['model'],
+                    'response_id':receipt['response_id'],'transport':'test','binding_sha256':literature.manifest_hash(binding),
+                    'source_manifest_sha256':manifest_hash,'manifest_sha256':manifest_hash,'problems':[]}
+                if phase=='verification': review['independent_review_method']=independent_audits.BLIND_AUDIT_METHOD
+                reviews.append(review)
+            audit=chapter_audits.ChapterAudit(id=audit_id,project_id=project,chapter_id=chapter,branch_id=branch.id,
+                status='PASS',audit_phase='complete',binding=bindings[0],verification_binding=bindings[1],
+                manifest=manifest,manifest_sha256=manifest_hash,report=reviews[0],primary_report=reviews[0],
+                verification_report=reviews[1],primary_status='PASS',verification_status='PASS')
+            fact.status='accepted'; db.get(literature.Scene,scene['id']).accepted_revision_id=scene['revision_id']
+            head=db.get(branches.BranchHead,(branch.id,scene['id'])); head.accepted_revision_id=scene['revision_id']
+            commit=branches.CanonCommit(id=literature.uid(),project_id=project,branch_id=branch.id,
+                scene_id=scene['id'],revision_id=scene['revision_id'],validation_id=report.id,
+                snapshot={scene['id']:{'draft_revision_id':scene['revision_id'],'accepted_revision_id':scene['revision_id']}},
+                fact_ids=[fact_id],auto_state_fact_ids=[fact_id]); branch.canon_head_id=commit.id
+            db.add_all([audit,commit]); db.flush(); db.add_all(pairs)
+            auto_fact_state_origin.create(db,project,fact,commit,report,audit); db.commit()
+        archive=source.get(f'/api/v1/projects/{project}/archive-export?include_evidence=true')
+        assert archive.status_code==200,archive.text
+        accepted_target,accepted_engine=client_for(tmp_path/'accepted-target.db')
+        try:
+            without_origin=_edit_zip(archive.content,lambda data:data.update(history=[h for h in data['history']
+                if h['kind']!='auto_fact_state_origin']))
+            assert post_archive(accepted_target,without_origin).status_code==422
+            without_audit=_edit_zip(archive.content,lambda data:data.update(history=[h for h in data['history']
+                if h['kind']!='chapter_audit_evidence']))
+            assert post_archive(accepted_target,without_audit).status_code==422
+            def remove_marker(data):
+                for item in data['canon_commits']:
+                    if item.get('auto_state_fact_ids'): item['auto_state_fact_ids']=None
+            assert post_archive(accepted_target,_edit_zip(archive.content,remove_marker)).status_code==422
+            restored=post_archive(accepted_target,archive.content)
+            assert restored.status_code==201,restored.text
+            with Session(accepted_engine) as db:
+                assert db.get(literature.Fact,fact_id).status=='accepted'
+                assert db.scalars(select(jobs.Run)).all()==[]
+                assert db.scalars(select(auto_fact_state_origin.AutoFactStateOrigin)).all()==[]
+            assert accepted_target.get(f'/api/v1/projects/{project}/archive-export?include_evidence=true').status_code==200
+        finally:
+            accepted_target.close(); accepted_engine.dispose()
+    finally:
+        source.close(); target.close(); source_engine.dispose(); target_engine.dispose()

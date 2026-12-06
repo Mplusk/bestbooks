@@ -145,6 +145,7 @@ class CommitRecord(BaseModel):
     validation_id: str
     snapshot: dict
     fact_ids: list[str] = Field(default_factory=list)
+    auto_state_fact_ids: list[str] | None = None
     created_at: datetime
 
 
@@ -446,7 +447,7 @@ def values(obj, names):
 def remap_refs(value, ids, field=""):
     # Text can itself look like a UUID; only fields that actually carry
     # references and snapshot dictionary keys are eligible for remapping.
-    if field in {"archived_story_event_bundle", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_scene_preflight", "archived_scene_pipeline_intent", "archived_scene_stage_evidence", "archived_chapter_audit_evidence", "archived_review_reuse_chain_intent"}:
+    if field in {"archived_story_event_bundle", "archived_fact_state_bundle", "archived_auto_fact_state_origin", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_scene_preflight", "archived_scene_pipeline_intent", "archived_scene_stage_evidence", "archived_chapter_audit_evidence", "archived_review_reuse_chain_intent"}:
         # Original run IDs and hashes are evidence, not local references.
         return value
     if isinstance(value, str):
@@ -790,6 +791,15 @@ def export_archive(
     from .omission_canon import OmissionCanonProvenance
     if not include_evidence and db.scalar(select(OmissionCanonProvenance.id).where(OmissionCanonProvenance.project_id == project_id).limit(1)):
         raise HTTPException(409, "Экспорт происхождения канонических пропусков пока не поддерживается")
+    # Include links that reference this project's objects even when a damaged
+    # row falsely claims a different project, so that it cannot disappear.
+    from .auto_fact_state_origin import AutoFactStateOrigin
+    from .branches import CanonCommit
+    state_origins=db.scalars(select(AutoFactStateOrigin).where(or_(
+        AutoFactStateOrigin.project_id == project_id,
+        AutoFactStateOrigin.fact_id.in_(select(Fact.id).where(Fact.project_id == project_id)),
+        AutoFactStateOrigin.commit_id.in_(select(CanonCommit.id).where(CanonCommit.project_id == project_id)),
+    ))).all()
     include_evidence = include_evidence or db.get(archive_evidence.RestoredEvidence, project_id) is not None
     from .batch_draft_archive import require_portable_batch_state
     portable_batches = require_portable_batch_state(db, project_id, include_evidence)
@@ -1119,6 +1129,20 @@ def export_archive(
             event_bundles[report.id] = capture_story_events(db, report, revision.text)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             raise HTTPException(409, "Не удалось подтвердить доказательства сюжетных событий") from exc
+    if any((v.coverage or {}).get('fact_states') for v in validations) and not include_evidence:
+        raise HTTPException(409, 'Для проверенных состояний необходим архив с доказательствами')
+    from .portable_fact_state import capture as capture_fact_states
+    state_bundles = {}
+    for report in validations:
+        if not (report.coverage or {}).get('fact_states'):
+            continue
+        revision=db.get(Revision,report.revision_id)
+        if not revision or revision.scene_id!=report.scene_id:
+            raise HTTPException(409, 'Не найдена ревизия состояния')
+        try:
+            state_bundles[report.id]=capture_fact_states(db,report,revision.text)
+        except (ValueError,KeyError,TypeError,AttributeError) as exc:
+            raise HTTPException(409, 'Не удалось подтвердить доказательства состояний') from exc
     branches = db.scalars(
         select(Branch).where(Branch.project_id == project_id).order_by(Branch.created_at, Branch.id)
     ).all()
@@ -1169,7 +1193,7 @@ def export_archive(
     try:
         history = [
             {"id": x.id, "kind": x.kind, "data": safe_data(x.kind, x.data,
-                include_history_payload or (include_evidence and x.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "chapter_audit_evidence", "semantic_guard", "batch_warning", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "review_reuse_chain_intent"}))}
+                include_history_payload or (include_evidence and x.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "chapter_audit_evidence", "semantic_guard", "batch_warning", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "review_reuse_chain_intent", "auto_fact_state_origin"}))}
             for x in db.scalars(
                 select(ArchiveHistory).where(ArchiveHistory.project_id == project_id)
             ).all()
@@ -1436,6 +1460,31 @@ def export_archive(
         history += history_from_live(db, project_id, include_history_payload)
     except ValueError as exc:
         raise HTTPException(409, 'Нельзя сохранить историю аудиторов без потери данных') from exc
+    from .auto_fact_state_origin import archive_record, verify_archived as verify_state_origin
+    state_commits=[c for c in commits if c.auto_state_fact_ids is not None]
+    prior_origins=[h for h in history if h['kind']=='auto_fact_state_origin']
+    if (state_commits or state_origins or prior_origins) and not include_evidence:
+        raise HTTPException(409, 'Для автопринятых состояний нужен архив с доказательствами')
+    try:
+        for row in state_origins:
+            if row.project_id!=project_id: raise ValueError('Происхождение другого проекта')
+            history.append({'id':row.id,'kind':'auto_fact_state_origin',
+                            'data':{'archived_auto_fact_state_origin':archive_record(row)}})
+        records=[h['data'].get('archived_auto_fact_state_origin') for h in history
+                 if h['kind']=='auto_fact_state_origin']
+        bundles=[h['data'].get('archived_chapter_audit_evidence') for h in history
+                 if h['kind']=='chapter_audit_evidence']
+        expected={(c.id,fid) for c in state_commits for fid in c.auto_state_fact_ids}
+        if (any(not isinstance(c.auto_state_fact_ids,list) or not c.auto_state_fact_ids
+                or len(c.auto_state_fact_ids)!=len(set(c.auto_state_fact_ids)) for c in state_commits)
+            or any(not isinstance(r,dict) for r in records)
+            or {(r['commit_id'],r['fact_id']) for r in records}!=expected or len(records)!=len(expected)):
+            raise ValueError('Неполная история автопринятия состояний')
+        for record in records:
+            verify_state_origin(record,project_id,db.get(Fact,record['fact_id']),
+                db.get(CanonCommit,record['commit_id']),db.get(Validation,record['validation_id']),bundles)
+    except (ValueError,TypeError,KeyError,AttributeError) as exc:
+        raise HTTPException(409,'Нельзя перенести происхождение автопринятых состояний') from exc
     triage_reports = {c.validation_id for c in commits if isinstance((db.get(Validation, c.validation_id).coverage or {}).get("triage"), dict)}
     if triage_reports and not include_evidence:
         raise HTTPException(409, "Для переноса разбора замечаний нужен архив с доказательствами")
@@ -1553,8 +1602,9 @@ def export_archive(
         ],
         validations=[
             {**values(x, ("id", "scene_id", "revision_id", "status", "coverage", "issues", "created_at")),
-             "coverage": {**x.coverage, "archived_story_event_bundle": event_bundles[x.id]}
-             if x.id in event_bundles else x.coverage}
+             "coverage": {**x.coverage,
+                 **({'archived_story_event_bundle':event_bundles[x.id]} if x.id in event_bundles else {}),
+                 **({'archived_fact_state_bundle':state_bundles[x.id]} if x.id in state_bundles else {})}}
             for x in validations
         ],
         branches=[
@@ -1589,6 +1639,7 @@ def export_archive(
                     "validation_id",
                     "snapshot",
                     "fact_ids",
+                    "auto_state_fact_ids",
                     "created_at",
                 ),
             )
@@ -1751,7 +1802,7 @@ def export_archive(
             for x in historical_books
         ],
     )
-    if data.canon_fact_revision_links or data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "chapter_audit_evidence", "review_reuse_chain_intent"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("approved_decision_ids") for r in data.validations):
+    if data.canon_fact_revision_links or data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "chapter_audit_evidence", "review_reuse_chain_intent", "auto_fact_state_origin"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("fact_states") or r.coverage.get("approved_decision_ids") for r in data.validations):
         try:
             validate_archive(data, allow_original_canon=include_evidence)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -2384,6 +2435,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
         "scene_pipeline_intent": {"archived_scene_pipeline_intent"},
         "scene_stage_evidence": {"archived_scene_stage_evidence"},
         "chapter_audit_evidence": {"archived_chapter_audit_evidence"},
+        "auto_fact_state_origin": {"archived_auto_fact_state_origin"},
     }
     scene_stage_ids=set()
     scene_stage_attempts=set()
@@ -2544,6 +2596,10 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             parents = [h.data for h in data.history if h.kind == 'run' and h.data.get('origin_ref') == bundle['run_id']]
             if len(parents) != 1 or parents[0].get('scene_id') != bundle['scene_id'] or parents[0].get('operation') not in {'review','write'}:
                 raise ValueError('Не найден запуск локальной проверки')
+        if history.kind == 'auto_fact_state_origin':
+            record=history.data.get('archived_auto_fact_state_origin')
+            if not allow_original_canon or not isinstance(record,dict) or record.get('id')!=history.id:
+                raise ValueError('История автопринятия требует исходных ID')
         if history.kind == 'chapter_audit':
             from .history import validate_audit_call_metadata
             validate_audit_call_metadata(history.data)
@@ -2817,6 +2873,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
         ):
             raise ValueError("Родитель документа неверен")
     verified_canonical_story_events = set()
+    verified_canonical_fact_states = set()
     for report in data.validations:
         if (
             report.scene_id not in scenes
@@ -2838,7 +2895,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             if len(finals) != 1:
                 raise ValueError("Нет итогового отчёта запуска")
             final, output = finals[0], finals[0].get("output", {})
-            public_coverage = {k: v for k, v in report.coverage.items() if k != "archived_story_event_bundle"}
+            public_coverage = {k: v for k, v in report.coverage.items() if k not in {"archived_story_event_bundle", "archived_fact_state_bundle"}}
             if (final.get("status") != report.status or output.get("status") != report.status
                 or output.get("scene_id") != report.scene_id or output.get("revision_id") != report.revision_id
                 or output.get("issues") != report.issues or output.get("coverage") != public_coverage):
@@ -2926,6 +2983,75 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     verified_canonical_story_events.add(fact.id)
         elif bundle:
             raise ValueError("Нет списка подтверждённых сюжетных событий")
+        state_markers=report.coverage.get('fact_states')
+        state_bundle=report.coverage.get('archived_fact_state_bundle')
+        if state_markers:
+            from .portable_fact_state import verify as verify_fact_states
+            if not allow_original_canon or not isinstance(state_markers,list) or not isinstance(state_bundle,dict):
+                raise ValueError('Нет переносимых доказательств состояний')
+            if (state_bundle.get('report_id')!=report.id
+                or state_bundle.get('run_id')!=report.coverage.get('fact_state_run_id')
+                or manifest_hash(state_bundle.get('source'))!=report.coverage.get('source_manifest_hash')):
+                raise ValueError('Исходный запуск не связан с состояниями')
+            verify_fact_states(state_bundle,revs[report.revision_id].text,state_markers,
+                               require_author=revs[report.revision_id].source == 'ai')
+            finals=[s for s in state_bundle['steps'] if isinstance(s,dict) and s.get('role')=='final_validate']
+            public_coverage={k:v for k,v in report.coverage.items()
+                             if k not in {'archived_story_event_bundle','archived_fact_state_bundle'}}
+            if (len(finals)!=1 or finals[0].get('status')!=report.status
+                or (finals[0].get('output') or {}).get('status')!=report.status
+                or (finals[0].get('output') or {}).get('scene_id')!=report.scene_id
+                or (finals[0].get('output') or {}).get('revision_id')!=report.revision_id
+                or (finals[0].get('output') or {}).get('issues')!=report.issues
+                or (finals[0].get('output') or {}).get('coverage')!=public_coverage):
+                raise ValueError('Итоговый отчёт о состояниях изменён')
+            for marker,raw in zip(state_markers,state_bundle['facts'],strict=True):
+                fact=facts_by_id.get(marker.get('fact_id'))
+                if (not fact or marker.get('scene_id')!=report.scene_id
+                    or marker.get('revision_id')!=report.revision_id
+                    or any(getattr(fact,key)!=raw[key] for key in (
+                        'id','subject','predicate','value','source_type','source_revision_id','quote','quote_sha256',
+                        'start_offset','end_offset','modality','holder','basis_event_id'))):
+                    raise ValueError('Локальное состояние изменено')
+                for entity_id in (marker.get('subject_entity_id'),marker.get('target_entity_id')):
+                    if entity_id is None: continue
+                    entity=entities.get(entity_id)
+                    snapshots=[e for e in state_bundle['world_snapshot']['entities']
+                               if isinstance(e,dict) and e.get('id')==entity_id]
+                    if (not entity or len(snapshots)!=1
+                        or any(getattr(entity,k)!=snapshots[0].get(k) for k in ('id','name','kind'))
+                        or not set(snapshots[0].get('aliases') or []).issubset(entity.aliases or [])):
+                        raise ValueError('Локальная сущность состояния изменена')
+                if fact.status=='accepted':
+                    if (not allow_original_canon or report.status!='PASS'
+                        or report.coverage.get('kind')!='final_validation' or report.coverage.get('not_run')!=[]
+                        or report.coverage.get('independent_review')!='PASS'
+                        or report.coverage.get('scene_review_method')!='two-actual-reviewers-v1'
+                        or any(issue.get('severity') in ('major','blocker') for issue in report.issues)
+                        or fact.id not in report.coverage.get('canon_fact_ids',[])):
+                        raise ValueError('Нет канонического подтверждения состояния')
+                    origins=[c for c in data.canon_commits if c.scene_id==report.scene_id
+                        and c.revision_id==report.revision_id and c.validation_id==report.id and fact.id in c.fact_ids]
+                    if len(origins)!=1 or origins[0].parent_id!=report.coverage.get('base_canon_head_id'):
+                        raise ValueError('Нет исходного снимка канона состояния')
+                    origin=origins[0]; branch=branches.get(origin.branch_id)
+                    if not branch or not branch.is_main: raise ValueError('Состояние не в основной ветке')
+                    cursor,visited,found=branch.canon_head_id,set(),False
+                    while cursor and cursor not in visited:
+                        visited.add(cursor); node=commits.get(cursor)
+                        if (not node or node.branch_id!=origin.branch_id
+                            or node.snapshot.get(report.scene_id,{}).get('accepted_revision_id')!=report.revision_id
+                            or (node.scene_id==report.scene_id and fact.id not in node.fact_ids)):
+                            raise ValueError('Цепочка канона состояния повреждена')
+                        if node.id==origin.id:
+                            found=True
+                            break
+                        cursor=node.parent_id
+                    if not found or fact.id in verified_canonical_fact_states:
+                        raise ValueError('Цепочка состояния не подтверждена')
+                    verified_canonical_fact_states.add(fact.id)
+        elif state_bundle:
+            raise ValueError('Нет списка проверенных состояний')
     for branch in data.branches:
         if branch.parent_id and branch.parent_id not in branches:
             raise ValueError("Родитель ветки не найден")
@@ -3083,7 +3209,26 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             or hashlib.sha256(span.quote.encode("utf-8")).hexdigest() != span.sha256
         ):
             raise ValueError("Повреждён защищённый фрагмент")
+    from .auto_fact_state_origin import verify_archived as verify_state_origin
+    origins=[h.data.get('archived_auto_fact_state_origin') for h in data.history
+             if h.kind=='auto_fact_state_origin']
+    audit_bundles=[h.data.get('archived_chapter_audit_evidence') for h in data.history
+                   if h.kind=='chapter_audit_evidence']
+    marked={(c.id,fid) for c in data.canon_commits if isinstance(c.auto_state_fact_ids,list)
+            for fid in c.auto_state_fact_ids}
+    if (any(not isinstance(row,dict) for row in origins)
+        or {(row['commit_id'],row['fact_id']) for row in origins}!=marked
+        or len(origins)!=len(marked)):
+        raise ValueError('Неполная история автопринятия состояний')
+    for row in origins:
+        commit=commits.get(row['commit_id']); fact=facts_by_id.get(row['fact_id']); report=reports.get(row['validation_id'])
+        if not commit or not fact or not report or fact.id not in verified_canonical_fact_states:
+            raise ValueError('Нет подтверждённого канонического состояния')
+        verify_state_origin(row,data.source_project_id,fact,commit,report,audit_bundles)
     for commit in data.canon_commits:
+        if commit.auto_state_fact_ids is not None and (not isinstance(commit.auto_state_fact_ids,list)
+            or not commit.auto_state_fact_ids or len(set(commit.auto_state_fact_ids))!=len(commit.auto_state_fact_ids)):
+            raise ValueError('Некорректный список автопринятых состояний')
         if (
             commit.branch_id not in branches
             or commit.scene_id not in scenes
@@ -3558,6 +3703,7 @@ async def import_archive(file: UploadFile = File(...), db: Session = Depends(get
                     validation_id=ids[x.validation_id],
                     snapshot=remap_refs(x.snapshot, ids),
                     fact_ids=[ids[f] for f in x.fact_ids],
+                    auto_state_fact_ids=x.auto_state_fact_ids,
                     created_at=x.created_at,
                 )
             )
