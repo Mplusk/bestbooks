@@ -102,7 +102,12 @@ def _routing_is_current(db, project_id, scene, run, source):
                         providers.Catalog.connection_id == want.get('connection_id'),
                         providers.Catalog.model == want.get('model'))
                         .with_for_update(skip_locked=True).execution_options(populate_existing=True))
-                if catalog is None: return False
+                    # Session.get() can otherwise return an identity-map copy
+                    # loaded before a concurrent credential rotation committed.
+                    connection_row = db.scalar(select(providers.Connection).where(
+                        providers.Connection.id == want.get('connection_id'))
+                        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+                if catalog is None or connection_row is None: return False
                 connection, model, family = providers.get_binding(db, want)
                 capability = manual(db, connection.id, model.model, family)
                 flags = capability.flags if capability else {}
