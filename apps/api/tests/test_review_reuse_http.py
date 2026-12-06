@@ -17,6 +17,18 @@ from test_private_workspace import P, site, login  # noqa:F401
 from test_restore_original_ids import client_for, post_archive
 
 
+def test_postgres_lock_fixture_can_schedule_on_sqlite(site, monkeypatch):
+    # This checks fixture contract only; SQLite does not validate row locking.
+    from test_review_reuse_postgres import build
+    _, _, factory = site
+    client, _, _, old_id, _ = build(factory, monkeypatch)
+    try:
+        response = client.post(P + f'/jobs/{old_id}/resume-review-from/1', headers={'Idempotency-Key':'fixture'})
+        assert response.status_code == 202, response.text
+    finally:
+        client.close()
+
+
 @pytest.mark.parametrize(('value','expected'), [(None, 'False False'), ('true', 'True True'), ('yes', 'False False')])
 def test_review_checkpoint_and_resume_share_explicit_opt_in(value, expected):
     environment = os.environ.copy()

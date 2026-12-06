@@ -176,6 +176,15 @@ def quality_identity_overlap(first, second):
                 (binding.get("model"), binding.get("resolved_model")) if isinstance(value, str) and value.strip()}
     return bool(names(first) & names(second))
 
+
+def recent_verified_reviews(db, run):
+    """Use reused findings only after revalidating their materialised origin."""
+    from .review_reuse import valid_materialized
+
+    return [step for step in run.steps if isinstance(step,dict) and step.get('role') in REVIEWERS
+            and (step.get('status') == 'succeeded'
+                 or (step.get('status') == 'reused' and valid_materialized(db,run,step['role'],step)))][-2:]
+
 def proposal_reviewer_binding(db, bindings, creator, *, include_fallbacks=False):
     """Select a checked reviewer whose possible models differ from the creator."""
     from . import providers
@@ -3321,11 +3330,7 @@ def execute(id):
                         r.status, r.error, r.lease = "paused_review", "Старый запуск без независимой литературной проверки. Запустите проверку заново.", 0
                         log(db, r)
                         return
-                    recent = [
-                        s
-                        for s in r.steps
-                        if s.get("role") in REVIEWERS and s.get("status") == "succeeded"
-                    ][-2:]
+                    recent = recent_verified_reviews(db, r)
                     findings = [f for s in recent for f in s["output"]["findings"]]
                     plan_reports = [
                         s["output"]["plan_compliance"]
