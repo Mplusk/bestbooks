@@ -1,10 +1,11 @@
 """Synthetic extra archive evidence; provider identities are explicitly substituted."""
 import copy
+import hashlib
 import json
 from sqlalchemy import select
 from bookfactory import (literature, branches, semantic, jobs, campaigns, chapter_audits,
                          chapter_audit_ledger as ledger, independent_audits, fact_state_review as state,
-                         auto_fact_state_origin as origins, fact_span_coverage, review_triage)
+                         auto_fact_state_origin as origins, fact_span_coverage, review_triage, extraction_quotes)
 from test_private_workspace import P
 
 
@@ -35,6 +36,9 @@ def add_state_origin(client,factory,project,book,monkeypatch):
         extractor={'role':'extractor','status':'succeeded','provider':'ollama','model':'extractor',
             'actual_model':'extractor','transport':'test','source_manifest_hash':source_hash,
             'target_revision_id':scene['revision_id'],'output':{'facts':[raw]},
+            'provider_output':{'facts':[{**raw,'source_quote_id':'s1'}]},
+            'extractor_input_version':2,'quote_selection_method':extraction_quotes.METHOD,
+            'source_hash':hashlib.sha256(jobs.extractor_payload(context,'',quote_selection=True).encode()).hexdigest(),
             'extraction':{'ids':[fact.id],'rejected':[]}}
         selected={'extractor':extractor}; routes={'extractor':{'provider':'ollama','model':'extractor'}}
         for role,model in (('continuity_reviewer','model-a'),('style_reviewer','model-b')):
