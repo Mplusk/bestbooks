@@ -15,10 +15,17 @@ export function InplaceContinuation({runId, onQueued}: {runId: string; onQueued:
   const key = useRef<string | null>(null);
   const pendingStage = useRef<number | null>(null);
   const alive = useRef(true);
+  const generation = useRef(0);
+  const busyRef = useRef(false);
   const storageKey = 'bookfactory.inplace-resume.v1:' + runId;
 
   useEffect(() => {
     alive.current = true;
+    generation.current++;
+    key.current = null;
+    pendingStage.current = null;
+    busyRef.current = false;
+    setAvailability(null); setError(''); setBusy(false); setUncertain(false); setStorageError(false);
     try {
       const saved = sessionStorage.getItem(storageKey);
       if (saved !== null) {
@@ -30,7 +37,7 @@ export function InplaceContinuation({runId, onQueued}: {runId: string; onQueued:
         setUncertain(true);
       }
     } catch { setStorageError(true); setError('Не удалось восстановить ключ отправки; продолжение заблокировано.'); }
-    return () => { alive.current = false; };
+    return () => { alive.current = false; generation.current++; };
   }, [storageKey]);
 
   useEffect(() => {
@@ -47,8 +54,10 @@ export function InplaceContinuation({runId, onQueued}: {runId: string; onQueued:
   }, [opened, runId]);
 
   async function submit() {
-    if ((!uncertain && !availability?.available) || busy || storageError) return;
+    if ((!uncertain && !availability?.available) || busyRef.current || storageError) return;
     const recovering = uncertain;
+    const token = generation.current;
+    busyRef.current = true;
     setBusy(true); setError('');
     try {
       if (!key.current) {
@@ -66,10 +75,11 @@ export function InplaceContinuation({runId, onQueued}: {runId: string; onQueued:
         || !['queued', 'running', 'waiting_retry', 'succeeded', 'paused_user', 'paused_stale', 'paused_review',
           'paused_provider', 'failed', 'unknown_remote_outcome', 'cancelled'].includes(String(response.status)))
         throw new Error('Ответ о продолжении не подтверждён');
+      if (!alive.current || token !== generation.current) return;
       sessionStorage.removeItem(storageKey); key.current = null; pendingStage.current = null;
       if (alive.current) { setUncertain(false); onQueued(); }
     } catch (e) {
-      if (alive.current) {
+      if (alive.current && token === generation.current) {
         if (!recovering && e instanceof ApiError && [400, 401, 403, 404, 409, 422].includes(e.status)) {
           try { sessionStorage.removeItem(storageKey); key.current = null; pendingStage.current = null; }
           catch { setStorageError(true); }
@@ -77,7 +87,7 @@ export function InplaceContinuation({runId, onQueued}: {runId: string; onQueued:
         setUncertain(Boolean(key.current));
         setError(e instanceof Error ? e.message : 'Не удалось подтвердить продолжение.');
       }
-    } finally { if (alive.current) setBusy(false); }
+    } finally { if (token === generation.current) { busyRef.current = false; if (alive.current) setBusy(false); } }
   }
 
   return <details onToggle={event => setOpened(event.currentTarget.open)}>

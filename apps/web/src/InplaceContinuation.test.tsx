@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import {afterEach, expect, it, vi} from 'vitest';
-import {cleanup, fireEvent, render, screen, waitFor} from '@testing-library/react';
+import {act, cleanup, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import {InplaceContinuation} from './InplaceContinuation';
 
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), {status, headers: {'Content-Type': 'application/json'}});
@@ -96,4 +96,23 @@ it('allows recovery with the saved key when the availability endpoint is down', 
   await waitFor(() => expect(onQueued).toHaveBeenCalledOnce());
   expect(fetcher.mock.calls[1][0]).toBe('/api/v1/jobs/task%2F1/resume-here/3');
   expect(new Headers(fetcher.mock.calls[1][1]?.headers).get('Idempotency-Key')).toBe(key);
+});
+
+it('keeps an in-flight request tied to its original task if the component changes task', async () => {
+  let resolvePost: (response: Response) => void = () => {};
+  const pending = new Promise<Response>(resolve => {resolvePost = resolve;});
+  const fetcher = vi.fn(async (_url: string, init?: RequestInit) => init?.method === 'POST' ? pending : json(available));
+  vi.stubGlobal('fetch', fetcher);
+  const onQueued = vi.fn();
+  const view = render(<InplaceContinuation runId="task/1" onQueued={onQueued} />);
+  fireEvent.click(screen.getByText('Продолжение с сохранённого этапа'));
+  fireEvent.click(await screen.findByRole('button', {name: 'Продолжить с этого этапа'}));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+  const original = sessionStorage.getItem('bookfactory.inplace-resume.v1:task/1');
+  expect(original).toBeTruthy();
+  view.rerender(<InplaceContinuation runId="task/2" onQueued={onQueued} />);
+  await act(async () => {resolvePost(json(job)); await pending;});
+  expect(sessionStorage.getItem('bookfactory.inplace-resume.v1:task/1')).toBe(original);
+  expect(sessionStorage.getItem('bookfactory.inplace-resume.v1:task/2')).toBeNull();
+  expect(onQueued).not.toHaveBeenCalled();
 });
