@@ -335,6 +335,12 @@ def test_batch_campaign_pause_preserves_disclosure(postgres,monkeypatch,case):
         assert result.get('transport')=='test'
         return verify_result(snapshot,binding,{**result,'transport':'provider'})
     monkeypatch.setattr(scene_disclosure,'validate_result',synthetic_identity)
+    real_distinct=literature.distinct_scene_reviewers
+    def synthetic_distinct(first,second):
+        assert first.get('transport')=='test' and second.get('transport')=='test'
+        assert not real_distinct(first,second)  # Test results never qualify as provider evidence.
+        return first.get('actual_model')!=second.get('actual_model')
+    monkeypatch.setattr(literature,'distinct_scene_reviewers',synthetic_distinct)
     with postgres() as db:
         project=literature.create_project(literature.ProjectCreate(title='Тест паузы'),db)['id']
         book=literature.create_book(project,literature.BookCreate(title='Книга'),db)['id']
