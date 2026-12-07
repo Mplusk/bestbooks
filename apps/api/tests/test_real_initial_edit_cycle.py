@@ -784,6 +784,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                                 before_evidence={row.id:(row.fence,row.kind,row.data_hash) for row in
                                                     db.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id)).all()}
                                                 before_runs=set(db.scalars(select(jobs.Run.id).where(jobs.Run.project_id==project)).all())
+                                                before_accepted=db.get(literature.Scene,scene).accepted_revision_id
                                             assert client.post(P+f'/jobs/{run_id}/pause').status_code==200
                                             availability=client.get(P+f'/jobs/{run_id}/resume-here')
                                             assert availability.status_code==200 and availability.json()['available'] is True,availability.text
@@ -797,6 +798,8 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                                 if case==138:
                                                     changed=client.put(P+f'/projects/{project}/scenes/{scene}',json={'text':'Другой текст.','expected_revision_id':base})
                                                     assert changed.status_code==200,changed.text
+                                                    with factory() as db: changed_head=db.get(literature.Scene,scene).revision_id
+                                                    assert changed_head!=base
                                                 else:
                                                     with factory.begin() as db: db.get(providers.Connection,connection_id).generation+=1
                                                 jobs.execute.run(run_id)
@@ -804,15 +807,25 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                                     stopped=db.get(jobs.Run,run_id)
                                                     assert stopped.status=='paused_stale',(stopped.status,stopped.error)
                                                     head=db.get(literature.Scene,scene).revision_id
-                                                    assert (head!=base) if case==138 else (head==base)
+                                                    assert head==(changed_head if case==138 else base)
+                                                    assert db.get(literature.Scene,scene).accepted_revision_id==before_accepted
+                                                    after={row.id:(row.fence,row.kind,row.data_hash) for row in
+                                                        db.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id)).all()}
+                                                    assert all(after.get(key)==value for key,value in before_evidence.items())
                                                 assert len(calls)==attempted
                                             if case in {136,137}:
                                                 jobs.execute.run(run_id)
+                                                assert len(calls)==attempted+1
                                                 with factory() as db:
                                                     ready=db.get(jobs.Run,run_id)
                                                     expected_role='quality' if case==136 else 'quality_verifier'
                                                     done=[step for step in ready.steps if step.get('role')==expected_role and step.get('stage_index')==target_stage]
                                                     assert len(done)==1 and done[0].get('status')=='succeeded',(ready.status,ready.error,calls)
+                                                    assert done[0].get('transport')=='test' and done[0].get('actual_model')=='version-'+calls[-1]
+                                                    receipt=db.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.fence==ready.fence,proof.SceneStageEvidence.kind=='receipt'))
+                                                    assert receipt is not None and receipt.data['response']['transport']=='test'
+                                                    assert receipt.data['response']['actual_model']=='version-'+calls[-1]
+                                                    assert db.get(literature.Scene,scene).accepted_revision_id==before_accepted
                                                     if case==136: assert ready.status=='queued' and ready.stage==23
                                                     else:
                                                         final=[step for step in ready.steps if step.get('role')=='final_validate']
@@ -822,6 +835,9 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                                         db.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id)).all()}
                                                     assert all(after.get(key)==value for key,value in before_evidence.items())
                                                     assert set(db.scalars(select(jobs.Run.id).where(jobs.Run.project_id==project)).all())==before_runs
+                                                if case==137:
+                                                    jobs.execute.run(run_id)
+                                                    assert len(calls)==attempted+1
                                                 archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
                                                 assert archive.status_code==200,archive.text
                                                 from test_restore_original_ids import client_for,post_archive
@@ -832,6 +848,13 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                                     repeated=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
                                                     assert repeated.status_code==200,repeated.text
                                                     assert archived_stage_manifest(repeated.content)==archived_stage_manifest(archive.content)
+                                                    def archived_decisions(payload):
+                                                        with zipfile.ZipFile(io.BytesIO(payload)) as zipped:
+                                                            data=json.loads(zipped.read('project.json'))
+                                                        return [item['data']['archived_scene_inplace_resume'] for item in data['history']
+                                                                if item['kind']=='scene_inplace_resume' and 'archived_scene_inplace_resume' in item['data']]
+                                                    assert len(archived_decisions(archive.content))==1
+                                                    assert archived_decisions(repeated.content)==archived_decisions(archive.content)
                                                 finally:
                                                     restored.close();engine.dispose()
                                         if case==119:
