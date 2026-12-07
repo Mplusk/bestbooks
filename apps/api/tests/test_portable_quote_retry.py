@@ -66,3 +66,14 @@ def test_terminal_rejection_cannot_have_later_stage():
     second["entries"] = [second["entries"][0]]
     second["entries"][0]["data"]["stage_index"] = 5
     with pytest.raises(ValueError): verify_chains([first, second])
+
+
+def test_two_invalid_attempts_can_only_remain_terminal():
+    first, second = pair()
+    second['entries'].append({'id': 'rejected-again', 'kind': 'quote_reject', 'data': {}, 'data_hash': 'h3'})
+    assert verify_chains([first, second])
+    next_stage = copy.deepcopy(second)
+    next_stage['fence'] = 12
+    next_stage['entries'] = [next_stage['entries'][0]]
+    next_stage['entries'][0]['data']['stage_index'] = 5
+    with pytest.raises(ValueError): verify_chains([first, second, next_stage])
