@@ -4328,6 +4328,12 @@ def execute(id):
                                 r.status, r.error, r.lease = "paused_review", (notice + " ".join(report["reasons"]))[:160], 0
                                 log(db, r)
                                 return
+                            if (role=='regression_previous' and report['status']=='PENDING'
+                                and scene_stage_evidence.ENABLED and r.routing.get('scene_pipeline')==scene_pipeline_intent.METHOD):
+                                try:
+                                    scene_stage_evidence.capture_first_regression(db,r,fence,record)
+                                except (ValueError,TypeError,KeyError,AttributeError,IndexError) as exc:
+                                    raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
                             if report["status"] == "PASS" and r.kind == "compare":
                                 # A comparison is evidence only. It never promotes a revision.
                                 r.steps = [*r.steps[:-1], dict(record)]

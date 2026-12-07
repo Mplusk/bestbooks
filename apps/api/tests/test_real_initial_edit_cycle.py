@@ -160,9 +160,21 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             edits=db.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
                             proof.SceneStageEvidence.kind=='edit_candidate')).all()
             assert len(edits)==1 and edits[0].data['record']['regression']['baseline_revision_id']==created['revision_id']
-            assert not scene_editor_resume.candidate(db,run)
-        assert client.post(P+f'/jobs/{run_id}/resume').status_code==409
-        assert calls.count('regression')==0
+            assert scene_editor_resume.candidate(db,run)
+        assert client.post(P+f'/jobs/{run_id}/resume').status_code==200
+        jobs.execute.run(run_id)
+        with factory() as db:
+            run=db.get(jobs.Run,run_id)
+            first=db.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                            proof.SceneStageEvidence.kind=='regression')).all()
+            assert run.stage==8 and run.steps[-1]['regression']['status']=='PENDING'
+            assert len(first)==1 and first[0].data['record']==run.steps[-1]
+        assert calls.count('regression')==1
+        jobs.execute.run(run_id)
+        with factory() as db:
+            run=db.get(jobs.Run,run_id)
+            assert run.status=='paused_review' and 'не поддерживается' in run.error
+        assert calls.count('regression')==1
         archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
         assert archive.status_code==200,archive.text
         from test_restore_original_ids import client_for,post_archive

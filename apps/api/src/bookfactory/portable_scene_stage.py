@@ -636,7 +636,8 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
             or literature.manifest_hash(editor_entry['data'])!=editor_entry['data_hash']
             or value['editor_data'].get('record') not in p['predecessor_snapshot']):
             raise ValueError('История проверки правки не связана с исходной правкой')
-        scene_stage_evidence.verify_first_regression(p,raw,value['editor_data'],value['record'])
+        scene_stage_evidence.verify_first_regression(p,raw,value['editor_data'],value['record'],
+            ancestry=intent['intent'].get('editor_ancestry'))
     transition=kinds.get('transition')
     if transition:
         t=transition['data']; after=t.get('after_source')

@@ -1017,8 +1017,8 @@ def capture_edit_candidate(db, run, fence, record):
         'receipt_hash':response.data_hash,'record':copy.deepcopy(record)})
 
 
-def verify_first_regression(plan, raw, editor, record):
-    """Recompute the first, same-baseline regression without trusting PASS."""
+def verify_first_regression(plan, raw, editor, record, *, ancestry=None):
+    """Recompute the first regression and retain PENDING for a separate baseline."""
     from .lqe_regression import PairReview, evaluate_pinned_pair
     from .planning import different_models
     from .lqe_independent import model_name
@@ -1029,14 +1029,15 @@ def verify_first_regression(plan, raw, editor, record):
         or record.get('role')!='regression_previous' or edit.get('role')!='editor'):
         raise ValueError('Regression evidence is incomplete')
     report=edit.get('regression'); labels=edit.get('labels'); candidate=edit.get('candidate')
+    baseline=source.get('scene_revision_id') if ancestry is None else ancestry.get('baseline_id') if isinstance(ancestry,dict) else None
     if (not isinstance(report,dict) or report.get('status')!='PENDING'
-        or report.get('baseline_revision_id')!=source.get('scene_revision_id')
+        or report.get('baseline_revision_id')!=baseline
         or report.get('previous_revision_id')!=source.get('scene_revision_id')
         or not isinstance(labels,dict) or labels.get('regression_previous') not in {'A','B'}
         or not isinstance(candidate,str) or not different_models(edit,raw)
         or not model_name(edit.get('actual_model')) or not model_name(raw.get('actual_model'))
         or model_name(edit['actual_model'])==model_name(raw['actual_model'])):
-        raise ValueError('Only an independent first-baseline comparison is supported')
+        raise ValueError('Only an independent comparison with the pinned baseline is supported')
     output=PairReview.model_validate_json(raw.get('raw_response','')).model_dump()
     if (output!=record.get('output') or record.get('status')!='succeeded'
         or record.get('revision_id')!=source.get('scene_revision_id')
@@ -1059,6 +1060,8 @@ def verify_first_regression(plan, raw, editor, record):
         'review':output,'verdict':verdict})
     expected['reasons']=verdict['reasons']
     expected['status']={'FAIL':'REJECT','INCONCLUSIVE':'REVIEW','PASS':'PASS'}[verdict['status']]
+    if expected['status']=='PASS' and baseline!=source.get('scene_revision_id'):
+        expected['status']='PENDING'
     if expected!=record.get('regression'):
         raise ValueError('Regression verdict is inconsistent with its original reply')
     return expected
@@ -1092,7 +1095,7 @@ def capture_first_regression(db,run,fence,record):
         or current not in plan.data.get('predecessor_snapshot',[])):
         raise ValueError('Editor provenance does not match regression input')
     verify_edit_candidate(editor_plan.data,editor_receipt.data.get('response'),current,ancestry=intent.intent.get('editor_ancestry'))
-    verify_first_regression(plan.data,response.data.get('response'),editor.data,record)
+    verify_first_regression(plan.data,response.data.get('response'),editor.data,record,ancestry=intent.intent.get('editor_ancestry'))
     return _append(db,run.project_id,run.id,fence,'regression',{
         'method':'scene-regression-candidate-v1','status':'unverified_candidate',
         'plan_id':plan.id,'plan_hash':plan.data_hash,'receipt_id':response.id,'receipt_hash':response.data_hash,
