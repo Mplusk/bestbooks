@@ -51,3 +51,38 @@ def test_batch_resume_is_single_transition_and_unknown_never_requeues(postgres,m
         if unknown:
             with pytest.raises(HTTPException): jobs.action(run_id,'resume',db)
     assert not calls
+
+
+@pytest.mark.parametrize('mode',['guided','semi_auto'])
+def test_campaign_and_direct_resume_race_never_requeues_unknown(postgres,monkeypatch,mode):
+    calls=[]; monkeypatch.setattr(jobs,'call',lambda *_a,**_k:calls.append('network'))
+    with postgres() as db:
+        project=literature.create_project(literature.ProjectCreate(title='Тест'),db)['id']
+        book=literature.create_book(project,literature.BookCreate(title='Книга'),db)['id']
+        scene=literature.create_scene(project,book,literature.SceneCreate(title='Сцена',text='Текст'),db)
+    campaign_id,run_id=literature.uid(),literature.uid()
+    with postgres.begin() as db:
+        chapter=campaigns.Chapter(id=literature.uid(),project_id=project,book_id=book,title='Глава',order=0)
+        db.add(chapter); db.flush()
+        db.add(jobs.Run(id=run_id,project_id=project,scene_id=scene['id'],kind='review',body_hash='test',
+            status='paused_provider',stage=0,error='rate_limit',source={},routing={'sequence':['extractor']},
+            instructions='',steps=[{'role':'extractor','status':'failed','error':'unknown_remote_outcome','transport':'test'}]))
+        db.add(campaigns.Campaign(id=campaign_id,project_id=project,chapter_id=chapter.id,request_key='race',
+            body_hash='test',scene_ids=[scene['id']],kind='review',job_id=run_id,status='paused_provider',cursor=0,
+            config_snapshot={'campaign_workflow_mode':mode}))
+    ready=Barrier(2,timeout=10)
+    def resume(kind):
+        with postgres() as db:
+            ready.wait()
+            try:
+                if kind=='campaign': campaigns.campaign_action(campaign_id,'resume',db)
+                else: jobs.action(run_id,'resume',db)
+            except HTTPException as error:
+                db.rollback(); return error.status_code
+            return 200
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(resume,['campaign','job'])) == [409,409]
+    with postgres() as db:
+        assert db.get(jobs.Run,run_id).status=='paused_provider'
+        assert db.get(campaigns.Campaign,campaign_id).status=='paused_provider'
+    assert calls==[]

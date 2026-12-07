@@ -698,7 +698,7 @@ def campaign_action(
                 run = db.get(jobs.Run, obj.job_id) if obj.job_id else None
                 if not run or run.status != "succeeded":
                     raise HTTPException(409, "Нужна успешная проверка текущей сцены ветки")
-                if obj.config_snapshot.get("campaign_workflow_mode") and uncertain_campaign_run(run):
+                if uncertain_campaign_run(run):
                     raise HTTPException(409, "История проверки содержит неизвестный исход или исчерпанный лимит попыток")
                 accept_local_step(db, obj, run)
             else:
@@ -731,15 +731,16 @@ def campaign_action(
                 return show(obj)
             if run.status not in ("paused_user", "paused_provider"):
                 raise HTTPException(409, "Этот запуск нельзя продолжить автоматически")
-            if obj.config_snapshot.get("campaign_workflow_mode") == "batch_draft" and uncertain_campaign_run(run):
+            # A prior ambiguous delivery or exhausted attempt budget remains
+            # unsafe even if a later error has replaced the top-level error.
+            # All campaign modes share this delivery boundary.
+            if uncertain_campaign_run(run):
                 raise HTTPException(409, "История запуска содержит неизвестный исход или исчерпанный лимит попыток")
             if obj.config_snapshot.get("campaign_workflow_mode") == "batch_draft":
                 from .batch_draft_guard import validate_completed_stages
                 try: validate_completed_stages(run)
                 except (ValueError,TypeError,KeyError,AttributeError) as exc:
                     raise HTTPException(409, "История выполненных этапов не подтверждена") from exc
-            if obj.config_snapshot.get("campaign_workflow_mode") and run.error == "unknown_remote_outcome":
-                raise HTTPException(409, "Исход предыдущего запроса неизвестен; автоматический повтор остановлен")
             if run.error in {"attempt_budget_exhausted", "retry_after_unrepresentable"}:
                 raise HTTPException(
                     409,
@@ -1387,6 +1388,11 @@ def tick_campaigns(db: Session):
                 if before != run.status:
                     jobs.log(db, run)
             elif run.status == "succeeded":
+                if uncertain_campaign_run(run):
+                    obj.status = 'paused_review'
+                    obj.reason = 'История запуска содержит неизвестный исход или исчерпанный лимит попыток.'
+                    db.commit()
+                    continue
                 if obj.branch_id:
                     workflow_mode = obj.config_snapshot.get("campaign_workflow_mode")
                     if workflow_mode == "batch_draft":
