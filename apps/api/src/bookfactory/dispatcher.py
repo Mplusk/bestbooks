@@ -110,12 +110,16 @@ def dispatch():
         for task in db.scalars(select(batch_disclosure.BatchDisclosureTask).where(
             batch_disclosure.BatchDisclosureTask.status.in_(('checked','paused_review','paused_stale','unknown_remote_outcome'))
         ).with_for_update(skip_locked=True)):
-            if task.status == 'checked' and not (batch_disclosure.WORKER_AVAILABLE and batch_disclosure.CONTEXT_TRANSFER_AVAILABLE):
-                continue
             intent = db.get(batch_disclosure.BatchDisclosureIntent,task.intent_id)
             run = (db.scalar(select(Run).where(Run.id == intent.run_id,Run.project_id == task.project_id)
                    .with_for_update(skip_locked=True).execution_options(populate_existing=True)) if intent else None)
             if run and run.status == 'waiting_disclosure':
+                if task.status == 'checked' and not (batch_disclosure.WORKER_AVAILABLE and batch_disclosure.CONTEXT_TRANSFER_AVAILABLE):
+                    message='Проверка контекста отключена; продолжение ожидает включения'
+                    if run.error != message:
+                        run.error=message
+                        log(db,run)
+                    continue
                 run.status = {'checked':'queued','paused_review':'paused_review',
                               'paused_stale':'paused_stale','unknown_remote_outcome':'unknown_remote_outcome'}[task.status]
                 run.error = None if task.status == 'checked' else (task.error or 'Проверка контекста не подтверждена')
