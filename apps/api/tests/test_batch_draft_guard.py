@@ -322,7 +322,7 @@ def test_batch_resume_preserves_checkpoint_and_rejects_uncertain_history(client,
                {'role':'extractor','stage_index':1,'status':'succeeded','transport':'test'}]
         if history_error: steps.append({'role':'continuity_reviewer','stage_index':2,'status':history_error,'transport':'test'})
         db.add(jobs.Run(id=run_id,project_id=project['id'],scene_id=scene['id'],kind='write',body_hash='test',
-            status='paused_user',stage=2,error=None,source={},routing={'batch_draft':{},
+            status='paused_user',stage=2,error=None,source={},routing={**routing['route'],'batch_draft':{},
                 'sequence':['writer','extractor','continuity_reviewer']},steps=steps))
     called=[]; monkeypatch.setattr(jobs,'call',lambda *_args,**_kwargs: called.append('network'))
     client.app.include_router(jobs.router,prefix='/api/v1')
@@ -364,6 +364,9 @@ def test_real_executor_discards_stale_writer_result_on_test_transport(client, mo
     campaign_id, run_id = literature.uid(), literature.uid()
     marker = {'campaign_id': campaign_id, 'cursor': 0, 'pins': [], 'initial_revision_id': scene['revision_id']}
     with client.factory.begin() as db:
+        db.add(providers.Connection(id='test', provider='openai', name='Test', generation=1, enabled=True, managed=False, secret=''))
+        db.add(providers.Profile(scope='workspace', preset='custom', bindings={'writer': {'connection_id':'test', 'model':'author', 'family':'responses'}}))
+        db.flush()
         routing=campaigns._campaign_route_snapshot(db,project['id'],book['id'])
         db.add(campaigns.Campaign(id=campaign_id, project_id=project['id'], chapter_id=chapter['id'],
             branch_id=branch['id'], request_key='test', body_hash='test', scene_ids=[scene['id']], kind='write',
@@ -371,11 +374,11 @@ def test_real_executor_discards_stale_writer_result_on_test_transport(client, mo
             job_id=run_id, status='running'))
         db.add(jobs.Run(id=run_id, project_id=project['id'], scene_id=scene['id'], kind='write',
             body_hash='test', status='queued', stage=0, source=source, instructions='', steps=[],
-            routing={'batch_draft': marker, 'sequence': ['writer', 'extractor'],
-                     'bindings': {'writer': {'provider': 'openai', 'model': 'author', 'family': 'test'}},
+            routing={**routing['route'], 'batch_draft': marker, 'sequence': ['writer', 'extractor'],
+                     'bindings': {'writer': {'connection_id':'test', 'provider': 'openai', 'model': 'author', 'family': 'responses'}},
                      'writer_context': context, 'writer_context_sha256': literature.manifest_hash(context)}))
     monkeypatch.setattr(jobs, 'SessionLocal', client.factory)
-    monkeypatch.setattr(jobs, 'get_binding', lambda *_: (Row(id='test', provider='openai', generation=None), Row(), 'test'))
+    monkeypatch.setattr(jobs, 'get_binding', lambda *_: (Row(id='test', provider='openai', generation=1), Row(), 'responses'))
     monkeypatch.setattr(providers, 'require_operation', lambda *args, **kwargs: None)
     monkeypatch.setattr(voice_signals, 'frozen_reference_current', lambda *_: True)
     monkeypatch.setattr(voice_signals, 'previous_examples_current', lambda *_: True)
@@ -400,5 +403,6 @@ def test_real_executor_discards_stale_writer_result_on_test_transport(client, mo
     with client.factory() as db:
         run = db.get(jobs.Run, run_id)
         assert run.status == 'paused_stale'
+        assert 'revision' in changed, run.error
         assert db.get(branches.BranchHead, (branch['id'], scene['id'])).draft_revision_id == changed['revision']
         assert all(step.get('transport') != 'provider' for step in run.steps)

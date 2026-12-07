@@ -162,6 +162,50 @@ def _require_campaign_route(db, obj):
         raise HTTPException(409,'Маршрут книги или подключение модели изменились; создайте новую кампанию')
 
 
+def _require_campaign_run_route(obj, run):
+    """Match stored Run routing to the frozen book route, including fallbacks."""
+    frozen = obj.config_snapshot.get('book_routing', {})
+    expected, connections = frozen.get('route', {}), frozen.get('connections', {})
+    actual = run.routing if isinstance(run.routing, dict) else {}
+    expected_bindings, actual_bindings = expected.get('bindings'), actual.get('bindings')
+    error = 'Маршрут запуска не совпадает со снимком кампании'
+    if (not isinstance(expected_bindings, dict) or not isinstance(actual_bindings, dict)
+        or any(actual.get(key) != expected.get(key) for key in ('version', 'preset', 'sources'))
+        or actual.get('run_override')):
+        raise HTTPException(409, error)
+    defaults = {'openai': 'responses', 'gemini': 'interactions', 'gigachat': 'chatCompletions',
+                'deepseek': 'chatCompletions', 'ollama': 'chatCompletions'}
+
+    def target_matches(before, after):
+        if not isinstance(before, dict) or not isinstance(after, dict):
+            return False
+        conn = connections.get(before.get('connection_id'), {})
+        family = before.get('family')
+        resolved = family or defaults.get(conn.get('provider'))
+        return (all(before.get(k) == after.get(k) for k in ('connection_id', 'model', 'output_limit', 'reasons'))
+                and after.get('family') in (family, resolved)
+                and ('provider' not in after or after['provider'] == conn.get('provider'))
+                and ('credential_generation' not in after or after['credential_generation'] == conn.get('generation')))
+
+    def binding_matches(before, after):
+        if not target_matches(before, after):
+            return False
+        old, new = before.get('fallbacks', []), after.get('fallbacks', [])
+        return (isinstance(old, list) and isinstance(new, list) and len(old) == len(new)
+                and all(target_matches(a, b) for a, b in zip(old, new)))
+
+    if any(not binding_matches(binding, actual_bindings.get(role))
+           for role, binding in expected_bindings.items()):
+        raise HTTPException(409, error)
+    # Runtime aliases must resolve to a configured role, including fallbacks.
+    derived = {'quality', 'quality_verifier', 'regression_previous', 'regression_original'}
+    for role, binding in actual_bindings.items():
+        if role not in expected_bindings and (role not in derived or not any(
+            binding_matches(original, binding) for original in expected_bindings.values()
+        )):
+            raise HTTPException(409, error)
+
+
 def chapter_json(db, obj):
     links = db.scalars(
         select(ChapterScene)
@@ -753,6 +797,7 @@ def campaign_action(
             run = db.scalar(select(jobs.Run).where(jobs.Run.id == obj.job_id).with_for_update(skip_locked=True))
             if not run:
                 raise HTTPException(409, "Запуск недоступен или изменяется")
+            _require_campaign_run_route(obj, run)
             if run.status == "succeeded":
                 try:
                     advance_batch_step(db, obj, run)
@@ -767,6 +812,7 @@ def campaign_action(
                 run = db.get(jobs.Run, obj.job_id) if obj.job_id else None
                 if not run or run.status != "succeeded":
                     raise HTTPException(409, "Нужна успешная проверка текущей сцены ветки")
+                _require_campaign_run_route(obj, run)
                 if uncertain_campaign_run(run):
                     raise HTTPException(409, "История проверки содержит неизвестный исход или исчерпанный лимит попыток")
                 accept_local_step(db, obj, run)
@@ -793,6 +839,7 @@ def campaign_action(
             run = db.scalar(select(jobs.Run).where(jobs.Run.id == obj.job_id).with_for_update())
             if not run:
                 raise HTTPException(409, "Запуск не найден")
+            _require_campaign_run_route(obj, run)
             if run.status == "succeeded":
                 obj.status = "paused_review"
                 obj.reason = "Примите текущую сцену перед переходом к следующей."
@@ -1470,6 +1517,13 @@ def tick_campaigns(db: Session):
                 if uncertain_campaign_run(run):
                     obj.status = 'paused_review'
                     obj.reason = 'История запуска содержит неизвестный исход или исчерпанный лимит попыток.'
+                    db.commit()
+                    continue
+                try:
+                    _require_campaign_run_route(obj, run)
+                except (HTTPException, KeyError, TypeError, AttributeError):
+                    obj.status = 'paused_stale'
+                    obj.reason = 'Маршрут запуска не совпадает со снимком кампании.'
                     db.commit()
                     continue
                 if obj.branch_id:

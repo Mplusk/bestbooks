@@ -103,3 +103,42 @@ def test_unchanged_book_route_reaches_real_job_preparation(client):
         campaign=db.get(campaigns.Campaign,campaign_id)
         assert campaign.status=='paused_provider' and campaign.job_id is None
         assert 'настро' in campaign.reason.lower() or 'подключ' in campaign.reason.lower()
+
+
+@pytest.mark.parametrize('mutation', ['model', 'fallback', 'alias', 'generation'])
+def test_tampered_run_route_is_blocked_by_http_and_worker(client, monkeypatch, mutation):
+    project,_,scene,_,campaign_id=create(client)
+    run_id=literature.uid()
+    with client.factory.begin() as db:
+        obj=db.get(campaigns.Campaign,campaign_id)
+        route=copy.deepcopy(obj.config_snapshot['book_routing']['route'])
+        route['bindings']['extractor'].update(provider='ollama', credential_generation=1, family='chatCompletions')
+        # Legitimate generated aliases refer to a configured role.
+        route['bindings']['quality']=copy.deepcopy(route['bindings']['extractor'])
+        if mutation=='model': route['bindings']['extractor']['model']='different'
+        if mutation=='fallback': route['bindings']['extractor']['fallbacks']=[{'connection_id':'route-test','model':'other'}]
+        if mutation=='alias': route['bindings']['quality']['model']='different'
+        if mutation=='generation': route['bindings']['extractor']['credential_generation']=2
+        db.add(jobs.Run(id=run_id,project_id=project,scene_id=scene,kind='review',body_hash='test',
+            status='paused_provider',error='rate_limit',source={},routing=route,instructions='',steps=[]))
+        obj.job_id=run_id; obj.status='paused_provider'
+    client.app.include_router(jobs.router,prefix='/api/v1')
+    for path in (f'/api/v1/campaigns/{campaign_id}/resume',f'/api/v1/jobs/{run_id}/resume'):
+        response=client.post(path)
+        assert response.status_code==409 and 'Маршрут запуска' in response.text
+    with client.factory.begin() as db: db.get(jobs.Run,run_id).status='queued'
+    calls=[]; monkeypatch.setattr(jobs,'call',lambda *_a,**_k:calls.append('network'))
+    monkeypatch.setattr(jobs,'SessionLocal',client.factory)
+    jobs.execute.run(run_id)
+    with client.factory() as db: assert db.get(jobs.Run,run_id).status=='paused_stale'
+    assert calls==[]
+
+
+def test_frozen_run_accepts_runtime_metadata_and_derived_alias(client):
+    _,_,_,_,campaign_id=create(client)
+    with client.factory() as db:
+        obj=db.get(campaigns.Campaign,campaign_id)
+        route=copy.deepcopy(obj.config_snapshot['book_routing']['route'])
+        route['bindings']['extractor'].update(provider='ollama',credential_generation=1,family='chatCompletions')
+        route['bindings']['quality']=copy.deepcopy(route['bindings']['extractor'])
+        campaigns._require_campaign_run_route(obj, jobs.Run(routing=route))

@@ -92,6 +92,10 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
     monkeypatch.setattr(jobs, 'get_binding', lambda _db, binding: (
         SimpleNamespace(id='synthetic', provider=binding['provider'], generation=None), SimpleNamespace(), 'test'))
 
+    roles = ['writer', 'extractor', 'continuity_reviewer', 'style_reviewer', 'quality', 'quality_verifier']
+    bindings = {role: {'connection_id': 'synthetic-' + ('openai' if i % 2 == 0 else 'ollama'),
+                       'provider': 'openai' if i % 2 == 0 else 'ollama', 'model': 'synthetic-' + role,
+                       'family': 'test', 'fallbacks': []} for i, role in enumerate(roles)}
     project = client.post('/api/v1/projects', json={'title': 'Мир'}).json()
     base = '/api/v1/projects/' + project['id']
     book = client.post(base + '/books', json={'title': 'Книга'}).json()
@@ -105,6 +109,11 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
         assert client.post(base + '/documents/' + doc['id'] + '/approve').status_code == 200
         docs[kind] = doc['id']
     with client.factory.begin() as db:
+        for provider in ('openai', 'ollama'):
+            db.add(providers.Connection(id='synthetic-'+provider, provider=provider, name='test',
+                                        generation=1, enabled=True, managed=False, secret=''))
+        db.add(providers.Profile(scope='workspace', preset='custom', bindings={
+            role: {k: v for k, v in binding.items() if k != 'provider'} for role, binding in bindings.items()}))
         pov = None
         if scenario == 'archive_disclosure':
             pov = semantic.Entity(id=literature.uid(),project_id=project['id'],kind='character',name='Кот',aliases=[])
@@ -121,16 +130,13 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
         before_commits = db.scalar(select(func.count()).select_from(branches.CanonCommit))
         before_accepted = [db.get(branches.BranchHead, (branch['id'], s['id'])).accepted_revision_id for s in scenes]
 
-    roles = ['writer', 'extractor', 'continuity_reviewer', 'style_reviewer', 'quality', 'quality_verifier']
-    bindings = {role: {'provider': 'openai' if i % 2 == 0 else 'ollama', 'model': 'synthetic-' + role,
-                       'family': 'test', 'fallbacks': []} for i, role in enumerate(roles)}
     def start_fixture(db, data, key, commit):
         from bookfactory.lqe_independent import BLIND_REVIEW_METHOD
         source = jobs.scene_context(db, data.project_id, data.scene_id, data.branch_id)
         context = writer_context.build(db, data.project_id, data.scene_id, data.branch_id, source)
         run = jobs.Run(id=literature.uid(), project_id=data.project_id, scene_id=data.scene_id, kind='write',
             request_key=key, body_hash='synthetic', status='queued', source=source, instructions='', steps=[],
-            routing={'qualification_hash': 'synthetic', 'sequence': roles[:], 'bindings': copy.deepcopy(bindings),
+            routing={**providers.effective(db, data.project_id, book['id']), 'qualification_hash': 'synthetic', 'sequence': roles[:], 'bindings': copy.deepcopy(bindings),
                      'writer_context': context, 'writer_context_sha256': literature.manifest_hash(context),
                      'triage_method': 'triage-v1',
                      'quality_verifier_method': BLIND_REVIEW_METHOD, 'quality_verifier_role': 'quality_verifier',

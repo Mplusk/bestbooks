@@ -31,7 +31,7 @@ def test_batch_resume_is_single_transition_and_unknown_never_requeues(postgres,m
                {'role':'extractor','stage_index':1,'status':'succeeded','transport':'test'}]
         if unknown: steps.append({'role':'continuity_reviewer','stage_index':2,'status':'unknown_remote_outcome','transport':'test'})
         db.add(jobs.Run(id=run_id,project_id=project,scene_id=scene['id'],kind='write',body_hash='test',
-            status='paused_user',stage=2,error=None,source={},routing={'batch_draft':{},
+            status='paused_user',stage=2,error=None,source={},routing={**routing['route'],'batch_draft':{},
                 'sequence':['writer','extractor','continuity_reviewer']},steps=steps))
     ready=Barrier(2,timeout=10)
     def resume():
@@ -67,7 +67,7 @@ def test_campaign_and_direct_resume_race_never_requeues_unknown(postgres,monkeyp
         chapter=campaigns.Chapter(id=literature.uid(),project_id=project,book_id=book,title='Глава',order=0)
         db.add(chapter); db.flush()
         db.add(jobs.Run(id=run_id,project_id=project,scene_id=scene['id'],kind='review',body_hash='test',
-            status='paused_provider',stage=0,error='rate_limit',source={},routing={'sequence':['extractor']},
+            status='paused_provider',stage=0,error='rate_limit',source={},routing={**routing['route'],'sequence':['extractor']},
             instructions='',steps=[{'role':'extractor','status':'failed','error':'unknown_remote_outcome','transport':'test'}]))
         db.add(campaigns.Campaign(id=campaign_id,project_id=project,chapter_id=chapter.id,request_key='race',
             body_hash='test',scene_ids=[scene['id']],kind='review',job_id=run_id,status='paused_provider',cursor=0,
