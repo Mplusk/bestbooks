@@ -19,9 +19,10 @@ from test_private_workspace import P, site  # noqa:F401
 from test_job_model_trace import trace_job  # noqa:F401
 
 
-@pytest.mark.parametrize('scenario',['ok','same_author','fact_changed','same_author_style','same_author_quality',
+@pytest.mark.parametrize('scenario',['ok','same_author','fact_changed','same_author_style','same_author_quality','same_author_verifier','same_critic_verifier',
     pytest.param('validation_race',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')),
-    pytest.param('style_validation_race',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required'))])
+    pytest.param('style_validation_race',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')),
+    pytest.param('verifier_validation_race',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required'))])
 def test_continue_after_proven_writer_without_rewriting(trace_job, monkeypatch, tmp_path, scenario):
     from bookfactory import capabilities, permits, providers
     client, factory, project, _, old_id, _ = trace_job
@@ -37,7 +38,8 @@ def test_continue_after_proven_writer_without_rewriting(trace_job, monkeypatch, 
                'family':'test', 'fallbacks':[]}
     with factory.begin() as db:
         source = jobs.scene_context(db, project, scene['id'])
-        routing = {'scene_pipeline':'local-preflight-v1',
+        from bookfactory.lqe_independent import BLIND_REVIEW_METHOD
+        routing = {'scene_pipeline':'local-preflight-v1','quality_verifier_method':BLIND_REVIEW_METHOD,
                    'sequence':['writer','scene_local_preflight','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'],
                    'bindings':{'writer':binding,'extractor':binding,'continuity_reviewer':reviewer,'style_reviewer':reviewer,
                                'quality':critic,'quality_verifier':checker},
@@ -70,6 +72,8 @@ def test_continue_after_proven_writer_without_rewriting(trace_job, monkeypatch, 
                 sent.set(); assert release.wait(10)
             if len(calls)==5 and scenario=='style_validation_race':
                 sent.set(); assert release.wait(10)
+            if len(calls)==6 and scenario=='verifier_validation_race':
+                sent.set(); assert release.wait(10)
             from bookfactory.lqe_metrics import KEYS
             result=('Тим увидел рассвет.' if len(calls)==1 else json.dumps({'facts':[
                 {'subject':'Тим','predicate':'sees','value':'рассвет',
@@ -78,12 +82,15 @@ def test_continue_after_proven_writer_without_rewriting(trace_job, monkeypatch, 
                  if len(calls)==4 else json.dumps({'coverage':[{'criterion':key,'status':'CHECKED',
                      'quote':'Тим увидел рассвет.','reason':'Тест'} for key in KEYS],
                      'findings':[],'spelling':'CLEAR','punctuation':'CLEAR','contradictions':'CLEAR'},ensure_ascii=False)
-                 if len(calls)==5 else json.dumps({'findings':[],'summary':'Проверка',
+                 if len(calls) in {5,6} else json.dumps({'findings':[],'summary':'Проверка',
                     'extraction_coverage':{'status':'PASS','reason':'Тест'},
                     'plan_compliance':{'status':'PASS','reason':'Тест','quote':'Тим увидел рассвет.'}},ensure_ascii=False))
-            return Result(result, 'synthetic' if ((len(calls)==3 and scenario=='same_author')
+            actual=('synthetic-critic' if len(calls)==6 and scenario=='same_critic_verifier' else
+                    'synthetic' if ((len(calls)==3 and scenario=='same_author')
                           or (len(calls)==4 and scenario=='same_author_style')
-                          or (len(calls)==5 and scenario=='same_author_quality')) else model, 'fixture')
+                          or (len(calls)==5 and scenario=='same_author_quality')
+                          or (len(calls)==6 and scenario=='same_author_verifier')) else model)
+            return Result(result,actual,'fixture')
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
     jobs.execute.run(origin_id)
@@ -221,13 +228,44 @@ def test_continue_after_proven_writer_without_rewriting(trace_job, monkeypatch, 
         assert run.stage==5 and run.status=='queued', (run.status,run.error)
         assert run.steps[4]['role']=='quality' and run.steps[4]['actual_model']=='synthetic-critic'
     assert calls==['synthetic','synthetic','synthetic-reviewer','synthetic-reviewer','synthetic-critic']
-    jobs.execute.run(new_id)
+    sent,release=Event(),Event()
+    if scenario=='verifier_validation_race':
+        with ThreadPoolExecutor(1) as pool:
+            future=pool.submit(jobs.execute.run,new_id)
+            try:
+                assert sent.wait(10)
+                with factory.begin() as db:
+                    run=db.get(jobs.Run,new_id)
+                    validation=db.get(literature.Validation,run.steps[3]['validation_id'])
+                    validation.issues=[{'reason':'changed concurrently'}]
+            finally:
+                release.set()
+            future.result(timeout=15)
+    else:
+        jobs.execute.run(new_id)
     with factory() as db:
         run=db.get(jobs.Run,new_id)
-        assert run.stage==5 and run.status=='paused_review' and 'Независимость' in run.error
+        if scenario in {'same_author_verifier','same_critic_verifier','verifier_validation_race'}:
+            assert run.stage==5 and run.status=='paused_stale' and 'фактическая модель' in run.error
+            assert not any(row.kind=='quality_result' and row.data.get('method')=='scene-quality-verifier-result-v1'
+                for row in db.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==new_id)))
+            return
+        assert run.stage==6 and run.status=='paused_review' and 'итоговый допуск' in run.error, (run.status,run.error)
+        assert run.steps[5]['role']=='quality_verifier' and run.steps[5]['actual_model']=='synthetic-checker'
     archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert archive.status_code==200,archive.text
     from bookfactory.archive_full import Archive, validate_archive
+    for changed in ('actual_model','provider','raw_response'):
+        with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+            altered=Archive.model_validate_json(zipped.read('project.json'))
+        writer=next(item for item in altered.history if item.kind=='scene_stage_evidence'
+                    and item.data.get('archived_scene_stage_evidence',{}).get('run_id')==origin_id
+                    and any(entry.get('kind')=='transition' for entry in item.data['archived_scene_stage_evidence'].get('entries',[])))
+        receipt=next(entry for entry in writer.data['archived_scene_stage_evidence']['entries'] if entry.get('kind')=='receipt')
+        receipt['data']['response'][changed]={'actual_model':'synthetic-checker','provider':'gemini',
+                                              'raw_response':'подменённый текст'}[changed]
+        with pytest.raises(ValueError):
+            validate_archive(altered,allow_original_canon=True)
     with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
         altered=Archive.model_validate_json(zipped.read('project.json'))
     altered.history=[item for item in altered.history if not (item.kind=='scene_stage_evidence'
@@ -261,6 +299,14 @@ def test_continue_after_proven_writer_without_rewriting(trace_job, monkeypatch, 
     altered.history=[item for item in altered.history if not (item.kind=='scene_stage_evidence'
         and item.data.get('archived_scene_stage_evidence',{}).get('run_id')==new_id
         and any(entry.get('kind')=='quality_result' for entry in item.data['archived_scene_stage_evidence'].get('entries',[])))]
+    with pytest.raises(ValueError):
+        validate_archive(altered,allow_original_canon=True)
+    with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+        altered=Archive.model_validate_json(zipped.read('project.json'))
+    altered.history=[item for item in altered.history if not (item.kind=='scene_stage_evidence'
+        and item.data.get('archived_scene_stage_evidence',{}).get('run_id')==new_id
+        and any(entry.get('kind')=='quality_result' and entry.get('data',{}).get('method')=='scene-quality-verifier-result-v1'
+                for entry in item.data['archived_scene_stage_evidence'].get('entries',[])))]
     with pytest.raises(ValueError):
         validate_archive(altered,allow_original_canon=True)
     from test_restore_original_ids import client_for, post_archive

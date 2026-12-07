@@ -2906,7 +2906,7 @@ def execute(id):
         role = r.routing.get("sequence", PIPELINES[r.kind])[r.stage]
         if (resume_intent is not None and isinstance(resume_intent.intent,dict)
             and resume_intent.intent.get('version')=='writer-resume-v1'
-            and role not in {'scene_local_preflight','extractor','continuity_reviewer','style_reviewer','quality'}):
+            and role not in {'scene_local_preflight','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}):
             # The author belongs to another Run. Until every downstream model
             # checks that portable identity, do not send a reviewer request.
             r.status,r.error,r.lease='paused_review','Независимость модели от исходного автора ещё не подтверждена',0
@@ -2959,14 +2959,17 @@ def execute(id):
                 r.status,r.error,r.lease='paused_review','Для независимой оценки нужна третья модель',0
                 log(db,r)
                 return
-        if (role in {'continuity_reviewer','style_reviewer','quality'} and resume_intent is not None and isinstance(resume_intent.intent,dict)
+        if (role in {'continuity_reviewer','style_reviewer','quality','quality_verifier'} and resume_intent is not None and isinstance(resume_intent.intent,dict)
             and resume_intent.intent.get('version')=='writer-resume-v1'):
             from . import writer_resume, scene_review_provenance
             origin=db.get(Run,resume_intent.origin_run_id)
             previous=(writer_resume.extractor_predecessor(db,r) if role=='continuity_reviewer'
                       else bool(origin) and (writer_resume.continuity_predecessor(db,r,origin)
-                           if role=='style_reviewer' else writer_resume.style_predecessor(db,r,origin)))
-            if (not origin or not previous or (role=='quality' and r.routing.get('specialists'))
+                           if role=='style_reviewer' else writer_resume.style_predecessor(db,r,origin)
+                           if role=='quality' else writer_resume.quality_predecessor(db,r,origin)))
+            primary=[s for s in r.steps if s.get('role')=='quality' and s.get('status')=='succeeded'] if role=='quality_verifier' else []
+            if (not origin or not previous or (role in {'quality','quality_verifier'} and r.routing.get('specialists'))
+                or (role=='quality_verifier' and (len(primary)!=1 or quality_identity_overlap({'model':primary[0].get('actual_model')},binding)))
                 or not scene_review_provenance.different_writer_model(db,origin,binding)):
                 r.status,r.error,r.lease='paused_review','Не подтверждены извлечение и независимая модель',0
                 log(db,r)
@@ -3258,16 +3261,19 @@ def execute(id):
                 log(db,r)
                 return
             resume_row=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
-            if (not error and role in {'continuity_reviewer','style_reviewer','quality'} and resume_row is not None
+            if (not error and role in {'continuity_reviewer','style_reviewer','quality','quality_verifier'} and resume_row is not None
                 and isinstance(resume_row.intent,dict) and resume_row.intent.get('version')=='writer-resume-v1'):
                 from . import writer_resume, scene_review_provenance
                 origin=db.get(Run,resume_row.origin_run_id)
                 identity={'model':record.get('actual_model')}
                 previous=(writer_resume.extractor_predecessor(db,r) if role=='continuity_reviewer'
                           else bool(origin) and (writer_resume.continuity_predecessor(db,r,origin)
-                               if role=='style_reviewer' else writer_resume.style_predecessor(db,r,origin)))
+                               if role=='style_reviewer' else writer_resume.style_predecessor(db,r,origin)
+                               if role=='quality' else writer_resume.quality_predecessor(db,r,origin)))
+                primary=[s for s in r.steps if s.get('role')=='quality' and s.get('status')=='succeeded'] if role=='quality_verifier' else []
                 if (not origin or not scene_resume.valid(db,r,resume_row)
                     or not previous
+                    or (role=='quality_verifier' and (len(primary)!=1 or quality_identity_overlap({'model':primary[0].get('actual_model')},identity)))
                     or not scene_review_provenance.different_writer_model(db,origin,identity)):
                     r.status,r.error,r.lease='paused_stale','Не подтверждены извлечение и фактическая модель',0
                     log(db,r)
@@ -3451,14 +3457,21 @@ def execute(id):
                                 elif role == "quality_verifier":
                                     from . import lqe_independent
                                     record["independent_review_method"] = r.routing.get("quality_verifier_method")
-                                    primary, _, checked = lqe_independent.assess(r, record)
+                                    resumed_writer=(resume_row is not None and isinstance(resume_row.intent,dict)
+                                                    and resume_row.intent.get('version')=='writer-resume-v1')
+                                    if resumed_writer:
+                                        from . import writer_resume
+                                        verified_author=writer_resume.author_identity(db,db.get(Run,resume_row.origin_run_id))
+                                    else:
+                                        verified_author=None
+                                    primary, _, checked = lqe_independent.assess(r, record,verified_author=verified_author)
                                     record["verification_quality"] = checked
                                     record["verified_quality_hash"] = literature.manifest_hash(primary)
-                                    if (scene_stage_evidence.ENABLED and r.routing.get('provisional_base')
-                                        and r.routing.get('scene_pipeline')==scene_pipeline_intent.METHOD
-                                        and scene_edit_provenance.ENABLED):
+                                    if (scene_stage_evidence.ENABLED and r.routing.get('scene_pipeline')==scene_pipeline_intent.METHOD
+                                        and ((r.routing.get('provisional_base') and scene_edit_provenance.ENABLED) or resumed_writer)):
                                         try:
-                                            scene_stage_evidence.capture_quality_verifier_result(db,r,fence,record)
+                                            scene_stage_evidence.capture_quality_verifier_result(db,r,fence,record,
+                                                writer_origin=db.get(Run,resume_row.origin_run_id) if resumed_writer else None)
                                         except (ValueError,TypeError,KeyError,AttributeError) as exc:
                                             raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
                                         # Final validation/promotion needs a separate
