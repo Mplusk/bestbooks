@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [review, campaign, editor, editor-final, semantics]
+        group: [review, campaign, editor, editor-final, semantics, delivery]
     services:
       postgres:
         image: pgvector/pgvector:0.8.2-pg17@sha256:feb68f4f15446397d8cac7f4fe48fe4586de83160d1fc48b46283312d1a33966
@@ -52,5 +52,6 @@ jobs:
             editor) tests=(tests/test_real_initial_edit_cycle.py tests/test_editor_pipeline_boundaries.py tests/test_editor_ancestry_archive.py tests/test_lqe_resume_archive_roundtrip.py tests/test_writer_resume_real_start.py tests/test_writer_resume.py -k 'not [85] and not [95]') ;;
             editor-final) tests=('tests/test_real_initial_edit_cycle.py::test_real_existing_scene_reaches_postedit_review[85]' 'tests/test_real_initial_edit_cycle.py::test_real_existing_scene_reaches_postedit_review[95]' --durations=2) ;;
             semantics) tests=(tests/test_semantic_auto_compare.py tests/test_semantic_auto_carry.py tests/test_revision_impact_http.py tests/test_semantic_fact_review.py) ;;
+            delivery) tests=(tests/test_auto_review_reuse.py tests/test_campaign_unknown_history.py tests/test_batch_campaign_resume_postgres.py) ;;
           esac
           timeout -s INT -k 15s 780s .venv/bin/python -m pytest -vv -o faulthandler_timeout=90 "${tests[@]}"
