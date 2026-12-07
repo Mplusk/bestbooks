@@ -26,6 +26,8 @@ def test_source_guard_tables_and_sqlite_noop(monkeypatch):
     assert all(len('semantic_source_guard_'+table)<=63 for table in migration.GUARD_TABLES)
     assert {'literature_projects','literature_revisions','literature_branch_heads',
             'retrieval_vectors','editorial_runs'} <= set(migration.GUARD_TABLES)
+    assert {'stage_attempt_plans','stage_attempt_dispatches','stage_checkpoints',
+            'stage_reuse_intents','stage_reuse_chain_intents','stage_reuse_decisions'} <= set(migration.PROJECT_ID)
     assert 'semantic_pair_tasks' not in migration.GUARD_TABLES
     assert not (set(migration.GUARD_TABLES)-set(Base.metadata.tables))
     for table in migration.GUARD_TABLES:
@@ -98,6 +100,71 @@ def test_semantic_project_guard_and_heartbeat(postgres,monkeypatch):
         assert db.get(semantic_pair_tasks.SemanticPairTask,task_id).status=='unknown_remote_outcome'
 
 
+def test_ordinary_create_edit_restore_and_delete(postgres,monkeypatch):
+    install(postgres,monkeypatch)
+    with postgres() as db:
+        project=literature.create_project(literature.ProjectCreate(title='Обычный проект'),db)['id']
+        book=literature.create_book(project,literature.BookCreate(title='Книга'),db)['id']
+        scene=literature.create_scene(project,book,literature.SceneCreate(title='Сцена',text='Первый текст'),db)
+        changed=literature.update_scene(project,scene['id'],literature.SceneUpdate(text='Новый текст',
+            expected_revision_id=scene['revision_id']),db)
+        restored=literature.restore_revision(project,scene['id'],literature.Restore(revision_id=scene['revision_id'],
+            expected_revision_id=changed['revision_id']),db)
+        assert restored['revision_id'] != changed['revision_id']
+        assert db.get(literature.Revision,restored['revision_id']).text == 'Первый текст'
+        fact=literature.Fact(id=str(uuid4()),project_id=project,subject='Кот',predicate='живет',value='дом')
+        db.add(fact); db.commit(); db.delete(fact); db.commit()
+        literature.archive_project(project,db); literature.unarchive_project(project,db)
+
+
+def test_ordinary_writers_on_different_projects_do_not_block(postgres,monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    install(postgres,monkeypatch); ids,_=seed(postgres); together=Barrier(2,timeout=10)
+    def update(index):
+        with postgres.begin() as db:
+            db.execute(sa.text('UPDATE literature_projects SET title=:title WHERE id=:id'),
+                       {'title':'Независимая запись','id':ids[index][0]})
+            together.wait()
+    with ThreadPoolExecutor(2) as pool:
+        futures=[pool.submit(update,i) for i in range(2)]
+        for future in futures: future.result(timeout=15)
+
+
+def test_runtime_role_can_write_but_cannot_bypass_active_guard(postgres,monkeypatch):
+    install(postgres,monkeypatch); ids,_=seed(postgres)
+    role='bf_guard_'+uuid4().hex[:16]
+    engine=postgres.kw['bind']; quote=engine.dialect.identifier_preparer.quote
+    with engine.begin() as conn:
+        schema=conn.execute(sa.text('SELECT current_schema()')).scalar_one()
+        conn.exec_driver_sql(f'CREATE ROLE {quote(role)} NOLOGIN')
+        conn.exec_driver_sql(f'GRANT USAGE ON SCHEMA {quote(schema)} TO {quote(role)}')
+        conn.exec_driver_sql(f'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {quote(schema)} TO {quote(role)}')
+        conn.exec_driver_sql(f'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {quote(schema)} TO {quote(role)}')
+    try:
+        with engine.begin() as conn:
+            conn.exec_driver_sql(f'SET LOCAL ROLE {quote(role)}')
+            conn.execute(sa.text('UPDATE literature_projects SET title=\'runtime\' WHERE id=:id'),{'id':ids[0][0]})
+        with postgres.begin() as db:
+            task=semantic_pair_tasks.SemanticPairTask(id=str(uuid4()),project_id=ids[0][0],scene_id=ids[0][2],
+                request_key='role',body_hash='hash',status='running',
+                snapshot={'project_id':ids[0][0],'scene_id':ids[0][2],'fact_review_source':{}},routes={},configuration={},
+                attempts=[],result=None,error=None,created_at=1,due=0,lease=99,fence=1)
+            db.add(task)
+        with engine.begin() as conn:
+            conn.exec_driver_sql(f'SET LOCAL ROLE {quote(role)}')
+            with pytest.raises(sa.exc.DBAPIError,match='Semantic source guard active'):
+                with conn.begin_nested():
+                    conn.execute(sa.text('UPDATE literature_projects SET title=\'blocked\' WHERE id=:id'),{'id':ids[0][0]})
+            with pytest.raises(sa.exc.DBAPIError):
+                with conn.begin_nested():
+                    conn.exec_driver_sql(f'ALTER TABLE {quote(schema)}.literature_projects DISABLE TRIGGER semantic_source_guard_literature_projects')
+    finally:
+        with engine.begin() as conn:
+            conn.exec_driver_sql(f'DROP OWNED BY {quote(role)}')
+            conn.exec_driver_sql(f'DROP ROLE {quote(role)}')
+
+
 def test_semantic_guard_fails_closed_for_unknown_parent_and_isolation(postgres,monkeypatch):
     install(postgres,monkeypatch); ids,_=seed(postgres)
     with postgres.begin() as db:
@@ -133,8 +200,8 @@ def test_shared_writers_coexist_and_exclusive_claim_fails_fast(postgres,monkeypa
                 assert available is False
 
 
-def test_guarded_chunk_cascade_is_fail_closed_until_verified(postgres,monkeypatch,record_property):
-    """Exercise the vector FK cascade without permitting an unsafe bypass."""
+def test_guarded_chunk_cascade_is_safe(postgres,monkeypatch):
+    """A guarded parent permits FK cleanup only when no task is active."""
     from bookfactory import branches, retrieval
     migration=install(postgres,monkeypatch); ids,_=seed(postgres)
     assert 'retrieval_chunks' in migration.BUILD_ID and 'retrieval_vectors' in migration.CHUNK_ID
@@ -154,16 +221,22 @@ def test_guarded_chunk_cascade_is_fail_closed_until_verified(postgres,monkeypatc
             attempts=[],result=None,error=None,created_at=1,due=0,lease=99,fence=1)
         db.add(task); db.flush(); task_id=task.id
     with postgres.begin() as db:
+        schema=db.execute(sa.text('SELECT current_schema()')).scalar_one()
+        quoted=db.get_bind().dialect.identifier_preparer.quote_schema(schema)
+        # A separate nested trigger must not bypass the guard when the parent
+        # still exists, even though its trigger depth is greater than one.
+        db.execute(sa.text('CREATE TEMP TABLE semantic_probe (target VARCHAR(36))'))
+        db.execute(sa.text(f'''CREATE FUNCTION pg_temp.delete_vector_probe() RETURNS trigger AS $$
+            BEGIN DELETE FROM {quoted}.retrieval_vectors WHERE chunk_id=NEW.target; RETURN NEW; END;
+            $$ LANGUAGE plpgsql'''))
+        db.execute(sa.text('CREATE TRIGGER semantic_probe BEFORE INSERT ON semantic_probe FOR EACH ROW EXECUTE FUNCTION pg_temp.delete_vector_probe()'))
+        with pytest.raises(sa.exc.DBAPIError,match='Semantic source guard active'):
+            with db.begin_nested(): db.execute(sa.text('INSERT INTO semantic_probe (target) VALUES (:id)'),{'id':chunk_id})
         with pytest.raises(sa.exc.DBAPIError,match='Semantic source guard active'):
             with db.begin_nested(): db.execute(sa.text('DELETE FROM retrieval_chunks WHERE id=:id'),{'id':chunk_id})
         assert db.get(retrieval.Chunk,chunk_id) is not None
         db.get(semantic_pair_tasks.SemanticPairTask,task_id).status='succeeded'
     with postgres.begin() as db:
-        try:
-            with db.begin_nested(): db.execute(sa.text('DELETE FROM retrieval_chunks WHERE id=:id'),{'id':chunk_id})
-        except sa.exc.DBAPIError as exc:
-            assert 'unknown parent' in str(exc)
-            assert db.get(retrieval.Chunk,chunk_id) is not None
-            record_property('cascade','fail-closed due to missing parent')
-        else:
-            record_property('cascade','success')
+        db.execute(sa.text('DELETE FROM retrieval_chunks WHERE id=:id'),{'id':chunk_id})
+        assert db.get(retrieval.Chunk,chunk_id) is None
+        assert db.get(retrieval.StoredVector,chunk_id) is None

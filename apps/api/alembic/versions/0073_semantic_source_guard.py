@@ -25,6 +25,8 @@ PROJECT_ID = (
     'omission_review_provenance','omission_canon_provenance','retrieval_builds',
     'historical_book_sources','restored_evidence','literature_restore_attestations',
     'auto_fact_state_origins','scene_stage_evidence',
+    'stage_attempt_plans','stage_attempt_dispatches','stage_checkpoints',
+    'stage_reuse_intents','stage_reuse_chain_intents','stage_reuse_decisions',
 )
 SCENE_ID = ('literature_revisions','literature_branch_heads','literature_chapter_scenes','retrieval_chunks',
     'world_scene_scopes','protected_passages','extraction_decisions','literature_validations',
@@ -96,6 +98,14 @@ def upgrade():
                     JOIN {q}.retrieval_builds b ON b.id=c.build_id WHERE c.id=ref;
                 ELSE RAISE EXCEPTION 'Unknown semantic source guard scope'; END IF;
                 IF project_ref IS NULL OR project_ref = '' THEN
+                    -- A validated, enabled FK cascades removal of vectors
+                    -- after its guarded chunk was deleted in this transaction.
+                    -- The chunk trigger already holds the same project lock.
+                    -- Runtime readiness MUST verify the FK and both triggers.
+                    IF TG_TABLE_NAME='retrieval_vectors' AND TG_OP='DELETE'
+                       AND kind='chunk' AND pg_trigger_depth()>1 THEN
+                        RETURN OLD;
+                    END IF;
                     RAISE EXCEPTION 'Semantic source guard unknown parent' USING ERRCODE='23503';
                 END IF;
                 IF NOT pg_try_advisory_xact_lock_shared(hashtextextended('bookfactory:semantic-source:'||project_ref,0)) THEN
