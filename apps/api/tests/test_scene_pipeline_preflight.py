@@ -266,8 +266,8 @@ def test_experimental_ledger_preserves_rejected_extraction(trace_job,monkeypatch
 def test_experimental_ledger_records_extraction_and_both_reviewers(trace_job,monkeypatch,tmp_path):
     from bookfactory import scene_stage_evidence as proof
     client,factory,project,_,old_id,_=trace_job
-    run_id,_=start_local(client,factory,old_id,project)
     monkeypatch.setattr(proof,'ENABLED',True)
+    run_id,_=start_local(client,factory,old_id,project)
     calls=[]
     class Transport:
         attempt_log=[]
@@ -299,8 +299,16 @@ def test_experimental_ledger_records_extraction_and_both_reviewers(trace_job,mon
             assert {row.kind for row in group}==expected
             assert next(row for row in group if row.kind=='receipt').data['response']['transport']=='test'
         assert all(step.get('transport') in (None,'local','test') for step in run.steps)
+        final=[step for step in run.steps if step.get('role')=='final_validate']
+        assert len(final)==1
+        points=s.scalars(select(local.SceneLocalCheckpoint).where(local.SceneLocalCheckpoint.run_id==run_id,
+            local.SceneLocalCheckpoint.stage_index==run.stage)).all()
+        assert len(points)==1 and points[0].record['result']==final[0]['output']
     exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert exported.status_code==200,exported.text
+    with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
+        payload=json.loads(archive.read('project.json'))
+    assert len([h for h in payload['history'] if h['kind']=='scene_final_checkpoint'])==1
     restored,engine=client_for(tmp_path/'review-evidence.db')
     try:
         result=post_archive(restored,exported.content)

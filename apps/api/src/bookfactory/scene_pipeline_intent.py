@@ -145,6 +145,8 @@ def attach(db: Session, run):
            'body_hash':run.body_hash,'initial_source':copy.deepcopy(run.source),
            'initial_routing':copy.deepcopy(run.routing), 'source_hash':literature.manifest_hash(run.source),
            'routing_hash':literature.manifest_hash(run.routing)}
+    if scene_stage_evidence.ENABLED:
+        value['final_checkpoint_method']='scene-final-checkpoint-v1'
     # Pin a known initial graph. Legacy/special editor-only runs retain their
     # existing guards; do not silently invent dependencies for them.
     from . import scene_execution_dag

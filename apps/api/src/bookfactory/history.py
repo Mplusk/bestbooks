@@ -81,6 +81,10 @@ def _immutable_semantic_guard(_mapper, _connection, row):
 
 def safe_data(kind, data, include_payload):
     """Keep an explicit field allowlist, including every nested object."""
+    if kind == 'scene_final_checkpoint':
+        return {'archived_scene_final_checkpoint':data['archived_scene_final_checkpoint']} if (
+            include_payload and isinstance(data,dict) and set(data)=={'archived_scene_final_checkpoint'}
+        ) else {}
     if kind == 'scene_resume_intent':
         return {'archived_scene_resume_intent':data['archived_scene_resume_intent']} if (
             include_payload and isinstance(data,dict) and set(data)=={'archived_scene_resume_intent'}
