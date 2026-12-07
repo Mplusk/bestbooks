@@ -58,6 +58,25 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
     if guarded:
         from bookfactory import scene_editor_resume
         monkeypatch.setattr(scene_editor_resume,'ENABLED',True)
+    if case>=80:
+        # Diagnostic names and exception types only; all transport is synthetic.
+        from bookfactory import scene_edit_resume, specialist_source_guard
+        for module,name in ((scene_edit_resume,'valid_boundary'),(specialist_source_guard,'complete'),
+                            (proof,'receipt_in_transaction'),(proof,'capture_extractor_result'),
+                            (proof,'capture_continuity_result'),(proof,'capture_style_result'),
+                            (proof,'capture_quality_result'),(proof,'capture_quality_verifier_result')):
+            original=getattr(module,name)
+            def diagnostic(*args,_f=original,_name=name,**kwargs):
+                try:
+                    result=_f(*args,**kwargs)
+                    if _name=='valid_boundary': print('synthetic fence boundary:',bool(result))
+                    return result
+                except Exception as exc:
+                    import traceback
+                    print('synthetic fence exception:',_name,type(exc).__name__)
+                    traceback.print_exc()
+                    raise
+            monkeypatch.setattr(module,name,diagnostic)
     calls=[]
     class Transport:
         attempt_log=[]
