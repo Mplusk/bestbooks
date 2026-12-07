@@ -126,11 +126,17 @@ def receipt(work, plan_id, result, transport, *, session_factory=None):
             or plan.fence != work['fence'] or plan.evidence_sha256 != manifest_hash(plan.evidence)
             or plan.evidence.get('transport') != transport):
             raise ValueError('Audit receipt plan mismatch')
-        _insert(db, audit, work['fence'], 'receipt', {
+        evidence = {
             'version': 1, 'plan_id': plan.id, 'plan_sha256': plan.evidence_sha256,
             'transport': transport, 'actual_model': result.model,
             'response_id': result.response_id, 'response_text': result.text,
-        })
+        }
+        # A provider-confirmed incomplete response is known to have arrived,
+        # but cannot serve as a successful literary assessment. No response
+        # body or provider-controlled diagnostics are required here.
+        if getattr(result, 'outcome', None) == 'incomplete':
+            evidence['outcome'] = 'incomplete'
+        _insert(db, audit, work['fence'], 'receipt', evidence)
 
 
 def verify_live(db, audit):
