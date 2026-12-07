@@ -824,6 +824,7 @@ def export_archive(
         raise HTTPException(409,'Журнал автоматических проверок ссылается на другой проект')
     from .literary_carry_record import LiteraryCarryRecord
     from .campaigns import Chapter
+    journal_scopes={}
     for row in journal_rows:
         task=db.get(SemanticPairTask,row.task_id)
         audit=db.get(ChapterAudit,row.audit_id)
@@ -838,6 +839,7 @@ def export_archive(
             or (row.carry_id and (not record or record.project_id!=project_id or record.audit_id!=row.audit_id
                                   or record.new_canon_head_id!=row.canon_head_id))):
             raise HTTPException(409,'Нарушена связь журнала автоматических проверок с проектом')
+        journal_scopes[row.id]=(scene.id,chapter.id)
     from .batch_disclosure import BatchDisclosureIntent, BatchDisclosureResult, BatchDisclosureTask, BatchDisclosureWire, BatchDisclosureRelease, BatchWriterFence, BatchWriterFenceRelease
     from .jobs import Run
     writer_fences=db.scalars(select(BatchWriterFence).where(or_(
@@ -1282,7 +1284,7 @@ def export_archive(
     try:
         for row in journal_rows:
             history.append({'id':row.id,'kind':'semantic_auto_carry',
-                            'data':{'archived_semantic_auto_carry':capture_auto_carry(row)}})
+                            'data':{'archived_semantic_auto_carry':capture_auto_carry(row,*journal_scopes[row.id])}})
     except (ValueError,TypeError,KeyError,AttributeError) as exc:
         raise HTTPException(409,'Нельзя сохранить журнал автоматических проверок') from exc
     if portable_batches:
@@ -2778,11 +2780,26 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
         if history.kind not in allowed_history or set(history.data) - allowed_history[history.kind]:
             raise ValueError("Некорректная историческая запись")
         if history.kind=='semantic_auto_carry':
-            from .portable_semantic_auto_carry import verify as verify_auto_carry
+            from .portable_semantic_auto_carry import verify as verify_auto_carry, SCOPED_METHOD
             bundle=history.data.get('archived_semantic_auto_carry')
             if not allow_original_canon or not isinstance(bundle,dict) or bundle.get('id')!=history.id:
                 raise ValueError('Журнал автоматических проверок требует исходных ID')
             verify_auto_carry(bundle,data.source_project_id)
+            if bundle['method']==SCOPED_METHOD:
+                tasks=[h.data.get('archived_semantic_pair') for h in data.history
+                       if h.kind=='semantic_pair' and h.id==bundle['task_id']]
+                audits=[h.data for h in data.history if h.kind=='chapter_audit'
+                        and h.data.get('origin_ref')==bundle['audit_id']]
+                head=commits.get(bundle['canon_head_id'])
+                if (bundle['scene_id'] not in scenes or bundle['chapter_id'] not in chapters
+                    or len(tasks)!=1 or not isinstance(tasks[0],dict) or len(audits)!=1 or not head
+                    or tasks[0].get('project_id')!=data.source_project_id
+                    or tasks[0].get('scene_id')!=bundle['scene_id']
+                    or not isinstance(tasks[0].get('snapshot'),dict)
+                    or tasks[0]['snapshot'].get('after_revision_id')!=head.revision_id
+                    or audits[0].get('chapter_id')!=bundle['chapter_id']
+                    or audits[0].get('branch_id')!=head.branch_id or head.scene_id!=bundle['scene_id']):
+                    raise ValueError('Журнал не соответствует архивным сцене и главе')
         if history.kind=='lqe_resume_link':
             from .portable_lqe_resume import verify as verify_lqe_resume
             bundle=history.data.get('archived_lqe_resume_link')

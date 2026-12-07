@@ -3,7 +3,8 @@ import {api} from './api';
 
 type Attempt={id:string;book_id:string|null;chapter_title:string|null;scene_title:string|null;
   attempts:number;status:string;reason:string|null};
-type Response={items:Attempt[];truncated:boolean;current_proof_checked:false;can_reuse_checks:false};
+type RestoredBlock={id:string;scope:'project'|'scene_chapter';book_id:string|null;chapter_title:string|null;scene_title:string|null};
+type Response={items:Attempt[];restored_blocks?:RestoredBlock[];truncated:boolean;current_proof_checked:false;can_reuse_checks:false};
 const reasons:Record<string,string>={
   source_busy:'Исходные данные или настройки были заняты. Проверьте и повторите проверку главы.',
   route_changed:'Настройки выбранных моделей или свидетельства изменились. Нужна новая проверка главы.',
@@ -21,6 +22,7 @@ export function SemanticAutoCarryHistory({projectId,bookId}:{projectId:string;bo
   const query=useQuery({queryKey:['semantic-auto-carry',projectId],enabled:false,retry:false,
     queryFn:()=>api<Response>(`/projects/${encodeURIComponent(projectId)}/semantic-auto-carry-attempts`)});
   const items=query.data?.items.filter(item=>item.book_id===bookId || !item.book_id) ?? [];
+  const restored=query.data?.restored_blocks?.filter(item=>!item.book_id || item.book_id===bookId) ?? [];
   return <section aria-label="Автоматические проверки соседних глав">
     <button className="button" type="button" disabled={query.isFetching} onClick={()=>void query.refetch()}>
       {query.isFetching?'Загружаем проверки…':'Показать остановки автоматических проверок'}
@@ -28,7 +30,13 @@ export function SemanticAutoCarryHistory({projectId,bookId}:{projectId:string;bo
     {query.error && <p role="alert">Не удалось загрузить историю. Актуальность проверок неизвестна.</p>}
     {query.data && !query.error && <>
       <p>Это история попыток; актуальность проверок здесь не подтверждается.</p>
-      {!items.length && <p>Записей для этой книги нет.</p>}
+      {!items.length && !restored.length && <p>Записей для этой книги нет.</p>}
+      {restored.map(item=><article key={item.id}>
+        <strong>Ограничение после восстановления</strong>
+        <p>{item.scope==='project' ? 'Автоматический перенос остановлен для всего проекта: архив не содержит точной области.' :
+          `Автоматический перенос остановлен для главы «${item.chapter_title}» после правок сцены «${item.scene_title}».`}</p>
+        <p>Так сохраняется прежний лимит попыток. Для готовности нужна новая проверка главы.</p>
+      </article>)}
       {items.map(item=><article key={item.id}>
         <strong>{item.chapter_title || 'Глава не определена'}</strong>
         {item.scene_title && <span> · изменение в сцене «{item.scene_title}»</span>}

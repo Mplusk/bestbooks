@@ -22,3 +22,17 @@ it('explains a durable stop without claiming the proof is current',async()=>{
   expect(screen.queryByText('Другая книга')).toBeNull();
   expect(fetcher.mock.calls[0][0]).toBe('/api/v1/projects/p/semantic-auto-carry-attempts');
 });
+
+it('explains restored scoped and legacy restrictions',async()=>{
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValue(Response.json({items:[],truncated:false,
+    current_proof_checked:false,can_reuse_checks:false,restored_blocks:[
+      {id:'a',scope:'scene_chapter',book_id:'b',chapter_title:'Дорога',scene_title:'Письмо'},
+      {id:'old',scope:'project',book_id:null,chapter_title:null,scene_title:null},
+      {id:'foreign',scope:'scene_chapter',book_id:'other',chapter_title:'Другая',scene_title:'Другая'},
+    ]})));
+  render(<QueryClientProvider client={new QueryClient()}><SemanticAutoCarryHistory projectId="p" bookId="b" /></QueryClientProvider>);
+  fireEvent.click(screen.getByText('Показать остановки автоматических проверок'));
+  expect(await screen.findByText(/главы «Дорога» после правок сцены «Письмо»/)).toBeTruthy();
+  expect(screen.getByText(/остановлен для всего проекта/)).toBeTruthy();
+  expect(screen.queryByText(/главы «Другая»/)).toBeNull();
+});
