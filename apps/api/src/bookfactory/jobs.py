@@ -2899,7 +2899,7 @@ def execute(id):
         role = r.routing.get("sequence", PIPELINES[r.kind])[r.stage]
         if (resume_intent is not None and isinstance(resume_intent.intent,dict)
             and resume_intent.intent.get('version')=='writer-resume-v1'
-            and role not in {'scene_local_preflight','extractor','continuity_reviewer'}):
+            and role not in {'scene_local_preflight','extractor','continuity_reviewer','style_reviewer'}):
             # The author belongs to another Run. Until every downstream model
             # checks that portable identity, do not send a reviewer request.
             r.status,r.error,r.lease='paused_review','Независимость модели от исходного автора ещё не подтверждена',0
@@ -2952,11 +2952,13 @@ def execute(id):
                 r.status,r.error,r.lease='paused_review','Для независимой оценки нужна третья модель',0
                 log(db,r)
                 return
-        if (role=='continuity_reviewer' and resume_intent is not None and isinstance(resume_intent.intent,dict)
+        if (role in {'continuity_reviewer','style_reviewer'} and resume_intent is not None and isinstance(resume_intent.intent,dict)
             and resume_intent.intent.get('version')=='writer-resume-v1'):
             from . import writer_resume, scene_review_provenance
             origin=db.get(Run,resume_intent.origin_run_id)
-            if (not origin or not writer_resume.extractor_predecessor(db,r)
+            previous=(writer_resume.extractor_predecessor(db,r) if role=='continuity_reviewer'
+                      else bool(origin) and writer_resume.continuity_predecessor(db,r,origin))
+            if (not origin or not previous
                 or not scene_review_provenance.different_writer_model(db,origin,binding)):
                 r.status,r.error,r.lease='paused_review','Не подтверждены извлечение и независимая модель',0
                 log(db,r)
@@ -3247,13 +3249,15 @@ def execute(id):
                 log(db,r)
                 return
             resume_row=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
-            if (not error and role=='continuity_reviewer' and resume_row is not None
+            if (not error and role in {'continuity_reviewer','style_reviewer'} and resume_row is not None
                 and isinstance(resume_row.intent,dict) and resume_row.intent.get('version')=='writer-resume-v1'):
                 from . import writer_resume, scene_review_provenance
                 origin=db.get(Run,resume_row.origin_run_id)
                 identity={'model':record.get('actual_model')}
+                previous=(writer_resume.extractor_predecessor(db,r) if role=='continuity_reviewer'
+                          else bool(origin) and writer_resume.continuity_predecessor(db,r,origin))
                 if (not origin or not scene_resume.valid(db,r,resume_row)
-                    or not writer_resume.extractor_predecessor(db,r)
+                    or not previous
                     or not scene_review_provenance.different_writer_model(db,origin,identity)):
                     r.status,r.error,r.lease='paused_stale','Не подтверждены извлечение и фактическая модель',0
                     log(db,r)

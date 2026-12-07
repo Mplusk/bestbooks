@@ -15,7 +15,11 @@ def verify_writer_review_links(bundle, writer, stages):
     extracts=[stage for stage in stages if entries(stage,'extract_result')]
     reviews=[stage for stage in stages if entries(stage,'review_result') and
              any(isinstance(start,dict) and start.get('role')=='continuity_reviewer' for start in entries(stage,'start'))]
-    if not reviews: return True
+    styles=[stage for stage in stages if entries(stage,'review_result') and
+            any(isinstance(start,dict) and start.get('role')=='style_reviewer' for start in entries(stage,'start'))]
+    if not reviews:
+        if styles: raise ValueError('Не найдена проверка канона перед стилем')
+        return True
     if (len(extracts)!=1 or len(reviews)!=1 or len(writer_starts)!=1
         or not isinstance(writer_starts[0],dict) or not isinstance(author,dict) or not author.get('actual_model')):
         raise ValueError('Не найдены зависимости независимой проверки')
@@ -35,6 +39,22 @@ def verify_writer_review_links(bundle, writer, stages):
     if (not isinstance(actual,dict) or not actual.get('actual_model')
         or quality_identity_overlap({'model':author['actual_model']},{'model':actual['actual_model']})):
         raise ValueError('Проверку выполнила модель автора')
+    if len(styles)>1: raise ValueError('Повторная история проверки стиля')
+    if styles:
+        style=styles[0]; style_starts=entries(style,'start'); style_receipts=entries(style,'receipt')
+        continuity_result=entries(review,'review_result')
+        if (len(style_starts)!=1 or len(style_receipts)!=1 or len(continuity_result)!=1
+            or not all(isinstance(x,dict) for x in (style_starts[0],style_receipts[0],continuity_result[0]))
+            or type(style.get('fence')) is not int or style['fence']<=review['fence']
+            or style_starts[0].get('source')!=bundle['source']
+            or style_starts[0].get('accepted_revision_id')!=writer_starts[0].get('accepted_revision_id')
+            or not isinstance(style_starts[0].get('predecessor_snapshot'),list)
+            or sum(step==continuity_result[0].get('record') for step in style_starts[0]['predecessor_snapshot'])!=1):
+            raise ValueError('Проверка стиля не связана с проверкой канона')
+        style_actual=style_receipts[0].get('response')
+        if (not isinstance(style_actual,dict) or not style_actual.get('actual_model')
+            or quality_identity_overlap({'model':author['actual_model']},{'model':style_actual['actual_model']})):
+            raise ValueError('Проверку стиля выполнила модель автора')
     return True
 
 

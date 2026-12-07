@@ -2623,7 +2623,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                 if len(parent_runs)!=1 or not isinstance(parent_runs[0].get('steps'),list):
                     raise ValueError('Не найдена история продолженного запуска')
                 completed=[s for s in parent_runs[0]['steps'] if isinstance(s,dict)
-                           and s.get('role')=='continuity_reviewer' and s.get('status')=='succeeded'
+                           and s.get('role') in {'continuity_reviewer','style_reviewer'} and s.get('status')=='succeeded'
                            and s.get('target_revision_id')==bundle['source'].get('scene_revision_id')]
                 review_entries=[e.get('data') for stage in new_stages for e in stage.get('entries',[])
                                 if isinstance(e,dict) and e.get('kind')=='review_result']
