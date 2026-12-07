@@ -4,7 +4,7 @@ import os
 import secrets
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import JSON, ForeignKey, Integer, String, UniqueConstraint, event, inspect, select
+from sqlalchemy import JSON, ForeignKey, Integer, String, UniqueConstraint, event, inspect, select, text
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import jobs, literature, semantic_pair_runner, settings
@@ -283,6 +283,16 @@ def execute(task_id):
         if _fact_reports(row.snapshot) is not None and not fact_review_barrier_supported(db):
             row.status='stale'; row.error='Проверка различий требует PostgreSQL'; row.lease=0
             return
+        if _fact_reports(row.snapshot) is not None and db.get_bind().dialect.name=='postgresql':
+            # Source writers use the shared form of this project-specific
+            # lock. Never wait while holding configuration/task locks.
+            if db.scalar(text('SHOW transaction_isolation')) != 'read committed':
+                row.status='stale'; row.error='Защите источника нужен READ COMMITTED'; row.lease=0
+                return
+            acquired=db.scalar(text("SELECT pg_try_advisory_xact_lock(hashtextextended(:scope,0))"),
+                               {'scope':'bookfactory:semantic-source:'+row.project_id})
+            if not acquired:
+                return
         row.status='running'; row.fence+=1; row.lease=jobs.now()+99
         fence=row.fence
         snapshot, routes, config=copy.deepcopy(row.snapshot),copy.deepcopy(row.routes),copy.deepcopy(row.configuration)
