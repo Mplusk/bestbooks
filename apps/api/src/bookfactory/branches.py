@@ -48,6 +48,9 @@ class CanonCommit(Base):
     fact_ids: Mapped[list] = mapped_column(JSON, default=list)
     # None denotes an older/manual commit, never evidence of automatic origin.
     auto_state_fact_ids: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # Populated only by PostgreSQL's 0075 insert trigger for new, non-restored
+    # commits. Historical and imported commits are never backfilled as trusted.
+    literary_provenance_v: Mapped[int | None] = mapped_column(nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 

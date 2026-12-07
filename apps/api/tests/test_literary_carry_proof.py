@@ -27,9 +27,9 @@ def test_live_candidate_fails_closed_on_missing_or_changed_dependency(monkeypatc
     after_manifest = {**before_manifest, 'canon_head_id': 'new'}
     audit = SimpleNamespace(project_id='p', id='audit', chapter_id='chapter', manifest=before_manifest)
     old = SimpleNamespace(id='old', parent_id=None, project_id='p', branch_id='main', scene_id='scene',
-                          revision_id='before', validation_id='old-report', fact_ids=['fact'])
+                          revision_id='before', validation_id='old-report', fact_ids=['fact'], literary_provenance_v=1)
     new = SimpleNamespace(id='new', parent_id='old', project_id='p', branch_id='main', scene_id='scene',
-                          revision_id='after', validation_id='new-report', fact_ids=['fact'])
+                          revision_id='after', validation_id='new-report', fact_ids=['fact'], literary_provenance_v=1)
     before = SimpleNamespace(id='before', scene_id='scene')
     after = SimpleNamespace(id='after', scene_id='scene', parent_id='before')
     scene = SimpleNamespace(id='scene', revision_id='after', accepted_revision_id='after')
@@ -45,6 +45,7 @@ def test_live_candidate_fails_closed_on_missing_or_changed_dependency(monkeypatc
     db = DB()
     monkeypatch.setattr(literature, 'project', lambda *_: SimpleNamespace(restored_unverified=False))
     monkeypatch.setattr(literature, 'scene', lambda *_: scene)
+    monkeypatch.setattr(proof, 'guards_installed', lambda *_: True)
     monkeypatch.setattr(branches, 'main_branch', lambda *_: SimpleNamespace(id='main', canon_head_id='new'))
     monkeypatch.setattr(chapter_audit_ledger, 'verify_literary_live', lambda *_: {'method': 'synthetic', 'can_reuse_checks': False})
     monkeypatch.setattr(lqe_chapters, 'current_manifest', lambda *_: after_manifest)
@@ -57,6 +58,10 @@ def test_live_candidate_fails_closed_on_missing_or_changed_dependency(monkeypatc
     link.before_report_id, link.after_report_id = 'old-report', 'new-report'
     result = proof.inspect_live(db, audit)
     assert result['fact_link_id'] == 'link' and result['can_reuse_checks'] is False
+    old.literary_provenance_v = None
+    with pytest.raises(ValueError, match='successor'):
+        proof.inspect_live(db, audit)
+    old.literary_provenance_v = 1
     new.fact_ids = ['other']
     with pytest.raises(ValueError, match='facts changed'):
         proof.inspect_live(db, audit)
