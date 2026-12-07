@@ -219,7 +219,7 @@ jobs:
             -e BOOKFACTORY_TEST_POSTGRES=postgresql+psycopg://bestbooks:ci-test-only-not-for-production@127.0.0.1:5432/bestbooks \
             -e BOOKFACTORY_TEST_REDIS=redis://127.0.0.1:6379/0 \
             -e BOOKFACTORY_BLOCK_GOOGLE_API=true \
-            bestbooks-test python -m pytest -q -o faulthandler_timeout=90 --junitxml="/reports/$TEST_GROUP.xml" "${pytest_args[@]}"
+            bestbooks-test python -m pytest -v -o faulthandler_timeout=90 --junitxml="/reports/$TEST_GROUP.xml" "${pytest_args[@]}"
       - name: Save backend partition report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
