@@ -190,6 +190,14 @@ def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_leng
     if not origin: raise HTTPException(409,'Исходное задание изменяется')
     existing=db.scalar(select(jobs.Run).where(jobs.Run.project_id==origin.project_id,jobs.Run.request_key==idempotency_key))
     if existing:
+        if stage_index==5:
+            from . import lqe_resume_link
+            link=db.scalar(select(lqe_resume_link.LqeResumeLink).where(lqe_resume_link.LqeResumeLink.run_id==existing.id))
+            if (not link or link.origin_run_id!=origin.id or link.project_id!=origin.project_id
+                or link.scene_id!=origin.scene_id or link.target_stage!=stage_index
+                or link.snapshot_hash!=literature.manifest_hash(link.snapshot)):
+                raise HTTPException(409,'Ключ запроса уже связан с другой задачей')
+            return jobs.show(existing,True)
         row=db.scalar(select(SceneResumeIntent).where(SceneResumeIntent.run_id==existing.id))
         if (not row or not isinstance(row.intent,dict) or row.origin_run_id!=run_id or row.target_stage!=stage_index
             or row.project_id!=origin.project_id or row.intent_hash!=literature.manifest_hash(row.intent)
@@ -199,6 +207,33 @@ def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_leng
         return jobs.show(existing,True)
     if not ENABLED:
         raise HTTPException(409,'Возобновление этого конвейера пока недоступно')
+    if stage_index==5:
+        from . import lqe_resume_link
+        from .campaigns import Campaign
+        from .scene_pipeline_intent import METHOD as PIPELINE_METHOD
+        from sqlalchemy.exc import IntegrityError
+        if (not lqe_resume_link.ENABLED or origin.kind!='write' or origin.status!='paused_user'
+            or db.scalar(select(Campaign.id).where(Campaign.job_id==origin.id).limit(1))):
+            raise HTTPException(409,'Литературное продолжение пока недоступно')
+        body=jobs.TaskInput(project_id=origin.project_id,scene_id=origin.scene_id,kind='write',
+                            instructions=origin.instructions,scene_pipeline=PIPELINE_METHOD)
+        try:
+            current=jobs.start(db,body,key=idempotency_key,retry_of=origin.id,commit=False,
+                               lqe_resume_origin_id=origin.id)
+            current.stage=stage_index
+            current.steps=copy.deepcopy(origin.steps)
+            value=lqe_resume_link.candidate(db,origin,current,reconstruct=True)
+            db.add(lqe_resume_link.LqeResumeLink(project_id=current.project_id,scene_id=current.scene_id,
+                run_id=current.id,origin_run_id=origin.id,target_stage=stage_index,
+                snapshot=value,snapshot_hash=literature.manifest_hash(value)))
+            origin.status,origin.error,origin.due,origin.lease='cancelled',None,0,0
+            jobs.log(db,origin)
+            db.flush()
+        except (ValueError,TypeError,KeyError,AttributeError,HTTPException,IntegrityError) as exc:
+            db.rollback()
+            raise HTTPException(409,'Не подтверждён литературный префикс') from exc
+        db.commit()
+        return jobs.show(current,True)
     if type(stage_index) is not int or stage_index not in range(4):
         raise HTTPException(409,'Этап пока не поддерживается')
     if not known_origin_history(origin):

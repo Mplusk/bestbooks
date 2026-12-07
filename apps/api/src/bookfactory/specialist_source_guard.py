@@ -37,7 +37,9 @@ def _immutable(*_):
 
 
 def required(routing,role):
-    return isinstance(routing,dict) and bool(routing.get('specialists')) and role in {*lqe_specialists.ROLES,'quality','quality_verifier'}
+    if not isinstance(routing,dict): return False
+    return (bool(routing.get('specialists')) and role in {*lqe_specialists.ROLES,'quality','quality_verifier'}
+            or routing.get('lqe_resume_guard_method')=='lqe-resume-source-fence-v1' and role=='quality_verifier')
 
 
 def installed(db,*,require_enabled=True):

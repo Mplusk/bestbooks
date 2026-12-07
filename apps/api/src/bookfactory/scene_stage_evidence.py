@@ -381,8 +381,13 @@ def wire(run_id, fence, value):
             raise ValueError('Scene stage transport builder changed')
         if guarded:
             from . import scene_specialist_provenance
+            if run.routing.get('lqe_resume_guard_method') is not None:
+                from . import lqe_resume_link
+                predecessors=lqe_resume_link.valid(db,run)
+            else:
+                predecessors=scene_specialist_provenance.valid_predecessors(db,run,fence,require_current=True)
             if (not specialist_source_guard.current_binding(db,plan.data.get('binding'),plan.data.get('role'))
-                or not scene_specialist_provenance.valid_predecessors(db,run,fence,require_current=True)):
+                or not predecessors):
                 raise ValueError('Specialist predecessor changed before transport')
         guard_id=literature.uid() if guarded and value.get('within_limit') else None
         data={'method':'scene-stage-wire-v1',
@@ -711,8 +716,12 @@ def capture_quality_verifier_result(db,run,fence,record,*,writer_origin=None):
     elif plan.data.get('source')==db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
         scene_pipeline_intent.ScenePipelineIntent.run_id==run.id)).intent.get('initial_source'):
         from . import scene_initial_provenance, scene_specialist_provenance, lqe_independent
-        previous=(scene_specialist_provenance.valid_predecessors(db,run,fence,require_current=True)
-                  if run.routing.get('specialists') else scene_initial_provenance.valid(db,run,run.stage,fence,require_current=True))
+        if run.routing.get('lqe_resume_guard_method') is not None:
+            from . import lqe_resume_link
+            previous=lqe_resume_link.valid(db,run)
+        else:
+            previous=(scene_specialist_provenance.valid_predecessors(db,run,fence,require_current=True)
+                      if run.routing.get('specialists') else scene_initial_provenance.valid(db,run,run.stage,fence,require_current=True))
         if (not previous
             or not lqe_independent.independent_source_author(run.source,record)):
             raise ValueError('Independent predecessor or source author is not confirmed')

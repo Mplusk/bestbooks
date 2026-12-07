@@ -139,7 +139,7 @@ def attach(db: Session, run):
     if scene_stage_evidence.ENABLED:
         run.routing={**run.routing,'local_checkpoint_method':'scene-local-checkpoint-v1'}
     from . import specialist_source_guard
-    if specialist_source_guard.ENABLED and run.routing.get('specialists'):
+    if specialist_source_guard.ENABLED and (run.routing.get('specialists') or run.routing.get('lqe_resume_guard_method')):
         run.routing={**run.routing,'specialist_guard_method':'specialist-source-fence-v1'}
     value={'method':METHOD,'project_id':run.project_id,'scene_id':run.scene_id,'run_id':run.id,
            'body_hash':run.body_hash,'initial_source':copy.deepcopy(run.source),
@@ -172,7 +172,7 @@ def valid(db: Session, run, intent=None):
             or initial.get('scene_pipeline') != METHOD or run.routing.get('scene_pipeline') != METHOD
             or not isinstance(initial.get('sequence'),list) or not isinstance(run.routing.get('sequence'),list)
             or not valid_stage_extensions(initial,run.routing,run.kind)
-            or any(initial.get(key) != run.routing.get(key) for key in ('bindings','configuration','preset','sources','software_version','local_checkpoint_method','specialist_guard_method'))
+            or any(initial.get(key) != run.routing.get(key) for key in ('bindings','configuration','preset','sources','software_version','local_checkpoint_method','specialist_guard_method','lqe_resume_guard_method'))
             or not non_google_routes(run.routing)):
             return False
         graph=value.get('execution_graph')

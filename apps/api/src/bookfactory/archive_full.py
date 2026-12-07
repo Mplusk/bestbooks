@@ -788,6 +788,17 @@ def export_archive(
 ):
     # Serialize the complete snapshot with project-scoped author writes.
     p = project(db, project_id, lock=True)
+    # This schema is deliberately dormant until portable cross-run proof is
+    # implemented. Never silently omit a link, including a corrupted row that
+    # falsely claims a different project but references this project's Run.
+    from .lqe_resume_link import LqeResumeLink
+    from .jobs import Run
+    if db.scalar(select(LqeResumeLink.id).where(or_(
+        LqeResumeLink.project_id==project_id,
+        LqeResumeLink.origin_run_id.in_(select(Run.id).where(Run.project_id==project_id)),
+        LqeResumeLink.run_id.in_(select(Run.id).where(Run.project_id==project_id)),
+    )).limit(1)):
+        raise HTTPException(409,'Экспорт связи литературного продолжения пока не поддерживается')
     from .omission_canon import OmissionCanonProvenance
     if not include_evidence and db.scalar(select(OmissionCanonProvenance.id).where(OmissionCanonProvenance.project_id == project_id).limit(1)):
         raise HTTPException(409, "Экспорт происхождения канонических пропусков пока не поддерживается")

@@ -1201,7 +1201,7 @@ def review_retry_feedback(db, project_id, scene_id, source, prior):
     return retry_feedback(source["text"], report.issues)
 
 
-def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origin_id=None):
+def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origin_id=None, lqe_resume_origin_id=None):
     from sqlalchemy.exc import IntegrityError
 
     h = hashlib.sha256(data.model_dump_json(exclude_none=True).encode()).hexdigest()
@@ -1571,6 +1571,13 @@ def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origi
             raise HTTPException(409, 'Для этого конвейера нужны модели без Google, включая резервные')
         routing['scene_pipeline'] = data.scene_pipeline
         routing['sequence'] = [item for role in routing['sequence'] for item in ((ROLE, role) if role == 'extractor' else (role,))]
+    if lqe_resume_origin_id is not None:
+        from . import lqe_resume_link, specialist_source_guard
+        if (not lqe_resume_link.ENABLED or not lqe_resume_link.storage_installed(db) or not specialist_source_guard.installed(db)
+            or not data.scene_pipeline or data.kind!='write' or data.branch_id is not None
+            or retry_of!=lqe_resume_origin_id or not key or writer_resume_origin_id is not None):
+            raise HTTPException(409,'Литературное продолжение недоступно')
+        routing['lqe_resume_guard_method']=lqe_resume_link.GUARD_METHOD
     r = Run(
         id=uid(),
         project_id=data.project_id,
@@ -3073,6 +3080,12 @@ def execute(id):
                 r.status,r.error,r.lease = 'paused_stale','Не подтверждён снимок сценового конвейера',0
                 log(db,r)
                 return
+            if r.routing.get('lqe_resume_guard_method') is not None:
+                from . import lqe_resume_link
+                if not lqe_resume_link.valid(db,r):
+                    r.status,r.error,r.lease='paused_review','Не подтверждён литературный префикс',0
+                    log(db,r)
+                    return
             # Until an immutable, portable transition chain is available, a
             # changed snapshot has no authority to make another model call.
             if r.source != pipeline_intent.intent.get('initial_source'):
@@ -3258,8 +3271,12 @@ def execute(id):
             from . import scene_initial_provenance, lqe_independent
             from . import scene_specialist_provenance
             primary_quality=[s for s in r.steps if s.get('role')=='quality' and s.get('status')=='succeeded'] if role=='quality_verifier' else []
-            previous=(scene_specialist_provenance.valid_predecessors(db,r,r.fence+1,require_current=True)
-                      if r.routing.get('specialists') else scene_initial_provenance.valid(db,r,r.stage,r.fence+1,require_current=True))
+            if r.routing.get('lqe_resume_guard_method') is not None:
+                from . import lqe_resume_link
+                previous=lqe_resume_link.valid(db,r)
+            else:
+                previous=(scene_specialist_provenance.valid_predecessors(db,r,r.fence+1,require_current=True)
+                          if r.routing.get('specialists') else scene_initial_provenance.valid(db,r,r.stage,r.fence+1,require_current=True))
             prior_specialists=[s for s in r.steps if s.get('role') in specialists.ROLES and s.get('status')=='succeeded']
             if (not previous
                 or not lqe_independent.independent_source_author(r.source,binding,actual=False)

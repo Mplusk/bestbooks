@@ -64,6 +64,7 @@ from . import revision_impact
 from . import semantic_diff_guard
 from . import canon_fact_link  # Register immutable revision correspondence.
 from . import literary_carry_record  # Register inert literary proof records.
+from . import lqe_resume_link  # Register dormant literary-prefix link storage.
 from . import semantic_pair_tasks
 from . import review_reuse
 from . import scene_resume
