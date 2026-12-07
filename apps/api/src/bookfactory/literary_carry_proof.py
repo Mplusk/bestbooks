@@ -1,8 +1,87 @@
 """Conservative live proof for a neighboring chapter; never authorizes reuse."""
 
-from sqlalchemy import select
+import importlib.util
+import re
+from pathlib import Path
+from sqlalchemy import select, text
 
 from . import literature
+
+
+def guards_installed(db):
+    """Check exact append-only function bodies and enabled trigger bindings."""
+    if db.get_bind().dialect.name != 'postgresql':
+        return False
+    if db.scalar(text('SHOW session_replication_role')) != 'origin':
+        return False
+    from .semantic_source_guard import installed as source_guard_installed
+    if not source_guard_installed(db):
+        return False
+    schema = db.scalar(text('SELECT current_schema()'))
+    if not isinstance(schema, str) or not schema:
+        return False
+    versions = Path(__file__).parents[2] / 'alembic' / 'versions'
+    definitions = (
+        ('0061_scene_pipeline_intent.py', 'prevent_scene_pipeline_intent_mutation', 'scene_pipeline_intent_immutable', 'scene_pipeline_intents', 27),
+        ('0062_scene_stage_evidence.py', 'prevent_scene_stage_evidence_mutation', 'scene_stage_evidence_immutable', 'scene_stage_evidence', 27),
+        ('0063_chapter_audit_evidence.py', 'protect_chapter_audit_evidence', 'chapter_audit_evidence_immutable', 'chapter_audit_evidence', 27),
+        ('0065_canon_fact_revision_links.py', 'protect_canon_fact_revision_links', 'canon_fact_revision_links_immutable', 'canon_fact_revision_links', 27),
+    )
+    try:
+        expected = {}
+        for filename, function, trigger, table, event in definitions:
+            content = (versions / filename).read_text(encoding='utf-8')
+            match = re.search(re.escape(function) + r'\(\) RETURNS trigger AS \$\$(.*?)\$\$', content, re.DOTALL)
+            if not match:
+                return False
+            expected[trigger] = (table, function, event, match.group(1).strip())
+        path = versions / '0075_literary_commit_guard.py'
+        spec = importlib.util.spec_from_file_location('bookfactory_literary_commit_guard_v75', path)
+        if not spec or not spec.loader:
+            return False
+        migration = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(migration)
+        quoted = db.get_bind().dialect.identifier_preparer.quote_schema(schema)
+        stamp, protect = migration.function_ddls(quoted)
+        expected['literary_canon_commit_stamp'] = ('literature_canon_commits', 'stamp_literary_canon_commit', 7, stamp.split('$$')[1].strip())
+        expected['literary_canon_commit_immutable'] = ('literature_canon_commits', 'protect_literary_canon_commit', 27, protect.split('$$')[1].strip())
+    except (OSError, ValueError, TypeError, AttributeError, ImportError, IndexError):
+        return False
+    rows = db.execute(text('''SELECT t.tgname, c.relname, p.proname, t.tgtype, t.tgargs, p.prosrc, p.prosecdef, p.proconfig
+        FROM pg_catalog.pg_trigger AS t JOIN pg_catalog.pg_class AS c ON c.oid=t.tgrelid
+        JOIN pg_catalog.pg_namespace AS n ON n.oid=c.relnamespace
+        JOIN pg_catalog.pg_proc AS p ON p.oid=t.tgfoid
+        JOIN pg_catalog.pg_namespace AS pn ON pn.oid=p.pronamespace
+        WHERE n.nspname=current_schema() AND pn.nspname=current_schema() AND NOT t.tgisinternal
+          AND t.tgenabled IN ('O','A') AND t.tgqual IS NULL AND p.pronargs=0
+          AND t.tgname IN ('scene_pipeline_intent_immutable','scene_stage_evidence_immutable',
+              'chapter_audit_evidence_immutable','canon_fact_revision_links_immutable',
+              'literary_canon_commit_stamp','literary_canon_commit_immutable')''')).all()
+    if len(rows) != len(expected) or {row[0] for row in rows} != set(expected):
+        return False
+    for name, table, function, events, args, body, security_definer, config in rows:
+        if ((table, function, events, body.strip()) != expected[name]
+            or bytes(args) != b'' or security_definer or config is not None):
+            return False
+    unique = db.execute(text('''SELECT c.relname,
+          ARRAY(SELECT a.attname::text FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
+                JOIN pg_catalog.pg_attribute AS a ON a.attrelid=c.oid AND a.attnum=k.attnum
+                ORDER BY k.ord)
+        FROM pg_catalog.pg_constraint AS con JOIN pg_catalog.pg_class AS c ON c.oid=con.conrelid
+        JOIN pg_catalog.pg_namespace AS n ON n.oid=c.relnamespace
+        JOIN pg_catalog.pg_index AS i ON i.indexrelid=con.conindid
+        WHERE n.nspname=current_schema() AND con.contype='u' AND con.convalidated
+          AND NOT con.condeferrable AND i.indisvalid AND i.indisready
+          AND c.relname IN ('scene_pipeline_intents','scene_stage_evidence',
+                            'chapter_audit_evidence','canon_fact_revision_links')''')).all()
+    actual = {(row[0], tuple(row[1])) for row in unique}
+    required = {('scene_pipeline_intents', ('run_id',)),
+                ('scene_stage_evidence', ('run_id', 'fence', 'kind')),
+                ('chapter_audit_evidence', ('audit_id', 'fence', 'kind')),
+                ('canon_fact_revision_links', ('project_id', 'before_report_id', 'after_report_id'))}
+    if not required <= actual:
+        return False
+    return True
 
 
 def manifest_delta(before, after, changed_scene_id):
@@ -78,13 +157,16 @@ def inspect_live(db, audit):
     project = literature.project(db, audit.project_id, True)
     if project.restored_unverified:
         raise ValueError('Restored evidence is not live')
+    if not guards_installed(db):
+        raise ValueError('Literary evidence database guards are unavailable')
     live_audit = chapter_audit_ledger.verify_literary_live(db, audit)
     before_manifest = audit.manifest
     current_manifest = lqe_chapters.current_manifest(db, audit)
     branch = main_branch(db, audit.project_id)
     old = db.get(CanonCommit, before_manifest.get('canon_head_id'))
     new = db.get(CanonCommit, current_manifest.get('canon_head_id'))
-    if (not old or not new or branch.canon_head_id != new.id or new.parent_id != old.id
+    if (not old or not new or old.literary_provenance_v != 1 or new.literary_provenance_v != 1
+        or branch.canon_head_id != new.id or new.parent_id != old.id
         or old.project_id != audit.project_id or new.project_id != audit.project_id
         or old.branch_id != branch.id or new.branch_id != branch.id):
         raise ValueError('Canon transition is not the immediate main-branch successor')
@@ -103,7 +185,8 @@ def inspect_live(db, audit):
             raise ValueError('Invalid canon history')
         visited.add(cursor)
         node = db.get(CanonCommit, cursor)
-        if not node or node.project_id != audit.project_id or node.branch_id != branch.id:
+        if (not node or node.literary_provenance_v != 1
+            or node.project_id != audit.project_id or node.branch_id != branch.id):
             raise ValueError('Invalid canon history')
         if node.scene_id == changed.id:
             source = node
