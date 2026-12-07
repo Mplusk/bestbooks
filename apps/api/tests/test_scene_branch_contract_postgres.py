@@ -232,6 +232,20 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
     for module,name in ((portable_scene_pipeline_intent,'capture'),(portable_scene_stage,'capture'),
                         (portable_scene_preflight,'capture')):
         trace_call(module,name)
+    import copy
+    original_capture=portable_scene_stage.capture
+    def capture_with_branch_tamper(rows,intent,revision,after_revision=None,editor_entry=None,
+                                   accepted_revision=None,*,verified_author=None):
+        bundle=original_capture(rows,intent,revision,after_revision,editor_entry,accepted_revision,
+                                verified_author=verified_author)
+        if any(e.get('kind')=='transition' for e in bundle['entries']):
+            damaged=copy.deepcopy(intent)
+            damaged['intent']['branch_ancestry']['branch_id']=str(uuid4())
+            with pytest.raises(ValueError):
+                portable_scene_stage.verify(bundle,damaged,revision,after_revision,editor_entry,
+                                            accepted_revision,verified_author=verified_author)
+        return bundle
+    monkeypatch.setattr(portable_scene_stage,'capture',capture_with_branch_tamper)
     archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert archive.status_code==200,(archive.text,phases)
     restored,engine=client_for(tmp_path/('failed.db' if fail_after_receipt else 'success.db'))
