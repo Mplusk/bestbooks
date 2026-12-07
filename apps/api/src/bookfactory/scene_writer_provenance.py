@@ -21,8 +21,8 @@ def valid_single_writer_transition(db,run):
     return valid_single_writer_history(db,run,run.source,run.stage,run.fence,require_current=True)
 
 
-def valid_extractor_after_writer(db,run,source,stage_index,fence,*,require_current):
-    if not valid_single_writer_history(db,run,source,stage_index,fence,require_current=require_current):
+def valid_extractor_after_writer(db,run,source,stage_index,fence,*,require_current,completing_guard_id=None):
+    if not valid_single_writer_history(db,run,source,stage_index,fence,require_current=require_current,completing_guard_id=completing_guard_id):
         return False
     transitions=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
         scene_stage_evidence.SceneStageEvidence.run_id==run.id,
@@ -30,7 +30,7 @@ def valid_extractor_after_writer(db,run,source,stage_index,fence,*,require_curre
     return len(transitions)==1 and type(fence) is int and transitions[0].fence<fence
 
 
-def valid_single_writer_history(db,run,source,stage_index,fence,*,require_current=False):
+def valid_single_writer_history(db,run,source,stage_index,fence,*,require_current=False,completing_guard_id=None):
     """Verify historical writer output without treating it as a new call.
 
     Non-current validation is only suitable for linking a late receipt or
@@ -72,7 +72,7 @@ def valid_single_writer_history(db,run,source,stage_index,fence,*,require_curren
             from .branches import BranchHead
             from . import scene_branch_contract
             head=db.get(BranchHead,(source.get('branch_id'),run.scene_id))
-            scope_ok=(not require_current or scene_branch_contract.current(db,run,intent.intent.get('branch_ancestry')))
+            scope_ok=(not require_current or scene_branch_contract.current(db,run,intent.intent.get('branch_ancestry'),completing_fence_id=completing_guard_id))
         else:
             head=scene_stage_evidence._main_head(db,run.project_id,run.scene_id)
             scope_ok=(not require_current or bool(scene and scene.revision_id==after.id and scene.accepted_revision_id==accepted_id))
