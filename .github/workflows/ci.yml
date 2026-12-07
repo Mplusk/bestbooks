@@ -172,7 +172,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [writer-branch, editor, editor-archive]
+        group: [writer-branch, editor, editor-postedit, editor-second-cycle, editor-second-resume, editor-archive]
     services:
       postgres:
         image: pgvector/pgvector:0.8.2-pg17@sha256:feb68f4f15446397d8cac7f4fe48fe4586de83160d1fc48b46283312d1a33966
@@ -213,7 +213,7 @@ jobs:
               bestbooks-test python /ci-scripts/tests/test_ci_test_partition.py /app --collect
           fi
           diagnostic_timeout=300
-          if [ "$TEST_GROUP" = editor ] || [ "$TEST_GROUP" = editor-archive ]; then
+          if [[ "$TEST_GROUP" == editor* ]]; then
             diagnostic_timeout=600
           fi
           sudo install -d -o 10001 -g 10001 -m 0755 "$RUNNER_TEMP/bookfactory-reports"
