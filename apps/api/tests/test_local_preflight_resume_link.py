@@ -45,3 +45,14 @@ def test_resume_checkpoint_tamper_fails(fault):
     if fault=='source': point.record['record']['source_snapshot']['text']='altered'
     point.record_hash=literature.manifest_hash(point.record)
     with pytest.raises(ValueError): portable.capture(run,record,revision,intent,point)
+
+
+def test_read_only_checkpoint_input_unwraps_only_verified_envelope(monkeypatch):
+    from bookfactory import stage_checkpoints
+    source,record,run,decision,point,revision,intent=fixture()
+    run.steps=[record]
+    db=SimpleNamespace(get=lambda *_: revision)
+    monkeypatch.setattr(local,'checkpoint_matches',lambda *_: True)
+    assert stage_checkpoints._local_input(db,run,intent,point)==(local.ROLE,record['input_hash'])
+    point.record['resume_ref']['fence']=-1
+    with pytest.raises(ValueError): stage_checkpoints._local_input(db,run,intent,point)
