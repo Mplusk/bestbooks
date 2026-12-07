@@ -177,6 +177,57 @@ def test_scoped_restored_marker_blocks_same_pair_but_not_other_chapter(site):
         assert reserved and reserved['audit_id']==other_id
 
 
+def test_new_revision_or_audit_cannot_reset_same_pair_limit(site):
+    _,_,factory=site
+    _check_new_revision_limit(factory)
+
+
+def _check_new_revision_limit(factory):
+    from bookfactory.campaigns import Chapter
+    ids=seed_candidate(factory)
+    for attempt in range(1,4):
+        with factory.begin() as db:
+            _,reserved=carry._next(db,None)
+            assert reserved and reserved['attempt']==attempt
+        with factory.begin() as db:
+            row=db.get(carry.SemanticAutoCarryAttempt,reserved['id'])
+            row.status='blocked' if attempt==3 else 'waiting';row.reason='proof_unconfirmed';row.lease=0
+    with factory.begin() as db:
+        scene=db.get(literature.Scene,ids['scene']);branch=db.get(Branch,ids['branch'])
+        previous_head=branch.canon_head_id
+        newer=literature.Revision(id=str(uuid4()),scene_id=scene.id,parent_id=ids['after'],
+            text='A'*98+'BC',sha256=literature.digest('A'*98+'BC'))
+        db.add(newer);db.flush();scene.revision_id=scene.accepted_revision_id=newer.id
+        validation=literature.Validation(id=str(uuid4()),project_id=ids['project'],scene_id=scene.id,
+            revision_id=newer.id,status='PASS',coverage={},issues=[]);db.add(validation);db.flush()
+        head=CanonCommit(id=str(uuid4()),project_id=ids['project'],branch_id=branch.id,parent_id=previous_head,
+            scene_id=scene.id,revision_id=newer.id,validation_id=validation.id,snapshot={},fact_ids=[],literary_provenance_v=1)
+        db.add(head);db.flush();branch.canon_head_id=head.id
+        old_audit=db.get(ChapterAudit,reserved['audit_id']);old_chapter=old_audit.chapter_id
+        manifest={'kind':old_audit.manifest['kind'],'canon_head_id':previous_head,'scenes':[{'scene_id':'other'}]}
+        duplicate=ChapterAudit(id=str(uuid4()),project_id=ids['project'],chapter_id=old_chapter,branch_id=branch.id,
+            status='PASS',binding={},manifest=manifest,manifest_sha256='synthetic',report={});db.add(duplicate)
+        task=pairs.SemanticPairTask(id=str(uuid4()),project_id=ids['project'],scene_id=scene.id,
+            request_key=auto.KEY_PREFIX+'new-revision',body_hash='synthetic',snapshot={'project_id':ids['project'],
+            'scene_id':scene.id,'after_revision_id':newer.id},routes={},configuration={},attempts=[],result={},
+            status='succeeded',created_at=1,due=0,lease=0,fence=1);db.add(task)
+    with factory.begin() as db:assert carry._next(db,None)[1] is None
+    with factory.begin() as db:
+        scene=db.get(literature.Scene,ids['scene'])
+        chapter=Chapter(id=str(uuid4()),project_id=ids['project'],book_id=scene.book_id,title='Different');db.add(chapter);db.flush()
+        other=ChapterAudit(id=str(uuid4()),project_id=ids['project'],chapter_id=chapter.id,branch_id=ids['branch'],
+            status='PASS',binding={},manifest=manifest,manifest_sha256='synthetic',report={});db.add(other);other_id=other.id
+    with factory.begin() as db:
+        _,reserved=carry._next(db,None)
+        assert reserved and reserved['audit_id']==other_id
+
+
+@pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='Requires disposable PostgreSQL')
+def test_pg_new_revision_or_audit_cannot_reset_same_pair_limit(postgres,monkeypatch):
+    install(postgres,monkeypatch)
+    _check_new_revision_limit(postgres)
+
+
 def build_archivable_journal_fixture(factory):
     """Synthetic queued comparison and blocked journal, never provider proof."""
     from bookfactory.semantic_diff_evidence import build_source
