@@ -4,7 +4,7 @@ import os
 import pytest
 from bookfactory import (adapters, jobs, batch_disclosure, batch_source_guard, campaigns, literary_carry_record,
     pipeline_diagnostics as diag, scene_branch_contract, scene_branch_specialist_provenance, scene_resume,
-    scene_specialist_provenance, scene_writer_provenance, semantic_auto_carry, semantic_auto_compare,
+    scene_specialist_provenance, scene_writer_provenance, scene_stage_evidence, semantic_auto_carry, semantic_auto_compare,
     semantic_pair_tasks, semantic_source_guard, specialist_source_guard, style_confirmation_journal,
     style_confirmation_runner)
 from test_private_workspace import P, login, site  # noqa:F401
@@ -15,7 +15,7 @@ from test_style_confirmation_journal_postgres import install
 def configured(monkeypatch):
     monkeypatch.setenv('BOOKFACTORY_BLOCK_GOOGLE_API','true')
     for module in (scene_branch_contract, scene_branch_specialist_provenance, scene_resume,
-                   scene_specialist_provenance, scene_writer_provenance, semantic_auto_compare,
+                   scene_specialist_provenance, scene_writer_provenance, scene_stage_evidence, semantic_auto_compare,
                    specialist_source_guard, style_confirmation_journal, style_confirmation_runner):
         monkeypatch.setattr(module,'ENABLED',True)
     monkeypatch.setattr(semantic_pair_tasks,'SEMANTIC_FACT_REVIEW_ENABLED',True)

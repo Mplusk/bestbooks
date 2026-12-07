@@ -4,7 +4,7 @@ This never inspects credentials, project content, or other running processes.
 """
 from . import (adapters, batch_disclosure, batch_source_guard, campaigns, literary_carry_record,
                scene_branch_contract, scene_branch_specialist_provenance, scene_resume,
-               scene_specialist_provenance, scene_writer_provenance, scene_editor_resume, lqe_resume_link,
+               scene_specialist_provenance, scene_writer_provenance, scene_stage_evidence, scene_editor_resume, lqe_resume_link,
                stage_checkpoints, review_reuse_chain, semantic_auto_carry,
                semantic_auto_compare, semantic_pair_tasks, semantic_source_guard,
                specialist_source_guard, style_confirmation_journal, style_confirmation_runner)
@@ -25,6 +25,7 @@ def inspect(db):
         'google_blocked': adapters.google_api_blocked(),
         'branch_pipeline': scene_branch_contract.ENABLED,
         'writer_pipeline': scene_writer_provenance.ENABLED,
+        'stage_evidence': scene_stage_evidence.ENABLED,
         'source_guard': specialist_source_guard.ENABLED,
         'scene_resume': scene_resume.ENABLED,
         'style_confirmation': style_confirmation_journal.ENABLED and style_confirmation_runner.ENABLED,
@@ -65,7 +66,7 @@ def inspect(db):
         return {'state':state, 'disabled_flags':disabled, 'missing_guards':missing, 'unknown_guards':unknown,
                 'profile':'not_checked', 'qualification':'not_checked' if qualification else 'not_required_for_start'}
 
-    branch_flags=['google_blocked','branch_pipeline','writer_pipeline','source_guard']
+    branch_flags=['google_blocked','branch_pipeline','writer_pipeline','stage_evidence','source_guard']
     branch_guards=['specialist_source']
     specialist_flags=[*branch_flags,'scene_specialists','branch_specialists']
     batch_flags=[*branch_flags,'style_confirmation','batch_context','batch_feature']
