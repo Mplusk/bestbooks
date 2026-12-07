@@ -132,7 +132,10 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         db.get(jobs.Run, old_id).status = 'cancelled'
     for _ in range(5):
         dispatcher.dispatch()
-        assert scheduled == [run_id]
+        with factory() as db:
+            state = db.get(jobs.Run, run_id)
+            diagnostic = (state.status, state.stage, state.error, state.due, calls, state.steps)
+        assert scheduled == [run_id], diagnostic
         jobs.execute.run(scheduled.pop())
     with factory() as db:
         run = db.get(jobs.Run, run_id)
