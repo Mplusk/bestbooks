@@ -65,7 +65,6 @@ def valid(db,run,*,reconstruct=True,completing_fence_id=None):
         if len(transitions)!=1 or transitions[0].data.get('method')!='scene-editor-transition-candidate-v1': return False
         transition=transitions[0]
         if not scene_initial_provenance.valid(db,original,6,transition.fence,require_current=True): return False
-        if not scene_edit_provenance.valid_single_edit_history(db,run,run.source,run.stage,run.fence+1,require_current=True): return False
         if run.stage>=9:
             revision=db.get(literature.Revision,run.source.get('scene_revision_id'))
             if not scene_pipeline_preflight.verify(run.steps[8],run.source,run.project_id,run.scene_id,8,revision): return False
@@ -87,10 +86,16 @@ def valid(db,run,*,reconstruct=True,completing_fence_id=None):
                 validations=db.scalars(select(literature.Validation).where(literature.Validation.id.in_(report_ids)).order_by(literature.Validation.id)
                     .with_for_update(skip_locked=True).execution_options(populate_existing=True)).all() if report_ids else []
             if len(locked)!=len(ids) or len(validations)!=len(report_ids): return False
-            if not scene_edit_provenance.valid_extraction_predecessor(db,run,run.source,run.stage,run.fence+1,require_current=True): return False
-        checks=((11,scene_edit_provenance.valid_continuity_predecessor),
-                (12,scene_edit_provenance.valid_style_predecessor),(13,scene_edit_provenance.valid_quality_predecessor))
-        if any(run.stage>=stage and not check(db,run,run.source,run.stage,run.fence+1,require_current=True) for stage,check in checks): return False
+        # Each later verifier checks its entire prefix. Invoke only the
+        # strongest one, after locking the saved effects it will inspect.
+        check = {
+            10: scene_edit_provenance.valid_extraction_predecessor,
+            11: scene_edit_provenance.valid_continuity_predecessor,
+            12: scene_edit_provenance.valid_style_predecessor,
+            13: scene_edit_provenance.valid_quality_predecessor,
+        }.get(run.stage, scene_edit_provenance.valid_single_edit_history)
+        if not check(db, run, run.source, run.stage, run.fence + 1, require_current=True):
+            return False
         if not providers.try_lock_model_configuration(db,completing_specialist_fence=completing_fence_id): return False
         if not reconstruct:
             from .inplace_resume import _routing_current

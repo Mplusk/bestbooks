@@ -295,6 +295,11 @@ def test_experimental_ledger_records_extraction_and_both_reviewers(trace_job,mon
     monkeypatch.setattr(jobs,'adapter',lambda _c:Transport())
     for _ in range(4): jobs.execute.run(run_id)
     assert calls==['selected','reviewer','reviewer2']
+    index = client.get(P + f'/jobs/{run_id}/scene-checkpoint-inputs')
+    assert index.status_code == 200, index.text
+    entries = index.json()['inputs']
+    assert [item['role'] for item in entries] == [local.ROLE, 'extractor', 'continuity_reviewer', 'style_reviewer', 'final_validate']
+    assert all(len(item['input_hash']) == 64 and item['reusable'] is False for item in entries)
     with factory() as s:
         run=s.get(jobs.Run,run_id)
         rows=s.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id)).all()
