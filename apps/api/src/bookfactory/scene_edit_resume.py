@@ -11,6 +11,7 @@ from . import literature, scene_edit_provenance, scene_initial_provenance, scene
 INITIAL=list(scene_initial_provenance.SEQUENCE)
 SEQUENCE=[*INITIAL,'editor','regression_previous',*INITIAL]
 ORIGINAL_SEQUENCE=[*INITIAL,'editor','regression_previous','regression_original',*INITIAL]
+NEXT_SEQUENCE=[*ORIGINAL_SEQUENCE,'editor','regression_previous','regression_original',*INITIAL]
 POSTEDIT_ROLES={'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
 
 
@@ -26,6 +27,8 @@ def valid_boundary(db, run, *, active_fence=None, reconstruct=False):
             if guard is not None and (guard.project_id!=run.project_id or guard.status!='running'):
                 return False
         sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
+        if sequence==NEXT_SEQUENCE and run.stage==21:
+            return active_fence is None and valid_second_style_resume(db,run,reconstruct=reconstruct)
         first=8 if sequence==SEQUENCE else 9 if sequence==ORIGINAL_SEQUENCE else None
         if (not scene_editor_resume.ENABLED or not isinstance(run.routing,dict)
             or run.routing.get('editor_regression_guard_method')!=scene_editor_resume.GUARD_METHOD
@@ -43,6 +46,51 @@ def valid_boundary(db, run, *, active_fence=None, reconstruct=False):
         return (not attempts if active_fence is None else
                 type(active_fence) is int and len(attempts)==1 and attempts[0].fence==active_fence)
     except (ValueError,TypeError,KeyError,AttributeError):
+        return False
+
+
+def valid_second_style_resume(db,run,*,reconstruct=True):
+    """Resume only the unstarted style stage after a proven second continuity."""
+    from . import jobs, lqe_edits, providers, scene_editor_resume, scene_writer_provenance, specialist_source_guard
+    from .inplace_resume import _routing_current
+    try:
+        routing=run.routing if isinstance(run.routing,dict) else {}
+        if (not scene_editor_resume.ENABLED or not scene_editor_resume.NEXT_AVAILABLE or not scene_edit_provenance.ENABLED
+            or not scene_stage_evidence.ENABLED or not scene_writer_provenance.ENABLED
+            or not specialist_source_guard.installed(db) or run.kind!='write' or run.status not in {'paused_user','queued'}
+            or run.error is not None or run.stage!=21 or routing.get('sequence')!=NEXT_SEQUENCE
+            or routing.get('editor_next_cycle_method')!=scene_editor_resume.NEXT_METHOD
+            or routing.get('editor_regression_guard_method')!=scene_editor_resume.GUARD_METHOD
+            or not scene_pipeline_intent.non_google_routes(routing) or not isinstance(run.steps,list)
+            or len(run.steps)!=run.stage or any(not isinstance(step,dict) or step.get('role')!=NEXT_SEQUENCE[index]
+                or step.get('stage_index')!=index or step.get('status')!='succeeded' or step.get('error') is not None
+                for index,step in enumerate(run.steps))): return False
+        intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+            scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
+        if not intent or not scene_pipeline_intent.valid(db,run,intent): return False
+        initial_source=intent.intent['initial_source']; initial_routing=intent.intent['initial_routing']
+        if (initial_routing.get('sequence')!=INITIAL or routing.get('provisional_base')!=initial_source.get('scene_revision_id')
+            or {k:v for k,v in routing.items() if k not in {'sequence','provisional_base'}}!=
+               {k:v for k,v in initial_routing.items() if k!='sequence'}
+            or not scene_edit_provenance.valid_second_continuity_predecessor(db,run)
+            or not providers.try_lock_model_configuration(db) or not _routing_current(db,run)): return False
+        if not reconstruct:
+            preview=jobs.scene_context(db,run.project_id,run.scene_id,run.source.get('branch_id'),
+                                       revision_override=run.source.get('scene_revision_id'))
+            return preview==run.source
+        with lqe_edits.provisional(db,run):
+            if jobs.current_run_source(db,run)!=run.source: return False
+        savepoint=db.begin_nested()
+        try:
+            body=jobs.TaskInput(project_id=run.project_id,scene_id=run.scene_id,kind='write',
+                                instructions=run.instructions,scene_pipeline=scene_pipeline_intent.METHOD)
+            scratch=jobs.start(db,body,key='inplace-next-style-'+literature.uid(),retry_of=run.id,commit=False)
+            rebuilt=copy.deepcopy(scratch.routing); source=copy.deepcopy(scratch.source)
+        finally:
+            savepoint.rollback()
+        rebuilt=json.loads(json.dumps(rebuilt,ensure_ascii=False,allow_nan=False))
+        return bool(source==initial_source and rebuilt==initial_routing)
+    except (HTTPException,ValueError,TypeError,KeyError,AttributeError):
         return False
 
 
