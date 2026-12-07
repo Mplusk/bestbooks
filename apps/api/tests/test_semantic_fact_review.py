@@ -348,7 +348,9 @@ def test_fact_job_executes_two_synthetic_calls_without_reuse(site,monkeypatch,gu
     from bookfactory import jobs, semantic_pair_tasks, semantic_pair_runner, semantic_diff_guard
     from test_semantic_pair_tasks import ready
     from semantic_test_identity import permit_test_identities
+    from semantic_synthetic_bundles import install_synthetic_guard, bundles
     permit_test_identities(monkeypatch)
+    install_synthetic_guard(monkeypatch)
     client,factory,path,body,_routes=ready(site,monkeypatch)
     monkeypatch.setattr(semantic_pair_tasks,'SEMANTIC_FACT_REVIEW_ENABLED',True)
     guard={'installed':True}
@@ -363,10 +365,11 @@ def test_fact_job_executes_two_synthetic_calls_without_reuse(site,monkeypatch,gu
             report={'method':'reviewed-semantic-impact-v1','status':'observed','can_reuse_checks':False,
                 'before_revision_id':before.id,'after_revision_id':after.id,'before_revision_hash':before.sha256,
                 'after_revision_hash':after.sha256,'before_report_id':fact_reports[0],'after_report_id':fact_reports[1],
-                'before_run_id':'oa','after_run_id':'ob','before_extraction_hash':'ha','after_extraction_hash':'hb',
+                'before_run_id':'oa','after_run_id':'ob','before_extraction_hash':literature.manifest_hash(old),
+                'after_extraction_hash':literature.manifest_hash(new),
                 'fact_difference':semantic_diff_guard._fact_difference(old,new)}
             source['fact_review_source']=review.build_source(before,after,report)
-            source['fact_review_bundles']=[{'synthetic':'before'},{'synthetic':'after'}]
+            source['fact_review_bundles']=bundles(before,after,fact_reports,(old,new),('oa','ob'))
         return scene_row,before,after,source
     monkeypatch.setattr(semantic_pair_tasks,'_source',fake_source)
     body.update(before_report_id='ra',after_report_id='rb')
