@@ -331,7 +331,8 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         assert archive.status_code == 200, archive.text
         from bookfactory.archive_full import Archive, validate_archive
         with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
-            altered = Archive.model_validate_json(zipped.read('project.json'))
+            original_bytes=zipped.read('project.json')
+            altered = Archive.model_validate_json(original_bytes)
         decision = next(item.data['archived_scene_inplace_resume'] for item in altered.history
                         if item.kind == 'scene_inplace_resume')
         decision['snapshot']['source']['branch_id'] = 'forged'
@@ -344,7 +345,21 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         try:
             result = post_archive(restored, archive.content)
             assert result.status_code == 201, result.text
-            assert restored.get(P + f'/projects/{project}/archive-export?include_evidence=true').status_code == 200
+            replay=restored.get(P + f'/projects/{project}/archive-export?include_evidence=true')
+            assert replay.status_code == 200, replay.text
+            if stage==7:
+                with zipfile.ZipFile(io.BytesIO(replay.content)) as zipped:
+                    replay_data=json.loads(zipped.read('project.json'))
+                original_data=json.loads(original_bytes)
+                for kind,field in (('scene_stage_evidence','archived_scene_stage_evidence'),
+                                   ('scene_inplace_resume','archived_scene_inplace_resume'),
+                                   ('scene_final_checkpoint','archived_scene_final_checkpoint')):
+                    def own(data):
+                        values=[h['data'][field] for h in data['history'] if h['kind']==kind
+                                and field in h['data'] and (h['data'][field].get('run_id')==run_id
+                                or h['data'][field].get('record',{}).get('run_id')==run_id)]
+                        return sorted(values,key=lambda v:json.dumps(v,ensure_ascii=False,sort_keys=True))
+                    assert own(original_data) and own(original_data)==own(replay_data),kind
         finally:
             restored.close(); engine.dispose()
         return
