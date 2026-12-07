@@ -119,7 +119,7 @@ export function TaskStageGraph({ runId }: { runId: string }) {
               <p>{stage.result.transport === 'provider' ? 'В записи указан ответ провайдера.'
                 : stage.result.transport === 'test' ? 'В записи указан тестовый транспорт.'
                 : stage.result.transport === 'local' ? 'Проверка выполнена локально без вызова модели.' : 'Транспорт неизвестен.'}
-                {' '}Модель в записи: {stage.result.actual_model || 'неизвестна'}{stage.result.provider ? ` · ${stage.result.provider}` : ''}.</p>
+                {stage.result.transport !== 'local' && ` Модель в записи: ${stage.result.actual_model || 'неизвестна'}${stage.result.provider ? ` · ${stage.result.provider}` : ''}.`}</p>
             </>}
             {styleConfirmation?.index === stage.index && <p>
               <strong>Независимое подтверждение стиля</strong>
