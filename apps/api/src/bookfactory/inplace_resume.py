@@ -54,6 +54,10 @@ def current_evidence(db,run,*,reconstruct=True):
     from . import jobs, providers, scene_pipeline_preflight, scene_review_provenance, scene_stage_evidence, scene_writer_provenance
     try:
         sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
+        if isinstance(run.routing,dict) and run.routing.get('provisional_base'):
+            from . import scene_edit_resume
+            return bool(scene_stage_evidence.ENABLED and scene_writer_provenance.ENABLED
+                        and scene_edit_resume.valid(db,run,reconstruct=reconstruct))
         from . import scene_initial_provenance
         if sequence==list(scene_initial_provenance.SEQUENCE):
             if (not scene_stage_evidence.ENABLED or not scene_writer_provenance.ENABLED or run.kind!='write'

@@ -2843,8 +2843,17 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                         if h.kind=='scene_inplace_resume' and isinstance(h.data.get('archived_scene_inplace_resume'),dict)
                         and h.data['archived_scene_inplace_resume'].get('run_id')==bundle['run_id']]
                     parents=[h.data for h in data.history if h.kind=='run' and h.data.get('origin_ref')==bundle['run_id']]
+                    def owns_initial_final(parent):
+                        steps=parent.get('steps',[])
+                        for index,step in enumerate(steps):
+                            if step.get('role')!='final_validate': continue
+                            preceding=next((prior for prior in reversed(steps[:index])
+                                            if prior.get('role')=='quality_verifier'),None)
+                            if preceding and preceding.get('target_revision_id')==revision.id:
+                                return True
+                        return False
                     if ((decisions or any(entry.get('kind')=='quality_result' for entry in entries))
-                        and any(step.get('role')=='final_validate' for parent in parents for step in parent.get('steps',[]))
+                        and any(owns_initial_final(parent) for parent in parents)
                         and not any(entry.get('kind')=='final_result' for entry in entries)):
                         raise ValueError('Не найден результат итоговой проверки запуска')
             else:
@@ -2963,8 +2972,19 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                         steps[0].get(key)!=results[0].get(key) for key in ('role','status','target_revision_id'))))
                         or (steps and not results)):
                         raise ValueError('Не найден сохранённый результат литературной оценки')
-                    if (start.get('role')=='quality_verifier' and any(
-                        step.get('role')=='final_validate' for parent in parents for step in parent.get('steps',[]))
+                    # The same run can have an independent review both before
+                    # and after editing. Only the verifier immediately before
+                    # final validation owns its final_result evidence.
+                    def owns_final(parent):
+                        steps=parent.get('steps',[])
+                        for index,step in enumerate(steps):
+                            if step.get('role')!='final_validate': continue
+                            preceding=next((prior for prior in reversed(steps[:index])
+                                            if prior.get('role')=='quality_verifier'),None)
+                            if preceding and preceding.get('target_revision_id')==revision.id:
+                                return True
+                        return False
+                    if (start.get('role')=='quality_verifier' and any(owns_final(parent) for parent in parents)
                         and not any(entry.get('kind')=='final_result' for entry in entries)):
                         raise ValueError('Не найден результат итоговой проверки запуска')
             from .portable_story_event import FACT_FIELDS

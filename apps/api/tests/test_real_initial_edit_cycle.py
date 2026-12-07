@@ -16,7 +16,8 @@ from test_job_model_trace import trace_job  # noqa:F401
 from test_lqe_regression import passing_review
 
 
-def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path):
+@pytest.mark.parametrize('target',[8,9,10,11,12,13])
+def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target):
     client,factory,project,connection_id,old_id,bindings=trace_job
     with factory.begin() as db:
         book=db.get(literature.Scene,db.get(jobs.Run,old_id).scene_id).book_id
@@ -70,27 +71,57 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
         'scene_pipeline':'local-preflight-v1'},headers={'Idempotency-Key':'actual-edit'})
     assert response.status_code==202,response.text
     run_id=response.json()['id']
-    for _ in range(13):
+    for _ in range(target):
         jobs.execute.run(run_id)
         with factory() as db:
             run=db.get(jobs.Run,run_id)
             if run.status!='queued': break
     with factory() as db:
         run=db.get(jobs.Run,run_id)
-        assert run.stage>=12,(run.stage,run.status,run.error,calls)
+        assert run.stage==target and run.status=='queued',(run.stage,run.status,run.error,calls)
+        prefix=copy.deepcopy(run.steps)
         assert sum(step.get('role')=='editor' for step in run.steps)==1
-        assert sum(step.get('role')=='extractor' for step in run.steps)==2
+        assert sum(step.get('role')=='extractor' for step in run.steps)==(2 if target>=10 else 1)
         assert db.get(literature.Scene,scene).revision_id!=run.source['scene_revision_id']
+    assert client.post(P+f'/jobs/{run_id}/pause').status_code==200
+    result=client.post(P+f'/jobs/{run_id}/resume-here/{target}',headers={'Idempotency-Key':'resume-edit'})
+    assert result.status_code==202,result.text
+    jobs.execute.run(run_id)
+    with factory() as db:
+        run=db.get(jobs.Run,run_id)
+        assert run.stage==target+1 and run.steps[:target]==prefix,(run.stage,run.status,run.error,calls)
+        if target==13:
+            assert run.steps[-1]['role']=='final_validate',(run.status,run.error,run.steps[-1])
+            assert run.steps[-1]['status']=='INCONCLUSIVE'
+            assert run.status=='paused_review'
+    assert calls.count('editor')==1 and calls.count('regression')==1
     archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert archive.status_code==200,archive.text
     from bookfactory.archive_full import Archive, validate_archive
     with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
         altered=Archive.model_validate_json(zipped.read('project.json'))
-    altered.history=[item for item in altered.history if not (item.kind=='scene_stage_evidence'
-        and any(entry.get('kind')=='start' and entry.get('data',{}).get('role')=='continuity_reviewer'
-                and entry.get('data',{}).get('source',{}).get('text')==candidate
-                for entry in item.data.get('archived_scene_stage_evidence',{}).get('entries',[])))]
-    with pytest.raises(ValueError): validate_archive(altered,allow_original_canon=True)
+    if target>=10:
+        altered.history=[item for item in altered.history if not (item.kind=='scene_stage_evidence'
+            and any(entry.get('kind')=='start' and entry.get('data',{}).get('role')=='extractor'
+                    and entry.get('data',{}).get('source',{}).get('text')==candidate
+                    for entry in item.data.get('archived_scene_stage_evidence',{}).get('entries',[])))]
+        with pytest.raises(ValueError): validate_archive(altered,allow_original_canon=True)
+    if target==13:
+        with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+            altered=Archive.model_validate_json(zipped.read('project.json'))
+        for item in altered.history:
+            if item.kind=='scene_stage_evidence':
+                bundle=item.data.get('archived_scene_stage_evidence',{})
+                bundle['entries']=[entry for entry in bundle.get('entries',[]) if entry.get('kind')!='final_result']
+        with pytest.raises(ValueError): validate_archive(altered,allow_original_canon=True)
+        # A modified saved run must not hide a missing final receipt by
+        # pretending that the final verifier belonged to the earlier revision.
+        for item in altered.history:
+            if item.kind=='run':
+                verifiers=[s for s in item.data.get('steps',[]) if s.get('role')=='quality_verifier']
+                if len(verifiers)==2:
+                    verifiers[-1]['target_revision_id']=verifiers[0].get('target_revision_id')
+        with pytest.raises(ValueError): validate_archive(altered,allow_original_canon=True)
     from test_restore_original_ids import client_for, post_archive
     restored,engine=client_for(tmp_path/'real-edit.db')
     try:

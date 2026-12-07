@@ -1,0 +1,79 @@
+"""Verify a single provisional edit before continuing its original Run."""
+import copy
+import json
+from types import SimpleNamespace
+
+from fastapi import HTTPException
+from sqlalchemy import select
+
+from . import literature, scene_edit_provenance, scene_initial_provenance, scene_pipeline_intent, scene_pipeline_preflight, scene_stage_evidence
+
+INITIAL=list(scene_initial_provenance.SEQUENCE)
+SEQUENCE=[*INITIAL,'editor','regression_previous',*INITIAL]
+
+
+def valid(db,run,*,reconstruct=True):
+    from . import jobs, lqe_edits, providers
+    try:
+        if (not scene_edit_provenance.ENABLED or run.kind!='write' or run.routing.get('sequence')!=SEQUENCE
+            or type(run.stage) is not int or not 8<=run.stage<=13 or run.error is not None
+            or not isinstance(run.steps,list) or len(run.steps)!=run.stage
+            or any(not isinstance(s,dict) or s.get('role')!=SEQUENCE[i] or s.get('stage_index')!=i
+                   or s.get('status')!='succeeded' or s.get('error') is not None for i,s in enumerate(run.steps))): return False
+        intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
+        if not intent or not scene_pipeline_intent.valid(db,run,intent): return False
+        initial_source=intent.intent['initial_source']; initial_routing=intent.intent['initial_routing']
+        if (initial_routing.get('sequence')!=INITIAL or not initial_source.get('text','').strip()
+            or run.routing.get('provisional_base')!=initial_source.get('scene_revision_id')
+            or {k:v for k,v in run.routing.items() if k not in {'sequence','provisional_base'}}!=
+               {k:v for k,v in initial_routing.items() if k!='sequence'}): return False
+        original=SimpleNamespace(**{key:getattr(run,key) for key in ('id','kind','project_id','scene_id','body_hash','status','error')},
+            source=initial_source,routing=initial_routing,steps=run.steps[:6])
+        rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
+        transitions=[r for r in rows if r.kind=='transition']
+        if len(transitions)!=1 or transitions[0].data.get('method')!='scene-editor-transition-candidate-v1': return False
+        transition=transitions[0]
+        if not scene_initial_provenance.valid(db,original,6,transition.fence,require_current=True): return False
+        if not scene_edit_provenance.valid_single_edit_history(db,run,run.source,run.stage,run.fence+1,require_current=True): return False
+        if run.stage>=9:
+            revision=db.get(literature.Revision,run.source.get('scene_revision_id'))
+            if not scene_pipeline_preflight.verify(run.steps[8],run.source,run.project_id,run.scene_id,8,revision): return False
+        if run.stage>=10:
+            extract=[r for r in rows if r.kind=='extract_result' and r.fence>transition.fence]
+            if len(extract)!=1: return False
+            facts=extract[0].data.get('facts')
+            if not isinstance(facts,list) or any(not isinstance(x,dict) or not isinstance(x.get('id'),str) for x in facts): return False
+            ids=[x['id'] for x in facts]
+            reports=[r.data.get('validation') for r in rows if r.kind=='review_result' and r.fence>transition.fence]
+            if len(set(ids))!=len(ids) or any(not isinstance(x,dict) or not isinstance(x.get('id'),str) for x in reports): return False
+            report_ids=[x['id'] for x in reports]
+            if len(set(report_ids))!=len(report_ids) or any(
+                isinstance(item,literature.Fact) and item.id in ids or isinstance(item,literature.Validation) and item.id in report_ids
+                for collection in (db.dirty,db.new,db.deleted) for item in collection): return False
+            with db.no_autoflush:
+                locked=db.scalars(select(literature.Fact).where(literature.Fact.id.in_(ids)).order_by(literature.Fact.id)
+                    .with_for_update(skip_locked=True).execution_options(populate_existing=True)).all() if ids else []
+                validations=db.scalars(select(literature.Validation).where(literature.Validation.id.in_(report_ids)).order_by(literature.Validation.id)
+                    .with_for_update(skip_locked=True).execution_options(populate_existing=True)).all() if report_ids else []
+            if len(locked)!=len(ids) or len(validations)!=len(report_ids): return False
+            if not scene_edit_provenance.valid_extraction_predecessor(db,run,run.source,run.stage,run.fence+1,require_current=True): return False
+        checks=((11,scene_edit_provenance.valid_continuity_predecessor),
+                (12,scene_edit_provenance.valid_style_predecessor),(13,scene_edit_provenance.valid_quality_predecessor))
+        if any(run.stage>=stage and not check(db,run,run.source,run.stage,run.fence+1,require_current=True) for stage,check in checks): return False
+        if not providers.try_lock_model_configuration(db): return False
+        if not reconstruct: return False  # provisional pointer changes are not a read-only preview
+        if run.status not in {'queued','paused_user'}: return False
+        with lqe_edits.provisional(db,run):
+            if jobs.current_run_source(db,run)!=run.source: return False
+        savepoint=db.begin_nested()
+        try:
+            body=jobs.TaskInput(project_id=run.project_id,scene_id=run.scene_id,kind='write',
+                                instructions=run.instructions,scene_pipeline=scene_pipeline_intent.METHOD)
+            scratch=jobs.start(db,body,key='inplace-edit-check-'+literature.uid(),retry_of=run.id,commit=False)
+            rebuilt=copy.deepcopy(scratch.routing); source=copy.deepcopy(scratch.source)
+        finally:
+            savepoint.rollback()
+        rebuilt=json.loads(json.dumps(rebuilt,ensure_ascii=False,allow_nan=False))
+        return bool(source==initial_source and rebuilt==initial_routing)
+    except (HTTPException,ValueError,TypeError,KeyError,AttributeError):
+        return False
