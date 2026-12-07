@@ -319,7 +319,8 @@ def test_v2_paused_origin_with_prior_attempt_is_not_transferred(trace_job,monkey
         assert not s.scalar(select(scene_resume.SceneResumeIntent.id))
 
 
-@pytest.mark.parametrize('failure',[None,'receipt','apply','style_receipt','style_apply','style_transport','deferred_final'])
+@pytest.mark.parametrize('failure',[None,'receipt','apply','style_receipt','style_apply','style_transport',
+                                   'deferred_final','deferred_final_save','deferred_final_config','deferred_final_tamper'])
 def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatch,v2_real_migrations,failure):
     if not os.getenv('BOOKFACTORY_TEST_POSTGRES'): pytest.skip('Требуется PostgreSQL с защитой 0079')
     import io,json,zipfile
@@ -331,7 +332,7 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
     from test_scene_pipeline_preflight import start_local
     client,factory,project,connection,old_id,_=trace_job
     monkeypatch.setattr(scene_resume,'ENABLED',True);monkeypatch.setattr(scene_stage_evidence,'ENABLED',True)
-    monkeypatch.setattr(review_final_stage,'ENABLED',failure=='deferred_final')
+    monkeypatch.setattr(review_final_stage,'ENABLED',isinstance(failure,str) and failure.startswith('deferred_final'))
     # Test-only identity shim; receipts and visible steps remain transport=test.
     actual_provider_receipt=scene_writer_provenance.provider_receipt
     monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda value:isinstance(value,dict) and value.get('transport')=='test')
@@ -484,7 +485,7 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
                 assert proof and proof['record']['transport']=='test' and proof['stage_index']==3
         if failure in {'style_receipt','style_apply','style_transport'}:
             jobs.execute.run(style_run)
-        if failure=='deferred_final':
+        if isinstance(failure,str) and failure.startswith('deferred_final'):
             with factory() as s:
                 pending=s.get(jobs.Run,style_run)
                 assert pending.status=='queued' and pending.stage==4 and len(pending.steps)==4
@@ -501,11 +502,33 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
                 assert s.get(jobs.Run,final_run).stage==4
             archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
             assert archive.status_code==200,archive.text
+            old_steps=None
+            if failure=='deferred_final_tamper':
+                with factory.begin() as s:
+                    old=s.get(jobs.Run,style_run); old_steps=copy.deepcopy(old.steps)
+                    modified=copy.deepcopy(old.steps);modified[3]['output']['summary']='Изменено'
+                    old.steps=modified
+            if failure=='deferred_final_config':
+                with factory.begin() as s: s.get(providers.Connection,connection).generation+=1
+            with factory() as s:
+                before_validations=len(s.scalars(select(literature.Validation)).all())
+            if failure=='deferred_final_save':
+                from bookfactory import scene_final_checkpoint
+                monkeypatch.setattr(scene_final_checkpoint,'capture',lambda *_a,**_k: (_ for _ in ()).throw(ValueError('synthetic checkpoint failure')))
             jobs.execute.run(final_run)
             with factory() as s:
                 finished=s.get(jobs.Run,final_run)
-                assert finished.status in {'succeeded','paused_review'} and finished.stage==4
-                assert len(finished.steps)==5 and finished.steps[-1]['role']=='final_validate'
+                assert finished.stage==4
+                if failure=='deferred_final':
+                    assert finished.status in {'succeeded','paused_review'}
+                    assert len(finished.steps)==5 and finished.steps[-1]['role']=='final_validate'
+                else:
+                    assert finished.status in {'paused_review','paused_stale'} and len(finished.steps)==4
+                    assert len(s.scalars(select(literature.Validation)).all())==before_validations
+            if failure=='deferred_final_config':
+                with factory.begin() as s: s.get(providers.Connection,connection).generation-=1
+            if old_steps is not None:
+                with factory.begin() as s: s.get(jobs.Run,style_run).steps=old_steps
         archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
         assert archive.status_code==200,archive.text
         with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped: copied=Archive.model_validate_json(zipped.read('project.json'))
