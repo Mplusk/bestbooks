@@ -136,7 +136,7 @@ def valid(db, current, row, *, require_enabled=True, require_current_config=True
         if isinstance(value,dict) and value.get('version')=='writer-resume-v1':
             from . import writer_resume
             return bool((not require_enabled or ENABLED) and origin and writer_resume.valid(
-                db,origin,current,row,require_current=require_current_config))
+                db,origin,current,row,require_current=require_current_config,completing_guard_id=completing_guard_id))
         if isinstance(value,dict) and value.get('version')=='scene-resume-extract-v3':
             from . import review_v2_evidence
             return bool((not require_enabled or ENABLED) and review_v2_evidence.valid_link(
@@ -217,6 +217,28 @@ def resume_options(run_id: str, db=Depends(get_db)):
         from . import lqe_resume_link, scene_initial_provenance, scene_pipeline_intent, scene_pipeline_preflight, scene_stage_evidence, scene_writer_provenance, specialist_source_guard
         route=origin.routing if isinstance(origin.routing,dict) else {}
         steps=origin.steps if isinstance(origin.steps,list) else []
+        if origin.status=='paused_user' and origin.stage==1:
+            from . import writer_resume
+            from .campaigns import Campaign
+            branch=origin.source.get('branch_id') if isinstance(origin.source,dict) else None
+            candidate=bool(ENABLED and scene_stage_evidence.ENABLED and scene_writer_provenance.ENABLED
+                and origin.error is None and len(steps)==1 and isinstance(steps[0],dict)
+                and steps[0].get('role')=='writer' and steps[0].get('status')=='succeeded'
+                and known_origin_history(origin) and scene_pipeline_intent.non_google_routes(route)
+                and not db.scalar(select(Campaign.id).where(Campaign.job_id==origin.id).limit(1))
+                and (not branch or specialist_source_guard.installed(db)))
+            if candidate:
+                try:
+                    writer_resume.author_identity(db,origin)
+                    candidate=writer_resume.reviewers_resolved_independent(db,origin,route)
+                except (ValueError,TypeError,KeyError,AttributeError):
+                    candidate=False
+            return {'method':'writer-resume-options-v1','run_id':run_id,'executable_graph':False,
+                'options':[{'stage_index':1,'role':'scene_local_preflight','target_kind':'write',
+                    'branch_id':branch,'candidate':candidate,'completed_result_recorded':candidate,
+                    'reason':('Черновик автора сохранён; сервер повторно проверит исходные данные и продолжит с локальной проверки.' if candidate
+                              else 'Переход после написания не подтверждён: проверьте состояние задачи, модели и исходную ветку.')}],
+                'limitations':['Актуальность источника и назначений проверяется при создании задания.']}
         reasons=[]
         if not ENABLED or not lqe_resume_link.ENABLED or not scene_stage_evidence.ENABLED or not scene_writer_provenance.ENABLED:
             reasons.append('Продолжение литературной проверки отключено.')
@@ -403,6 +425,7 @@ def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_leng
                 raise HTTPException(409,'Продолжение запуска кампании требует сохранения её состояния')
         from .scene_pipeline_intent import METHOD as PIPELINE_METHOD
         body=jobs.TaskInput(project_id=origin.project_id,scene_id=origin.scene_id,kind='write',
+                            branch_id=origin.source.get('branch_id') if isinstance(origin.source,dict) else None,
                             instructions=origin.instructions,scene_pipeline=PIPELINE_METHOD)
         try:
             current=jobs.start(db,body,key=idempotency_key,retry_of=origin.id,commit=False,

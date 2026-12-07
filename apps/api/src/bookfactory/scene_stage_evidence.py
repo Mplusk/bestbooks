@@ -411,9 +411,17 @@ def wire(run_id, fence, value):
                 intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
                 predecessors=bool(intent and run.stage==0 and scene_branch_contract.current(db,run,intent.intent.get('branch_ancestry')))
             elif run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1' and plan.data.get('role')=='extractor':
-                from . import scene_pipeline_preflight, scene_writer_provenance
-                predecessors=(scene_pipeline_preflight.extraction_allowed(db,run) is True
-                    and scene_writer_provenance.valid_extractor_after_writer(db,run,run.source,run.stage,fence,require_current=True))
+                from . import scene_pipeline_preflight, scene_writer_provenance, scene_resume
+                link=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==run.id))
+                author=(scene_resume.valid(db,run,link) if link is not None and isinstance(link.intent,dict)
+                        and link.intent.get('version')=='writer-resume-v1' else
+                        scene_writer_provenance.valid_extractor_after_writer(db,run,run.source,run.stage,fence,require_current=True))
+                predecessors=scene_pipeline_preflight.extraction_allowed(db,run) is True and author
+            elif (run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'
+                  and plan.data.get('role') in {'continuity_reviewer','style_reviewer','quality','quality_verifier'}
+                  and run.retry_of):
+                from . import writer_resume
+                predecessors=writer_resume.stage_predecessor(db,run,plan.data['role'])
             elif run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1' and plan.data.get('role')=='continuity_reviewer':
                 from . import scene_review_provenance
                 predecessors=scene_review_provenance.valid_extractor_predecessor(db,run,run.source,run.stage,fence,require_current=True)

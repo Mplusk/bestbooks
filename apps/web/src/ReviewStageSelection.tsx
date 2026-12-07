@@ -2,8 +2,8 @@ import {useEffect, useRef, useState} from 'react';
 import {Link} from 'react-router-dom';
 import {api, ApiError} from './api';
 
-type Option={stage_index:number;role:string;candidate:boolean;completed_result_recorded:boolean;reason:string};
-type Pending={stage:number;key:string;taskId:string|null};
+type Option={stage_index:number;role:string;candidate:boolean;completed_result_recorded:boolean;reason:string;target_kind?:'write'|'review';branch_id?:string|null};
+type Pending={stage:number;key:string;taskId:string|null;kind?:'write'|'review';branch?:string|null};
 const object=(value:unknown):value is Record<string,unknown>=>!!value && typeof value==='object' && !Array.isArray(value);
 const names=['Извлечение фактов','Проверка канона','Проверка стиля','Итоговая проверка сервера'];
 const roles=['extractor','continuity_reviewer','style_reviewer','final_validate'];
@@ -23,6 +23,15 @@ function parse(value:unknown,runId:string):Option[] | null {
     if(!object(item) || item.stage_index!==5 || item.role!=='quality_verifier' || typeof item.candidate!=='boolean'
        || typeof item.completed_result_recorded!=='boolean' || typeof item.reason!=='string'
        || (item.candidate && !item.completed_result_recorded))return null;
+    return value.options as Option[];
+  }
+  if(value.method==='writer-resume-options-v1'){
+    if(value.options.length!==1)return null;
+    const item=value.options[0];
+    if(!object(item) || item.stage_index!==1 || item.role!=='scene_local_preflight' || item.target_kind!=='write'
+       || !(item.branch_id===null || (typeof item.branch_id==='string' && /^[a-z0-9-]{1,128}$/i.test(item.branch_id)))
+       || typeof item.candidate!=='boolean' || typeof item.completed_result_recorded!=='boolean'
+       || typeof item.reason!=='string' || (item.candidate && !item.completed_result_recorded)) return null;
     return value.options as Option[];
   }
   if(value.method!=='review-resume-options-v1' || value.options.length!==4) return null;
@@ -48,6 +57,8 @@ export function ReviewStageSelection({runId}:{runId:string}) {
         const saved:unknown=JSON.parse(raw);
         if(!object(saved) || !Number.isSafeInteger(saved.stage) || ![0,1,2,3,4,5].includes(saved.stage as number)
            || typeof saved.key!=='string' || !/^[0-9a-f-]{36}$/i.test(saved.key)
+           || !(saved.kind===undefined || saved.kind==='write' || saved.kind==='review')
+           || !(saved.branch===undefined || saved.branch===null || (typeof saved.branch==='string' && /^[a-z0-9-]{1,128}$/i.test(saved.branch)))
            || !(saved.taskId===null || (typeof saved.taskId==='string' && /^[a-z0-9-]{1,128}$/i.test(saved.taskId)))) throw new Error('invalid');
         pendingRef.current=saved as Pending;setPending(saved as Pending);
       }
@@ -71,13 +82,16 @@ export function ReviewStageSelection({runId}:{runId:string}) {
     try {
       let request=pendingRef.current;
       if(!request){
-        request={stage,key:crypto.randomUUID(),taskId:null};
+        const selected=options?.find(option=>option.stage_index===stage);
+        request={stage,key:crypto.randomUUID(),taskId:null,kind:selected?.target_kind || (stage===5?'write':'review'),
+                 ...(selected?.target_kind==='write'?{branch:selected.branch_id}: {})};
         sessionStorage.setItem(storageKey,JSON.stringify(request));pendingRef.current=request;setPending(request);
       }
       const response=await api<unknown>('/jobs/'+encodeURIComponent(runId)+'/resume-from/'+request.stage,
         {method:'POST',headers:{'Idempotency-Key':request.key}});
       if(!object(response) || typeof response.id!=='string' || !/^[a-z0-9-]{1,128}$/i.test(response.id)
-         || response.retry_of!==runId || response.kind!==(request.stage===5?'write':'review'))
+         || response.retry_of!==runId || response.kind!==(request.kind || (request.stage===5?'write':'review'))
+         || (request.branch!==undefined && response.branch_id!==request.branch))
         throw new Error('Ответ запуска не подтверждён.');
       request={...request,taskId:response.id};
       sessionStorage.setItem(storageKey,JSON.stringify(request));
@@ -93,7 +107,7 @@ export function ReviewStageSelection({runId}:{runId:string}) {
     } finally {if(token===generation.current){busyRef.current=false;if(alive.current)setBusy(false);}}
   }
   return <details onToggle={event=>setOpened(event.currentTarget.open)}><summary>Выбрать этап продолжения</summary>
-    <p>Доступны отдельные этапы проверки основной ветки. Список предварительный: сервер повторно проверит исходные данные, модели и доказательства при запуске. Это не полный граф и не разрешение на публикацию.</p>
+    <p>Доступны отдельные этапы продолжения. Список предварительный: сервер повторно проверит исходные данные, ветку, модели и доказательства при запуске. Это не полный граф и не разрешение на публикацию.</p>
     {opened && !options && !error && <p role="status">Проверяем этапы…</p>}
     {opened && !options && pending?.taskId && <Link to={'/runs?run='+encodeURIComponent(pending.taskId)+'#task-details'}>Открыть созданную задачу</Link>}
     {opened && !options && pending && !pending.taskId && <button type="button" className="button" disabled={busy||storageError}

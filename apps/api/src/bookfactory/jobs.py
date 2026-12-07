@@ -1325,16 +1325,18 @@ def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origi
             422, "Укажите сцену для сценовой задачи или выберите планирование серии без сцены"
         )
     source = scene_context(db, data.project_id, data.scene_id, data.branch_id)
-    if data.scene_pipeline and data.branch_id is not None and source.get('text','').strip():
+    if (data.scene_pipeline and data.branch_id is not None and source.get('text','').strip()
+        and writer_resume_origin_id is None):
         raise HTTPException(409,'Конвейер ветки доступен только для пустого черновика')
     verified_resume_author = None
     if writer_resume_origin_id is not None:
-        if (data.kind!='write' or data.branch_id is not None or not data.scene_pipeline
+        if (data.kind!='write' or not data.scene_pipeline
             or retry_of!=writer_resume_origin_id or not key):
             raise HTTPException(409,'Неподходящий источник продолжения')
         origin=db.scalar(select(Run).where(Run.id==writer_resume_origin_id)
             .with_for_update(skip_locked=True).execution_options(populate_existing=True))
-        if not origin or origin.project_id!=data.project_id or origin.scene_id!=data.scene_id:
+        if (not origin or origin.project_id!=data.project_id or origin.scene_id!=data.scene_id
+            or not isinstance(origin.source,dict) or origin.source.get('branch_id')!=data.branch_id):
             raise HTTPException(409,'Не подтверждён исходный запуск')
         from .writer_resume import author_identity, equivalent_source
         try:
@@ -3855,11 +3857,23 @@ def execute(id):
                                if role=='style_reviewer' else writer_resume.style_predecessor(db,r,origin)
                                if role=='quality' else writer_resume.quality_predecessor(db,r,origin)))
                 primary=[s for s in r.steps if s.get('role')=='quality' and s.get('status')=='succeeded'] if role=='quality_verifier' else []
-                if (not origin or not scene_resume.valid(db,r,resume_row)
+                continuation_guard=None
+                if r.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1':
+                    from . import specialist_source_guard
+                    continuation_guard=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
+                        specialist_source_guard.SpecialistSourceFence.run_id==r.id,
+                        specialist_source_guard.SpecialistSourceFence.fence==fence,
+                        specialist_source_guard.SpecialistSourceFence.status=='running'))
+                if (not origin or not scene_resume.valid(db,r,resume_row,
+                        completing_guard_id=continuation_guard.id if continuation_guard else None)
                     or not previous
                     or (role=='quality_verifier' and (len(primary)!=1 or quality_identity_overlap({'model':primary[0].get('actual_model')},identity)))
                     or not scene_review_provenance.different_writer_model(db,origin,identity)):
-                    r.status,r.error,r.lease='paused_stale','Не подтверждены извлечение и фактическая модель',0
+                    if continuation_guard is not None:
+                        continuation_guard.status='unknown_remote_outcome'
+                        r.status,r.error,r.lease='unknown_remote_outcome','unknown_remote_outcome',0
+                    else:
+                        r.status,r.error,r.lease='paused_stale','Не подтверждены извлечение и фактическая модель',0
                     log(db,r)
                     return
             if role in {'writer', *PAIRS} or (r.routing.get('provisional_base') and role in {'extractor','continuity_reviewer','style_reviewer'}):
@@ -3964,9 +3978,12 @@ def execute(id):
                     raise ValueError('Extractor preflight changed')
                 if role=='continuity_reviewer':
                     if r.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1':
-                        from . import scene_review_provenance
-                        predecessor=scene_review_provenance.valid_extractor_predecessor(
-                            db,r,r.source,r.stage,fence,require_current=True,completing_guard_id=guard.id)
+                        from . import scene_review_provenance, writer_resume
+                        link=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
+                        predecessor=(writer_resume.stage_predecessor(db,r,role,completing_guard_id=guard.id)
+                            if link is not None and isinstance(link.intent,dict) and link.intent.get('version')=='writer-resume-v1'
+                            else scene_review_provenance.valid_extractor_predecessor(
+                                db,r,r.source,r.stage,fence,require_current=True,completing_guard_id=guard.id))
                     else:
                         from . import review_v2_evidence
                         predecessor=review_v2_evidence.predecessor(db,r,completing_guard_id=guard.id)
@@ -3974,9 +3991,12 @@ def execute(id):
                         raise ValueError('Extractor predecessor changed')
                 if role=='style_reviewer':
                     if r.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1':
-                        from . import scene_review_provenance
-                        predecessor=scene_review_provenance.valid_continuity_predecessor(
-                            db,r,r.source,r.stage,fence,require_current=True,completing_guard_id=guard.id)
+                        from . import scene_review_provenance, writer_resume
+                        link=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
+                        predecessor=(writer_resume.stage_predecessor(db,r,role,completing_guard_id=guard.id)
+                            if link is not None and isinstance(link.intent,dict) and link.intent.get('version')=='writer-resume-v1'
+                            else scene_review_provenance.valid_continuity_predecessor(
+                                db,r,r.source,r.stage,fence,require_current=True,completing_guard_id=guard.id))
                     else:
                         from . import review_v2_evidence
                         resume=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
@@ -3986,10 +4006,14 @@ def execute(id):
                     if not predecessor:
                         raise ValueError('Continuity predecessor changed')
                 if role in {'quality','quality_verifier'}:
-                    from . import scene_review_provenance
+                    from . import scene_review_provenance, writer_resume
                     check=(scene_review_provenance.valid_style_predecessor if role=='quality'
                            else scene_review_provenance.valid_quality_predecessor)
-                    if not check(db,r,r.source,r.stage,fence,require_current=True,completing_guard_id=guard.id):
+                    link=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
+                    predecessor=(writer_resume.stage_predecessor(db,r,role,completing_guard_id=guard.id)
+                        if link is not None and isinstance(link.intent,dict) and link.intent.get('version')=='writer-resume-v1'
+                        else check(db,r,r.source,r.stage,fence,require_current=True,completing_guard_id=guard.id))
+                    if not predecessor:
                         raise ValueError('Literary predecessor changed')
                 resume=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
                 if resume is not None and not scene_resume.valid(db,r,resume,completing_guard_id=guard.id):
