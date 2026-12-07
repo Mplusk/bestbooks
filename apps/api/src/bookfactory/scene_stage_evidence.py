@@ -16,11 +16,12 @@ from sqlalchemy.orm import Mapped, mapped_column
 from . import literature, scene_pipeline_intent
 from .archive_evidence import check_sensitive
 from .db import Base
+from . import lqe_specialists
 
 ENABLED = os.getenv('BOOKFACTORY_SCENE_WRITER_PIPELINE_ENABLED','false').strip().casefold()=='true'
 ROLES = frozenset({'writer', 'extractor', 'continuity_reviewer', 'style_reviewer',
-                   'editor', 'regression_previous', 'regression_original', 'quality', 'quality_verifier'})
-KINDS = frozenset({'start','plan','dispatch','wire','receipt','edit_candidate','regression','transition','extract_result','review_result','quality_result','final_result'})
+                   'editor', 'regression_previous', 'regression_original', 'quality', 'quality_verifier', *lqe_specialists.ROLES})
+KINDS = frozenset({'start','plan','dispatch','wire','receipt','edit_candidate','regression','transition','extract_result','review_result','quality_result','final_result','special_result'})
 
 
 def _current_pipeline_source(db,run):
@@ -614,6 +615,24 @@ def capture_style_result(db,run,fence,record):
         'method':'scene-style-result-v1','plan_id':plan.id,'plan_hash':plan.data_hash,
         'receipt_id':receipt.id,'receipt_hash':receipt.data_hash,
         'record':copy.deepcopy(record),'validation':snapshot})
+
+
+def capture_specialist_result(db,run,fence,record):
+    """Record one independently reproducible specialist observation."""
+    from .scene_lqe_evidence import verify_specialist
+    plan=_checked_row(db,run.id,fence,'plan')
+    dispatch=_checked_row(db,run.id,fence,'dispatch')
+    receipt=_checked_row(db,run.id,fence,'receipt')
+    _checked_origin(db,plan,dispatch)
+    if (receipt.project_id!=run.project_id or receipt.data.get('plan_id')!=plan.id
+        or receipt.data.get('plan_hash')!=plan.data_hash or receipt.data.get('dispatch_id')!=dispatch.id
+        or receipt.data.get('dispatch_hash')!=dispatch.data_hash):
+        raise ValueError('Specialist receipt does not match the recorded request')
+    verify_specialist(plan.data,receipt.data.get('response'),record,
+                      db.get(literature.Revision,run.source.get('scene_revision_id')))
+    return _append(db,run.project_id,run.id,fence,'special_result',{
+        'method':'scene-specialist-result-v1','plan_id':plan.id,'plan_hash':plan.data_hash,
+        'receipt_id':receipt.id,'receipt_hash':receipt.data_hash,'record':copy.deepcopy(record)})
 
 
 def capture_quality_result(db,run,fence,record,*,writer_origin=None):

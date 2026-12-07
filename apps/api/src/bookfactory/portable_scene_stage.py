@@ -426,9 +426,9 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
     if 'plan' not in kinds:
         if len(kinds)!=1: raise ValueError('Неполная история попытки')
         return True
-    if ('wire' in kinds or 'receipt' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'transition' in kinds or 'extract_result' in kinds or 'review_result' in kinds or 'quality_result' in kinds or 'final_result' in kinds) and 'dispatch' not in kinds:
+    if ('wire' in kinds or 'receipt' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'transition' in kinds or 'extract_result' in kinds or 'review_result' in kinds or 'quality_result' in kinds or 'final_result' in kinds or 'special_result' in kinds) and 'dispatch' not in kinds:
         raise ValueError('Нет подтверждения отправки')
-    if ('transition' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'extract_result' in kinds or 'review_result' in kinds or 'quality_result' in kinds or 'final_result' in kinds) and 'receipt' not in kinds:
+    if ('transition' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'extract_result' in kinds or 'review_result' in kinds or 'quality_result' in kinds or 'final_result' in kinds or 'special_result' in kinds) and 'receipt' not in kinds:
         raise ValueError('Нет исходного ответа для истории перехода')
     plan=kinds['plan']; p=plan['data']; source=p.get('source'); routing=p.get('routing'); binding=p.get('binding')
     if any(p.get(key)!=start.get(key) for key in ('project_id','run_id','scene_id','fence','stage_index','role',
@@ -525,6 +525,16 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
             scene_stage_evidence.verify_continuity_result(p,raw,value['record'],value['validation'],revision)
         else:
             scene_stage_evidence.verify_style_result(p,raw,value['record'],value['validation'],revision)
+    specialist=kinds.get('special_result')
+    if specialist:
+        value=specialist['data']
+        if (set(value)!={'method','plan_id','plan_hash','receipt_id','receipt_hash','record'}
+            or value.get('method')!='scene-specialist-result-v1' or value.get('plan_id')!=plan['id']
+            or value.get('plan_hash')!=plan['data_hash'] or value.get('receipt_id')!=kinds['receipt']['id']
+            or value.get('receipt_hash')!=kinds['receipt']['data_hash']):
+            raise ValueError('Результат специалиста не соответствует ответу')
+        from .scene_lqe_evidence import verify_specialist
+        verify_specialist(p,raw,value['record'],revision)
     quality=kinds.get('quality_result')
     if quality:
         value=quality['data']

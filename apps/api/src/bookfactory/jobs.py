@@ -3009,7 +3009,7 @@ def execute(id):
             return
         role = r.routing.get("sequence", PIPELINES[r.kind])[r.stage]
         if (scene_stage_evidence.ENABLED and pipeline_intent is not None
-            and role in specialists.ROLES and role not in scene_stage_evidence.ROLES):
+            and role in specialists.ROLES):
             # Never spend a model call which cannot be tied to the durable
             # stage ledger and its portable predecessor proof.
             r.status,r.error,r.lease='paused_review','История ответа литературного специалиста пока не поддерживается',0
