@@ -68,7 +68,7 @@ def verify_extractor_after_writer(bundle,intent,revision,writer,original_revisio
         raise ValueError('Неполная цепочка написания и извлечения')
     prior,first,last=transitions[0],starts[0],new_starts[0]
     raw=receipts[0].get('response')
-    if (prior.get('method')!='scene-writer-transition-candidate-v1'
+    if (prior.get('method') not in {'scene-writer-transition-candidate-v1','scene-branch-writer-transition-candidate-v1'}
         or writer.get('run_id')!=bundle.get('run_id') or writer.get('project_id')!=bundle.get('project_id')
         or type(writer.get('fence')) is not int or type(bundle.get('fence')) is not int
         or writer['fence']>=bundle['fence'] or last.get('role')!='extractor'
@@ -425,7 +425,7 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
         or start['stage_index']<0 or start['stage_index']>=len(sequence)
         or sequence[start['stage_index']]!=start.get('role') or start.get('role') not in scene_stage_evidence.ROLES
         or sequence[:len(initial_routing['sequence'])]!=initial_routing['sequence']
-        or any(routing.get(k)!=initial_routing.get(k) for k in ('bindings','configuration','preset','sources','software_version','local_checkpoint_method','specialist_guard_method','lqe_resume_guard_method','review_extractor_guard_method'))
+        or any(routing.get(k)!=initial_routing.get(k) for k in ('bindings','configuration','preset','sources','software_version','local_checkpoint_method','specialist_guard_method','lqe_resume_guard_method','review_extractor_guard_method','scene_branch_pipeline','branch_writer_guard_method'))
         or not scene_stage_evidence.scene_pipeline_intent.non_google_routes(routing)
         or not isinstance(binding,dict) or not isinstance(start.get('predecessor_snapshot'),list)):
         raise ValueError('Старт попытки не соответствует исходному запуску')
@@ -640,7 +640,16 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
     transition=kinds.get('transition')
     if transition:
         t=transition['data']; after=t.get('after_source')
-        if t.get('method')=='scene-writer-transition-candidate-v1':
+        if t.get('method') in {'scene-writer-transition-candidate-v1','scene-branch-writer-transition-candidate-v1'}:
+            branch_transition=t.get('method')=='scene-branch-writer-transition-candidate-v1'
+            branch_intent=initial.get('branch_ancestry')
+            if (branch_transition and (not isinstance(branch_intent,dict)
+                or branch_intent.get('method')!='scene-branch-ancestry-v1'
+                or branch_intent.get('branch_id')!=p['source'].get('branch_id')
+                or branch_intent.get('initial_revision_id')!=revision.id
+                or branch_intent.get('accepted_revision_id')!=t.get('accepted_revision_id'))
+                or not branch_transition and p['source'].get('branch_id') is not None):
+                raise ValueError('История черновика не соответствует версии контракта ветки')
             if (set(t)!={'method','status','project_id','scene_id','run_id','fence','plan_id','plan_hash',
                       'receipt_id','receipt_hash','before_revision_id','after_revision_id','before_source',
                       'after_source','accepted_revision_id'}

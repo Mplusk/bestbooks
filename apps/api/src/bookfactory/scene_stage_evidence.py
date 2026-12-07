@@ -73,6 +73,18 @@ def _main_head(db,project_id,scene_id):
     return db.get(BranchHead,(branch.id,scene_id)) if branch else None
 
 
+def _branch_head(db,run,intent):
+    from . import scene_branch_contract
+    from .branches import BranchHead
+    frozen=intent.intent.get('branch_ancestry') if intent and isinstance(intent.intent,dict) else None
+    if (run.routing.get('branch_writer_guard_method')!=scene_branch_contract.WRITER_FENCE_METHOD
+        or not scene_branch_contract.current(db,run,frozen)):
+        raise ValueError('Голова ветки или родительский снимок изменились')
+    head=db.get(BranchHead,(run.source['branch_id'],run.scene_id))
+    if not head: raise ValueError('Голова ветки недоступна')
+    return head,frozen['accepted_revision_id']
+
+
 def archive_receipt_lock(db, project_id, *, wait):
     """Serialize export with receipt; the receipt owns neither Project nor Run."""
     if db.get_bind().dialect.name != 'postgresql':
@@ -202,7 +214,7 @@ def _checked_origin(db, plan, delivery):
         or not isinstance(sequence,list) or type(stage) is not int or stage<0 or stage>=len(sequence)
         or sequence[stage]!=p.get('role') or p.get('role') not in ROLES
         or sequence[:len(initial['sequence'])]!=initial['sequence']
-        or any(routing.get(k)!=initial.get(k) for k in ('bindings','configuration','preset','sources','software_version'))
+        or any(routing.get(k)!=initial.get(k) for k in ('bindings','configuration','preset','sources','software_version','scene_branch_pipeline','branch_writer_guard_method'))
         or not scene_pipeline_intent.non_google_routes(routing)):
         raise ValueError('Scene stage routing does not match intent')
     primary=routing.get('bindings',{}).get(p['role'])
@@ -248,12 +260,16 @@ def start_attempt(db,run,fence,role,binding):
             or role=='quality_verifier' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_quality_predecessor(
                 db,run,run.source,run.stage,fence,require_current=True,provisional_scope=True))):
             raise ValueError('Scene source transition is not authorized')
-    scene=db.get(literature.Scene,run.scene_id); head=_main_head(db,run.project_id,run.scene_id)
-    if (not scene or scene.project_id!=run.project_id or not head
-        or scene.accepted_revision_id!=head.accepted_revision_id or run.source.get('branch_id') is not None):
-        raise ValueError('Accepted scene head is not confirmed')
-    if scene.accepted_revision_id is not None:
-        accepted=db.get(literature.Revision,scene.accepted_revision_id)
+    scene=db.get(literature.Scene,run.scene_id)
+    if not scene or scene.project_id!=run.project_id: raise ValueError('Scene is not confirmed')
+    if run.source.get('branch_id') is not None:
+        head,accepted_id=_branch_head(db,run,intent)
+    else:
+        head=_main_head(db,run.project_id,run.scene_id); accepted_id=scene.accepted_revision_id
+        if not head or accepted_id!=head.accepted_revision_id:
+            raise ValueError('Accepted scene head is not confirmed')
+    if accepted_id is not None:
+        accepted=db.get(literature.Revision,accepted_id)
         if not accepted or accepted.scene_id!=run.scene_id or accepted.sha256!=literature.digest(accepted.text):
             raise ValueError('Accepted scene revision is invalid')
     primary=run.routing.get('bindings',{}).get(role)
@@ -261,7 +277,7 @@ def start_attempt(db,run,fence,role,binding):
     if binding not in choices: raise ValueError('Scene stage binding is not authorized')
     value={'method':'scene-stage-start-v1','project_id':run.project_id,'run_id':run.id,'scene_id':run.scene_id,
            'fence':fence,'stage_index':run.stage,'role':role,'intent_id':intent.id,'intent_hash':intent.intent_hash,
-           'body_hash':run.body_hash,'accepted_revision_id':scene.accepted_revision_id,
+           'body_hash':run.body_hash,'accepted_revision_id':accepted_id,
            'source':copy.deepcopy(run.source),'routing':copy.deepcopy(run.routing),
            'binding':copy.deepcopy(binding),'predecessor_snapshot':copy.deepcopy(run.steps)}
     return _append(db,run.project_id,run.id,fence,'start',value)
@@ -365,8 +381,13 @@ def wire(run_id, fence, value):
             or run.routing!=plan.data.get('routing') or run.steps!=plan.data.get('predecessor_snapshot')
             or _current_pipeline_source(db,run)!=run.source):
             raise ValueError('Scene stage source changed before transport')
-        scene=db.get(literature.Scene,run.scene_id); head=_main_head(db,run.project_id,run.scene_id)
-        if (not scene or not head or scene.accepted_revision_id!=plan.data.get('accepted_revision_id')
+        scene=db.get(literature.Scene,run.scene_id)
+        if run.source.get('branch_id') is not None:
+            intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
+            head,accepted_id=_branch_head(db,run,intent)
+        else:
+            head=_main_head(db,run.project_id,run.scene_id); accepted_id=scene.accepted_revision_id if scene else None
+        if (not scene or not head or accepted_id!=plan.data.get('accepted_revision_id')
             or head.accepted_revision_id!=plan.data.get('accepted_revision_id')):
             raise ValueError('Accepted scene head changed before transport')
         if not archive_receipt_lock(db,plan.project_id,wait=False):
@@ -381,7 +402,11 @@ def wire(run_id, fence, value):
             raise ValueError('Scene stage transport builder changed')
         if guarded:
             from . import scene_specialist_provenance
-            if run.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1' and plan.data.get('role')=='extractor':
+            if run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1' and plan.data.get('role')=='writer':
+                from . import scene_branch_contract
+                intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
+                predecessors=bool(intent and run.stage==0 and scene_branch_contract.current(db,run,intent.intent.get('branch_ancestry')))
+            elif run.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1' and plan.data.get('role')=='extractor':
                 from . import scene_pipeline_preflight, scene_resume
                 predecessors=scene_pipeline_preflight.extraction_allowed(db,run) is True
                 row=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==run.id))
@@ -446,7 +471,8 @@ def receipt_in_transaction(db,run_id,fence,raw,*,wait):
         wire_id,wire_hash=route.id,route.data_hash
     from . import specialist_source_guard
     if (specialist_source_guard.required(plan.data.get('routing'),plan.data.get('role'))
-        and not (plan.data.get('role') in {'extractor','continuity_reviewer'} and plan.data.get('routing',{}).get('review_extractor_guard_method')=='review-extractor-source-fence-v1')):
+        and not (plan.data.get('role') in {'extractor','continuity_reviewer'} and plan.data.get('routing',{}).get('review_extractor_guard_method')=='review-extractor-source-fence-v1')
+        and not (plan.data.get('role')=='writer' and plan.data.get('routing',{}).get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1')):
         specialist_source_guard.complete(db,plan,route)
     _append(db,plan.project_id,run_id,fence,'receipt',{'method':'scene-stage-receipt-v1',
             'plan_id':plan.id,'plan_hash':plan.data_hash,'dispatch_id':delivery.id,
@@ -830,7 +856,17 @@ def capture_writer_transition(db, run, fence, record, before_source, before_acce
     before=db.get(literature.Revision,before_source.get('scene_revision_id'))
     after=db.get(literature.Revision,record.get('result_revision_id'))
     scene=db.get(literature.Scene,run.scene_id)
-    head=_main_head(db,run.project_id,run.scene_id)
+    branch_id=before_source.get('branch_id')
+    if branch_id is not None:
+        intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
+        head,accepted_id=_branch_head(db,run,intent)
+        scope_ok=(accepted_id==before_accepted and run.source.get('branch_id')==branch_id)
+        method='scene-branch-writer-transition-candidate-v1'
+    else:
+        head=_main_head(db,run.project_id,run.scene_id)
+        scope_ok=(bool(scene and head) and scene.accepted_revision_id==before_accepted
+                  and scene.revision_id==after.id and head.accepted_revision_id==before_accepted)
+        method='scene-writer-transition-candidate-v1'
     if (plan.data.get('role')!='writer' or plan.data.get('source')!=before_source
         or response.project_id!=run.project_id or response.data.get('plan_id')!=plan.id
         or response.data.get('plan_hash')!=plan.data_hash or response.data.get('dispatch_id')!=delivery.id
@@ -842,14 +878,13 @@ def capture_writer_transition(db, run, fence, record, before_source, before_acce
         or before.scene_id!=run.scene_id or after.scene_id!=run.scene_id or after.parent_id!=before.id
         or before.sha256!=literature.digest(before.text) or after.sha256!=literature.digest(after.text)
         or after.text!=record.get('output') or run.source.get('scene_revision_id')!=after.id
-        or run.source.get('text')!=after.text or scene.accepted_revision_id!=before_accepted
+        or run.source.get('text')!=after.text or not scope_ok
         or plan.data.get('accepted_revision_id')!=before_accepted
-        or scene.revision_id!=after.id or not head or head.draft_revision_id!=after.id
-        or head.accepted_revision_id!=before_accepted or before_source.get('branch_id') is not None
+        or not head or head.draft_revision_id!=after.id or head.accepted_revision_id!=before_accepted
         or not verified_writer_fields(before_source,run.source,before,after,record)
         or stable_writer_context(before_source)!=stable_writer_context(run.source)):
         raise ValueError('Writer draft transition is not supported by its receipt')
-    value={'method':'scene-writer-transition-candidate-v1','status':'unverified_candidate',
+    value={'method':method,'status':'unverified_candidate',
            'project_id':run.project_id,'scene_id':run.scene_id,'run_id':run.id,'fence':fence,
            'plan_id':plan.id,'plan_hash':plan.data_hash,'receipt_id':response.id,'receipt_hash':response.data_hash,
            'before_revision_id':before.id,'after_revision_id':after.id,'before_source':copy.deepcopy(before_source),
