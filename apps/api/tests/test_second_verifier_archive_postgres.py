@@ -28,7 +28,14 @@ def test_second_verifier_and_local_report_archive_roundtrip(trace_job,monkeypatc
         assert len(verifiers)==len(finals)==1 and verifiers[0]['transport']=='test'
         report_id=finals[0]['output']['id']
         assert finals[0]['output']['revision_id']==revision
-        assert db.get(literature.Scene,run.scene_id).accepted_revision_id is None
+        report_status=finals[0]['status']
+        assert report_status in {'PASS','FAIL','INCONCLUSIVE'}
+        scene=db.get(literature.Scene,run.scene_id)
+        assert scene.accepted_revision_id is None
+        assert scene.revision_id==(revision if run.status=='succeeded' and report_status=='PASS'
+                                   else run.routing['provisional_base'])
+        print(f'Synthetic final report: {report_status}; run: {run.status}; '
+              f'draft promoted: {scene.revision_id==revision}; accepted: False; transport: test')
     archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert archive.status_code==200,archive.text
     with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
