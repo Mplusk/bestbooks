@@ -36,4 +36,4 @@ jobs:
         working-directory: apps/api
         run: |
           .venv/bin/python -c 'import psycopg; psycopg.connect("postgresql://bookfactory:local-test-only@localhost:5432/bookfactory", autocommit=True).execute("CREATE EXTENSION IF NOT EXISTS vector")'
-          timeout -s INT -k 10s 180s .venv/bin/python -m pytest -vv -s tests/test_semantic_auto_compare.py::test_pg_fake_pass_reports_do_not_create_task
+          timeout -s INT -k 10s 180s .venv/bin/python -m pytest -vv -s tests/test_semantic_auto_compare.py::test_pg_two_schedulers_queue_once_and_unknown_pair_never_replayed
