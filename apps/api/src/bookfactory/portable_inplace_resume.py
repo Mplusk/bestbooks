@@ -26,7 +26,7 @@ def shape(value,project_id):
         'source_hash','routing_hash','steps_hash','key_hash','source','routing','steps'}
     if (value.get('project_id')!=project_id or not isinstance(s,dict) or set(s)!=expected
         or s.get('method')!=METHOD or s.get('project_id')!=project_id or s.get('run_id')!=value.get('run_id')
-        or type(value.get('stage')) is not int or (value['stage'] not in range(1,15) and value['stage'] not in (21,22,23))
+        or type(value.get('stage')) is not int or value['stage'] not in range(1,24)
         or type(value.get('fence')) is not int or value['fence']<0
         or s.get('stage')!=value['stage'] or s.get('fence')!=value['fence'] or s.get('key_hash')!=value.get('key_hash')
         or not isinstance(value.get('id'),str) or not value['id'] or not isinstance(value.get('run_id'),str)
@@ -58,14 +58,20 @@ def shape(value,project_id):
     second_review=(sequence==NEXT_SEQUENCE and value['stage'] in NEXT_RESUME_STAGES and s['source'].get('branch_id') is None
                    and s['routing'].get('provisional_base') is not None
                    and s['routing'].get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1')
-    if second_review:
+    from .portable_early_second_resume import STAGES as EARLY_STAGES
+    stage=value['stage']
+    early_sequence=NEXT_SEQUENCE[:stage+1] if stage in (15,16,17) else NEXT_SEQUENCE
+    early_review=(stage in EARLY_STAGES and sequence==early_sequence and sequence[stage]==EARLY_STAGES[stage]
+                  and s['source'].get('branch_id') is None and s['routing'].get('provisional_base') is not None
+                  and s['routing'].get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1')
+    if second_review or early_review:
         from types import SimpleNamespace
         from .scene_resume import delivery_problem
         if delivery_problem(SimpleNamespace(status='paused_user',error=None,steps=s['steps'])) is not None:
             raise ValueError('История доставки продолжения не подтверждена')
     pending_editor=sequence==EDIT_SEQUENCE[:8] and value['stage']==7
     pending_original=sequence==ORIGINAL_SEQUENCE[:9] and value['stage']==8
-    if (not isinstance(sequence,list) or not (writer or expert_writer or initial or review or edited or pending_editor or pending_original or second_review)
+    if (not isinstance(sequence,list) or not (writer or expert_writer or initial or review or edited or pending_editor or pending_original or second_review or early_review)
         or len(s['steps'])!=value['stage'] or any(not isinstance(step,dict) or step.get('role')!=sequence[i]
             or step.get('stage_index')!=i or step.get('status')!='succeeded' or step.get('error') is not None
             for i,step in enumerate(s['steps']))):
@@ -98,6 +104,9 @@ def verify(value,project_id,revisions,history,reports=None):
     def entries(kind):
         return [entry for group in groups for entry in group.get('entries',[])
                 if isinstance(entry,dict) and entry.get('kind')==kind]
+    from .portable_early_second_resume import STAGES as EARLY_STAGES, verify as verify_early
+    if stage in EARLY_STAGES:
+        return verify_early(value,project_id,revisions,history,reports)
     from .scene_edit_resume import NEXT_SEQUENCE, NEXT_RESUME_STAGES
     if s['routing'].get('sequence')==NEXT_SEQUENCE and stage in NEXT_RESUME_STAGES:
         from .archive_next_cycle import verify_after_second_edit

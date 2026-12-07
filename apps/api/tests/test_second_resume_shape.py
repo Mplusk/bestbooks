@@ -24,7 +24,7 @@ def test_only_explicit_review_stages_have_a_valid_shape(stage):
     assert portable_inplace_resume.shape(decision(stage),'project')
 
 
-@pytest.mark.parametrize('stage',[19,20,24])
+@pytest.mark.parametrize('stage',[24])
 def test_other_second_cycle_stages_remain_closed(stage):
     with pytest.raises(ValueError): portable_inplace_resume.shape(decision(stage),'project')
 
