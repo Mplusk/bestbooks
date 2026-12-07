@@ -171,6 +171,12 @@ def attach(db: Session, run):
            'body_hash':run.body_hash,'initial_source':copy.deepcopy(run.source),
            'initial_routing':copy.deepcopy(run.routing), 'source_hash':literature.manifest_hash(run.source),
            'routing_hash':literature.manifest_hash(run.routing)}
+    if run.routing.get('editor_regression_guard_method')==scene_editor_resume.GUARD_METHOD:
+        from . import editor_ancestry, jobs
+        if (not specialist_source_guard.lock(db,run.project_id)
+            or jobs.current_run_source(db,run)!=run.source):
+            raise ValueError('Не подтверждён источник редакторской истории')
+        value['editor_ancestry']=editor_ancestry.capture(db,run.project_id,run.scene_id,run.source['scene_revision_id'])
     if run.source.get('branch_id') is not None:
         from . import scene_branch_contract
         if run.routing.get('scene_branch_pipeline')!=scene_branch_contract.METHOD:
