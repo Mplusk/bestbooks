@@ -24,10 +24,10 @@ def archived_stage_manifest(payload):
             if entry['kind']=='scene_stage_evidence' and 'archived_scene_stage_evidence' in entry['data']}
 
 
-@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,8,9,10,11,12,13])
+@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139,8,9,10,11,12,13])
 def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target,request):
     case=target
-    guarded=70<=target<=135
+    guarded=70<=target<=139
     if guarded:
         target=7 if case<=79 or case==94 or case>=96 else 13 if case==95 else 12 if case>=86 else case-72
         if trace_job[1].kw['bind'].dialect.name!='postgresql': pytest.skip('requires PostgreSQL triggers')
@@ -72,7 +72,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
         monkeypatch.setattr(scene_editor_resume,'ENABLED',case!=94)
         if case>=97:
             monkeypatch.setattr(scene_editor_resume,'ORIGINAL_AVAILABLE',True)
-        if case in {104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135}:
+        if case in {104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139}:
             monkeypatch.setattr(scene_editor_resume,'NEXT_AVAILABLE',True)
     if case>=80:
         # Diagnostic names and exception types only; all transport is synthetic.
@@ -173,10 +173,10 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             if contract=='extraction':
                 output={'facts':[{'subject':'Тим','predicate':'помахал','value':'лапой',
                                   'quote':'Тим приветливо помахал лапой.','modality':'narrated_observation'}]
-                        if case in {115,116,117,118,119,120,121,122,123,124,125,126,128,129,130,131,132,133,134,135} and calls.count('selected')==3 else []}
+                        if case in {115,116,117,118,119,120,121,122,123,124,125,126,128,129,130,131,132,133,134,135,136,137,138,139} and calls.count('selected')==3 else []}
             elif contract=='editor':
                 output={'edits':[{'original':'Почтальон поправил сумку','replacement':'Почтальон поправил ремешок сумки'}]
-                        if case in {105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135} and calls.count('editor')==2 else [{'original':'маленький фонарь','replacement':'фонарь'}]}
+                        if case in {105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139} and calls.count('editor')==2 else [{'original':'маленький фонарь','replacement':'фонарь'}]}
             elif contract=='regression':
                 pair=json.loads(payload)
                 second=candidate.replace('Почтальон поправил сумку','Почтальон поправил ремешок сумки')
@@ -318,7 +318,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                 with factory() as db:
                     run=db.get(jobs.Run,run_id)
                     if run.status!='queued': break
-            if case in {103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135}:
+            if case in {103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139}:
                 with factory() as db:
                     run=db.get(jobs.Run,run_id)
                     assert run.stage==15 and run.status=='queued',(run.stage,run.status,run.error,calls)
@@ -388,7 +388,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                         evidence=db.scalars(select(proof.SceneStageEvidence).where(
                             proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.kind=='edit_candidate')).all()
                         assert len(evidence)==2
-                        if case in {106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135}:
+                        if case in {106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139}:
                             from bookfactory import scene_editor_resume
                             assert scene_editor_resume.next_candidate(db,stopped)
                             saved=stopped.steps; changed=copy.deepcopy(saved)
@@ -396,27 +396,27 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                             assert not scene_editor_resume.next_candidate(db,stopped)
                             stopped.steps=saved
                 assert calls.count('editor')==(1 if case==103 else 2)
-                if case in {104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135}:
+                if case in {104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139}:
                     jobs.execute.run(run_id)
                     assert calls.count('editor')==2
-                    if case in {107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135}:
+                    if case in {107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139}:
                         with factory() as db:
                             continued=db.get(jobs.Run,run_id)
                             assert continued.status=='queued' and continued.stage==17,(continued.status,continued.error,calls)
                             assert continued.routing['sequence'][17]=='regression_original'
                             assert continued.steps[-1]['regression']['status']=='PENDING'
                             assert db.get(literature.Scene,scene).revision_id==continued.routing['provisional_base']
-                            if case in {108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135}:
+                            if case in {108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139}:
                                 from bookfactory import scene_editor_resume
                                 assert scene_editor_resume.next_original_candidate(db,continued)
-                                if case in {109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135}:
+                                if case in {109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139}:
                                     portable_proof=scene_editor_resume.next_original_candidate(db,continued,return_proof=True)
                                 saved=continued.steps; changed=copy.deepcopy(saved)
                                 changed[-1]['regression']['status']='PASS'; continued.steps=changed
                                 assert not scene_editor_resume.next_original_candidate(db,continued)
                                 continued.steps=saved
                         assert calls.count('regression')==3
-                        if case in {109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135}:
+                        if case in {109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139}:
                             jobs.execute.run(run_id)
                             with factory() as db:
                                 continued=db.get(jobs.Run,run_id)
@@ -490,7 +490,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                     assert rejected.get(P+f'/projects/{project}').status_code==404
                                 finally:
                                     rejected.close();engine.dispose()
-                            if case in {110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135}:
+                            if case in {110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139}:
                                 with factory() as db:
                                     ready=db.get(jobs.Run,run_id)
                                     assert scene_edit_provenance.valid_second_edit_transition(db,ready)
@@ -521,7 +521,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                         with lqe_edits.provisional(db,ready):
                                             assert scene_edit_provenance.valid_second_extractor_boundary(db,ready,provisional_scope=True)
                                 assert calls.count('regression')==4
-                                if case in {113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135}:
+                                if case in {113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139}:
                                     jobs.execute.run(run_id)
                                     with factory() as db:
                                         ready=db.get(jobs.Run,run_id)
@@ -540,7 +540,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                             assert len(extracted)==3
                                             current=[row for row in extracted if row.fence==ready.fence]
                                             assert len(current)==1 and current[0].data['record']['revision_id']==ready.source['scene_revision_id']
-                                            if case in {115,116,117,118,119,120,121,122,123,124,125,126,128,129,130,131,132,133,134,135}:
+                                            if case in {115,116,117,118,119,120,121,122,123,124,125,126,128,129,130,131,132,133,134,135,136,137,138,139}:
                                                 ids=ready.steps[-1]['extraction']['ids']; assert len(ids)==1
                                                 fact=db.get(literature.Fact,ids[0]); revision=db.get(literature.Revision,ready.source['scene_revision_id'])
                                                 assert fact.status=='proposal' and fact.source_revision_id==revision.id
@@ -572,7 +572,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                             assert archived_stage_manifest(repeated.content)==archived_stage_manifest(archive.content)
                                         finally:
                                             restored.close();engine.dispose()
-                                    if case in {117,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135}:
+                                    if case in {117,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139}:
                                         with factory() as db:
                                             ready=db.get(jobs.Run,run_id)
                                             previous=scene_edit_provenance.valid_second_extraction_predecessor(db,ready,return_proof=True)
@@ -621,7 +621,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                                 ready=db.get(jobs.Run,run_id)
                                                 with lqe_edits.provisional(db,ready):
                                                     assert scene_edit_provenance.valid_second_continuity_predecessor(db,ready,provisional_scope=True)
-                                        if case in {121,122,123,124,125,126,127}:
+                                        if case in {121,122,123,124,125,126,127,136,137,138,139}:
                                             with factory() as db:
                                                 ready=db.get(jobs.Run,run_id)
                                                 assert scene_edit_provenance.valid_second_continuity_predecessor(db,ready)
@@ -771,6 +771,69 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                                         assert archived_stage_manifest(repeated.content)==archived_stage_manifest(archive.content)
                                                     finally:
                                                         restored.close();engine.dispose()
+                                        if case in {136,137,138,139}:
+                                            if case in {137,139}:
+                                                jobs.execute.run(run_id)
+                                                with factory() as db:
+                                                    ready=db.get(jobs.Run,run_id)
+                                                    assert ready.status=='queued' and ready.stage==23,(ready.status,ready.error,calls)
+                                            target_stage=22 if case in {136,138} else 23
+                                            with factory() as db:
+                                                ready=db.get(jobs.Run,run_id)
+                                                assert ready.stage==target_stage
+                                                before_evidence={row.id:(row.fence,row.kind,row.data_hash) for row in
+                                                    db.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id)).all()}
+                                                before_runs=set(db.scalars(select(jobs.Run.id).where(jobs.Run.project_id==project)).all())
+                                            assert client.post(P+f'/jobs/{run_id}/pause').status_code==200
+                                            availability=client.get(P+f'/jobs/{run_id}/resume-here')
+                                            assert availability.status_code==200 and availability.json()['available'] is True,availability.text
+                                            attempted=len(calls); key=f'second-literary-{target_stage}'
+                                            resumed=client.post(P+f'/jobs/{run_id}/resume-here/{target_stage}',headers={'Idempotency-Key':key})
+                                            assert resumed.status_code==202 and resumed.json()['id']==run_id,resumed.text
+                                            replay=client.post(P+f'/jobs/{run_id}/resume-here/{target_stage}',headers={'Idempotency-Key':key})
+                                            assert replay.status_code==202 and replay.json()['id']==run_id and len(calls)==attempted
+                                            if case in {138,139}:
+                                                with factory() as db: base=db.get(literature.Scene,scene).revision_id
+                                                if case==138:
+                                                    changed=client.put(P+f'/projects/{project}/scenes/{scene}',json={'text':'Другой текст.','expected_revision_id':base})
+                                                    assert changed.status_code==200,changed.text
+                                                else:
+                                                    with factory.begin() as db: db.get(providers.Connection,connection_id).generation+=1
+                                                jobs.execute.run(run_id)
+                                                with factory() as db:
+                                                    stopped=db.get(jobs.Run,run_id)
+                                                    assert stopped.status=='paused_stale',(stopped.status,stopped.error)
+                                                    head=db.get(literature.Scene,scene).revision_id
+                                                    assert (head!=base) if case==138 else (head==base)
+                                                assert len(calls)==attempted
+                                            if case in {136,137}:
+                                                jobs.execute.run(run_id)
+                                                with factory() as db:
+                                                    ready=db.get(jobs.Run,run_id)
+                                                    expected_role='quality' if case==136 else 'quality_verifier'
+                                                    done=[step for step in ready.steps if step.get('role')==expected_role and step.get('stage_index')==target_stage]
+                                                    assert len(done)==1 and done[0].get('status')=='succeeded',(ready.status,ready.error,calls)
+                                                    if case==136: assert ready.status=='queued' and ready.stage==23
+                                                    else:
+                                                        final=[step for step in ready.steps if step.get('role')=='final_validate']
+                                                        assert len(final)==1 and final[0].get('status')=='INCONCLUSIVE' and ready.status=='paused_review'
+                                                    assert db.get(literature.Scene,scene).revision_id==ready.routing['provisional_base']
+                                                    after={row.id:(row.fence,row.kind,row.data_hash) for row in
+                                                        db.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id)).all()}
+                                                    assert all(after.get(key)==value for key,value in before_evidence.items())
+                                                    assert set(db.scalars(select(jobs.Run.id).where(jobs.Run.project_id==project)).all())==before_runs
+                                                archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                                                assert archive.status_code==200,archive.text
+                                                from test_restore_original_ids import client_for,post_archive
+                                                restored,engine=client_for(tmp_path/f'second-literary-{target_stage}.db')
+                                                try:
+                                                    imported=post_archive(restored,archive.content)
+                                                    assert imported.status_code==201,imported.text
+                                                    repeated=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                                                    assert repeated.status_code==200,repeated.text
+                                                    assert archived_stage_manifest(repeated.content)==archived_stage_manifest(archive.content)
+                                                finally:
+                                                    restored.close();engine.dispose()
                                         if case==119:
                                             # Synthetic transport; a restored archive is inert and
                                             # retains original evidence and historical IDs.
