@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import literature
 from .lqe_metrics import analyze_text
-from .lqe_regression import blind_pair, evaluate_pair
+from .lqe_regression import blind_pair, evaluate_pinned_pair
 
 EDIT_PROMPT = """Предложи только точечные замены для существенных подтверждённых замечаний.
 Для каждой замены укажи дословную уникальную цитату original из замечания и replacement.
@@ -468,36 +468,17 @@ def compare(db, run, record):
     if edit.get("role") != "author_proposal" and not different_models(record, edit):
         report.update(status="REVIEW", reasons=["Нужна независимая модель проверки"])
         return report
-    verdict = evaluate_pair(
+    verdict = evaluate_pinned_pair(
         lineage(db, run)[ref],
         edit["candidate"],
         edit["targets"],
+        edit.get("target_quotes", []),
         edit["labels"][role],
         record["output"],
-        uncertainty=values.get("lqe_uncertainty", 2),
+        target_source=run.source["text"],
         require_fix=local,
-        weights=values.get("lqe_weights"),
-        thresholds=values.get("lqe_thresholds"),
-        minimum=values.get("lqe_minimum", 90),
+        policy=values,
     )
-    if local and verdict["status"] == "PASS":
-        old = run.source["text"]
-        side = "quote_b" if edit["labels"][role] == "A" else "quote_a"
-        for item in record["output"]["targets"]:
-            q = edit["target_quotes"][item["index"]]
-            evidence = item[side]
-            start, other = old.find(q), old.find(evidence)
-            if (
-                start < 0
-                or start != old.rfind(q)
-                or start >= other + len(evidence)
-                or other >= start + len(q)
-            ):
-                verdict.update(
-                    status="INCONCLUSIVE",
-                    reasons=["Цитата критика не подтверждает исходное замечание"],
-                )
-                break
     report["comparisons"].append(
         {
             "reference_revision_id": ref,

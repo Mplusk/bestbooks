@@ -5,7 +5,7 @@ import os
 import pytest
 
 from bookfactory.lqe_metrics import DEFAULT_WEIGHTS
-from bookfactory.lqe_regression import DIMENSIONS, PairReview, blind_pair, evaluate_pair
+from bookfactory.lqe_regression import DIMENSIONS, PairReview, blind_pair, evaluate_pair, evaluate_pinned_pair
 
 
 def defect(text, criterion="narrative", severity="LOW"):
@@ -56,6 +56,21 @@ def review():
 
 def verdict(data, **options):
     return evaluate_pair(OLD, NEW, TARGETS, "B", data, **options)
+
+
+def test_pinned_verdict_checks_original_finding_overlap_without_weakening_original_comparison():
+    data=review()
+    data['targets'][0]['quote_a']='Снег снег'
+    result=evaluate_pinned_pair(OLD,NEW,TARGETS,['Снег снег'],'B',data,
+                                target_source=OLD,require_fix=True,policy={})
+    assert result['status']=='PASS'
+    missing=evaluate_pinned_pair(OLD,NEW,TARGETS,['Тук-тук'],'B',data,
+                                 target_source=OLD,require_fix=True,policy={})
+    assert missing['status']=='INCONCLUSIVE'
+    assert 'не подтверждает' in missing['reasons'][0]
+    baseline=evaluate_pinned_pair(OLD,NEW,TARGETS,['Тук-тук'],'B',data,
+                                  target_source=OLD,require_fix=False,policy={})
+    assert baseline['status']=='PASS'
 
 
 @pytest.mark.parametrize("label", ["A", "B"])

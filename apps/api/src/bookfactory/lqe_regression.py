@@ -227,6 +227,30 @@ def evaluate_pair(
         }
 
 
+def evaluate_pinned_pair(reference, candidate, targets, target_quotes, candidate_label, review,
+                         *, target_source, require_fix, policy):
+    """One deterministic verdict for live and archived comparison evidence."""
+    result=evaluate_pair(reference,candidate,targets,candidate_label,review,
+        uncertainty=policy.get('lqe_uncertainty',2),require_fix=require_fix,
+        weights=policy.get('lqe_weights'),thresholds=policy.get('lqe_thresholds'),
+        minimum=policy.get('lqe_minimum',90))
+    if not require_fix or result.get('status')!='PASS':
+        return result
+    side='quote_b' if candidate_label=='A' else 'quote_a'
+    try:
+        for item in review['targets']:
+            quote=target_quotes[item['index']]; evidence=item[side]
+            start,offset=target_source.find(quote),target_source.find(evidence)
+            if (start<0 or start!=target_source.rfind(quote)
+                or start>=offset+len(evidence) or offset>=start+len(quote)):
+                return {**result,'status':'INCONCLUSIVE',
+                        'reasons':['Цитата критика не подтверждает исходное замечание']}
+    except (ValueError,TypeError,KeyError,IndexError,AttributeError):
+        return {**result,'status':'INCONCLUSIVE',
+                'reasons':['Цитата критика не подтверждает исходное замечание']}
+    return result
+
+
 def _evaluate(
     reference,
     candidate,
