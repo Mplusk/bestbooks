@@ -97,3 +97,40 @@ def test_adapted_prompt_over_budget_is_recorded_and_never_sent(monkeypatch):
         with pytest.raises(jobs.SemanticPreflightNotSent,match='context_overflow_required'):
             jobs.call(binding,SimpleNamespace(provider='ollama'),'regression_previous',pair,'',[],config)
     assert not calls and len(receipts)==1 and receipts[0]['within_limit'] is False
+
+
+def test_worker_classifies_recorded_preflight_overflow_without_network(trace_job,monkeypatch):
+    from sqlalchemy import select
+    from bookfactory import scene_stage_evidence as proof, providers
+    from test_private_workspace import P
+    client,factory,project,connection_id,old_id,_=trace_job
+    with factory.begin() as db:
+        scene=db.get(jobs.Run,old_id).scene_id
+        db.get(providers.Catalog,(connection_id,'selected')).input_limit=1024
+    monkeypatch.setattr(proof,'ENABLED',True)
+    calls=[]
+    class Adapter:
+        attempt_log=[]
+        def close(self): pass
+        def generate(self,model,family,instruction,payload,limit,schema,**kwargs):
+            self.on_semantic_wire('openai_responses',instruction,payload,schema,{})
+            calls.append('network')
+            raise AssertionError('preflight should stop before transport')
+    monkeypatch.setattr(jobs,'adapter',lambda _:Adapter())
+    created=client.post(P+'/jobs',json={'project_id':project,'scene_id':scene,'kind':'review',
+        'scene_pipeline':'local-preflight-v1'})
+    assert created.status_code==202,created.text
+    run_id=created.json()['id']; jobs.execute.run(run_id); jobs.execute.run(run_id)
+    with factory() as db:
+        run=db.get(jobs.Run,run_id)
+        assert run.status=='paused_provider' and run.error=='context_overflow_required', (run.status,run.error)
+        wire=db.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                        proof.SceneStageEvidence.kind=='wire'))
+        assert wire and wire.data['wire']['within_limit'] is False
+        assert not db.scalar(select(proof.SceneStageEvidence.id).where(proof.SceneStageEvidence.run_id==run_id,
+                             proof.SceneStageEvidence.kind=='receipt'))
+    assert not calls
+
+
+from test_job_model_trace import trace_job  # noqa:F401,E402
+from test_private_workspace import site  # noqa:F401,E402

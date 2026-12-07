@@ -25,6 +25,8 @@
 | POST | `/api/v1/jobs/{id}/batch-writer-recovery` | Batch Writer Attestation |
 | GET | `/api/v1/jobs/{id}/events` | Events |
 | GET | `/api/v1/jobs/{id}/issues` | Job Issues |
+| GET | `/api/v1/jobs/{id}/specialist-source-recovery` | Specialist Source Recovery |
+| POST | `/api/v1/jobs/{id}/specialist-source-recovery` | Specialist Source Attestation |
 | POST | `/api/v1/jobs/{id}/{action}` | Action |
 | POST | `/api/v1/jobs/{run_id}/resume-from/{stage_index}` | Resume |
 | GET | `/api/v1/jobs/{run_id}/resume-here` | Resume Availability |

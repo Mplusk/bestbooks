@@ -2,6 +2,7 @@
 import copy
 import io
 import json
+import os
 import zipfile
 import pytest
 from sqlalchemy import select
@@ -24,6 +25,11 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
             'responses/structured':{'result':'supported','generation':1},'resolved/responses':'version-aud'}))
         db.add(providers.Catalog(connection_id=connection_id,model='writer',name='writer',raw={},methods=[],probes={
             'responses/stream':{'result':'supported','generation':1},'resolved/responses':'version-writer'}))
+        # The synthetic models represent a 64k input window. The production
+        # conservative 16k fallback is too small for this full test prompt.
+        db.flush()
+        for item in db.scalars(select(providers.Catalog).where(providers.Catalog.connection_id==connection_id)):
+            item.input_limit=64000
         routed=copy.deepcopy(bindings); routed['linguist']={'connection_id':connection_id,'model':'ling'}
         routed['audience_expert']={'connection_id':connection_id,'model':'aud'}
         routed['writer']={'connection_id':connection_id,'model':'writer'}
@@ -37,6 +43,23 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
     monkeypatch.setattr(scene_writer_provenance,'ENABLED',True)
     monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:isinstance(receipt,dict) and receipt.get('transport')=='test')
     monkeypatch.setattr(specialist,'ENABLED',True)
+    from bookfactory import specialist_source_guard
+    guarded_pg=os.getenv('BOOKFACTORY_TEST_SPECIALIST_GUARD')=='true'
+    transport_errors=[]
+    if guarded_pg:
+        from test_specialist_source_guard_postgres import install
+        install(factory,monkeypatch)
+        for name in ('wire','receipt'):
+            original=getattr(proof,name)
+            def observe(*args,_original=original,_name=name,**kwargs):
+                try: return _original(*args,**kwargs)
+                except Exception as exc:
+                    transport_errors.append((_name,type(exc).__name__,str(exc)))
+                    raise
+            monkeypatch.setattr(proof,name,observe)
+    else:
+        # Legacy fixture does not invoke adapter wire hooks.
+        monkeypatch.setattr(specialist_source_guard,'required',lambda *_:False)
     class Transport:
         attempt_log=[]
         calls=0
@@ -44,6 +67,9 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
         def count_tokens(self,*args): return 1
         def generate(self,model,family,*args,**kwargs):
             Transport.calls+=1
+            if guarded_pg:
+                # Exercise the actual pre-network hook with synthetic data.
+                self.on_semantic_wire('openai_responses',args[0],args[1],args[3],{})
             if change_in_flight!='none' and Transport.calls==6:
                 try:
                     with factory() as db:
@@ -81,7 +107,7 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
     for _ in range(4): jobs.execute.run(run_id)
     with factory() as db:
         run=db.get(jobs.Run,run_id)
-        assert run.stage==4 and run.routing['sequence'][4]=='linguist', (run.status,run.error)
+        assert run.stage==4 and run.routing['sequence'][4]=='linguist', (run.status,run.error,transport_errors)
         assert specialist.valid_predecessors(db,run,run.fence+1,require_current=True)
     # Execute through the ordinary worker with a synthetic transport. A later
     # specialist or quality node must verify the whole persisted receipt.
@@ -137,12 +163,22 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
     # Test-only direct SQL simulates missing evidence in a disposable SQLite
     # database. The predicate must fail closed even if history is tampered.
     from sqlalchemy import delete
-    with factory() as db:
-        run=db.get(jobs.Run,run_id)
-        db.execute(delete(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
-                   proof.SceneStageEvidence.kind=='special_result'))
-        assert not specialist.valid_predecessors(db,run,run.fence+1,require_current=True)
-        db.rollback()
+    if guarded_pg:
+        # Migration forbids direct tampering; the exported archive is tested
+        # separately above without disabling this production protection.
+        from sqlalchemy.exc import DBAPIError
+        with factory() as db:
+            with pytest.raises(DBAPIError):
+                db.execute(delete(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                           proof.SceneStageEvidence.kind=='special_result'))
+            db.rollback()
+    else:
+        with factory() as db:
+            run=db.get(jobs.Run,run_id)
+            db.execute(delete(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                       proof.SceneStageEvidence.kind=='special_result'))
+            assert not specialist.valid_predecessors(db,run,run.fence+1,require_current=True)
+            db.rollback()
     with factory.begin() as db:
         run=db.get(jobs.Run,run_id); report_id=run.steps[2]['validation_id']
         db.get(literature.Validation,report_id).coverage={'tampered':True}

@@ -356,6 +356,10 @@ def wire(run_id, fence, value):
                           .with_for_update(skip_locked=True).execution_options(populate_existing=True))
         run=db.scalar(select(jobs.Run).where(jobs.Run.id==run_id)
                       .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        from . import specialist_source_guard
+        guarded=bool(run and specialist_source_guard.required(run.routing,plan.data.get('role')))
+        if guarded and not specialist_source_guard.lock(db,plan.project_id):
+            raise ValueError('Specialist source guard unavailable or busy')
         if (not project or project.status!='active' or not run or run.status!='running' or run.fence!=fence
             or not scene_pipeline_intent.valid(db,run) or run.source!=plan.data.get('source')
             or run.routing!=plan.data.get('routing') or run.steps!=plan.data.get('predecessor_snapshot')
@@ -375,9 +379,20 @@ def wire(run_id, fence, value):
         verify_wire(value,literature.manifest_hash(value),mapping)
         if value.get('request_builder_sha256')!=plan.data.get('request_builder_sha256'):
             raise ValueError('Scene stage transport builder changed')
-        _append(db,plan.project_id,run_id,fence,'wire',{'method':'scene-stage-wire-v1',
+        if guarded:
+            from . import scene_specialist_provenance
+            if (not specialist_source_guard.current_binding(db,plan.data.get('binding'),plan.data.get('role'))
+                or not scene_specialist_provenance.valid_predecessors(db,run,fence,require_current=True)):
+                raise ValueError('Specialist predecessor changed before transport')
+        guard_id=literature.uid() if guarded and value.get('within_limit') else None
+        data={'method':'scene-stage-wire-v1',
                 'plan_id':plan.id,'plan_hash':plan.data_hash,'dispatch_id':delivery.id,
-                'dispatch_hash':delivery.data_hash,'verification':'unverified_adapter_metadata','wire':copy.deepcopy(value)})
+                'dispatch_hash':delivery.data_hash,'verification':'unverified_adapter_metadata','wire':copy.deepcopy(value)}
+        if guard_id:
+            data['source_fence']={'method':'specialist-source-fence-v1','id':guard_id,'run_id':run_id,'fence':fence}
+        wire=_append(db,plan.project_id,run_id,fence,'wire',data)
+        if guard_id:
+            specialist_source_guard.begin(db,run,wire,guard_id)
     return True
 
 
@@ -411,6 +426,9 @@ def receipt(run_id, fence, raw):
                 or not route.data.get('wire',{}).get('within_limit')):
                 raise ValueError('Scene stage transport evidence missing')
             wire_id,wire_hash=route.id,route.data_hash
+        from . import specialist_source_guard
+        if specialist_source_guard.required(plan.data.get('routing'),plan.data.get('role')):
+            specialist_source_guard.complete(db,plan,route)
         _append(db,plan.project_id,run_id,fence,'receipt',{'method':'scene-stage-receipt-v1',
                 'plan_id':plan.id,'plan_hash':plan.data_hash,'dispatch_id':delivery.id,
                 'dispatch_hash':delivery.data_hash,'wire_id':wire_id,'wire_hash':wire_hash,'response':copy.deepcopy(raw)})

@@ -1597,6 +1597,10 @@ def export_archive(
                             and transitions[0].data.get('method')=='scene-editor-transition-candidate-v1'):
                             if edit_bundle is not None: raise ValueError('Повторная история сравнения правки')
                             edit_bundle=bundle
+                        from .specialist_source_guard import archive_snapshot
+                        source_fence_history=archive_snapshot(db,bundle)
+                        if source_fence_history is not None:
+                            bundle['source_fence_history']=source_fence_history
                         history.append({'id':bundle['id'],'kind':'scene_stage_evidence',
                                         'data':{'archived_scene_stage_evidence':bundle}})
                     for step in run.steps:
@@ -2858,6 +2862,8 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                 raise ValueError('Не совпадает идентификатор истории вызова')
             key=(bundle.get('run_id'),bundle.get('fence'))
             entries=bundle.get('entries')
+            from .specialist_source_guard import verify_archive as verify_specialist_source_fence
+            verify_specialist_source_fence(bundle)
             if (not isinstance(bundle.get('run_id'),str) or type(bundle.get('fence')) is not int
                 or not isinstance(entries,list) or key in scene_stage_attempts):
                 raise ValueError('Повторная история одной попытки вызова')
