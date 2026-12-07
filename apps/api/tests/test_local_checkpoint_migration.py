@@ -38,6 +38,15 @@ def test_postgres_checkpoint_guards_are_installed_and_nonempty_downgrade_fails(p
         conn.exec_driver_sql('DROP TABLE scene_local_checkpoints')
         monkeypatch.setattr(module,'op',Operations(MigrationContext.configure(conn)))
         module.upgrade()
+    from bookfactory import scene_pipeline_preflight as local, scene_stage_evidence as proof
+    from test_scene_pipeline_postgres import seed
+    monkeypatch.setattr(proof,'ENABLED',True)
+    _,worker_id=seed(postgres,full_context=True)
+    jobs.execute.run(worker_id)
+    with postgres() as db:
+        run=db.get(jobs.Run,worker_id)
+        assert run.status=='queued' and run.stage==1
+        assert local.checkpoint_matches(db,run,run.steps[0]) and local.extraction_allowed(db,run)
     with postgres() as db:
         project=literature.create_project(literature.ProjectCreate(title='Тест'),db)['id']
         book=literature.create_book(project,literature.BookCreate(title='Книга'),db)['id']
