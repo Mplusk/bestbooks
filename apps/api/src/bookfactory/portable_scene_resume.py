@@ -140,6 +140,32 @@ def verify(value, project_id=None, revision=None):
         raise ValueError('Повреждена история возобновления')
     archive_evidence.check_sensitive(value)
     intent,source,routing=value['intent'],value['source'],value['routing']
+    if isinstance(intent,dict) and intent.get('version')=='scene-resume-extract-v3':
+        from . import scene_pipeline_preflight as local
+        fields={'version','project_id','scene_id','origin_run_id','run_id','target_stage','origin_was_paused',
+                'source_hash','routing_hash','origin_steps_hash','body_hash','instructions_hash','key_hash',
+                'prefix','extract_result_id','extract_result_hash'}
+        if (set(intent)!=fields or not isinstance(source,dict) or not scene_resume._v2_review_route(routing)
+            or literature.manifest_hash(intent)!=value['intent_hash'] or value['target_stage']!=2 or intent['target_stage']!=2
+            or type(intent['origin_was_paused']) is not bool or intent['project_id']!=value['project_id']
+            or intent['scene_id']!=source.get('scene_id') or intent['run_id']!=value['run_id']
+            or intent['origin_run_id']!=value['origin_run_id'] or value['origin_run_id']==value['run_id']
+            or intent['source_hash']!=literature.manifest_hash(source) or intent['routing_hash']!=literature.manifest_hash(routing)
+            or not isinstance(intent['prefix'],list) or len(intent['prefix'])!=2
+            or intent['prefix'][0]!=local.build(source,value['project_id'],source.get('scene_id'),0)
+            or not isinstance(intent['prefix'][1],dict) or intent['prefix'][1].get('role')!='extractor'
+            or intent['prefix'][1].get('stage_index')!=1 or intent['prefix'][1].get('status')!='succeeded'
+            or not isinstance(intent['extract_result_id'],str) or not intent['extract_result_id']
+            or (project_id is not None and value['project_id']!=project_id)):
+            raise ValueError('История переноса извлечения повреждена')
+        for key in ('source_hash','routing_hash','origin_steps_hash','body_hash','instructions_hash','key_hash','extract_result_hash'):
+            digest=intent[key]
+            if not isinstance(digest,str) or len(digest)!=64 or any(c not in '0123456789abcdef' for c in digest):
+                raise ValueError('Некорректный хеш переноса извлечения')
+        if revision is not None and (revision.id!=source.get('scene_revision_id') or revision.scene_id!=source.get('scene_id')
+            or revision.text!=source.get('text') or revision.sha256!=literature.digest(revision.text)):
+            raise ValueError('История извлечения не соответствует ревизии')
+        return True
     if isinstance(intent,dict) and intent.get('version')=='writer-resume-v1':
         from . import scene_pipeline_intent
         expected={'version','project_id','scene_id','origin_run_id','run_id','target_stage','writer_transition_id',
