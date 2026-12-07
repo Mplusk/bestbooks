@@ -108,6 +108,9 @@ def test_tied_historical_qualification_is_unverified_and_new_attempt_orders_afte
     from bookfactory.batch_disclosure import BatchDisclosureTask, BatchDisclosureRelease
     BatchDisclosureTask.__table__.create(engine)
     BatchDisclosureRelease.__table__.create(engine)
+    from bookfactory.specialist_source_guard import SpecialistSourceFence, SpecialistSourceFenceRelease
+    SpecialistSourceFence.__table__.create(engine)
+    SpecialistSourceFenceRelease.__table__.create(engine)
     configuration={'synthetic':'configuration'}; key=q.manifest_hash(configuration)
     monkeypatch.setattr(q,'configuration',lambda *_:configuration)
     monkeypatch.setattr(q,'now',lambda:1000)
