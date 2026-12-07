@@ -633,6 +633,12 @@ def capture_quality_result(db,run,fence,record,*,writer_origin=None):
         if (not predecessor
             or not scene_review_provenance.different_writer_model(db,writer_origin,{'model':record.get('actual_model')})):
             raise ValueError('Literary predecessor or independent author changed')
+    elif plan.data.get('source')==db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+        scene_pipeline_intent.ScenePipelineIntent.run_id==run.id)).intent.get('initial_source'):
+        from . import scene_initial_provenance, lqe_independent
+        if (not scene_initial_provenance.valid(db,run,run.stage,fence,require_current=True)
+            or not lqe_independent.independent_source_author(run.source,record)):
+            raise ValueError('Literary predecessor or independent source author is not confirmed')
     else:
         if not scene_edit_provenance.valid_style_predecessor(db,run,run.source,run.stage,fence,
                                                              require_current=True,provisional_scope=True):
@@ -663,6 +669,12 @@ def capture_quality_verifier_result(db,run,fence,record,*,writer_origin=None):
         if (not predecessor
             or not scene_review_provenance.different_writer_model(db,writer_origin,{'model':record.get('actual_model')})):
             raise ValueError('Literary primary predecessor or author changed')
+    elif plan.data.get('source')==db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+        scene_pipeline_intent.ScenePipelineIntent.run_id==run.id)).intent.get('initial_source'):
+        from . import scene_initial_provenance, lqe_independent
+        if (not scene_initial_provenance.valid(db,run,run.stage,fence,require_current=True)
+            or not lqe_independent.independent_source_author(run.source,record)):
+            raise ValueError('Independent predecessor or source author is not confirmed')
     else:
         if not scene_edit_provenance.valid_quality_predecessor(db,run,run.source,run.stage,fence,
                                                                require_current=True,provisional_scope=True):

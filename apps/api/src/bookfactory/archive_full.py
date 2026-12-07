@@ -2838,6 +2838,15 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                         verified_author=verified_writer_identity(resumes[0],writers[0])
                 verify_stage_evidence(bundle,intents[0],revision,target,editors[0] if len(editors)==1 else None,
                                       accepted_revision,verified_author=verified_author)
+                if start.get('role')=='quality_verifier':
+                    decisions=[h.data.get('archived_scene_inplace_resume') for h in data.history
+                        if h.kind=='scene_inplace_resume' and isinstance(h.data.get('archived_scene_inplace_resume'),dict)
+                        and h.data['archived_scene_inplace_resume'].get('run_id')==bundle['run_id']]
+                    parents=[h.data for h in data.history if h.kind=='run' and h.data.get('origin_ref')==bundle['run_id']]
+                    if ((decisions or any(entry.get('kind')=='quality_result' for entry in entries))
+                        and any(step.get('role')=='final_validate' for parent in parents for step in parent.get('steps',[]))
+                        and not any(entry.get('kind')=='final_result' for entry in entries)):
+                        raise ValueError('Не найден результат итоговой проверки запуска')
             else:
                 predecessors=[h.data.get('archived_scene_stage_evidence') for h in data.history
                     if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
