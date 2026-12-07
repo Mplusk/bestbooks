@@ -111,6 +111,31 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                 no_synthetic_receipt.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:False)
                 assert not scene_editor_resume.candidate(db,run)
         assert calls.count('editor')==1 and calls.count('regression')==0
+        # Exercise only the inert portable history; no live continuation is
+        # authorized by this synthetic decision or its test transport.
+        from bookfactory import inplace_resume
+        with factory.begin() as db:
+            run=db.get(jobs.Run,run_id); value=inplace_resume.snapshot(run,'a'*64)
+            db.add(inplace_resume.InplaceResumeDecision(project_id=project,run_id=run_id,key_hash='a'*64,
+                stage=7,fence=run.fence,snapshot=value,snapshot_hash=literature.manifest_hash(value)))
+        archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+        assert archive.status_code==200,archive.text
+        from bookfactory.archive_full import Archive,validate_archive
+        with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+            altered=Archive.model_validate_json(zipped.read('project.json'))
+        altered.history=[item for item in altered.history if not (item.kind=='scene_stage_evidence'
+            and any(entry.get('kind')=='edit_candidate' for entry in item.data.get('archived_scene_stage_evidence',{}).get('entries',[])))]
+        with pytest.raises(ValueError): validate_archive(altered,allow_original_canon=True)
+        from test_restore_original_ids import client_for,post_archive
+        restored,engine=client_for(tmp_path/'editor-pending.db')
+        try:
+            imported=post_archive(restored,archive.content)
+            assert imported.status_code==201,imported.text
+            assert restored.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
+            from sqlalchemy.orm import Session
+            with Session(engine) as db: assert db.scalar(select(jobs.Run.id)) is None
+        finally:
+            restored.close(); engine.dispose()
         return
     if target in (8,9,10,11,12,13):
         from sqlalchemy import event
