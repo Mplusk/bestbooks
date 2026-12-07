@@ -140,7 +140,7 @@ def _fact_manifest(request):
 
 
 def _fact_agreement(source,evidence):
-    from .semantic_fact_review import combine
+    from .semantic_fact_review import combine, invalidation_plan
     result=combine(source,evidence[0]['comparison'],evidence[1]['comparison'])
     if all(item.get('record',{}).get('transport')=='provider' for item in evidence):
         # Only the transactional caller may use this result: it requires and
@@ -148,6 +148,7 @@ def _fact_agreement(source,evidence):
         for row in result['items']:
             if row['agreement']=='both_supported_unverified':
                 row['agreement']='supported_by_two_models'
+        result['invalidation_plan']=invalidation_plan(source,result)
     return result
 
 

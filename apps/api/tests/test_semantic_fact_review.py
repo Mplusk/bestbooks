@@ -43,6 +43,25 @@ def test_two_synthetic_assessments_never_authorize_reuse():
     assert review.combine(source,first,second)['items'][0]['agreement']=='disagreement_or_inconclusive'
 
 
+def test_invalidation_plan_distinguishes_confirmed_and_unverified():
+    from bookfactory.semantic_pair_runner import _fact_agreement
+    before,after,assessment=data(); source=review.build_source(before,after,assessment)
+    first=output(source); second=output(source,first)
+    evidence=[{'comparison':value,'record':{'transport':transport}}
+              for value,transport in ((first,'test'),(second,'test'))]
+    unverified=_fact_agreement(source,evidence)['invalidation_plan']
+    assert unverified['scope']=='before_revision_checkpoints' and unverified['recommended_start']=='scene_local_preflight'
+    assert not unverified['confirmed_item_hashes'] and len(unverified['unresolved_item_hashes'])==1
+    assert all(stage['state']=='STALE' and stage['reason']=='semantic_change_not_proven' for stage in unverified['stages'])
+    for entry in evidence: entry['record']['transport']='provider'
+    # This unit only exercises classification; provider provenance is verified
+    # by the task/receipt pipeline and is deliberately not established here.
+    confirmed=_fact_agreement(source,evidence)['invalidation_plan']
+    assert len(confirmed['confirmed_item_hashes'])==1 and not confirmed['unresolved_item_hashes']
+    assert all(stage['reason']=='confirmed_semantic_change' for stage in confirmed['stages'])
+    assert confirmed['can_reuse_checks'] is False and confirmed['canon_changed'] is False
+
+
 @pytest.mark.parametrize('bad',['source','quote','item','duplicate','missing','prior'])
 def test_rejects_tampered_and_incomplete_second_assessment(bad):
     before,after,assessment=data(); source=review.build_source(before,after,assessment)

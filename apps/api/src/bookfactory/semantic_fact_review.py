@@ -123,8 +123,28 @@ def combine(source,first,second):
         a,b=(r[item['item_hash']] for r in reviewers)
         agreement='both_supported_unverified' if a['verdict']==b['verdict']=='SUPPORTED' else 'disagreement_or_inconclusive'
         rows.append({'item_hash':item['item_hash'],'status':'needs_review','agreement':agreement,'first':a,'second':b})
-    return {'method':METHOD,'source_hash':literature.manifest_hash(source),'items':rows,
+    result={'method':METHOD,'source_hash':literature.manifest_hash(source),'items':rows,
             'can_reuse_checks':False,'canon_changed':False,
             'limitations':['Происхождение и независимость ответов этим модулем не подтверждены.',
                            'Даже согласие моделей не подтверждает полноту извлечения.',
                            'Оценка не является разрешением на перенос проверок или принятие канона.']}
+    result['invalidation_plan']=invalidation_plan(source,result)
+    return result
+
+
+def invalidation_plan(source,assessment):
+    """Explain invalidation of prior-revision checkpoints; never revalidate."""
+    items=assessment['items']
+    confirmed=sorted(item['item_hash'] for item in items if item['agreement']=='supported_by_two_models')
+    unresolved=sorted(item['item_hash'] for item in items if item['agreement']!='supported_by_two_models')
+    # This applies to checkpoints of the old revision only; independent
+    # evidence already established on the new revision is not modified.
+    reason='confirmed_semantic_change' if confirmed else 'semantic_change_not_proven'
+    stages=('scene_local_preflight','extractor','continuity_reviewer','style_reviewer',
+            'quality','quality_verifier','final_validate','chapter_audit','publication_gate')
+    return {'method':'semantic-invalidation-plan-v1','scope':'before_revision_checkpoints',
+            'before_revision_id':source['before_revision_id'],'after_revision_id':source['after_revision_id'],
+            'source_hash':literature.manifest_hash(source),'confirmed_item_hashes':confirmed,
+            'unresolved_item_hashes':unresolved,'recommended_start':'scene_local_preflight',
+            'stages':[{'stage':name,'state':'STALE','reason':reason} for name in stages],
+            'can_reuse_checks':False,'canon_changed':False}
