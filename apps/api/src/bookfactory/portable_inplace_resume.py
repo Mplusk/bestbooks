@@ -26,7 +26,7 @@ def shape(value,project_id):
         'source_hash','routing_hash','steps_hash','key_hash','source','routing','steps'}
     if (value.get('project_id')!=project_id or not isinstance(s,dict) or set(s)!=expected
         or s.get('method')!=METHOD or s.get('project_id')!=project_id or s.get('run_id')!=value.get('run_id')
-        or type(value.get('stage')) is not int or value['stage'] not in {1,2,3,4,5,6}
+        or type(value.get('stage')) is not int or value['stage'] not in range(1,14)
         or type(value.get('fence')) is not int or value['fence']<0
         or s.get('stage')!=value['stage'] or s.get('fence')!=value['fence'] or s.get('key_hash')!=value.get('key_hash')
         or not isinstance(value.get('id'),str) or not value['id'] or not isinstance(value.get('run_id'),str)
@@ -40,9 +40,11 @@ def shape(value,project_id):
         or not scene_pipeline_intent.non_google_routes(s['routing'])):
         raise ValueError('Снимок продолжения повреждён')
     sequence=s['routing'].get('sequence')
-    writer=sequence==['writer','scene_local_preflight','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier']
+    writer=sequence==['writer','scene_local_preflight','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'] and value['stage']<=6
     initial=sequence==['scene_local_preflight','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'] and value['stage']<=5
-    if (not isinstance(sequence,list) or not (writer or initial)
+    from .scene_edit_resume import SEQUENCE as EDIT_SEQUENCE
+    edited=sequence==EDIT_SEQUENCE and value['stage']>=8
+    if (not isinstance(sequence,list) or not (writer or initial or edited)
         or len(s['steps'])!=value['stage'] or any(not isinstance(step,dict) or step.get('role')!=sequence[i]
             or step.get('stage_index')!=i or step.get('status')!='succeeded' or step.get('error') is not None
             for i,step in enumerate(s['steps']))):
@@ -60,7 +62,12 @@ def verify(value,project_id,revisions,history):
     intents=[h.data.get('archived_scene_pipeline_intent') for h in history if h.kind=='scene_pipeline_intent'
              and isinstance(h.data.get('archived_scene_pipeline_intent'),dict)
              and h.data['archived_scene_pipeline_intent'].get('run_id')==run_id]
-    if len(intents)!=1 or intents[0].get('intent',{}).get('initial_routing')!=s['routing']:
+    initial_route=intents[0].get('intent',{}).get('initial_routing') if len(intents)==1 else None
+    edited='provisional_base' in s['routing']
+    expected_route=({k:v for k,v in s['routing'].items() if k not in {'sequence','provisional_base'}}
+                    if edited else s['routing'])
+    actual_route=({k:v for k,v in initial_route.items() if k!='sequence'} if edited and isinstance(initial_route,dict) else initial_route)
+    if len(intents)!=1 or actual_route!=expected_route:
         raise ValueError('Не найден исходный маршрут продолжения')
     groups=[h.data.get('archived_scene_stage_evidence') for h in history if h.kind=='scene_stage_evidence'
             and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
@@ -68,6 +75,37 @@ def verify(value,project_id,revisions,history):
     def entries(kind):
         return [entry for group in groups for entry in group.get('entries',[])
                 if isinstance(entry,dict) and entry.get('kind')==kind]
+    if edited:
+        transitions=[e.get('data') for e in entries('transition') if isinstance(e.get('data'),dict)
+                     and e['data'].get('method')=='scene-editor-transition-candidate-v1']
+        if (len(transitions)!=1 or transitions[0].get('after_source')!=s['source']
+            or transitions[0].get('before_source')!=intents[0].get('intent',{}).get('initial_source')
+            or transitions[0].get('before_revision_id')!=s['routing'].get('provisional_base')):
+            raise ValueError('Не найдена подтверждённая правка продолжения')
+        preflights=[h.data.get('archived_scene_preflight') for h in history if h.kind=='scene_preflight'
+                    and isinstance(h.data.get('archived_scene_preflight'),dict)
+                    and h.data['archived_scene_preflight'].get('run_id')==run_id]
+        if any(sum(item.get('record')==s['steps'][index] for item in preflights)!=1
+               for index in (0,8) if stage>index): raise ValueError('Не найдена локальная проверка')
+        for index,kind in ((1,'extract_result'),(2,'review_result'),(3,'review_result'),
+                           (4,'quality_result'),(5,'quality_result'),(6,'edit_candidate'),(7,'regression'),
+                           (9,'extract_result'),(10,'review_result'),(11,'review_result'),(12,'quality_result')):
+            if stage<=index: continue
+            expected=s['steps'][index]
+            if index==7:
+                if expected.get('result_revision_id')!=revision.id: raise ValueError('Изменена редакция после сравнения')
+                expected={k:v for k,v in expected.items() if k!='result_revision_id'}
+            matches=[group for group in groups if any(isinstance(entry,dict) and entry.get('kind')==kind
+                and entry.get('data',{}).get('record')==expected for entry in group.get('entries',[]))]
+            if len(matches)!=1: raise ValueError('Не найден выполненный этап редакторского цикла')
+            starts=[entry.get('data') for entry in matches[0]['entries'] if entry.get('kind')=='start']
+            if len(starts)!=1 or starts[0].get('predecessor_snapshot')!=s['steps'][:index]:
+                raise ValueError('Этап не связан с предыдущими результатами')
+        runs=[h.data for h in history if h.kind=='run' and h.data.get('origin_ref')==run_id]
+        brief=[{key:step.get(key) for key in ('role','status','target_revision_id')} for step in s['steps']]
+        if len(runs)!=1 or not isinstance(runs[0].get('steps'),list) or runs[0]['steps'][:stage]!=brief:
+            raise ValueError('История запуска не соответствует решению')
+        return True
     if s['routing']['sequence'][0]=='scene_local_preflight':
         if intents[0].get('intent',{}).get('initial_source')!=s['source']:
             raise ValueError('Исходная сцена продолжения не совпадает')

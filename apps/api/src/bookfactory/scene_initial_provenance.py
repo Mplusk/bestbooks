@@ -16,7 +16,7 @@ def valid(db,run,stage,fence,*,require_current):
         if (not intent or not scene_pipeline_intent.valid(db,run,intent) or run.source!=intent.intent.get('initial_source')
             or not run.source.get('text','').strip() or run.source.get('branch_id') is not None
             or run.routing.get('provisional_base') or run.routing.get('specialists')
-            or run.routing.get('sequence')!=list(SEQUENCE) or type(stage) is not int or not 1<=stage<=5
+            or run.routing.get('sequence')!=list(SEQUENCE) or type(stage) is not int or not 1<=stage<=6
             or len(run.steps) not in {stage,stage+1} or type(fence) is not int): return False
         revision=db.get(literature.Revision,run.source.get('scene_revision_id'))
         if not scene_pipeline_preflight.verify(run.steps[0],run.source,run.project_id,run.scene_id,0,revision): return False
@@ -24,11 +24,12 @@ def valid(db,run,stage,fence,*,require_current):
         if not scene or not head or scene.revision_id!=revision.id or head.draft_revision_id!=revision.id or scene.accepted_revision_id!=head.accepted_revision_id: return False
         rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
         kinds={1:('extract_result','scene-extractor-result-v1'),2:('review_result','scene-continuity-result-v1'),
-               3:('review_result','scene-style-result-v1'),4:('quality_result','scene-quality-result-v1')}
+               3:('review_result','scene-style-result-v1'),4:('quality_result','scene-quality-result-v1'),
+               5:('quality_result','scene-quality-verifier-result-v1')}
         selected=[]
         for index in range(1,stage):
             kind,method=kinds[index]
-            matches=[r for r in rows if r.kind==kind and isinstance(r.data,dict) and r.data.get('method')==method]
+            matches=[r for r in rows if r.kind==kind and r.fence<fence and isinstance(r.data,dict) and r.data.get('method')==method]
             if len(matches)!=1: return False
             result=matches[0]; group=[r for r in rows if r.fence==result.fence]
             starts=[r for r in group if r.kind=='start']; receipts=[r for r in group if r.kind=='receipt']

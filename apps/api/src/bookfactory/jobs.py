@@ -3085,9 +3085,13 @@ def execute(id):
             return
         if (role=='quality_verifier' and pipeline_intent is not None and r.routing.get('provisional_base')
             and scene_edit_provenance.ENABLED):
-            prior_quality=[step for step in r.steps if step.get('role')=='quality' and step.get('status')=='succeeded']
-            if (len(prior_quality)!=1 or not scene_edit_provenance.different_editor_model(db,r,binding)
-                or quality_identity_overlap({'model':prior_quality[0].get('actual_model')},binding)):
+            from . import lqe_independent
+            try:
+                prior_quality, _ = lqe_independent.earlier(r)
+            except (ValueError, KeyError, TypeError):
+                prior_quality = None
+            if (not prior_quality or not scene_edit_provenance.different_editor_model(db,r,binding)
+                or quality_identity_overlap({'model':prior_quality.get('actual_model')},binding)):
                 r.status,r.error,r.lease='paused_review','Для независимой оценки нужна третья модель',0
                 log(db,r)
                 return
@@ -3633,14 +3637,9 @@ def execute(id):
                                                 writer_origin=db.get(Run,resume_row.origin_run_id) if resumed_writer else r if same_writer else None)
                                         except (ValueError,TypeError,KeyError,AttributeError) as exc:
                                             raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
-                                        # Final validation/promotion needs a separate
-                                        # portable proof and remains fail-closed.
+                                        # Final validation records a separate immutable
+                                        # result; promotion still requires its own gate.
                                         r.steps=[*r.steps[:-1],dict(record)]
-                                        if not (resumed_writer or same_writer or initial_writer):
-                                            r.stage+=1
-                                            r.status,r.error,r.lease='paused_review','Литературные оценки сохранены; итоговый допуск пока недоступен',0
-                                            log(db,r)
-                                            return
                                 else:
                                     if r.routing.get("specialists"):
                                         prior = specialists.previous(r)
@@ -3997,7 +3996,8 @@ def execute(id):
                                 "output": jsonable_encoder(report),
                             },
                         ]
-                        if role=='quality_verifier' and (resumed_writer or same_writer or initial_writer):
+                        if role=='quality_verifier' and (resumed_writer or same_writer or initial_writer
+                            or (r.routing.get('provisional_base') and scene_edit_provenance.ENABLED)):
                             try:
                                 scene_stage_evidence.capture_final_result(db,r,fence,report)
                             except (ValueError,TypeError,KeyError,AttributeError) as exc:
