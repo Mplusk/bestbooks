@@ -35,6 +35,37 @@ def test_sqlite_migration_never_backfills_old_commits(monkeypatch):
     engine.dispose()
 
 
+def test_sqlite_downgrade_refuses_to_discard_provenance(monkeypatch):
+    engine = sa.create_engine('sqlite://')
+    m = migration()
+    with engine.begin() as conn:
+        conn.exec_driver_sql('CREATE TABLE literature_canon_commits (id VARCHAR(36) PRIMARY KEY)')
+        monkeypatch.setattr(m, 'op', Operations(MigrationContext.configure(conn)))
+        m.upgrade()
+        conn.exec_driver_sql("INSERT INTO literature_canon_commits VALUES ('protected', 1)")
+        with pytest.raises(RuntimeError, match='Cannot discard'):
+            m.downgrade()
+        assert conn.exec_driver_sql('SELECT literary_provenance_v FROM literature_canon_commits').scalar_one() == 1
+    engine.dispose()
+
+
+def test_sqlite_carry_downgrade_refuses_to_discard_evidence(monkeypatch):
+    path = Path(__file__).parents[1] / 'alembic' / 'versions' / '0077_semantic_carry.py'
+    spec = importlib.util.spec_from_file_location('carry_sqlite_migration_test', path)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    engine = sa.create_engine('sqlite://')
+    with engine.begin() as conn:
+        for table in ('literature_projects', 'literature_chapter_audits', 'literature_canon_commits'):
+            conn.exec_driver_sql(f'CREATE TABLE {table} (id VARCHAR(36) PRIMARY KEY)')
+        monkeypatch.setattr(m, 'op', Operations(MigrationContext.configure(conn)))
+        m.upgrade()
+        conn.exec_driver_sql("INSERT INTO literary_carry_records VALUES ('id','p','a','c','{}','hash')")
+        with pytest.raises(RuntimeError, match='Cannot discard'):
+            m.downgrade()
+        assert conn.exec_driver_sql('SELECT proof_hash FROM literary_carry_records').scalar_one() == 'hash'
+    engine.dispose()
+
+
 def install_earlier_immutability(conn):
     schema = conn.exec_driver_sql('SELECT current_schema()').scalar_one()
     q = conn.dialect.identifier_preparer.quote_schema(schema)

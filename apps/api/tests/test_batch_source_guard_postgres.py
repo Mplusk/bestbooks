@@ -60,6 +60,31 @@ def install_batch_guard(postgres, monkeypatch):
         migration.upgrade()
 
 
+def test_downgrade_fails_closed_for_concurrent_writer_fence(postgres, monkeypatch):
+    install_batch_guard(postgres, monkeypatch)
+    ids, run_id = seed(postgres)
+    path = Path(__file__).parents[1] / 'alembic' / 'versions' / '0076_batch_source_guard.py'
+    spec = importlib.util.spec_from_file_location('batch_guard_downgrade_race', path)
+    migration = importlib.util.module_from_spec(spec); spec.loader.exec_module(migration)
+    fence_id = str(uuid4())
+    with postgres() as writer:
+        writer.add(batch_disclosure.BatchWriterFence(id=fence_id, project_id=ids[0][0],
+                   run_id=run_id, fence=1, status='running'))
+        writer.flush()  # The uncommitted insertion holds a table lock.
+        with postgres() as rollback:
+            monkeypatch.setattr(migration, 'op', Operations(MigrationContext.configure(rollback.connection())))
+            with pytest.raises(sa.exc.OperationalError, match='lock'):
+                migration.downgrade()
+            rollback.rollback()
+        writer.commit()
+    with postgres.begin() as rollback:
+        monkeypatch.setattr(migration, 'op', Operations(MigrationContext.configure(rollback.connection())))
+        with pytest.raises(RuntimeError, match='Cannot remove'):
+            migration.downgrade()
+        assert rollback.get(batch_disclosure.BatchWriterFence, fence_id) is not None
+        assert batch_source_guard.installed(rollback)
+
+
 def test_batch_writer_fence_blocks_source_and_config_until_known(postgres, monkeypatch):
     install_batch_guard(postgres, monkeypatch)
     # Execute the real row trigger against each guarded table, including empty
