@@ -102,6 +102,17 @@ it('can recover while advisory loading is still pending',async()=>{
   await screen.findByRole('link',{name:'Открыть созданную задачу'});
 });
 
+it('keeps recovery available when a changed advisory response omits the pending stage',async()=>{
+  sessionStorage.setItem('bookfactory.review-stage-selection.v1:old',JSON.stringify({
+    stage:5,key:'00000000-0000-4000-8000-000000000001',taskId:null}));
+  const fetcher=vi.fn(async (url:string)=>url.endsWith('/resume-options') ? Response.json(options())
+    : Response.json({id:'new',retry_of:'old',kind:'write'}));
+  vi.stubGlobal('fetch',fetcher);show();open();await screen.findAllByRole('listitem');
+  fireEvent.click(screen.getByRole('button',{name:'Проверить отправку с прежним ключом'}));
+  await screen.findByRole('link',{name:'Открыть созданную задачу'});
+  expect(fetcher.mock.calls[1][0]).toBe('/api/v1/jobs/old/resume-from/5');
+});
+
 it('does not send an unavailable LQE stage or accept unsupported LQE stages',async()=>{
   const value=literary();value.options[0].candidate=false;
   const fetcher=vi.fn(async()=>Response.json(value));vi.stubGlobal('fetch',fetcher);show();open();

@@ -88,6 +88,10 @@ export function ReviewStageSelection({runId}:{runId:string}) {
     {opened && !options && pending?.taskId && <Link to={'/runs?run='+encodeURIComponent(pending.taskId)+'#task-details'}>Открыть созданную задачу</Link>}
     {opened && !options && pending && !pending.taskId && <button type="button" className="button" disabled={busy||storageError}
       onClick={()=>void submit(pending.stage)}>{busy?'Отправляем…':'Проверить отправку с прежним ключом'}</button>}
+    {opened && options && pending && !options.some(option=>option.stage_index===pending.stage) &&
+      (pending.taskId ? <Link to={'/runs?run='+encodeURIComponent(pending.taskId)+'#task-details'}>Открыть созданную задачу</Link>
+        : <button type="button" className="button" disabled={busy||storageError} onClick={()=>void submit(pending.stage)}>
+          {busy?'Отправляем…':'Проверить отправку с прежним ключом'}</button>)}
     {options && <ol>{options.map(option=><li key={option.stage_index}><strong>{option.stage_index===5?'Независимая литературная проверка':names[option.stage_index]}</strong> · {option.completed_result_recorded?(option.stage_index===5?'Предыдущие этапы записаны':'Результат записан'):'Предыдущие результаты не найдены'}
       <p>{option.reason}</p>
       {pending?.taskId && pending.stage===option.stage_index ? <Link to={'/runs?run='+encodeURIComponent(pending.taskId)+'#task-details'}>Открыть созданную задачу</Link> :
