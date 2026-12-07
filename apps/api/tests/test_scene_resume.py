@@ -22,7 +22,8 @@ def v2_real_migrations(trace_job,monkeypatch):
     from alembic.migration import MigrationContext
     factory=trace_job[1]
     for name,table in [('0061_scene_pipeline_intent','scene_pipeline_intents'),
-                       ('0068_scene_resume_intents','scene_resume_intents')]:
+                       ('0068_scene_resume_intents','scene_resume_intents'),
+                       ('0078_scene_local_checkpoints','scene_local_checkpoints')]:
         path=Path(__file__).parents[1]/'alembic'/'versions'/(name+'.py')
         spec=importlib.util.spec_from_file_location(name,path); module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
         with factory.begin() as s:
@@ -140,6 +141,92 @@ def test_v2_restart_rejects_changed_model_assignment(trace_job,monkeypatch,v2_re
     assert response.status_code==409,response.text
     with factory() as s:
         assert not s.scalar(select(scene_resume.SceneResumeIntent.id))
+
+
+def test_v2_resume_after_durable_local_preflight(trace_job,monkeypatch,v2_real_migrations):
+    import json
+    from bookfactory import scene_resume,scene_stage_evidence,scene_pipeline_preflight as local
+    from bookfactory.adapters import Result
+    from test_scene_pipeline_preflight import start_local
+    client,factory,project,_,old_id,_=trace_job
+    monkeypatch.setattr(scene_resume,'ENABLED',True)
+    monkeypatch.setattr(scene_stage_evidence,'ENABLED',True)
+    origin,_=start_local(client,factory,old_id,project)
+    jobs.execute.run(origin)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,origin); assert local.checkpoint_matches(s,run,run.steps[0]);run.status='succeeded'
+    options=client.get(P+f'/jobs/{origin}/resume-options').json()['options']
+    assert options[1]['candidate']
+    response=client.post(P+f'/jobs/{origin}/resume-from/1',headers={'Idempotency-Key':'preflight-resume'})
+    assert response.status_code==202,response.text
+    new=response.json()['id']
+    with factory() as s:
+        run=s.get(jobs.Run,new); assert run.stage==1 and len(run.steps)==1
+        assert local.checkpoint_matches(s,run,run.steps[0])
+        assert run.steps[0]==s.get(jobs.Run,origin).steps[0]
+    archived=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+    assert archived.status_code==200,archived.text
+    import io,zipfile
+    from bookfactory.archive_full import Archive,validate_archive
+    with zipfile.ZipFile(io.BytesIO(archived.content)) as zipped:
+        value=Archive.model_validate_json(zipped.read('project.json'))
+    validate_archive(value,allow_original_canon=True)
+    broken=value.model_copy(deep=True)
+    points=[h for h in broken.history if h.kind=='scene_preflight']
+    assert len(points)>=2
+    broken.history.remove(points[0])
+    with pytest.raises(ValueError): validate_archive(broken,allow_original_canon=True)
+    calls=[]
+    class Transport:
+        attempt_log=[]
+        def count_tokens(self,*args): return 1
+        def generate(self,model,family,*args,**kwargs):
+            calls.append(model);return Result(json.dumps({'facts':[]}),'version-'+model,'fixture',{})
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
+    jobs.execute.run(new)
+    with factory() as s:
+        run=s.get(jobs.Run,new)
+        assert run.stage==2 and run.steps[-1]['role']=='extractor', (run.status,run.error)
+        assert run.steps[-1]['transport']=='test'
+    assert calls==['selected']
+
+
+def test_v2_resume_never_dispatches_after_new_revision(trace_job,monkeypatch,v2_real_migrations):
+    from bookfactory import scene_resume,scene_stage_evidence
+    from test_scene_pipeline_preflight import start_local
+    client,factory,project,_,old_id,_=trace_job
+    monkeypatch.setattr(scene_resume,'ENABLED',True);monkeypatch.setattr(scene_stage_evidence,'ENABLED',True)
+    origin,scene=start_local(client,factory,old_id,project)
+    jobs.execute.run(origin)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,origin);run.status='succeeded';revision=run.source['scene_revision_id']
+    response=client.post(P+f'/jobs/{origin}/resume-from/1',headers={'Idempotency-Key':'preflight-stale'})
+    assert response.status_code==202,response.text
+    new=response.json()['id']
+    result=client.put(P+f'/projects/{project}/scenes/{scene}',json={'expected_revision_id':revision,'text':'Новая ревизия.'})
+    assert result.status_code==200,result.text
+    calls=[];monkeypatch.setattr(jobs,'adapter',lambda *_:calls.append('network'))
+    jobs.execute.run(new)
+    with factory() as s:
+        run=s.get(jobs.Run,new); assert run.stage==1 and run.status=='paused_stale'
+    assert calls==[]
+
+
+def test_v2_resume_rejects_tampered_preflight(trace_job,monkeypatch,v2_real_migrations):
+    from bookfactory import scene_resume,scene_stage_evidence
+    from test_scene_pipeline_preflight import start_local
+    client,factory,project,_,old_id,_=trace_job
+    monkeypatch.setattr(scene_resume,'ENABLED',True);monkeypatch.setattr(scene_stage_evidence,'ENABLED',True)
+    origin,_=start_local(client,factory,old_id,project)
+    jobs.execute.run(origin)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,origin);run.status='succeeded';changed=copy.deepcopy(run.steps)
+        changed[0]['output']['word_count']+=1;run.steps=changed
+    assert not client.get(P+f'/jobs/{origin}/resume-options').json()['options'][1]['candidate']
+    result=client.post(P+f'/jobs/{origin}/resume-from/1',headers={'Idempotency-Key':'bad-local'})
+    assert result.status_code==409,result.text
+    with factory() as s: assert not s.scalar(select(scene_resume.SceneResumeIntent.id))
 
 
 def test_v2_restart_race_with_scene_edit_postgres(trace_job,monkeypatch,v2_real_migrations):
