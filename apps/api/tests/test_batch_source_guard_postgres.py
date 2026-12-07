@@ -62,6 +62,25 @@ def install_batch_guard(postgres, monkeypatch):
 
 def test_batch_writer_fence_blocks_source_and_config_until_known(postgres, monkeypatch):
     install_batch_guard(postgres, monkeypatch)
+    # Execute the real row trigger against each guarded table, including empty
+    # tables. Other expected constraint/parent failures are harmless here;
+    # accessing a column absent from that table is always a migration bug.
+    from bookfactory.semantic_source_guard import GUARD_TABLES
+    import psycopg
+    with postgres.begin() as db:
+        schema=db.connection().exec_driver_sql('SELECT current_schema()').scalar_one()
+        quote=db.get_bind().dialect.identifier_preparer.quote
+        qschema=quote(schema)
+        for table in sorted(GUARD_TABLES):
+            qtable=quote(table)
+            nested=db.begin_nested()
+            try:
+                db.connection().exec_driver_sql(
+                    f"INSERT INTO {qschema}.{qtable} SELECT (jsonb_populate_record(NULL::{qschema}.{qtable}, '{{}}'::jsonb)).*")
+            except sa.exc.DBAPIError as exc:
+                assert not isinstance(exc.orig,psycopg.errors.UndefinedColumn), (table,str(exc.orig))
+            finally:
+                nested.rollback()
     ids, run_id = seed(postgres)
     with postgres.begin() as db:
         connection=providers.Connection(id=str(uuid4()),provider='ollama',name='synthetic')
