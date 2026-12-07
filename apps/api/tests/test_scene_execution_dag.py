@@ -125,3 +125,17 @@ def test_terminal_requires_complete_current_prefix_and_rejects_unknown_outcomes(
     run.steps = steps
     run.source = {**source, 'scene_revision_id': 'changed'}
     assert not dag.terminal_allowed(run, intent)
+
+
+def test_terminal_can_record_negative_or_inconclusive_quality_without_granting_a_pass():
+    routing, graph = setup_graph()
+    source = {'scene_revision_id': 'rev', 'text': 'Синтетический текст'}
+    steps = [record(role, index, source) for index, role in enumerate(routing['sequence'])]
+    run = SimpleNamespace(kind='write', stage=len(routing['sequence']), steps=steps, routing=routing, source=source)
+    intent = {'execution_graph': graph, 'initial_routing': routing}
+    for status in ('FAIL', 'INCONCLUSIVE'):
+        steps[-1]['verification_quality'] = {'status': status}
+        assert dag.terminal_allowed(run, intent)
+        assert steps[-1]['verification_quality']['status'] == status
+    steps[-1].pop('verification_quality')
+    assert not dag.terminal_allowed(run, intent)
