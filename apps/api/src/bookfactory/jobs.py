@@ -2822,6 +2822,9 @@ class PreviewBuffer:
 @celery.task(name="bookfactory.execute", acks_late=True)
 def execute(id):
     import copy
+    # Several branches use this guard even for legacy runs without a frozen
+    # scene-pipeline intent. Bind it before any branch can short-circuit.
+    from . import scene_edit_provenance
     provisional_accepted = None
     campaign_call_snapshot = None
     batch_call_context = None
