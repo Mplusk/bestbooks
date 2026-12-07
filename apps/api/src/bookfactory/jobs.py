@@ -3151,6 +3151,7 @@ def execute(id):
                 r.status,r.error,r.lease='paused_stale',str(exc.detail),0
                 log(db,r)
                 return
+        validated_preflight_decision = None
         if r.inplace_resume_fence is not None:
             from .inplace_resume import InplaceResumeDecision, valid_decision
             from . import scene_resume
@@ -3162,6 +3163,10 @@ def execute(id):
                 r.status,r.error,r.lease='paused_stale','Доказательства продолжения или настройки изменились',0
                 log(db,r)
                 return
+            from . import scene_edit_resume
+            if (r.stage==18 and isinstance(r.routing,dict)
+                and r.routing.get('sequence')==scene_edit_resume.NEXT_SEQUENCE):
+                validated_preflight_decision=decision
             r.inplace_resume_fence=None
         if isinstance(r.routing,dict) and 'batch_draft' in r.routing:
             from .batch_draft_guard import validate_completed_stages
@@ -3499,7 +3504,10 @@ def execute(id):
         if r.routing.get('scene_pipeline') == 'local-preflight-v1':
             from .scene_pipeline_preflight import ROLE, extraction_allowed, run_local
             if role == ROLE:
-                run_local(db,r)
+                if validated_preflight_decision is not None:
+                    run_local(db,r,resume_decision=validated_preflight_decision)
+                else:
+                    run_local(db,r)
                 return
             if role == 'extractor':
                 graph = pipeline_intent.intent.get('execution_graph') if pipeline_intent else None
