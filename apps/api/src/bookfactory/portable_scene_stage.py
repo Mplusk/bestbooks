@@ -985,3 +985,43 @@ def capture_original_after_next_regression(rows,intent,revision,next_regression,
     verify_original_after_next_regression(bundle,intent,revision,next_regression,next_editor,verifier,quality,style,
                                           continuity,extractor,regression,editor,original_revision,accepted_revision,after_revision)
     return bundle
+
+
+def verify_extractor_after_second_edit(bundle,second_revision,original_bundle,prior):
+    """Verify facts extracted from an unpromoted second edited revision."""
+    from . import scene_pipeline_preflight
+    from .specialist_source_guard import verify_archive as verify_fence
+    if not isinstance(prior,dict) or not isinstance(prior.get('previous'),dict):
+        raise ValueError('Не найдена история второй правки')
+    second=prior['previous']; first=second.get('previous')
+    if not isinstance(first,dict): raise ValueError('Не найдена история первой правки')
+    verify_original_after_next_regression(original_bundle,next_regression=prior['regression'],next_editor=second['editor'],
+                                          after_revision=second_revision,**first)
+    verify_fence(original_bundle)
+    if not isinstance(original_bundle.get('source_fence_history'),dict) or original_bundle['source_fence_history'].get('status')!='completed':
+        raise ValueError('Не подтверждён исход сравнения с исходником')
+    def one(group,kind):
+        rows=[row for row in group.get('entries',[]) if isinstance(row,dict) and row.get('kind')==kind]
+        if len(rows)!=1 or not isinstance(rows[0].get('data'),dict): raise ValueError('Недостаточно данных извлечения')
+        return rows[0]['data']
+    previous=one(original_bundle,'start'); result=one(original_bundle,'regression'); transition=one(original_bundle,'transition')
+    start=one(bundle,'start'); record=result.get('record'); prefix=previous.get('predecessor_snapshot')
+    snapshot=start.get('predecessor_snapshot'); after=transition.get('after_source')
+    if (not isinstance(prefix,list) or not isinstance(record,dict) or not isinstance(snapshot,list)
+        or len(snapshot)<2 or snapshot[:-2]!=prefix or snapshot[-2]!={**record,'result_revision_id':transition.get('after_revision_id')}
+        or start.get('role')!='extractor' or start.get('source')!=after
+        or start.get('accepted_revision_id')!=previous.get('accepted_revision_id')
+        or type(start.get('stage_index')) is not int or type(previous.get('stage_index')) is not int
+        or start['stage_index']!=previous['stage_index']+2
+        or not scene_pipeline_preflight.verify(snapshot[-1],after,start.get('project_id'),start.get('scene_id'),
+                                               start['stage_index']-1,second_revision)
+        or bundle.get('run_id')!=original_bundle.get('run_id') or bundle.get('project_id')!=original_bundle.get('project_id')
+        or type(bundle.get('fence')) is not int or bundle['fence']<=original_bundle.get('fence',bundle['fence'])):
+        raise ValueError('Извлечение не связано со второй проверенной ревизией')
+    return _verify(bundle,first['intent'],second_revision,accepted_revision=first['accepted_revision'],authorized_source=after)
+
+
+def capture_extractor_after_second_edit(rows,second_revision,original_bundle,prior):
+    bundle=_capture_writer_quality_bundle(rows)
+    verify_extractor_after_second_edit(bundle,second_revision,original_bundle,prior)
+    return bundle

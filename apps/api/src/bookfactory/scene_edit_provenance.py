@@ -540,3 +540,61 @@ def valid_second_extractor_boundary(db,run,*,active_fence=None,provisional_scope
         return evidence if return_proof else True
     except (HTTPException,ValueError,TypeError,KeyError,AttributeError):
         return False
+
+
+def valid_second_extraction_predecessor(db,run,*,active_fence=None,provisional_scope=False,return_proof=False):
+    """Verify saved extraction and its citation-backed facts before continuity."""
+    from types import SimpleNamespace
+    from . import scene_writer_provenance, specialist_source_guard
+    from .portable_scene_stage import capture_extractor_after_second_edit
+    from .portable_story_event import FACT_FIELDS
+    try:
+        sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
+        if (run.error is not None or run.status not in ({'running','pause_requested'} if active_fence is not None else {'queued','paused_user'})
+            or active_fence is not None and (type(active_fence) is not int or active_fence!=run.fence)
+            or not isinstance(sequence,list) or type(run.stage) is not int or run.stage<1 or run.stage>=len(sequence)
+            or sequence[run.stage]!='continuity_reviewer' or sequence[run.stage-1]!='extractor'
+            or not isinstance(run.steps,list) or len(run.steps)!=run.stage): return False
+        current=run.steps[-1]
+        if (not isinstance(current,dict) or current.get('role')!='extractor' or current.get('status')!='succeeded'
+            or current.get('stage_index')!=run.stage-1 or current.get('extraction',{}).get('status')!='PROPOSED'
+            or current.get('extraction',{}).get('rejected')): return False
+        rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+            scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
+        found=[row for row in rows if row.kind=='extract_result' and isinstance(row.data,dict)
+               and row.project_id==run.project_id and row.data.get('record')==current]
+        if len(found)!=1 or type(found[0].fence) is not int or found[0].fence>run.fence: return False
+        result=found[0]; previous_fence=result.fence
+        names=('id','kind','project_id','scene_id','body_hash','error','source','routing')
+        previous=SimpleNamespace(**{key:getattr(run,key) for key in names},status='running',
+                                 stage=run.stage-1,fence=previous_fence,steps=run.steps[:-1])
+        evidence=valid_second_extractor_boundary(db,previous,active_fence=previous_fence,
+                                                  provisional_scope=provisional_scope,return_proof=True)
+        if not isinstance(evidence,dict): return False
+        group=[row for row in rows if row.fence==previous_fence]
+        receipts=[row for row in group if row.kind=='receipt']
+        if len(receipts)!=1 or not scene_writer_provenance.provider_receipt(receipts[0].data.get('response')): return False
+        bundle=capture_extractor_after_second_edit(group,evidence['revision'],evidence['original'],evidence['prior'])
+        bundle['source_fence_history']=specialist_source_guard.archive_snapshot(db,bundle)
+        specialist_source_guard.verify_archive(bundle)
+        if not isinstance(bundle.get('source_fence_history'),dict) or bundle['source_fence_history'].get('status')!='completed':
+            return False
+        facts=result.data.get('facts')
+        if not isinstance(facts,list) or any(not isinstance(item,dict) or not isinstance(item.get('id'),str) for item in facts): return False
+        ids=[item['id'] for item in facts]
+        if len(set(ids))!=len(ids) or any(isinstance(item,literature.Fact) and item.id in ids
+            for collection in (db.dirty,db.new,db.deleted) for item in collection): return False
+        with db.no_autoflush:
+            locked=db.scalars(select(literature.Fact).where(literature.Fact.id.in_(ids)).order_by(literature.Fact.id)
+                              .with_for_update(skip_locked=True).execution_options(populate_existing=True)).all() if ids else []
+        if len(locked)!=len(ids): return False
+        actual={item.id:item for item in locked}
+        if any(any(getattr(actual[item['id']],key)!=item.get(key) for key in FACT_FIELDS) for item in facts): return False
+        starts=[row for row in rows if row.kind=='start' and isinstance(row.data,dict)
+                and row.data.get('stage_index')==run.stage]
+        if active_fence is None:
+            if starts: return False
+        elif len(starts)>1 or starts and starts[0].fence!=active_fence: return False
+        return {'previous':evidence,'extractor':bundle} if return_proof else True
+    except (HTTPException,ValueError,TypeError,KeyError,AttributeError):
+        return False
