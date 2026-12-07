@@ -142,3 +142,19 @@ def test_frozen_run_accepts_runtime_metadata_and_derived_alias(client):
         route['bindings']['extractor'].update(provider='ollama',credential_generation=1,family='chatCompletions')
         route['bindings']['quality']=copy.deepcopy(route['bindings']['extractor'])
         campaigns._require_campaign_run_route(obj, jobs.Run(routing=route))
+
+
+def test_succeeded_run_with_tampered_route_does_not_advance_campaign(client):
+    project,_,scene,_,campaign_id=create(client)
+    run_id=literature.uid()
+    with client.factory.begin() as db:
+        obj=db.get(campaigns.Campaign,campaign_id)
+        route=copy.deepcopy(obj.config_snapshot['book_routing']['route'])
+        route['bindings']['extractor']['model']='different'
+        db.add(jobs.Run(id=run_id,project_id=project,scene_id=scene,kind='review',body_hash='test',
+            status='succeeded',source={},routing=route,instructions='',steps=[]))
+        obj.job_id=run_id; obj.status='running'
+    with client.factory() as db: campaigns.tick_campaigns(db)
+    with client.factory() as db:
+        obj=db.get(campaigns.Campaign,campaign_id)
+        assert obj.status=='paused_stale' and obj.cursor==0 and obj.job_id==run_id
