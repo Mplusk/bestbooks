@@ -13,7 +13,7 @@ from bookfactory.lqe_metrics import KEYS
 from test_campaigns import client  # noqa: F401
 
 
-@pytest.mark.parametrize('scenario', ['clean', 'many', 'soft', 'hard', 'stale', 'tampered', 'quality_soft',
+@pytest.mark.parametrize('scenario', ['clean', 'many', 'continuity_many', 'soft', 'hard', 'stale', 'tampered', 'quality_soft',
                                      'quality_unsafe', 'resume_review', 'resume_user', 'resume_process', 'resume_provider',
                                      'archive_cancel', 'archive_cancel_pending', 'archive_stale',
                                      'archive_cancel_inflight', 'archive_cancel_unknown', 'archive_cancel_lease',
@@ -104,7 +104,7 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
     project = client.post('/api/v1/projects', json={'title': 'Мир'}).json()
     base = '/api/v1/projects/' + project['id']
     book = client.post(base + '/books', json={'title': 'Книга'}).json()
-    scene_count = 8 if scenario == 'many' else 2
+    scene_count = 8 if scenario in {'many', 'continuity_many'} else 2
     scenes = [client.post(base + '/books/' + book['id'] + '/scenes', json={'title': str(i), 'text': ''}).json() for i in range(scene_count)]
     chapter = client.post(base + '/books/' + book['id'] + '/chapters', json={'title': 'Глава'}).json()
     for i, scene in enumerate(scenes):
@@ -121,7 +121,7 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
         db.add(providers.Profile(scope='workspace', preset='custom', bindings={
             role: {k: v for k, v in binding.items() if k != 'provider'} for role, binding in bindings.items()}))
         pov = None
-        if scenario in {'archive_disclosure','continuity','continuity_soft','continuity_hard'}:
+        if scenario in {'archive_disclosure','continuity','continuity_many','continuity_soft','continuity_hard'}:
             pov = semantic.Entity(id=literature.uid(),project_id=project['id'],kind='character',name='Кот',aliases=[])
             db.add(pov); db.flush()
         for i, scene in enumerate(scenes):
@@ -257,12 +257,15 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
             restored.close()
             engine.dispose()
 
+    actual_call=jobs.call
+    from bookfactory import scene_disclosure
+    real_scene_validate=scene_disclosure.validate_result
     for index in range(scene_count):
         with client.factory() as db:
             campaigns.tick_campaigns(db)
         campaign = client.get('/api/v1/campaigns/' + response.json()['id']).json()
         assert campaign['status'] == 'running', campaign
-        if scenario in {'continuity','continuity_soft','continuity_hard'} and index == 1:
+        if scenario in {'continuity','continuity_many','continuity_soft','continuity_hard'} and index > 0:
             from bookfactory import batch_disclosure, batch_disclosure_worker, scene_disclosure, dispatcher, db as db_module
             from bookfactory import batch_source_guard
             monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',True)
@@ -280,7 +283,7 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
                 SimpleNamespace(model=b['model']), 'test'))
             monkeypatch.setattr(providers,'adapter',lambda _connection: Transport())
             monkeypatch.setattr(capabilities,'generation_limits',lambda *args,**kwargs:(64000,8000))
-            real_validate=scene_disclosure.validate_result
+            real_validate=real_scene_validate
             def validate_test_transport(s,b,r):
                 assert r['transport']=='test'
                 return real_validate(s,b,{**r,'transport':'provider'})
@@ -289,7 +292,7 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
             monkeypatch.setattr(db_module,'SessionLocal',client.factory)
             monkeypatch.setattr(jobs.execute,'apply_async',lambda **_kwargs: None)
             monkeypatch.setattr(batch_disclosure_worker.run,'apply_async',lambda **_kwargs: None)
-            observed=[]; actual_call=jobs.call
+            observed=[]
             def observe(binding,connection,role,source,*args,**kwargs):
                 if role=='writer':
                     observed.append(copy.deepcopy(source.get('writer_context')))
@@ -313,7 +316,9 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
             with client.factory() as db:
                 run=db.get(jobs.Run,campaign['job_id'])
                 assert run.status=='waiting_disclosure',run.error
-                task=db.scalar(select(batch_disclosure.BatchDisclosureTask))
+                task=db.scalar(select(batch_disclosure.BatchDisclosureTask).join(batch_disclosure.BatchDisclosureIntent,
+                    batch_disclosure.BatchDisclosureTask.intent_id==batch_disclosure.BatchDisclosureIntent.id).where(
+                    batch_disclosure.BatchDisclosureIntent.run_id==campaign['job_id']))
                 assert task and task.status=='queued'
                 intent=db.get(batch_disclosure.BatchDisclosureIntent,task.intent_id)
                 assert intent.snapshot['method']==batch_disclosure.METHOD_V2
@@ -322,7 +327,8 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
             batch_disclosure_worker.run(task_id)
             with client.factory() as db:
                 assert db.get(batch_disclosure.BatchDisclosureTask,task_id).status=='checked'
-                assert len(db.scalars(select(batch_disclosure.BatchDisclosureWire)).all())==4
+                assert len(db.scalars(select(batch_disclosure.BatchDisclosureWire).where(
+                    batch_disclosure.BatchDisclosureWire.task_id==task_id)).all())==4
             dispatcher.dispatch()
             with client.factory() as db: assert db.get(jobs.Run,campaign['job_id']).status=='queued'
         if scenario == 'archive_disclosure' and index == 1:
@@ -446,7 +452,7 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
                 break
             assert run.status == 'succeeded', (run.status, run.error, [(s.get('role'), s.get('status')) for s in run.steps])
             assert all(s.get('transport') in (None, 'test') for s in run.steps)
-            if scenario in {'continuity','continuity_soft'} and index==1:
+            if scenario in {'continuity','continuity_many','continuity_soft'} and index>0:
                 assert len(observed)==1
                 assert observed[0]['previous_scene']['text']==text
                 assert observed[0]['previous_scene']['disclosure_proof']['task_id']==task_id
@@ -613,7 +619,11 @@ with Session(create_engine("sqlite:///" + sys.argv[1])) as db:
         # canon. This case deliberately does not enable context transfer.
         assert len(calls) == 6 * scene_count
         assert campaign['cursor'] == scene_count
-    if scenario == 'continuity':
+    if scenario == 'continuity_many':
+        # Six scene roles per scene and two independent disclosure reviewers
+        # for each subsequent scene; every response remains test transport.
+        assert len(calls) == 6 * scene_count + 2 * (scene_count - 1)
+    if scenario in {'continuity', 'continuity_many'}:
         import io, zipfile
         from test_restore_original_ids import client_for, post_archive
         from bookfactory.archive_full import Archive, validate_archive
@@ -621,6 +631,8 @@ with Session(create_engine("sqlite:///" + sys.argv[1])) as db:
         assert archive.status_code==200,archive.text
         with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
             data=json.loads(zipped.read('project.json'))
+        if scenario == 'continuity_many':
+            assert len([h for h in data['history'] if h['kind']=='batch_disclosure']) == scene_count - 1
         row=next(h for h in data['history'] if h['kind']=='batch_disclosure')
         bundle=row['data']['archived_batch_disclosure']
         assert bundle['value']['snapshot']['method']==batch_disclosure.METHOD_V2

@@ -3,12 +3,13 @@
 A valid historical bundle does not prove that the branch or target is still
 current, nor that the hidden-state snapshot is complete. A worker must hold
 the project and branch locks and independently rebuild those inputs before it
-can disclose prose. The registered worker and context release remain disabled.
+can disclose prose. The registered worker is opt-in and disabled by default.
 """
 
 import copy
 import hashlib
 import json
+import os
 
 from sqlalchemy import JSON, CheckConstraint, ForeignKey, Integer, String, UniqueConstraint, event, select
 from sqlalchemy.orm import Mapped, mapped_column
@@ -19,13 +20,12 @@ from . import literature, scene_disclosure
 METHOD = 'batch-draft-disclosure-v1'
 METHOD_V2 = 'batch-draft-disclosure-v2'
 PROVIDERS = {'ollama', 'openai', 'deepseek', 'gigachat'}
-# A worker is not enabled until its actual transport and portable wire history
-# are independently verified; an environment variable cannot bypass this.
-WORKER_AVAILABLE = False
-# Deliberately separate from the worker gate: two checked reviews alone are not
-# permission for the writer to consume previous unaccepted prose. The guarded
-# dispatch path exists, but this constant cannot be enabled by configuration.
-CONTEXT_TRANSFER_AVAILABLE = False
+# Both switches are sourced from one explicit opt-in so that no deployment can
+# schedule a disclosure but accidentally let the writer skip its result.
+# An opt-in is not authority: the existing PG guard, source and provider checks
+# remain mandatory at claim, completion and before the writer call.
+WORKER_AVAILABLE = os.getenv('BOOKFACTORY_BATCH_CONTEXT_ENABLED', 'false').strip().casefold() == 'true'
+CONTEXT_TRANSFER_AVAILABLE = WORKER_AVAILABLE
 MAX_CONTEXT_SECTIONS = 2
 
 
