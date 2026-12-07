@@ -16,7 +16,7 @@ _IDENTIFIER = re.compile(r"^[a-zA-Z0-9._:/-]{1,120}$")
 _PROVIDERS = frozenset({"openai", "deepseek", "gigachat", "ollama", "gemini"})
 _ACTIVE = {"running", "pause_requested", "cancel_requested"}
 _PAUSED = {"paused_user", "paused_provider", "paused_stale", "paused_review"}
-_STEP_STATES = {"succeeded", "reused", "failed", "deferred", "invalid_quote", "model_version_changed", "checkpoint_invalid"}
+_STEP_STATES = {"succeeded", "reused", "failed", "deferred", "provisional", "invalid_quote", "model_version_changed", "checkpoint_invalid"}
 _PHASES = {
     'scene_local_preflight': 'deterministic',
     "writer": "draft", "extractor": "facts", "continuity_reviewer": "canon",
@@ -131,6 +131,52 @@ def describe(run):
                             "Проверки, не привязанные к позиции этапа, в список не входят."]}
 
 
+def include_style_confirmation(db, run, graph, style_index):
+    from . import literature, style_confirmation_journal
+
+    task = style_confirmation_journal.StyleConfirmationTask
+    evidence = style_confirmation_journal.StyleConfirmationEvidence
+    rows = db.execute(select(task, evidence).outerjoin(evidence, (evidence.task_id == task.id)
+        & (evidence.kind == 'result')).where(task.run_id == run.id, task.project_id == run.project_id,
+        task.scene_id == run.scene_id).limit(2)).all()
+    state, model_result = 'waiting', None
+    if not rows and run.stage > style_index:
+        state = 'unknown'
+    elif len(rows) == 1:
+        saved, result = rows[0]
+        value = saved.input
+        if (not isinstance(value, dict) or literature.manifest_hash(value) != saved.input_hash
+            or value.get('run_id') != run.id or value.get('project_id') != run.project_id
+            or value.get('scene_id') != run.scene_id or not isinstance(value.get('challenge'), dict)
+            or value['challenge'].get('style_step_hash') != saved.style_step_hash):
+            state = 'unknown'
+        else:
+            state = {'queued': 'queued', 'running': 'running', 'unknown_remote_outcome': 'unknown_outcome',
+                     'failed': 'stopped'}.get(saved.status, 'unknown')
+            if saved.status == 'succeeded' and result and isinstance(result.data, dict):
+                record = result.data.get('record')
+                if (literature.manifest_hash(result.data) == result.data_hash
+                    and isinstance(record, dict) and record.get('role') == 'style_confirmation'
+                    and record.get('status') == 'succeeded' and record.get('transport') in ('provider', 'test')):
+                    assessment = result.data.get('assessment')
+                    provider = _safe(record.get('provider'))
+                    state = 'recorded'
+                    model_result = {'provider': provider if provider in _PROVIDERS else None,
+                                    'actual_model': _safe(record.get('actual_model')), 'transport': record['transport'],
+                                    'assessment': assessment if assessment in ('CONSISTENT', 'CONFLICT', 'INCONCLUSIVE') else None}
+    elif rows:
+        state = 'unknown'
+    style_id = f'stage:{style_index}'
+    confirmation_id = f'style-confirmation:{style_index}'
+    graph['nodes'].append({'id': confirmation_id, 'type': 'style_confirmation', 'index': style_index,
+                           'phase': 'style', 'state': state, 'result_recorded': model_result is not None,
+                           'model_result': model_result})
+    for edge in graph['edges']:
+        if edge['kind'] == 'execution_order' and edge['from'] == style_id:
+            edge['from'] = confirmation_id
+    graph['edges'].append({'from': style_id, 'to': confirmation_id, 'kind': 'execution_order'})
+
+
 def include_frozen_plan(db, run, projection):
     from . import scene_execution_dag, scene_pipeline_intent
 
@@ -151,6 +197,9 @@ def include_frozen_plan(db, run, projection):
     for node, planned in zip(graph['nodes'], plan['nodes'], strict=False):
         node['transition'] = planned['transition']
     projection['limitations'] = ['Текущая доступность продолжения проверяется при запуске выбранного этапа.']
+    initial_sequence = row.intent['initial_routing']['sequence']
+    if row.intent.get('self_style_candidate_method') == 'style-self-candidate-v1' and 'style_reviewer' in initial_sequence:
+        include_style_confirmation(db, run, graph, initial_sequence.index('style_reviewer'))
     last_stage = f"stage:{len(run.routing['sequence']) - 1}"
     gate_predecessors = {edge['to']: edge['from'] for edge in graph['edges'] if edge['kind'] == 'recorded_after'}
     for node in graph['nodes']:

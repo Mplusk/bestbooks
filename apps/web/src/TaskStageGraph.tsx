@@ -42,6 +42,11 @@ const states: Record<string, string> = {
   queued: 'В очереди', stopped: 'Остановлен', unknown_outcome: 'Исход неизвестен', unknown: 'Состояние неизвестно',
   waiting: 'Ожидает',
 };
+const styleAssessments: Record<string, string> = {
+  CONSISTENT: 'Выводы стилиста подтверждены.',
+  CONFLICT: 'Проверяющий нашёл расхождение с выводами стилиста.',
+  INCONCLUSIVE: 'Для вывода недостаточно данных.',
+};
 const requirements = new Map([
   ['source_current', 'Нужна актуальная версия сцены.'],
   ['current_local_preflight', 'Нужен сохранённый локальный анализ этой версии.'],
@@ -71,6 +76,8 @@ export function TaskStageGraph({ runId }: { runId: string }) {
   const currentStage = nodes.find(node => node.type === 'stage' && node.index === graph?.current_index);
   const currentRequirement = typeof currentStage?.transition === 'string' ? requirements.get(currentStage.transition) : undefined;
   const finalChecks = nodes.filter(node => node.type === 'server_validation');
+  const styleConfirmation = nodes.find(node => node.type === 'style_confirmation');
+  const styleModel = object(styleConfirmation?.model_result) ? styleConfirmation.model_result : null;
   return <section aria-label="Последовательность этапов задачи" className="task-stage-graph">
     <h2>Последовательность этапов</h2>
     <details onToggle={event=>setShowPhases(event.currentTarget.open)}><summary>Посмотреть семь фаз</summary>
@@ -108,6 +115,14 @@ export function TaskStageGraph({ runId }: { runId: string }) {
                 : stage.result.transport === 'local' ? 'Проверка выполнена локально без вызова модели.' : 'Транспорт неизвестен.'}
                 {' '}Модель в записи: {stage.result.actual_model || 'неизвестна'}{stage.result.provider ? ` · ${stage.result.provider}` : ''}.</p>
             </>}
+            {styleConfirmation?.index === stage.index && <p>
+              <strong>Независимое подтверждение стиля</strong>
+              {' · '}{states[String(styleConfirmation.state)] || states.unknown}.
+              {typeof styleModel?.assessment === 'string' && ` ${styleAssessments[styleModel.assessment] || ''}`}
+              {typeof styleModel?.actual_model === 'string' && ` Модель в записи: ${styleModel.actual_model}.`}
+              {styleModel?.transport === 'provider' && ' В записи указан ответ провайдера.'}
+              {styleModel?.transport === 'test' && ' В записи указан тестовый транспорт.'}
+            </p>}
           </li>)}
         </ol>}
         {editBranch && <p>Если подтверждённые замечания требуют правки и лимит не исчерпан, задача переходит к редактору. После успешного сравнения повторяются локальная проверка, извлечение фактов и проверки обновлённого текста.</p>}

@@ -81,6 +81,41 @@ def test_frozen_edit_cycle_shows_new_gate_even_with_prior_report(monkeypatch):
     assert graph['edges'][-1]['from'] == f"stage:{len(value.routing['sequence']) - 1}"
 
 
+def test_style_confirmation_is_a_separate_graph_dependency(monkeypatch):
+    from bookfactory import scene_execution_dag, scene_pipeline_intent
+    from bookfactory.stage_graph import include_frozen_plan
+
+    roles = scene_execution_dag.edit_review_roles({})
+    initial = {'sequence': roles, 'bindings': {}}
+    intent = SimpleNamespace(intent={'execution_graph': scene_execution_dag.compile_graph('write', initial),
+                                    'initial_routing': initial, 'self_style_candidate_method': 'style-self-candidate-v1'})
+    raw = {'record': {'role': 'style_confirmation', 'status': 'succeeded', 'transport': 'test',
+                      'actual_model': 'fixture-critic', 'provider': 'ollama', 'output': 'private quote'},
+           'assessment': 'CONSISTENT'}
+    inputs = {'run_id': 'run', 'project_id': 'p', 'scene_id': 's', 'challenge': {'style_step_hash': 'hash'}}
+    task = SimpleNamespace(status='succeeded', input=inputs, input_hash=literature.manifest_hash(inputs), style_step_hash='hash')
+    evidence = SimpleNamespace(data=raw, data_hash=literature.manifest_hash(raw))
+    db = SimpleNamespace(scalar=lambda _: intent, execute=lambda _: SimpleNamespace(all=lambda: [(task, evidence)]))
+    monkeypatch.setattr(scene_pipeline_intent, 'valid', lambda *_: True)
+    value = run()
+    value.kind = 'write'
+    value.routing = initial
+    style = roles.index('style_reviewer')
+    value.stage = style + 1
+    graph = include_frozen_plan(db, value, describe(value))['execution_graph']
+    node, = [node for node in graph['nodes'] if node['type'] == 'style_confirmation']
+    assert node['index'] == style and node['state'] == 'recorded'
+    assert node['model_result']['actual_model'] == 'fixture-critic'
+    assert node['model_result']['transport'] == 'test'
+    assert 'private quote' not in str(graph)
+    assert {'from': f'stage:{style}', 'to': node['id'], 'kind': 'execution_order'} in graph['edges']
+    assert {'from': node['id'], 'to': f'stage:{style + 1}', 'kind': 'execution_order'} in graph['edges']
+    task.status = 'unknown_remote_outcome'
+    graph = include_frozen_plan(db, value, describe(value))['execution_graph']
+    node, = [node for node in graph['nodes'] if node['type'] == 'style_confirmation']
+    assert node['state'] == 'unknown_outcome' and node['model_result'] is None
+
+
 def test_all_configured_specialist_roles_are_recognized():
     from bookfactory.lqe_specialists import ROLES
     value = run(); value.routing['sequence'] = list(ROLES)

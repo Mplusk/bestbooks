@@ -47,6 +47,21 @@ it('shows ordered saved stages without claiming success or safe repeat', async (
   expect(screen.queryByRole('button', {name:/продолжить/i})).toBeNull();
 });
 
+it('shows who independently checked style and distinguishes provider and test evidence', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => json(response('one', {
+    stages: [stage(0, 'style_reviewer', 'recorded'), stage(1, 'quality', 'queued')],
+    execution_graph: {nodes: [{type: 'style_confirmation', index: 0, state: 'recorded',
+      model_result: {actual_model: 'fixture-critic', transport: 'test', assessment: 'INCONCLUSIVE'}}]},
+  }))));
+  show();
+  const marker = await screen.findByText('Независимое подтверждение стиля');
+  const style = marker.closest('li');
+  expect(style?.textContent).toContain('Для вывода недостаточно данных.');
+  expect(style?.textContent).toContain('Модель в записи: fixture-critic.');
+  expect(style?.textContent).toContain('В записи указан тестовый транспорт.');
+  expect(style?.textContent).not.toContain('В записи указан ответ провайдера.');
+});
+
 it('distinguishes reused, test, unknown and hypothetical legacy information', async () => {
   const reused = {source:'reused',origin_run_id:'old/1',transport:'test',provider:null,actual_model:null};
   const unknown = {source:'unrecognized',origin_run_id:null,transport:'new',provider:null,actual_model:null};
