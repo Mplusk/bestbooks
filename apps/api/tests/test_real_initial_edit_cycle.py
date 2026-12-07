@@ -17,6 +17,13 @@ from test_scene_resume import v2_real_migrations  # noqa:F401
 from test_lqe_regression import passing_review
 
 
+def archived_stage_manifest(payload):
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        data=json.loads(archive.read('project.json'))
+    return {entry['id']:entry['data']['archived_scene_stage_evidence'] for entry in data['history']
+            if entry['kind']=='scene_stage_evidence' and 'archived_scene_stage_evidence' in entry['data']}
+
+
 @pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,8,9,10,11,12,13])
 def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target,request):
     case=target
@@ -423,6 +430,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                     assert imported.status_code==201,imported.text
                                     repeated=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
                                     assert repeated.status_code==200,repeated.text
+                                    assert archived_stage_manifest(repeated.content)==archived_stage_manifest(archive.content)
                                 finally:
                                     restored.close();engine.dispose()
                                 with zipfile.ZipFile(io.BytesIO(archive.content)) as source_zip:
@@ -478,6 +486,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                     assert imported.status_code==201,imported.text
                                     repeated=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
                                     assert repeated.status_code==200,repeated.text
+                                    assert archived_stage_manifest(repeated.content)==archived_stage_manifest(second_archive.content)
                                 finally:
                                     restored.close();engine.dispose()
                 return
