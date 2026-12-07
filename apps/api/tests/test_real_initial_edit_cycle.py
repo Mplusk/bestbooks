@@ -413,6 +413,48 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                         forged,next_regression=portable_proof['regression'],next_editor=portable_proof['previous']['editor'],
                                         after_revision=db.get(literature.Revision,continued.source['scene_revision_id']),**first)
                             assert calls.count('regression')==4
+                            if case==109:
+                                archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                                assert archive.status_code==200,archive.text
+                                from test_restore_original_ids import client_for,post_archive
+                                restored,engine=client_for(tmp_path/'two-editor-cycles.db')
+                                try:
+                                    imported=post_archive(restored,archive.content)
+                                    assert imported.status_code==201,imported.text
+                                    repeated=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                                    assert repeated.status_code==200,repeated.text
+                                finally:
+                                    restored.close();engine.dispose()
+                                with zipfile.ZipFile(io.BytesIO(archive.content)) as source_zip:
+                                    members={name:source_zip.read(name) for name in source_zip.namelist()}
+                                document=json.loads(members['project.json'])
+                                bundles=[h['data']['archived_scene_stage_evidence'] for h in document['history']
+                                    if h['kind']=='scene_stage_evidence' and 'archived_scene_stage_evidence' in h['data']]
+                                original=next(b for b in bundles if any(e['kind']=='start' and e['data'].get('stage_index')==17 for e in b['entries']))
+                                outer=next(e for e in original['entries'] if e['kind']=='regression')
+                                previous=next(e for e in outer['data']['previous_bundle']['entries'] if e['kind']=='regression')
+                                previous['data']['record']['regression']['status']='REJECT'
+                                previous['data_hash']=literature.manifest_hash(previous['data'])
+                                outer['data_hash']=literature.manifest_hash(outer['data'])
+                                from bookfactory.archive_full import Archive,validate_archive
+                                with pytest.raises(ValueError,match='История предыдущего сравнения не совпадает'):
+                                    validate_archive(Archive.model_validate(document),allow_original_canon=True)
+                                members['project.json']=json.dumps(document,ensure_ascii=False).encode()
+                                import hashlib
+                                manifest=json.loads(members['manifest.json'])
+                                manifest['sha256']=hashlib.sha256(members['project.json']).hexdigest()
+                                members['manifest.json']=json.dumps(manifest,ensure_ascii=False).encode()
+                                corrupted=io.BytesIO()
+                                with zipfile.ZipFile(corrupted,'w',zipfile.ZIP_DEFLATED) as target_zip:
+                                    for name,content in members.items(): target_zip.writestr(name,content)
+                                rejected,engine=client_for(tmp_path/'two-editor-tamper.db')
+                                try:
+                                    result=post_archive(rejected,corrupted.getvalue())
+                                    assert result.status_code in {400,409,422},result.text
+                                    assert 'Контрольная сумма не совпадает' not in result.text
+                                    assert rejected.get(P+f'/projects/{project}').status_code==404
+                                finally:
+                                    rejected.close();engine.dispose()
                             if case==110:
                                 with factory() as db:
                                     ready=db.get(jobs.Run,run_id)
