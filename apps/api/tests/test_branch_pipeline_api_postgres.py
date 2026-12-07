@@ -578,8 +578,14 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                 assert primary['output']['findings']==[] and verifier['output']['findings']==[]
                 assert primary['transport']==verifier['transport']=='test'
             final_calls=[entry for entry in delivered if entry[0] in ('deepseek-v4-pro','glm-5.3-flash')
+                         and 'литературный эксперт' not in entry[1].lower()
                          and entry[3] and 'coverage' in entry[3].get('properties',{})]
-            assert len(final_calls)==2 and all('specialist_reports' not in entry[2] for entry in final_calls)
+            assert len(final_calls)==2 and all(
+                'specialist_reports' not in entry[2]
+                and 'Тестовое неподтверждённое замечание' not in entry[1] + entry[2]
+                and json.dumps('Тестовое неподтверждённое замечание')[1:-1] not in entry[2]
+                for entry in final_calls
+            )
         assert calls.count('kimi-k3.1-pro') == 2  # independent style check and literary critic
         archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
         assert archive.status_code == 200, archive.text
