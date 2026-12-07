@@ -477,6 +477,8 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
             else:
                 assert resumed.stage==4,(resumed.status,resumed.error,resumed.steps)
                 assert resumed.steps[3]['role']=='style_reviewer' and resumed.steps[3]['transport']=='test'
+                proof=review_v2_evidence.style(s,resumed)
+                assert proof and proof['record']['transport']=='test' and proof['stage_index']==3
         if failure:
             jobs.execute.run(style_run)
         archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
