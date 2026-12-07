@@ -577,7 +577,8 @@ def verify_style_result(plan,raw,record,validation,revision):
     from . import jobs
     try:
         source=plan['source']
-        cls=jobs.SpanStyleReport if plan['routing'].get('extraction_span_method') else jobs.Report
+        cls=(jobs.FactStateStyleReport if plan['routing'].get('fact_state_review_method') else
+             jobs.SpanStyleReport if plan['routing'].get('extraction_span_method') else jobs.Report)
         output=cls.model_validate_json(raw['raw_response']).model_dump()
         issues=[{**finding,'evidence_status':'verified_quote' if finding.get('quote') and finding['quote'] in revision.text
                  else 'INVALID_EVIDENCE'} for finding in output['findings']]

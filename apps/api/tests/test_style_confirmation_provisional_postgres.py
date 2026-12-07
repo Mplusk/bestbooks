@@ -104,6 +104,13 @@ def test_self_review_is_inert_until_independent_confirmation_and_archive(trace_j
         assert {row.kind for row in rows}=={'plan','dispatch','wire','raw','result'}
         assert next(row for row in rows if row.kind=='raw').data['transport']=='test'
     assert calls.count('deepseek-v4-pro')==1 and calls.count('kimi-k3.1-pro')==1
+    from bookfactory import style_confirmation_apply
+    with factory.begin() as db:
+        before=len(db.scalars(select(literature.Validation).where(literature.Validation.scene_id==scene)).all())
+        with pytest.raises(ValueError,match='не допускает'):
+            style_confirmation_apply.apply(db,task_id)
+        assert len(db.scalars(select(literature.Validation).where(literature.Validation.scene_id==scene)).all())==before
+        assert db.get(jobs.Run,run_id).status=='paused_review'
     archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert archive.status_code==200,archive.text
     with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:

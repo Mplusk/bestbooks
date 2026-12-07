@@ -29,7 +29,9 @@ def _chapter_audit_project_available(db, audit):
 def dispatch_style_confirmation():
     """Schedule at-most-once confirmations without locking a Run before its Project."""
     from . import style_confirmation_journal as journal, style_confirmation_runner as runner
-    from . import style_confirmation_task as tasks, style_confirmation_worker as worker
+    from . import style_confirmation_task as tasks, style_confirmation_worker as worker, style_confirmation_apply
+    from fastapi import HTTPException
+    from sqlalchemy.exc import OperationalError
     from sqlalchemy import exists
 
     with SessionLocal.begin() as db:
@@ -43,6 +45,18 @@ def dispatch_style_confirmation():
             Run.error=='Ожидается независимое подтверждение проверки стиля',
             ~exists(select(journal.StyleConfirmationTask.id).where(journal.StyleConfirmationTask.run_id==Run.id)),
         ).order_by(Run.created_at).limit(16)).all()
+        finished_ids=db.scalars(select(journal.StyleConfirmationTask.id).join(
+            Run,Run.id==journal.StyleConfirmationTask.run_id).where(
+            journal.StyleConfirmationTask.status=='succeeded',Run.status=='paused_review',
+            Run.error=='Ожидается независимое подтверждение проверки стиля').limit(16)).all()
+    for task_id in finished_ids:
+        try:
+            with SessionLocal.begin() as db:
+                style_confirmation_apply.apply(db,task_id)
+        except (ValueError,HTTPException,OperationalError):
+            # Missing provider evidence, disagreement, stale data or a busy
+            # source leaves the run paused; no second model call is made.
+            continue
     for run_id in candidate_ids:
         try:
             with SessionLocal.begin() as db:

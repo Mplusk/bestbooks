@@ -1659,7 +1659,12 @@ def export_archive(
                     expected_kind=('style_candidate' if len(style_steps)==1 and style_steps[0].get('status')=='provisional' else 'review_result')
                     matches=[row for row in stage_evidence if row.run_id==task.run_id and row.kind==expected_kind
                              and isinstance(row.data,dict) and len(style_steps)==1 and row.data.get('record')==style_steps[0]]
-                    if len(style_steps)!=1 or len(matches)!=1 or sum(step==style_steps[0] for step in source_run.steps)!=1:
+                    confirmed=[row for row in stage_evidence if row.run_id==task.run_id and row.kind=='review_result'
+                               and isinstance(row.data,dict) and row.data.get('method')=='scene-style-confirmed-result-v2'
+                               and row.data.get('confirmation',{}).get('id')==task.id]
+                    present=(sum(step==style_steps[0] for step in source_run.steps)==1 if len(style_steps)==1 else False)
+                    applied=(len(confirmed)==1 and sum(step==confirmed[0].data.get('record') for step in source_run.steps)==1)
+                    if len(style_steps)!=1 or len(matches)!=1 or present==applied:
                         raise ValueError('Не найдено исходное свидетельство проверки стиля')
                     if expected_kind=='style_candidate' and (task.input.get('challenge',{}).get('candidate_id')!=matches[0].id
                         or task.input['challenge'].get('candidate_hash')!=matches[0].data_hash):
@@ -1672,6 +1677,8 @@ def export_archive(
                     confirmation_release=db.scalar(select(StyleConfirmationRelease).where(StyleConfirmationRelease.task_id==task.id))
                     confirmation_revision=db.get(Revision,task.input.get('challenge',{}).get('revision_id'))
                     bundle=capture_style_confirmation(task,confirmation_rows,confirmation_release,confirmation_revision)
+                    if applied and confirmed[0].data.get('confirmation')!=bundle:
+                        raise ValueError('Применённое подтверждение отличается от журнала')
                     history.append({'id':task.id,'kind':'style_confirmation','data':{'archived_style_confirmation':bundle}})
         except (OperationalError,ValueError,TypeError,KeyError,AttributeError) as exc:
             raise HTTPException(409,'Нельзя перенести историю независимой проверки стиля без потерь') from exc
@@ -2772,6 +2779,13 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                 raise ValueError('Не найден точный кандидат проверки стиля')
             from .style_confirmation_producer_links import verify as verify_producer_links
             verify_producer_links([entry for group in groups for entry in group.get('entries',[])],producers,bundle['run_id'])
+            applied=[entry for group in groups for entry in group.get('entries',[])
+                     if isinstance(entry,dict) and entry.get('kind')=='review_result'
+                     and isinstance(entry.get('data'),dict)
+                     and entry['data'].get('method')=='scene-style-confirmed-result-v2'
+                     and entry['data'].get('confirmation',{}).get('id')==bundle['id']]
+            if len(applied)>1 or (applied and applied[0]['data'].get('confirmation')!=bundle):
+                raise ValueError('Применённое подтверждение отличается от архивного журнала')
             for entry in bundle['entries']:
                 if entry['id'] in style_confirmation_entry_ids: raise ValueError('Повторная запись проверки стиля')
                 style_confirmation_entry_ids.add(entry['id'])
