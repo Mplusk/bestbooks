@@ -741,6 +741,16 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                 'head': vars(head), 'run': frozen, 'report': vars(report)}]}
         bundle = {'value': value, 'sha256': literature.manifest_hash(value)}
         assert portable_batch_warnings.verify(bundle, project, revisions, archived.history)
+        if scenario == 'batch_advisory_synthetic':
+            historical = copy.deepcopy(value)
+            historical.update(method=portable_batch_warnings.HISTORICAL_PIPELINE_METHOD, unfinished_run=None)
+            historical_bundle = {'value': historical, 'sha256': literature.manifest_hash(historical)}
+            assert portable_batch_warnings.verify(historical_bundle, project, revisions, archived.history)
+            damaged_history = copy.deepcopy(historical_bundle)
+            damaged_history['value']['entries'][0]['run']['routing']['branch_observations_method'] = 'forged'
+            damaged_history['sha256'] = literature.manifest_hash(damaged_history['value'])
+            with pytest.raises(ValueError):
+                portable_batch_warnings.verify(damaged_history, project, revisions, archived.history)
         altered_marker = copy.deepcopy(bundle)
         altered_marker['value']['entries'][0]['run']['routing']['batch_draft']['cursor'] = 1
         altered_marker['sha256'] = literature.manifest_hash(altered_marker['value'])
@@ -766,7 +776,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         run_history = next(h for h in archived.history if h.kind == 'run' and h.data.get('origin_ref') == run_id)
         run_history.data['status'] = 'succeeded'
         archived.history.append(archive_full.HistoryRecord(id=campaign_id, kind='batch_warning',
-            data={'archived_batch_warning': bundle}))
+            data={'archived_batch_warning': historical_bundle if scenario == 'batch_advisory_synthetic' else bundle}))
         archive_full.validate_archive(archived, allow_original_canon=True)
         with zipfile.ZipFile(io.BytesIO(archive.content)) as original_zip:
             manifest = json.loads(original_zip.read('manifest.json'))
@@ -790,7 +800,8 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                 result_data = json.loads(zipped.read('project.json'))
             saved = next(h['data']['archived_batch_warning'] for h in result_data['history']
                          if h['kind'] == 'batch_warning' and h['id'] == campaign_id)
-            assert saved['value']['method'] == portable_batch_warnings.PIPELINE_METHOD
+            assert saved['value']['method'] == (portable_batch_warnings.HISTORICAL_PIPELINE_METHOD
+                if scenario == 'batch_advisory_synthetic' else portable_batch_warnings.PIPELINE_METHOD)
             assert saved['value']['entries'][0]['run']['steps'][0]['transport'] == 'test'
         finally:
             restored.close(); engine.dispose()
