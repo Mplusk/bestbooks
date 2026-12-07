@@ -119,6 +119,18 @@ def test_branch_self_review_requires_independent_confirmation_and_archives(trace
     dispatcher.dispatch_style_confirmation()
     assert queued==[task_id]
     worker.execute.run(task_id); worker.execute.run(task_id)
+    response = client.get(P + f'/jobs/{run_id}/stage-graph')
+    assert response.status_code == 200, response.text
+    stage, = [node for node in response.json()['execution_graph']['nodes'] if node['type'] == 'style_confirmation']
+    assert stage['index'] == 4
+    if critic_outcome == 'unknown':
+        assert stage['state'] == 'unknown_outcome' and stage['model_result'] is None
+    else:
+        assert stage['state'] == 'recorded'
+        assert stage['model_result'] == {
+            'provider': 'ollama', 'actual_model': 'kimi-k3.1-pro', 'transport': 'test',
+            'assessment': 'INCONCLUSIVE' if critic_outcome == 'incomplete' else 'CONSISTENT',
+        }
     with factory() as db:
         task=db.get(journal.StyleConfirmationTask,task_id); run=db.get(jobs.Run,run_id)
         if critic_outcome=='unknown':
