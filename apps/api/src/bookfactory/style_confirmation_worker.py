@@ -88,6 +88,11 @@ def execute(task_id):
         def capture_raw(plan,value):
             # Preserve a late response without waiting on the project or Run.
             with SessionLocal.begin() as db:
+                from .scene_stage_evidence import archive_receipt_lock
+                project_id=db.scalar(select(journal.StyleConfirmationTask.project_id).where(
+                    journal.StyleConfirmationTask.id==task_id))
+                if not project_id or not archive_receipt_lock(db,project_id,wait=True):
+                    raise ValueError('Style receipt history is busy')
                 task=db.scalar(select(journal.StyleConfirmationTask).where(journal.StyleConfirmationTask.id==task_id)
                                .with_for_update(skip_locked=True).execution_options(populate_existing=True))
                 if (not task or task.status not in {'running','unknown_remote_outcome'} or task.fence!=1

@@ -75,12 +75,16 @@ class ArchiveHistory(Base):
 def _immutable_semantic_guard(_mapper, _connection, row):
     state=inspect(row)
     old_kind=state.attrs.kind.history.deleted
-    if row.kind == 'semantic_guard' or 'semantic_guard' in old_kind:
-        raise ValueError('Semantic guard evidence is immutable')
+    if row.kind in {'semantic_guard','style_confirmation'} or set(old_kind) & {'semantic_guard','style_confirmation'}:
+        raise ValueError('Guard evidence is immutable')
 
 
 def safe_data(kind, data, include_payload):
     """Keep an explicit field allowlist, including every nested object."""
+    if kind == 'style_confirmation':
+        return {'archived_style_confirmation':data['archived_style_confirmation']} if (
+            include_payload and isinstance(data,dict) and set(data)=={'archived_style_confirmation'}
+        ) else {}
     if kind == 'scene_final_checkpoint':
         return {'archived_scene_final_checkpoint':data['archived_scene_final_checkpoint']} if (
             include_payload and isinstance(data,dict) and set(data)=={'archived_scene_final_checkpoint'}

@@ -15,6 +15,19 @@ def _row(value,kind):
     return value['data']
 
 
+def verify_raw(raw,plan):
+    binding=plan['route']
+    fields={'role','provider','model','actual_model','response_id','transport','raw_response',
+            'source_hash','prompt_sha256','schema_sha256'}
+    if (set(raw)!=fields or raw.get('role')!=runner.ROLE or raw.get('provider')!=binding.get('provider')
+        or raw.get('model')!=binding.get('model') or raw.get('transport') not in {'test','provider'}
+        or runner._name(raw.get('actual_model'))!=runner._name(binding.get('resolved_model'))
+        or not isinstance(raw.get('raw_response'),str) or len(raw['raw_response'].encode('utf-8'))>MAX_RAW_RESPONSE_BYTES
+        or any(raw.get(k)!=plan.get(k) for k in ('source_hash','prompt_sha256','schema_sha256'))):
+        raise ValueError('Confirmation response does not match the plan')
+    return True
+
+
 def verify(snapshot,producer_steps,plan_row,dispatch_row,wire_row,raw_row,record):
     plan=_row(plan_row,'plan')
     binding=plan.get('route')
@@ -30,14 +43,7 @@ def verify(snapshot,producer_steps,plan_row,dispatch_row,wire_row,raw_row,record
     if wire.get('request_builder_sha256')!=plan['request_builder_sha256'] or wire.get('within_limit') is not True:
         raise ValueError('Confirmation wire does not match the builder')
     raw=_row(raw_row,'raw')
-    fields={'role','provider','model','actual_model','response_id','transport','raw_response',
-            'source_hash','prompt_sha256','schema_sha256'}
-    if (set(raw)!=fields or raw.get('role')!=runner.ROLE or raw.get('provider')!=binding.get('provider')
-        or raw.get('model')!=binding.get('model') or raw.get('transport') not in {'test','provider'}
-        or runner._name(raw.get('actual_model'))!=runner._name(binding.get('resolved_model'))
-        or not isinstance(raw.get('raw_response'),str) or len(raw['raw_response'].encode('utf-8'))>MAX_RAW_RESPONSE_BYTES
-        or any(raw.get(k)!=plan.get(k) for k in ('source_hash','prompt_sha256','schema_sha256'))):
-        raise ValueError('Confirmation response does not match the plan')
+    verify_raw(raw,plan)
     parsed=contract.Confirmation.model_validate_json(raw['raw_response']).model_dump()
     if (not isinstance(record,dict) or record.get('status')!='succeeded' or record.get('role')!=runner.ROLE
         or any(record.get(k)!=raw.get(k) for k in ('provider','model','actual_model','response_id','transport'))

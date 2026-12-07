@@ -21,7 +21,7 @@ from . import lqe_specialists
 ENABLED = os.getenv('BOOKFACTORY_SCENE_WRITER_PIPELINE_ENABLED','false').strip().casefold()=='true'
 ROLES = frozenset({'writer', 'extractor', 'continuity_reviewer', 'style_reviewer',
                    'editor', 'regression_previous', 'regression_original', 'quality', 'quality_verifier', *lqe_specialists.ROLES})
-KINDS = frozenset({'start','plan','dispatch','wire','receipt','edit_candidate','regression','transition','extract_result','review_result','quality_result','final_result','special_result'})
+KINDS = frozenset({'start','plan','dispatch','wire','receipt','edit_candidate','regression','transition','extract_result','review_result','quality_result','final_result','special_result','style_candidate'})
 
 
 def _current_pipeline_source(db,run):
@@ -542,7 +542,7 @@ def verify_continuity_result(plan,raw,record,validation,revision):
 
 
 def capture_continuity_result(db,run,fence,record):
-    from . import scene_review_provenance
+    from . import jobs, scene_review_provenance
     plan=_checked_row(db,run.id,fence,'plan')
     dispatch=_checked_row(db,run.id,fence,'dispatch')
     receipt=_checked_row(db,run.id,fence,'receipt')
@@ -601,6 +601,52 @@ def verify_style_result(plan,raw,record,validation,revision):
     except Exception as exc:
         raise ValueError('Style review does not match its receipt') from exc
     return True
+
+
+def verify_style_candidate(plan,raw,record,revision):
+    """Verify bytes and revision only; never treat a self-review as validation."""
+    from . import jobs
+    try:
+        source=plan['source']
+        cls=(jobs.FactStateStyleReport if plan['routing'].get('fact_state_review_method') else
+             jobs.SpanStyleReport if plan['routing'].get('extraction_span_method') else jobs.Report)
+        output=cls.model_validate_json(raw['raw_response']).model_dump()
+        if (plan.get('role')!='style_reviewer' or not matching_actual_model(plan,raw)
+            or record.get('role')!='style_reviewer' or record.get('status')!='provisional'
+            or 'validation_id' in record or record.get('output')!=output
+            or any(record.get(k)!=raw.get(k) for k in ('provider','model','actual_model','transport','response_id'))
+            or record.get('source_hash')!=plan.get('request_hash') or record.get('prompt_sha256')!=plan.get('prompt_hash')
+            or record.get('schema_sha256')!=plan.get('schema_hash')
+            or record.get('target_revision_id')!=source.get('scene_revision_id')
+            or record.get('source_manifest_hash')!=literature.manifest_hash(source)
+            or not revision or revision.id!=source.get('scene_revision_id') or revision.scene_id!=source.get('scene_id')
+            or revision.text!=source.get('text') or revision.sha256!=literature.digest(revision.text)):
+            raise ValueError('Invalid provisional review')
+    except Exception as exc:
+        raise ValueError('Provisional style review does not match its receipt') from exc
+    return True
+
+
+def capture_style_candidate(db,run,fence,record):
+    """Persist an untrusted self-review candidate, with no report or promotion."""
+    from . import jobs, scene_review_provenance
+    plan=_checked_row(db,run.id,fence,'plan'); dispatch=_checked_row(db,run.id,fence,'dispatch')
+    receipt=_checked_row(db,run.id,fence,'receipt'); _checked_origin(db,plan,dispatch)
+    intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
+    if (not intent or intent.intent.get('self_style_candidate_method')!='style-self-candidate-v1'
+        or receipt.project_id!=run.project_id or receipt.data.get('plan_id')!=plan.id
+        or receipt.data.get('plan_hash')!=plan.data_hash or receipt.data.get('dispatch_id')!=dispatch.id
+        or receipt.data.get('dispatch_hash')!=dispatch.data_hash
+        or not scene_review_provenance.valid_continuity_predecessor(db,run,run.source,run.stage,fence,require_current=True)):
+        raise ValueError('Provisional style predecessor is not confirmed')
+    writers=[s for s in run.steps if isinstance(s,dict) and s.get('role')=='writer' and s.get('status')=='succeeded']
+    if (len(writers)!=1 or not writers[0].get('actual_model') or not record.get('actual_model')
+        or not jobs.quality_identity_overlap({'model':writers[0]['actual_model']},{'model':record['actual_model']})):
+        raise ValueError('Provisional style review is not the author model')
+    verify_style_candidate(plan.data,receipt.data.get('response'),record,db.get(literature.Revision,run.source.get('scene_revision_id')))
+    return _append(db,run.project_id,run.id,fence,'style_candidate',{
+        'method':'style-self-candidate-v1','plan_id':plan.id,'plan_hash':plan.data_hash,
+        'receipt_id':receipt.id,'receipt_hash':receipt.data_hash,'record':copy.deepcopy(record)})
 
 
 def capture_style_result(db,run,fence,record):

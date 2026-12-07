@@ -110,3 +110,39 @@ def test_replay_checks_each_receipt_and_never_grants_live_authority(monkeypatch)
     with pytest.raises(ValueError): verify(rows,source=changed)
     changed_steps=copy.deepcopy(producers); changed_steps[0]['actual_model']='deepseek-v4-pro'
     with pytest.raises(ValueError): verify(rows,steps=changed_steps)
+
+
+def test_portable_confirmation_is_inert_and_rejects_tampering(monkeypatch):
+    from bookfactory import portable_style_confirmation as portable
+    snapshot,binding,producers,_,args=scenario(monkeypatch)
+    source,revision,_=example(); rows={}
+    def row(kind,value):
+        value=copy.deepcopy(value)
+        rows[kind]=SimpleNamespace(id='id-'+kind,kind=kind,data=value,data_hash=literature.manifest_hash(value))
+    def reserve(plan): row('plan',plan); return True
+    def dispatch(plan,*_args):
+        row('dispatch',{'method':'style-confirmation-dispatch-v1','plan_hash':rows['plan'].data_hash,
+            **{key:plan[key] for key in ('source_hash','prompt_sha256','schema_sha256')}}); return True
+    def wire(_plan,value): row('wire',value); return True
+    def raw(_plan,value): row('raw',value); return True
+    def finish(_plan,record,assessment):
+        row('result',{'method':'style-confirmation-result-v1','record':record,'assessment':assessment,'can_accept':False}); return True
+    args.update(reserve=reserve,dispatch=dispatch,capture_wire=wire,capture_raw=raw,finish=finish)
+    runner.run(snapshot,binding,SimpleNamespace(provider='ollama'),producers,{},**args)
+    frozen={'method':'style-confirmation-task-v1','project_id':'project','scene_id':'scene','run_id':'run',
+            'run_fence':3,'source':source,'accepted_revision_id':None,'challenge':snapshot,
+            'producer_steps':producers,'route_role':'continuity_reviewer','binding':binding,'configuration':{},'plan':rows['plan'].data}
+    task=SimpleNamespace(id='task',project_id='project',scene_id='scene',run_id='run',
+        style_step_hash=snapshot['style_step_hash'],input=frozen,input_hash=literature.manifest_hash(frozen),
+        status='succeeded',fence=1,error=None)
+    bundle=portable.capture(task,list(rows.values()),None,revision)
+    assert portable.verify(bundle,'project',revision)
+    for kind in ('plan','dispatch','wire','raw','result'):
+        damaged=copy.deepcopy(bundle)
+        next(x for x in damaged['entries'] if x['kind']==kind)['data_hash']='f'*64
+        with pytest.raises(ValueError): portable.verify(damaged,'project',revision)
+    damaged=copy.deepcopy(bundle); damaged['entries'].pop(2)
+    with pytest.raises(ValueError): portable.verify(damaged,'project',revision)
+    changed=copy.deepcopy(bundle); changed['input']['challenge']['text']+=' Изменение.'
+    changed['input_hash']=literature.manifest_hash(changed['input'])
+    with pytest.raises(ValueError): portable.verify(changed,'project',revision)

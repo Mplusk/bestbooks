@@ -109,6 +109,16 @@ def evidence_ddl(q):
     $$ LANGUAGE plpgsql SET search_path = pg_catalog'''
 
 
+def archive_ddl(q):
+    return f'''CREATE FUNCTION {q}.protect_style_confirmation_archive() RETURNS trigger AS $$
+    BEGIN
+        IF OLD.kind='style_confirmation' OR (TG_OP='UPDATE' AND NEW.kind='style_confirmation') THEN
+            RAISE EXCEPTION 'Archived style confirmation is immutable';
+        END IF;
+        IF TG_OP='DELETE' THEN RETURN OLD; END IF; RETURN NEW;
+    END; $$ LANGUAGE plpgsql SET search_path = pg_catalog'''
+
+
 def upgrade():
     op.create_table('style_confirmation_tasks',
         sa.Column('id',sa.String(36),primary_key=True),
@@ -133,13 +143,14 @@ def upgrade():
     bind=op.get_bind()
     if bind.dialect.name!='postgresql': return
     q=bind.dialect.identifier_preparer.quote_schema(bind.exec_driver_sql('SELECT current_schema()').scalar_one())
-    for ddl in (source_ddl(q),config_ddl(q),task_ddl(q),evidence_ddl(q)): op.execute(ddl)
+    for ddl in (source_ddl(q),config_ddl(q),task_ddl(q),evidence_ddl(q),archive_ddl(q)): op.execute(ddl)
     for table in previous().GUARD_TABLES:
         args=','.join("'"+arg+"'" for arg in previous()._arguments(table))
         op.execute(f'CREATE TRIGGER sc_src_{table} BEFORE INSERT OR UPDATE OR DELETE ON {q}.{table} FOR EACH ROW EXECUTE FUNCTION {q}.style_confirmation_source_guard({args})')
     for table in CONFIG_TABLES:
         op.execute(f'CREATE TRIGGER sc_cfg_{table} BEFORE INSERT OR UPDATE OR DELETE ON {q}.{table} FOR EACH ROW EXECUTE FUNCTION {q}.style_confirmation_config_guard()')
     op.execute(f'CREATE TRIGGER style_confirmation_task_guard BEFORE INSERT OR UPDATE OR DELETE ON {q}.style_confirmation_tasks FOR EACH ROW EXECUTE FUNCTION {q}.protect_style_confirmation_task()')
+    op.execute(f'CREATE TRIGGER style_confirmation_archive_immutable BEFORE UPDATE OR DELETE ON {q}.archive_history FOR EACH ROW EXECUTE FUNCTION {q}.protect_style_confirmation_archive()')
     for table in ('style_confirmation_evidence','style_confirmation_releases'):
         op.execute(f'CREATE TRIGGER {table}_immutable BEFORE INSERT OR UPDATE OR DELETE ON {q}.{table} FOR EACH ROW EXECUTE FUNCTION {q}.protect_style_confirmation_evidence()')
 
@@ -156,9 +167,10 @@ def downgrade():
         for table in previous().GUARD_TABLES: op.execute(f'DROP TRIGGER sc_src_{table} ON {q}.{table}')
         for table in CONFIG_TABLES: op.execute(f'DROP TRIGGER sc_cfg_{table} ON {q}.{table}')
         op.execute(f'DROP TRIGGER style_confirmation_task_guard ON {q}.style_confirmation_tasks')
+        op.execute(f'DROP TRIGGER style_confirmation_archive_immutable ON {q}.archive_history')
         for table in ('style_confirmation_evidence','style_confirmation_releases'):
             op.execute(f'DROP TRIGGER {table}_immutable ON {q}.{table}')
-        for fn in ('style_confirmation_source_guard','style_confirmation_config_guard','protect_style_confirmation_task','protect_style_confirmation_evidence'):
+        for fn in ('style_confirmation_source_guard','style_confirmation_config_guard','protect_style_confirmation_task','protect_style_confirmation_evidence','protect_style_confirmation_archive'):
             op.execute(f'DROP FUNCTION {q}.{fn}()')
     elif bind.exec_driver_sql('SELECT 1 FROM style_confirmation_tasks LIMIT 1').first():
         raise RuntimeError('Cannot discard style confirmation history')

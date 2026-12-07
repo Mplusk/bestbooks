@@ -73,11 +73,12 @@ def installed(db,*,require_enabled=True):
         bodies={'style_confirmation_source_guard':module.source_ddl(q).split('$$')[1].strip(),
                 'style_confirmation_config_guard':module.config_ddl(q).split('$$')[1].strip(),
                 'protect_style_confirmation_task':module.task_ddl(q).split('$$')[1].strip(),
-                'protect_style_confirmation_evidence':module.evidence_ddl(q).split('$$')[1].strip()}
+                'protect_style_confirmation_evidence':module.evidence_ddl(q).split('$$')[1].strip(),
+                'protect_style_confirmation_archive':module.archive_ddl(q).split('$$')[1].strip()}
         functions=db.execute(text('''SELECT p.proname,p.prosrc,p.proconfig,p.prosecdef FROM pg_catalog.pg_proc p
             JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname=current_schema() AND p.pronargs=0
             AND p.proname IN ('style_confirmation_source_guard','style_confirmation_config_guard',
-                              'protect_style_confirmation_task','protect_style_confirmation_evidence')''')).all()
+                              'protect_style_confirmation_task','protect_style_confirmation_evidence','protect_style_confirmation_archive')''')).all()
         if len(functions)!=len(bodies) or {row[0] for row in functions}!=set(bodies): return False
         if any(not isinstance(body,str) or body.strip()!=bodies[name] or cfg!=['search_path=pg_catalog'] or sec
                for name,body,cfg,sec in functions): return False
@@ -87,12 +88,13 @@ def installed(db,*,require_enabled=True):
             WHERE n.nspname=current_schema() AND pn.nspname=current_schema() AND NOT t.tgisinternal
               AND t.tgenabled IN ('O','A') AND t.tgqual IS NULL AND
               (t.tgname=('sc_src_'||c.relname) OR t.tgname=('sc_cfg_'||c.relname)
-               OR t.tgname IN ('style_confirmation_task_guard','style_confirmation_evidence_immutable','style_confirmation_releases_immutable'))''')).all()
+               OR t.tgname IN ('style_confirmation_task_guard','style_confirmation_evidence_immutable','style_confirmation_releases_immutable','style_confirmation_archive_immutable'))''')).all()
         expected={(table,'sc_src_'+table,'style_confirmation_source_guard',31,
                    b''.join(x.encode()+b'\0' for x in semantic_source_guard.arguments(table)))
                   for table in semantic_source_guard.GUARD_TABLES}
         expected|={(table,'sc_cfg_'+table,'style_confirmation_config_guard',31,b'') for table in module.CONFIG_TABLES}
         expected|={('style_confirmation_tasks','style_confirmation_task_guard','protect_style_confirmation_task',31,b''),
+                   ('archive_history','style_confirmation_archive_immutable','protect_style_confirmation_archive',27,b''),
                    ('style_confirmation_evidence','style_confirmation_evidence_immutable','protect_style_confirmation_evidence',31,b''),
                    ('style_confirmation_releases','style_confirmation_releases_immutable','protect_style_confirmation_evidence',31,b'')}
         return len(rows)==len(expected) and {(a,b,c,d,bytes(e)) for a,b,c,d,e in rows}==expected

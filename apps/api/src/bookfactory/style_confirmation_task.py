@@ -15,11 +15,11 @@ def frozen_inputs(db,run):
     from . import specialist_source_guard, inplace_resume
     from .archive_evidence import check_sensitive
     from .branches import Branch, BranchHead
-    from .lqe_independent import assess
     try:
         if (not journal.ENABLED or not runner.ENABLED or not scene_stage_evidence.ENABLED
             or not scene_writer_provenance.ENABLED or not journal.installed(db)
-            or not run or run.kind!='write' or run.status!='succeeded' or run.error is not None
+            or not run or run.kind!='write' or run.status!='paused_review'
+            or run.error!='Ожидается независимое подтверждение проверки стиля'
             or not isinstance(run.routing,dict) or not isinstance(run.source,dict) or not isinstance(run.steps,list)
             or run.source.get('branch_id') is not None or run.routing.get('provisional_base')
             or any(not isinstance(s,dict) or s.get('role')=='editor'
@@ -35,25 +35,34 @@ def frozen_inputs(db,run):
             or scene.revision_id!=revision.id or head.draft_revision_id!=revision.id
             or head.accepted_revision_id!=scene.accepted_revision_id):
             raise ValueError('Style scene head changed')
-        rows={role:[s for s in run.steps if s.get('role')==role and s.get('status')=='succeeded']
-              for role in ('writer','extractor','style_reviewer','quality_verifier')}
+        rows={role:[s for s in run.steps if s.get('role')==role and s.get('status')==
+                    ('provisional' if role=='style_reviewer' else 'succeeded')]
+              for role in ('writer','extractor','style_reviewer')}
         if any(len(rows[role])!=1 for role in rows): raise ValueError('Ambiguous producer or verifier')
         style=rows['style_reviewer'][0]
         index=style.get('stage_index')
-        if type(index) is not int or not scene_review_provenance.valid_style_predecessor(
-                db,run,run.source,index+1,run.fence+1,require_current=True):
-            raise ValueError('Style review provenance is not confirmed')
-        from types import SimpleNamespace
-        verifier_index=next(i for i,s in enumerate(run.steps) if s is rows['quality_verifier'][0])
-        scoped=SimpleNamespace(steps=run.steps[:verifier_index+1],source=run.source,routing=run.routing)
-        primary,_,_=assess(scoped,rows['quality_verifier'][0])
-        if not primary: raise ValueError('Literary verifier is not confirmed')
+        intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
+        candidate=scene_stage_evidence._checked_row(db,run.id,run.fence,'style_candidate')
+        plan_row=scene_stage_evidence._checked_row(db,run.id,run.fence,'plan')
+        dispatch=scene_stage_evidence._checked_row(db,run.id,run.fence,'dispatch')
+        receipt=scene_stage_evidence._checked_row(db,run.id,run.fence,'receipt')
+        if (type(index) is not int or index!=run.stage or not intent
+            or intent.intent.get('self_style_candidate_method')!='style-self-candidate-v1'
+            or candidate.data.get('record')!=style or candidate.data.get('plan_id')!=plan_row.id
+            or candidate.data.get('plan_hash')!=plan_row.data_hash or candidate.data.get('receipt_id')!=receipt.id
+            or candidate.data.get('receipt_hash')!=receipt.data_hash
+            or not scene_writer_provenance.provider_receipt(receipt.data.get('response'))
+            or not scene_review_provenance.valid_continuity_predecessor(
+                db,run,run.source,index,run.fence+1,require_current=True)):
+            raise ValueError('Provisional style provenance is not confirmed')
+        scene_stage_evidence._checked_origin(db,plan_row,dispatch)
+        scene_stage_evidence.verify_style_candidate(plan_row.data,receipt.data['response'],style,revision)
         binding=copy.deepcopy(run.routing.get('bindings',{}).get('quality_verifier'))
         route_role=run.routing.get('quality_verifier_role')
         if not isinstance(binding,dict) or not isinstance(route_role,str) or not specialist_source_guard.current_binding(db,binding,route_role):
             raise ValueError('Verifier route changed')
         producer_steps=[copy.deepcopy(rows[role][0]) for role in ('writer','extractor','style_reviewer')]
-        challenge=contract.build_input(run.source,revision,style)
+        challenge=contract.build_provisional_input(run.source,revision,style,candidate.id,candidate.data_hash)
         plan=runner.plan_for(challenge,binding,producer_steps)
         value={'method':'style-confirmation-task-v1','project_id':run.project_id,'scene_id':run.scene_id,
                'run_id':run.id,'run_fence':run.fence,'source':copy.deepcopy(run.source),

@@ -24,7 +24,7 @@ def _identity_names(row):
 
 
 def plan_for(snapshot, binding, producer_steps, *, request_builder_sha256=None):
-    if (not isinstance(snapshot,dict) or snapshot.get('method')!=contract.METHOD
+    if (not isinstance(snapshot,dict) or snapshot.get('method') not in {contract.METHOD,contract.PROVISIONAL_METHOD}
         or not isinstance(binding,dict) or binding.get('provider') not in ALLOWED
         or not binding.get('model') or not binding.get('resolved_model') or not binding.get('family')
         or binding.get('fallbacks') or not isinstance(producer_steps,list) or not producer_steps):
@@ -34,7 +34,9 @@ def plan_for(snapshot, binding, producer_steps, *, request_builder_sha256=None):
     if (len(reviews)!=1 or literature.manifest_hash(reviews[0])!=snapshot.get('style_step_hash')
         or not any(isinstance(s,dict) and s.get('role') in {'writer','editor','extractor'} for s in producer_steps)):
         raise ValueError('Producer and exact style review are required')
-    if not names or any(not isinstance(s,dict) or s.get('status')!='succeeded'
+    if not names or any(not isinstance(s,dict) or (s.get('status')!='succeeded' and not (
+                        snapshot.get('method')==contract.PROVISIONAL_METHOD and s.get('role')=='style_reviewer'
+                        and s.get('status')=='provisional'))
                         or s.get('role') not in {'writer','editor','extractor','style_reviewer'}
                         or not s.get('provider') or not _name(s.get('actual_model'))
                         or not _identity_names(s).isdisjoint(names) for s in producer_steps):

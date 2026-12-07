@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import literature
 
 METHOD='explicit-style-confirmation-v1'
+PROVISIONAL_METHOD='explicit-style-confirmation-v2'
 PROMPT=("Независимо проверь сцену и каждое переданное замечание редактора. "
         "Для каждого ID верни CONFIRMED, REJECTED или INCONCLUSIVE и конкретное основание. "
         "Отдельно сообщи о пропущенных стилистических проблемах. Если контекста недостаточно, "
@@ -40,7 +41,7 @@ class Omission(Strict):
 
 
 class Confirmation(Strict):
-    method: Literal['explicit-style-confirmation-v1']
+    method: Literal['explicit-style-confirmation-v1','explicit-style-confirmation-v2']
     input_hash: str = Field(min_length=64,max_length=64)
     coverage: Literal['COMPLETE','INCOMPLETE']
     findings: list[FindingDecision] = Field(max_length=1000)
@@ -79,13 +80,31 @@ def build_input(source, revision, review):
     return result
 
 
+def build_provisional_input(source,revision,review,candidate_id,candidate_hash):
+    """Freeze a candidate; it is not a Validation or a trusted review."""
+    if (not isinstance(candidate_id,str) or not candidate_id or not isinstance(candidate_hash,str)
+        or len(candidate_hash)!=64 or not isinstance(review,dict) or review.get('status')!='provisional'
+        or 'validation_id' in review):
+        raise ValueError('Invalid provisional style candidate')
+    # Reuse the exact source/quote checks without claiming a saved Validation.
+    synthetic={**review,'status':'succeeded','validation_id':'provisional-only'}
+    value=build_input(source,revision,synthetic)
+    value['method']=PROVISIONAL_METHOD
+    value['style_step_hash']=literature.manifest_hash(review)
+    value.pop('style_validation_id')
+    value['candidate_id']=candidate_id
+    value['candidate_hash']=candidate_hash
+    return value
+
+
 def assess(input_snapshot,response):
     """Classify a structured response, never trust it as a provider receipt."""
     try:
-        if not isinstance(input_snapshot,dict) or input_snapshot.get('method')!=METHOD:
+        if not isinstance(input_snapshot,dict) or input_snapshot.get('method') not in {METHOD,PROVISIONAL_METHOD}:
             return 'INCONCLUSIVE'
         answer=Confirmation.model_validate(response)
-        if answer.input_hash!=literature.manifest_hash(input_snapshot) or answer.coverage!='COMPLETE':
+        if (answer.method!=input_snapshot.get('method') or answer.input_hash!=literature.manifest_hash(input_snapshot)
+            or answer.coverage!='COMPLETE'):
             return 'INCONCLUSIVE'
         expected=input_snapshot.get('findings')
         if not isinstance(expected,list): return 'INCONCLUSIVE'

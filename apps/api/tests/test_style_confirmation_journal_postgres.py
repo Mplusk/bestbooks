@@ -62,6 +62,12 @@ def test_postgres_immutable_evidence_and_safe_unknown_release(postgres,monkeypat
             with db.begin_nested(): db.execute(sa.text("UPDATE literature_projects SET title='blocked' WHERE id=:id"),{'id':ids[0][0]})
         db.add(journal.StyleConfirmationRelease(id=str(uuid4()),task_id=task_id,attestation='Исполнители остановлены, повторная отправка отключена.')); db.flush()
         db.execute(sa.text("UPDATE literature_projects SET title='unblocked' WHERE id=:id"),{'id':ids[0][0]})
+        from bookfactory.history import ArchiveHistory
+        archived=ArchiveHistory(id=str(uuid4()),project_id=ids[0][0],kind='style_confirmation',data={'synthetic':True})
+        db.add(archived); db.flush()
+        with pytest.raises(sa.exc.DBAPIError,match='immutable'):
+            with db.begin_nested():
+                db.execute(sa.text("UPDATE archive_history SET kind='run' WHERE id=:id"),{'id':archived.id})
         monkeypatch.setattr(migration,'op',Operations(MigrationContext.configure(db.connection())))
         with pytest.raises(RuntimeError,match='Cannot discard'): migration.downgrade()
 
