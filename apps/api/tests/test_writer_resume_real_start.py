@@ -32,6 +32,7 @@ def test_source_rebaseline_allows_only_verified_ollama_attribution():
 
 @pytest.mark.parametrize('variant',['stable','rotated','routing_changed','changed_revision','google','actual_mismatch',
     'inplace_1','inplace_2','inplace_3','inplace_4','inplace_5','inplace_6','inplace_quality_mismatch','inplace_rotated','inplace_ollama','inplace_ollama_spoof',
+    'existing_1','existing_2','existing_3','existing_4','existing_5',
     pytest.param('inplace_pg_race',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')),
     pytest.param('inplace_concurrent',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')),
     pytest.param('concurrent',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required'))])
@@ -52,7 +53,8 @@ def test_real_start_writer_continues_to_formal_gate(trace_job,monkeypatch,varian
                 'resolved/chatCompletions':'version-writer'}))
             new_bindings['writer']={'connection_id':ollama_id,'model':'writer'}
         db.add(providers.Profile(scope=project,preset='custom',bindings=new_bindings))
-    scene=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Новая','text':''}).json()['id']
+    existing=variant.startswith('existing_')
+    scene=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Новая','text':'Тим увидел рассвет.' if existing else ''}).json()['id']
     docs=P+f'/projects/{project}/documents'
     for kind in ('style','plan'):
         document=client.post(docs,json={'kind':kind,'title':kind,'content':'Для теста'}).json()
@@ -73,7 +75,7 @@ def test_real_start_writer_continues_to_formal_gate(trace_job,monkeypatch,varian
                 if not quality_release.wait(20): raise RuntimeError('quality race timed out')
             if model=='writer': value='Тим увидел рассвет.'
             elif model=='selected': value=json.dumps({'facts':[]},ensure_ascii=False)
-            elif model in {'reviewer','reviewer2'} and len(calls)<=4:
+            elif model in {'reviewer','reviewer2'} and len(calls)<=(3 if existing else 4):
                 value={'findings':[],'summary':'Тест','extraction_span_assessments':[{'span_id':'S1',
                     'status':'NO_SIGNIFICANT_FACTS','reason':'Тест','extracted_quotes':[],'omissions':[]}]}
                 if model=='reviewer': value.update(extraction_coverage={'status':'PASS','reason':'Тест'},
@@ -95,11 +97,11 @@ def test_real_start_writer_continues_to_formal_gate(trace_job,monkeypatch,varian
     with factory() as db:
         origin=db.get(jobs.Run,origin_id)
         assert origin.stage==1 and origin.status=='queued', (origin.status,origin.error)
-    if variant.startswith('inplace_'):
+    if variant.startswith('inplace_') or existing:
         target=int(variant[-1]) if variant[-1].isdigit() else 5 if variant in {'inplace_quality_mismatch','inplace_pg_race'} else 3
         for _ in range(target-1): jobs.execute.run(origin_id)
     assert client.post(P+f'/jobs/{origin_id}/pause').status_code==200
-    if variant.startswith('inplace_'):
+    if variant.startswith('inplace_') or existing:
         with factory() as db:
             old=db.get(jobs.Run,origin_id)
             assert old.stage==target and old.status=='paused_user', (old.stage,old.status,old.error)
@@ -165,14 +167,18 @@ def test_real_start_writer_continues_to_formal_gate(trace_job,monkeypatch,varian
                 assert not any(step.get('role')=='final_validate' for step in run.steps)
                 return
             assert run.stage==target+1 and run.steps[:target]==prefix,(run.stage,run.status,run.error)
-            if target==6:
+            if target==6 and not existing:
                 assert run.steps[5]['role']=='quality' and run.steps[6]['role']=='quality_verifier'
                 assert run.steps[5]['actual_model']!=run.steps[6]['actual_model']
                 assert run.steps[0]['actual_model'] not in {run.steps[5]['actual_model'],run.steps[6]['actual_model']}
                 assert run.steps[6]['transport']=='test'
                 assert run.steps[-1]['role']=='final_validate' and run.steps[-1]['status']=='INCONCLUSIVE'
-        assert calls.count('writer')==1
-        if target==1: assert calls==before_calls
+            if target==5 and existing:
+                assert run.steps[4]['role']=='quality' and run.steps[5]['role']=='quality_verifier'
+                assert run.steps[4]['actual_model']!=run.steps[5]['actual_model']
+                assert run.steps[-1]['role']=='final_validate' and run.steps[-1]['status']=='INCONCLUSIVE'
+        assert calls.count('writer')==(0 if existing else 1)
+        if target==1 and not existing: assert calls==before_calls
         assert client.get(P+f'/projects/{project}/archive-export').status_code==409
         archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
         assert archive.status_code==200,archive.text
@@ -186,7 +192,7 @@ def test_real_start_writer_continues_to_formal_gate(trace_job,monkeypatch,varian
         decision['snapshot_hash']=literature.manifest_hash(decision['snapshot'])
         with pytest.raises(ValueError):
             validate_archive(altered,allow_original_canon=True)
-        if target==6:
+        if target==6 or target==5 and existing:
             with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
                 altered=Archive.model_validate_json(zipped.read('project.json'))
             for item in altered.history:

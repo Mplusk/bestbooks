@@ -52,6 +52,29 @@ def current_evidence(db,run):
     from . import jobs, providers, scene_pipeline_preflight, scene_review_provenance, scene_stage_evidence, scene_writer_provenance
     try:
         sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
+        from . import scene_initial_provenance
+        if sequence==list(scene_initial_provenance.SEQUENCE):
+            if (not scene_stage_evidence.ENABLED or not scene_writer_provenance.ENABLED or run.kind!='write'
+                or not scene_pipeline_intent.non_google_routes(run.routing) or type(run.stage) is not int
+                or not 1<=run.stage<=5 or len(run.steps)!=run.stage or run.error is not None
+                or any(not isinstance(s,dict) or s.get('role')!=sequence[i] or s.get('stage_index')!=i
+                       or s.get('status')!='succeeded' or s.get('error') is not None for i,s in enumerate(run.steps))
+                or jobs.current_run_source(db,run)!=run.source
+                or not scene_initial_provenance.valid(db,run,run.stage,run.fence+1,require_current=True)
+                or not providers.try_lock_model_configuration(db)): return False
+            savepoint=db.begin_nested()
+            try:
+                body=jobs.TaskInput(project_id=run.project_id,scene_id=run.scene_id,kind='write',
+                                    instructions=run.instructions,scene_pipeline=scene_pipeline_intent.METHOD)
+                scratch=jobs.start(db,body,key='inplace-check-'+literature.uid(),retry_of=run.id,commit=False)
+                rebuilt=copy.deepcopy(scratch.routing); source=copy.deepcopy(scratch.source)
+            finally:
+                savepoint.rollback()
+            # The normal start path produces tuples before database JSON
+            # serialization. Compare their persisted form, not Python's
+            # transient tuple/list representation.
+            rebuilt=json.loads(json.dumps(rebuilt,ensure_ascii=False,allow_nan=False))
+            return bool(source==run.source and rebuilt==run.routing)
         if (run.kind!='write' or run.source.get('branch_id') is not None
             or run.routing.get('scene_pipeline')!=scene_pipeline_intent.METHOD
             or not scene_pipeline_intent.non_google_routes(run.routing)

@@ -3048,6 +3048,16 @@ def execute(id):
         # route. The next_fallback field authorizes a switch only when set.
         next_index = prior[-1].get("next_fallback", prior[-1].get("fallback_index")) if prior else None
         binding = primary["fallbacks"][next_index] if next_index is not None else primary
+        if (scene_stage_evidence.ENABLED and role in {'quality','quality_verifier'} and pipeline_intent is not None and resume_intent is None
+            and r.source==pipeline_intent.intent.get('initial_source') and not r.routing.get('provisional_base')):
+            from . import scene_initial_provenance, lqe_independent
+            primary_quality=[s for s in r.steps if s.get('role')=='quality' and s.get('status')=='succeeded'] if role=='quality_verifier' else []
+            if (not scene_initial_provenance.valid(db,r,r.stage,r.fence+1,require_current=True)
+                or not lqe_independent.independent_source_author(r.source,binding,actual=False)
+                or (role=='quality_verifier' and (len(primary_quality)!=1 or quality_identity_overlap({'model':primary_quality[0].get('actual_model')},binding)))):
+                r.status,r.error,r.lease='paused_review','Не подтверждены предыдущие проверки и независимость модели',0
+                log(db,r)
+                return
         if (role in {'quality','quality_verifier'} and pipeline_intent is not None
             and r.source!=pipeline_intent.intent.get('initial_source') and not r.routing.get('provisional_base')):
             from . import scene_review_provenance
@@ -3597,6 +3607,8 @@ def execute(id):
                                                     and resume_row.intent.get('version')=='writer-resume-v1')
                                     same_writer=(pipeline_intent is not None and r.source!=pipeline_intent.intent.get('initial_source')
                                                  and not r.routing.get('provisional_base'))
+                                    initial_writer=(pipeline_intent is not None and resume_row is None and r.source==pipeline_intent.intent.get('initial_source')
+                                                    and not r.routing.get('provisional_base'))
                                     if resumed_writer:
                                         from . import writer_resume
                                         verified_author=writer_resume.author_identity(db,db.get(Run,resume_row.origin_run_id))
@@ -3606,7 +3618,7 @@ def execute(id):
                                     record["verification_quality"] = checked
                                     record["verified_quality_hash"] = literature.manifest_hash(primary)
                                     if (scene_stage_evidence.ENABLED and r.routing.get('scene_pipeline')==scene_pipeline_intent.METHOD
-                                        and ((r.routing.get('provisional_base') and scene_edit_provenance.ENABLED) or resumed_writer or same_writer)):
+                                        and ((r.routing.get('provisional_base') and scene_edit_provenance.ENABLED) or resumed_writer or same_writer or initial_writer)):
                                         try:
                                             scene_stage_evidence.capture_quality_verifier_result(db,r,fence,record,
                                                 writer_origin=db.get(Run,resume_row.origin_run_id) if resumed_writer else r if same_writer else None)
@@ -3615,7 +3627,7 @@ def execute(id):
                                         # Final validation/promotion needs a separate
                                         # portable proof and remains fail-closed.
                                         r.steps=[*r.steps[:-1],dict(record)]
-                                        if not (resumed_writer or same_writer):
+                                        if not (resumed_writer or same_writer or initial_writer):
                                             r.stage+=1
                                             r.status,r.error,r.lease='paused_review','Литературные оценки сохранены; итоговый допуск пока недоступен',0
                                             log(db,r)
@@ -3632,8 +3644,10 @@ def execute(id):
                                                     and resume_row.intent.get('version')=='writer-resume-v1')
                                     same_writer=(pipeline_intent is not None and r.source!=pipeline_intent.intent.get('initial_source')
                                                  and not r.routing.get('provisional_base'))
+                                    initial_writer=(pipeline_intent is not None and resume_row is None and r.source==pipeline_intent.intent.get('initial_source')
+                                                    and not r.routing.get('provisional_base'))
                                     if (scene_stage_evidence.ENABLED and r.routing.get('scene_pipeline')==scene_pipeline_intent.METHOD
-                                        and ((r.routing.get('provisional_base') and scene_edit_provenance.ENABLED) or resumed_writer or same_writer)):
+                                        and ((r.routing.get('provisional_base') and scene_edit_provenance.ENABLED) or resumed_writer or same_writer or initial_writer)):
                                         try:
                                             scene_stage_evidence.capture_quality_result(db,r,fence,record,
                                                 writer_origin=db.get(Run,resume_row.origin_run_id) if resumed_writer else r if same_writer else None)
@@ -3974,7 +3988,7 @@ def execute(id):
                                 "output": jsonable_encoder(report),
                             },
                         ]
-                        if role=='quality_verifier' and (resumed_writer or same_writer):
+                        if role=='quality_verifier' and (resumed_writer or same_writer or initial_writer):
                             try:
                                 scene_stage_evidence.capture_final_result(db,r,fence,report)
                             except (ValueError,TypeError,KeyError,AttributeError) as exc:
