@@ -3308,12 +3308,13 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                             and e['data'].get('method') in {'scene-writer-transition-candidate-v1','scene-branch-writer-transition-candidate-v1','scene-editor-transition-candidate-v1'}
                             for e in h.data['archived_scene_stage_evidence'].get('entries',[]))]
                 original_revision=revs.get(initial.get('scene_revision_id')) if isinstance(initial,dict) else None
-                if (start.get('role') in {'editor','regression_previous','regression_original'}
-                    and start.get('routing',{}).get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'):
-                    predecessors=[g for g in predecessors if any(e.get('kind')=='transition' and e.get('data',{}).get('after_revision_id')==revision.id for e in g.get('entries',[]))]
+                predecessors=[g for g in predecessors if any(e.get('kind')=='transition' and e.get('data',{}).get('after_revision_id')==revision.id for e in g.get('entries',[]))]
                 if len(predecessors)!=1 or not original_revision:
                     raise ValueError('Не найдена история написания перед извлечением')
                 transition=next(e['data'] for e in predecessors[0]['entries'] if e.get('kind')=='transition')
+                prior_regressions=[e for e in predecessors[0]['entries'] if e.get('kind')=='regression'
+                                   and e.get('id')==transition.get('regression_id')]
+                predecessor_editor_id=(prior_regressions[0].get('data',{}).get('editor_id') if len(prior_regressions)==1 else None)
                 if (start.get('role') in {'editor','regression_previous','regression_original'}
                     and start.get('routing',{}).get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'):
                     from .archive_next_cycle import verify as verify_next_cycle
@@ -3322,7 +3323,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     editor_groups=[h.data.get('archived_scene_stage_evidence') for h in data.history
                         if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
                         and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']
-                        and any(isinstance(e,dict) and e.get('kind')=='edit_candidate'
+                        and any(isinstance(e,dict) and e.get('kind')=='edit_candidate' and e.get('id')==predecessor_editor_id
                                 for e in h.data['archived_scene_stage_evidence'].get('entries',[]))]
                     if len(editor_groups)!=1: raise ValueError('Не найдена история редактора')
                     verify_extractor_after_edit(bundle,intents[0],revision,predecessors[0],editor_groups[0],original_revision,accepted_revision)
@@ -3363,7 +3364,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                         editor_groups=[h.data.get('archived_scene_stage_evidence') for h in data.history
                             if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
                             and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']
-                            and any(isinstance(e,dict) and e.get('kind')=='edit_candidate'
+                            and any(isinstance(e,dict) and e.get('kind')=='edit_candidate' and e.get('id')==predecessor_editor_id
                                     for e in h.data['archived_scene_stage_evidence'].get('entries',[]))]
                         if len(editor_groups)!=1: raise ValueError('Не найдена история редактора')
                         verify_continuity_after_edit(bundle,intents[0],revision,extractors[0],predecessors[0],editor_groups[0],original_revision,accepted_revision)
@@ -3381,7 +3382,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                             editor_groups=[h.data.get('archived_scene_stage_evidence') for h in data.history
                                 if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
                                 and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']
-                                and any(isinstance(e,dict) and e.get('kind')=='edit_candidate'
+                                and any(isinstance(e,dict) and e.get('kind')=='edit_candidate' and e.get('id')==predecessor_editor_id
                                         for e in h.data['archived_scene_stage_evidence'].get('entries',[]))]
                             if len(editor_groups)!=1: raise ValueError('Не найдена история редактора')
                             if start.get('role') in {'quality','quality_verifier'}:
@@ -3592,7 +3593,10 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     transitions=[e.get('data',{}) for e in entries if isinstance(e,dict) and e.get('kind')=='transition']
                     if (len(starts)==1 and len(transitions)==1
                         and transitions[0].get('method') in {'scene-writer-transition-candidate-v1','scene-branch-writer-transition-candidate-v1','scene-editor-transition-candidate-v1'}
-                        and transitions[0].get('before_source')==initial
+                        and (transitions[0].get('before_source')==initial or
+                             starts[0].get('role')=='regression_original'
+                             and starts[0].get('routing',{}).get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                             and starts[0].get('stage_index')==record['stage_index']-1)
                         and transitions[0].get('after_source')==record['source_snapshot']
                         and type(starts[0].get('stage_index')) is int
                         and starts[0]['stage_index']<record['stage_index']):
