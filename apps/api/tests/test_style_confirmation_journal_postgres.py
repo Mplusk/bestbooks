@@ -4,6 +4,7 @@ from pathlib import Path
 from uuid import uuid4
 import pytest
 import sqlalchemy as sa
+from sqlalchemy import select
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from bookfactory import jobs, literature, style_confirmation_journal as journal
