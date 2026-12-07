@@ -2187,7 +2187,8 @@ def action(
     pipeline_intent = db.scalar(select(scene_pipeline_intent.ScenePipelineIntent.id).where(scene_pipeline_intent.ScenePipelineIntent.run_id == id))
     pipeline = pipeline_intent is not None or (isinstance(r.routing,dict) and 'scene_pipeline' in r.routing)
     status = r.status
-    if action in {'pause','resume','cancel'}:
+    if (action in {'pause','resume','cancel'}
+        and not (action=='cancel' and status in {'cancel_requested','unknown_remote_outcome'})):
         # Campaign owns lifecycle of its linked Batch-Draft job. Do not lock
         # Campaign after Run: tick takes the locks in the opposite order.
         from .campaigns import Campaign
