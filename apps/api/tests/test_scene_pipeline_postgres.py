@@ -283,20 +283,22 @@ def test_busy_draft_rows_after_response_never_wait_or_apply(postgres,monkeypatch
     sent=Event(); release=Event()
     def fake_call(binding,connection,actual_role,source,*args,**kwargs):
         sent.set()
-        assert release.wait(5)
+        assert release.wait(60), 'Тест не освободил синтетический ответ'
         return {'role':actual_role,'status':'succeeded','provider':'ollama','model':'model-a',
                 'actual_model':'model-a','transport':'test','output':'Черновик' if actual_role=='writer' else {}}
     monkeypatch.setattr(jobs,'call',fake_call)
     with ThreadPoolExecutor(1) as pool:
         future=pool.submit(jobs.execute.run,run_id)
         try:
-            assert sent.wait(5)
+            assert sent.wait(30), 'Исполнитель не дошёл до синтетического ответа'
             with postgres.begin() as holder:
                 model=literature.Scene if locked_kind=='scene' else BranchHead
                 field=literature.Scene.id if locked_kind=='scene' else BranchHead.scene_id
                 assert holder.scalar(select(model).where(field==scene_id).with_for_update())
                 release.set()
-                future.result(timeout=5)
+                # The held row must be skipped; a blocked query still fails
+                # via this fixture's two-second PostgreSQL lock_timeout.
+                future.result(timeout=10)
         finally:
             release.set()
     with postgres() as s:

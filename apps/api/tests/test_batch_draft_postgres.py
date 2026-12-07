@@ -160,12 +160,13 @@ def test_concurrent_batch_resume_records_completed_step_once(postgres, monkeypat
         branch = branches.create_branch(project, branches.CreateBranch(title='Черновик'), db)
     campaign_id, run_id = literature.uid(), literature.uid()
     with postgres.begin() as db:
+        routing = campaigns._campaign_route_snapshot(db, project, book)
         db.add(jobs.Run(id=run_id, project_id=project, scene_id=scene['id'], kind='write',
-                        body_hash='synthetic', status='succeeded', source={}, routing={}, steps=[]))
+                        body_hash='synthetic', status='succeeded', source={}, routing=routing['route'], steps=[]))
         db.add(campaigns.Campaign(id=campaign_id, project_id=project, chapter_id=chapter['id'],
             branch_id=branch['id'], request_key='concurrent-resume', body_hash='synthetic',
             scene_ids=[scene['id']], kind='write', cursor=0, job_id=run_id, status='paused_review',
-            config_snapshot={'campaign_workflow_mode': 'batch_draft', 'batch_pins': []}))
+            config_snapshot={'campaign_workflow_mode': 'batch_draft', 'batch_pins': [], 'book_routing':routing}))
     barrier = Barrier(2, timeout=10)
     def resume(_):
         with postgres() as db:

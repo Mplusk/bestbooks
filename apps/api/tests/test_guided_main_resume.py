@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import func, select
 
 from bookfactory import literature, branches, campaigns, jobs
-from test_campaigns import client  # noqa: F401
+from test_campaigns import client, configured_test_route  # noqa: F401
 
 
 def seed(client):
@@ -27,19 +27,20 @@ def seed(client):
         db.add(report); db.flush()
         output = {'id':report.id, 'status':'PASS', 'scene_id':scene.id, 'revision_id':scene.revision_id,
                   'coverage':coverage, 'issues':[]}
+        route_snapshot = campaigns._campaign_route_snapshot(db,p['id'],book['id'])
         campaign = campaigns.Campaign(id=literature.uid(), project_id=p['id'], chapter_id=chapter['id'],
             request_key='campaign', body_hash='hash', scene_ids=[s['id'] for s in scenes], kind='write',
-            config_snapshot={'campaign_workflow_mode':'guided'}, status='paused_review', cursor=0)
+            config_snapshot={'campaign_workflow_mode':'guided','book_routing':route_snapshot}, status='paused_review', cursor=0)
         run = jobs.Run(id=literature.uid(), project_id=p['id'], scene_id=scene.id, kind='write',
             request_key=f'campaign:{campaign.id}:0', body_hash='hash', status='succeeded',
-            source={'scene_revision_id':scene.revision_id}, routing={}, instructions='',
+            source={'scene_revision_id':scene.revision_id}, routing=route_snapshot['route'], instructions='',
             steps=[{'role':'final_validate', 'status':'PASS', 'output':output}])
         campaign.job_id=run.id
         commit = branches.CanonCommit(id=literature.uid(), project_id=p['id'], branch_id=main.id,
             scene_id=scene.id, revision_id=scene.revision_id, validation_id=report.id,
             snapshot={scene.id:{'draft_revision_id':scene.revision_id, 'accepted_revision_id':scene.revision_id}}, fact_ids=[])
         db.add_all([campaign, run, commit]); db.flush(); main.canon_head_id=commit.id
-        return {'campaign':campaign.id, 'run':run.id, 'commit':commit.id, 'report':report.id,
+        return {'campaign':campaign.id, 'run':run.id, 'commit':commit.id, 'report':report.id, 'book':book['id'],
                 'scene':scene.id, 'project':p['id'], 'branch':main.id}
 
 
@@ -159,7 +160,9 @@ def test_http_accept_then_resume_with_unmocked_verifier_and_synthetic_traces(cli
             if role == 'extractor':
                 step['extraction'] = {'ids': [], 'rejected': []}
             steps.append(step)
-        run.routing = {'bindings': bindings}
+        route_snapshot, route = configured_test_route(db, ids['project'], ids['book'], bindings)
+        campaign.config_snapshot = {**campaign.config_snapshot, 'book_routing': route_snapshot}
+        run.routing = route
         run.steps = [*steps, {'role': 'final_validate', 'status': 'PASS', 'output': {
             'id': report.id, 'status': 'PASS', 'scene_id': scene.id,
             'revision_id': revision_id, 'coverage': coverage, 'issues': []}}]
