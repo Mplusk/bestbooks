@@ -183,14 +183,14 @@ def test_literary_journal_preserves_both_synthetic_calls_in_archive(client, monk
         engine.dispose()
 
 
-def test_synthetic_segmented_journal_replay_and_tamper(client, monkeypatch):
+def test_synthetic_segmented_journal_replay_and_tamper(client, monkeypatch, tmp_path):
     """Exercise replay with an explicitly overridden test-only trust boundary."""
     import copy
     import pytest
     from sqlalchemy import select
     from bookfactory import chapter_audit_ledger as ledger, independent_audits, literature
 
-    _, path, first, second, raw, _p, _b = setup(client, monkeypatch)
+    _, path, first, second, raw, project, _b = setup(client, monkeypatch)
     class SyntheticAdapter:
         def count_tokens(self, _model, material):
             return 100000 if first['text'] in material and second['text'] in material and 'opening' not in material else 100
@@ -243,6 +243,25 @@ def test_synthetic_segmented_journal_replay_and_tamper(client, monkeypatch):
         with pytest.raises(ValueError):
             ledger.verify_literary_live(db, audit)
         db.rollback()
+    from sqlalchemy.orm import sessionmaker
+    from bookfactory.history import ArchiveHistory
+    from test_restore_original_ids import client_for, post_archive
+    route = f'/api/v1/projects/{project}/archive-export?include_evidence=true'
+    exported = client.get(route)
+    assert exported.status_code == 200, exported.text
+    target, engine = client_for(tmp_path / 'segments-archive.db')
+    try:
+        restored = post_archive(target, exported.content)
+        assert restored.status_code == 201, restored.text
+        with sessionmaker(engine)() as db:
+            history = db.scalars(select(ArchiveHistory).where(ArchiveHistory.kind == 'chapter_audit_evidence')).all()
+            assert len(history) == 6
+            assert all(item.data['archived_chapter_audit_evidence']['plan']['transport'] == 'unknown' for item in history)
+            assert not db.scalars(select(ledger.ChapterAuditEvidence)).all()
+        assert target.get(route).status_code == 200
+    finally:
+        target.close()
+        engine.dispose()
 def test_whole_chapter_and_freshness(client, monkeypatch):  # noqa: F811
     base, path, first, second, raw, p, b = setup(client, monkeypatch)
     assert client.get(path).json()["reports"] == []
