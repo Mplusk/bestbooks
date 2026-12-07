@@ -8,6 +8,12 @@ branch_labels = None
 depends_on = None
 
 
+def function_ddl(q):
+    return f'''CREATE FUNCTION {q}.protect_literary_carry_record() RETURNS trigger AS $$
+            BEGIN RAISE EXCEPTION 'Literary carry record is immutable'; END;
+            $$ LANGUAGE plpgsql'''
+
+
 def upgrade():
     op.create_table('literary_carry_records',
         sa.Column('id', sa.String(36), primary_key=True),
@@ -20,9 +26,7 @@ def upgrade():
     bind=op.get_bind()
     if bind.dialect.name=='postgresql':
         q=bind.dialect.identifier_preparer.quote_schema(bind.exec_driver_sql('SELECT current_schema()').scalar_one())
-        op.execute(f'''CREATE FUNCTION {q}.protect_literary_carry_record() RETURNS trigger AS $$
-            BEGIN RAISE EXCEPTION 'Literary carry record is immutable'; END;
-            $$ LANGUAGE plpgsql''')
+        op.execute(function_ddl(q))
         op.execute(f'''CREATE TRIGGER literary_carry_record_immutable BEFORE UPDATE OR DELETE
             ON {q}.literary_carry_records FOR EACH ROW EXECUTE FUNCTION {q}.protect_literary_carry_record()''')
 

@@ -4,6 +4,7 @@ import importlib.util
 import re
 from pathlib import Path
 from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 
 from . import literature
 
@@ -26,6 +27,15 @@ def inspect_locked(db, project_id, audit_id):
         raise ValueError('Literary carry requires a clean session')
     if not providers.try_lock_model_configuration(db):
         raise ValueError('Model configuration is busy')
+    # Advisory locking coordinates normal application writers. The short
+    # share-table fence additionally covers direct SQL, including INSERT of a
+    # newer profile/capability row which a row lock alone cannot prevent.
+    try:
+        with db.begin_nested():
+            db.execute(text('LOCK TABLE provider_connections, model_catalog, routing_revisions, '
+                            'capability_revisions, workspace_config_revisions IN SHARE MODE NOWAIT'))
+    except DBAPIError as exc:
+        raise ValueError('Model configuration is busy') from exc
     if not db.scalar(text("SELECT pg_try_advisory_xact_lock(hashtextextended(:scope,0))"),
                      {'scope': 'bookfactory:semantic-source:' + project_id}):
         raise ValueError('Literary source is busy')
@@ -177,6 +187,54 @@ def _verify_scene_journal(db, run, revision):
     return fences
 
 
+def _verified_no_difference_pair(db, project_id, scene, before, after, before_report_id, after_report_id):
+    """Require the actual two-model comparison, not just matching extractions."""
+    from . import semantic_fact_review, semantic_pair_archive, semantic_pair_tasks, settings
+    no_diff=getattr(semantic_fact_review,'NO_DIFF_METHOD',None)
+    if not no_diff or not semantic_pair_tasks.SEMANTIC_FACT_REVIEW_ENABLED:
+        raise ValueError('Semantic comparison is unavailable')
+    tasks=db.scalars(select(semantic_pair_tasks.SemanticPairTask).where(
+        semantic_pair_tasks.SemanticPairTask.project_id==project_id,
+        semantic_pair_tasks.SemanticPairTask.scene_id==scene.id,
+        semantic_pair_tasks.SemanticPairTask.status=='succeeded').order_by(
+        semantic_pair_tasks.SemanticPairTask.created_at.desc(), semantic_pair_tasks.SemanticPairTask.id.desc())
+        .limit(201).with_for_update(skip_locked=True).execution_options(populate_existing=True)).all()
+    if len(tasks)>200: raise ValueError('Too many semantic comparisons')
+    matching=[]
+    for task in tasks:
+        snapshot=task.snapshot if isinstance(task.snapshot,dict) else {}
+        source=snapshot.get('fact_review_source') if isinstance(snapshot.get('fact_review_source'),dict) else {}
+        if (source.get('method')==no_diff and source.get('before_revision_id')==before.id
+            and source.get('after_revision_id')==after.id and source.get('before_report_id')==before_report_id
+            and source.get('after_report_id')==after_report_id): matching.append(task)
+    if len(matching)!=1: raise ValueError('A unique independent semantic comparison is required')
+    task=matching[0]; snapshot=task.snapshot; source=snapshot['fact_review_source']
+    if (snapshot.get('source_guard_version')!=semantic_pair_tasks.SOURCE_GUARD_VERSION
+        or source.get('before_text')!=before.text or source.get('after_text')!=after.text
+        or len(task.attempts or [])!=2 or any(item.get('state')!='completed'
+            or item.get('record',{}).get('transport')!='provider'
+            or not {'raw','raw_hash','wire','wire_hash'}.issubset(item)
+            or item.get('raw',{}).get('transport')!='provider' for item in task.attempts)):
+        raise ValueError('Semantic comparison lacks provider evidence')
+    # Archive replay validates exact requests, outputs, quote coverage and two
+    # distinct actual model identities. The result remains non-authoritative.
+    semantic_pair_archive.capture(task)
+    config=settings.snapshot(db); config['limits']['values']['network_attempts']=1
+    if (semantic_pair_tasks._routes(db,project_id,scene.book_id)!=task.routes
+        or config!=task.configuration):
+        raise ValueError('Semantic model route changed')
+    result=task.result if isinstance(task.result,dict) else {}
+    assessment=result.get('assessment') if isinstance(result.get('assessment'),dict) else {}
+    items=assessment.get('items')
+    if (assessment.get('method')!=no_diff or assessment.get('can_reuse_checks') is not False
+        or assessment.get('canon_changed') is not False or not isinstance(items,list) or len(items)!=1
+        or items[0].get('kind')!='no_detected_fact_difference'
+        or items[0].get('agreement')!='no_difference_supported_by_two_models'):
+        raise ValueError('Semantic reviewers did not confirm unchanged facts')
+    return {'task_id':task.id,'snapshot_hash':task.snapshot_hash,
+            'result_hash':literature.manifest_hash(result)}
+
+
 def inspect_live(db, audit):
     """Reconstruct all evidence without writing or granting a publication pass.
 
@@ -247,6 +305,8 @@ def inspect_live(db, audit):
                                              link.before_report_id, link.after_report_id)
     if comparison.get('observation') != 'matching_reviewed_extractions':
         raise ValueError('Scene reviews are no longer current')
+    semantic_pair=_verified_no_difference_pair(db,audit.project_id,changed,before,after,
+                                                link.before_report_id,link.after_report_id)
     for rev, report_id, key in ((before, link.before_report_id, 'before_review'),
                                  (after, link.after_report_id, 'after_review')):
         run, _ = semantic_diff_guard._review(db, audit.project_id, changed.id, rev, report_id)
@@ -261,4 +321,4 @@ def inspect_live(db, audit):
             'before_revision_id': before.id, 'after_revision_id': after.id, 'fact_link_id': link.id,
             'old_manifest_sha256': literature.manifest_hash(before_manifest),
             'new_manifest_sha256': literature.manifest_hash(current_manifest),
-            'live_audit': live_audit, 'can_reuse_checks': False}
+            'live_audit': live_audit, 'semantic_pair':semantic_pair, 'can_reuse_checks': False}

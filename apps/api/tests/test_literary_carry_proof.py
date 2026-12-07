@@ -55,6 +55,7 @@ def test_live_candidate_fails_closed_on_missing_or_changed_dependency(monkeypatc
     monkeypatch.setattr(revalidation, '_routing_is_current', lambda *_: True)
     monkeypatch.setattr(semantic_guard_bundle, 'capture', lambda _db, _run, report: {'phase': report})
     monkeypatch.setattr(proof, '_verify_scene_journal', lambda *_: [1, 2, 3])
+    monkeypatch.setattr(proof, '_verified_no_difference_pair', lambda *_: {'task_id':'synthetic', 'snapshot_hash':'test', 'result_hash':'test'})
     link.before_report_id, link.after_report_id = 'old-report', 'new-report'
     result = proof.inspect_live(db, audit)
     assert result['fact_link_id'] == 'link' and result['can_reuse_checks'] is False
@@ -77,3 +78,39 @@ def test_missing_original_scene_journal_cannot_authorize_proof():
         def scalar(self, _query): return None
     with pytest.raises(ValueError, match='intent is unavailable'):
         proof._verify_scene_journal(DB(), SimpleNamespace(id='synthetic', kind='review'), SimpleNamespace())
+
+
+def test_direct_semantic_comparison_requires_two_provider_receipts(monkeypatch):
+    from bookfactory import semantic_fact_review, semantic_pair_archive, semantic_pair_tasks, settings, literature
+    no_diff='semantic-fact-no-difference-v1'
+    monkeypatch.setattr(semantic_fact_review,'NO_DIFF_METHOD',no_diff,raising=False)
+    monkeypatch.setattr(semantic_pair_tasks,'SEMANTIC_FACT_REVIEW_ENABLED',True)
+    monkeypatch.setattr(semantic_pair_archive,'capture',lambda *_:True)
+    monkeypatch.setattr(semantic_pair_tasks,'_routes',lambda *_:{'test':'route'})
+    monkeypatch.setattr(settings,'snapshot',lambda *_:{'limits':{'values':{'network_attempts':2}}})
+    source={'method':no_diff,'before_revision_id':'before','after_revision_id':'after',
+        'before_report_id':'old-report','after_report_id':'new-report','before_text':'old','after_text':'new'}
+    comparison={'method':no_diff,'can_reuse_checks':False,'canon_changed':False,'items':[
+        {'kind':'no_detected_fact_difference','agreement':'no_difference_supported_by_two_models'}]}
+    attempt={'state':'completed','record':{'transport':'provider'},'raw':{'transport':'provider'},
+             'raw_hash':'synthetic','wire':{},'wire_hash':'synthetic'}
+    task=SimpleNamespace(id='task',snapshot_hash='snapshot',snapshot={'fact_review_source':source,
+        'source_guard_version':semantic_pair_tasks.SOURCE_GUARD_VERSION},attempts=[deepcopy(attempt),deepcopy(attempt)],
+        routes={'test':'route'},configuration={'limits':{'values':{'network_attempts':1}}},result={'assessment':comparison})
+    class DB:
+        def scalars(self,_query): return SimpleNamespace(all=lambda:[task])
+    before=SimpleNamespace(id='before',text='old'); after=SimpleNamespace(id='after',text='new')
+    scene=SimpleNamespace(id='scene',book_id='book')
+    # Fake provider records exercise only control flow; capture is deliberately
+    # substituted and this is not evidence that any real model was contacted.
+    result=proof._verified_no_difference_pair(DB(),'project',scene,before,after,'old-report','new-report')
+    assert result=={'task_id':'task','snapshot_hash':'snapshot','result_hash':literature.manifest_hash(task.result)}
+    task.attempts[1]['record']['transport']='test'
+    with pytest.raises(ValueError,match='provider evidence'):
+        proof._verified_no_difference_pair(DB(),'project',scene,before,after,'old-report','new-report')
+    task.attempts[1]=deepcopy(attempt); del task.attempts[1]['wire']
+    with pytest.raises(ValueError,match='provider evidence'):
+        proof._verified_no_difference_pair(DB(),'project',scene,before,after,'old-report','new-report')
+    task.attempts[1]=deepcopy(attempt); comparison['items'][0]['agreement']='disagreement_or_inconclusive'
+    with pytest.raises(ValueError,match='did not confirm'):
+        proof._verified_no_difference_pair(DB(),'project',scene,before,after,'old-report','new-report')

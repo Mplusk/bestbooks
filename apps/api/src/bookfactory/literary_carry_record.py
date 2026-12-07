@@ -1,13 +1,17 @@
 """Append-only advisory observations; a record alone never authorizes reuse."""
 import copy
+import importlib.util
 import os
-from sqlalchemy import JSON, ForeignKey, String, UniqueConstraint, event, select
+from pathlib import Path
+from sqlalchemy import JSON, ForeignKey, String, UniqueConstraint, event, select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Mapped, mapped_column
 
 from . import literature, literary_carry_proof
 from .db import Base
 
 ENABLED = os.getenv('BOOKFACTORY_LITERARY_CARRY_RECORD_ENABLED', 'false').strip().casefold() == 'true'
+REUSE_ENABLED = os.getenv('BOOKFACTORY_LITERARY_CARRY_REUSE_ENABLED', 'false').strip().casefold() == 'true'
 
 
 class LiteraryCarryRecord(Base):
@@ -72,3 +76,64 @@ def verify_live(db, record):
         or proof!=stored.proof or proof.get('new_canon_head_id')!=stored.new_canon_head_id):
         raise ValueError('Literary observation is stale')
     return {'verified':True,'can_reuse_checks':False}
+
+
+def record_guard_installed(db):
+    """Reject missing, disabled or altered immutability and uniqueness guards."""
+    if db.get_bind().dialect.name!='postgresql': return False
+    try:
+        schema=db.scalar(text('SELECT current_schema()'))
+        q=db.get_bind().dialect.identifier_preparer.quote_schema(schema)
+        path=Path(__file__).parents[2]/'alembic'/'versions'/'0077_semantic_carry.py'
+        spec=importlib.util.spec_from_file_location('bookfactory_carry_migration_77',path)
+        module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+        expected=module.function_ddl(q).split('$$')[1].strip()
+        rows=db.execute(text('''SELECT p.prosrc,p.prosecdef,p.proconfig,t.tgtype,t.tgargs
+          FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
+          JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+          JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid JOIN pg_catalog.pg_namespace pn ON pn.oid=p.pronamespace
+          WHERE n.nspname=current_schema() AND pn.nspname=current_schema() AND c.relname='literary_carry_records'
+          AND t.tgname='literary_carry_record_immutable' AND p.proname='protect_literary_carry_record'
+          AND NOT t.tgisinternal AND t.tgenabled IN ('O','A') AND t.tgqual IS NULL AND p.pronargs=0''')).all()
+        if (len(rows)!=1 or rows[0][0].strip()!=expected or rows[0][1] or rows[0][2] is not None
+            or rows[0][3]!=27 or bytes(rows[0][4])!=b''): return False
+        unique=db.scalar(text('''SELECT count(*) FROM pg_catalog.pg_constraint con
+          JOIN pg_catalog.pg_class c ON c.oid=con.conrelid JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+          JOIN pg_catalog.pg_index i ON i.indexrelid=con.conindid
+          WHERE n.nspname=current_schema() AND c.relname='literary_carry_records' AND con.contype='u'
+          AND con.convalidated AND NOT con.condeferrable AND i.indisvalid AND i.indisready
+          AND ARRAY(SELECT a.attname::text FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum,ord)
+            JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum=k.attnum ORDER BY k.ord)
+            =ARRAY['project_id','audit_id','new_canon_head_id']::text[]'''))
+        return unique==1
+    except (OSError,ValueError,TypeError,AttributeError,ImportError,IndexError):
+        return False
+
+
+def _lock_record_table(db):
+    if db.get_bind().dialect.name!='postgresql': return None
+    try:
+        # Prevent concurrent DDL or direct INSERT/UPDATE between the guard
+        # inspection and proof reuse. Never wait while holding other locks.
+        with db.begin_nested():
+            db.execute(text('LOCK TABLE literary_carry_records IN SHARE MODE NOWAIT'))
+    except DBAPIError:
+        return False
+    return True
+
+
+def reuse_for_audit(db, audit):
+    """Return the record only after complete live re-verification under the fence."""
+    if not ENABLED or not REUSE_ENABLED or any((db.new,db.dirty,db.deleted)) or not _lock_record_table(db):
+        return None
+    if not record_guard_installed(db): return None
+    from .branches import main_branch
+    branch=main_branch(db,audit.project_id)
+    rows=db.scalars(select(LiteraryCarryRecord).where(LiteraryCarryRecord.project_id==audit.project_id,
+        LiteraryCarryRecord.audit_id==audit.id,LiteraryCarryRecord.new_canon_head_id==branch.canon_head_id)).all()
+    if len(rows)!=1: return None
+    try:
+        verified=verify_live(db,rows[0])
+        return rows[0] if verified=={'verified':True,'can_reuse_checks':False} else None
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return None

@@ -3157,12 +3157,26 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             links=[link for link in data.canon_fact_revision_links if link.id==proof.get('fact_link_id')]
             audits=[h.data for h in data.history if h.kind=='chapter_audit'
                     and h.data.get('origin_ref')==bundle['audit_id']]
+            pair_ref=proof['semantic_pair']
+            pairs=[h.data.get('archived_semantic_pair') for h in data.history if h.kind=='semantic_pair'
+                   and h.id==pair_ref['task_id'] and isinstance(h.data.get('archived_semantic_pair'),dict)]
+            pair_snapshot=pairs[0].get('snapshot',{}) if len(pairs)==1 else {}
+            pair_source=pair_snapshot.get('fact_review_source',{}) if isinstance(pair_snapshot,dict) else {}
             if (not old or not new or not source or new.parent_id!=old.id
-                or len(links)!=1 or len(audits)!=1 or audits[0].get('chapter_id')!=proof.get('chapter_id')
+                or len(links)!=1 or len(audits)!=1 or len(pairs)!=1
+                or pairs[0].get('snapshot_hash')!=pair_ref['snapshot_hash']
+                or manifest_hash(pairs[0].get('result'))!=pair_ref['result_hash']
+                or not isinstance(pair_source,dict) or pair_source.get('method')!='semantic-fact-no-difference-v1'
+                or pair_source.get('before_revision_id')!=proof.get('before_revision_id')
+                or pair_source.get('after_revision_id')!=proof.get('after_revision_id')
+                or pair_source.get('before_report_id')!=links[0].before_report_id
+                or pair_source.get('after_report_id')!=links[0].after_report_id
+                or audits[0].get('chapter_id')!=proof.get('chapter_id')
                 or new.scene_id!=proof.get('changed_scene_id') or new.revision_id!=proof.get('after_revision_id')
                 or source.revision_id!=proof.get('before_revision_id')
                 or links[0].scene_id!=new.scene_id or links[0].before_revision_id!=source.revision_id
-                or links[0].after_revision_id!=new.revision_id):
+                or links[0].after_revision_id!=new.revision_id
+                or pairs[0].get('scene_id')!=new.scene_id):
                 raise ValueError('Литературное доказательство не связано с историей проекта')
         if history.kind == 'chapter_audit_evidence':
             from .portable_chapter_audit import verify as verify_audit_evidence

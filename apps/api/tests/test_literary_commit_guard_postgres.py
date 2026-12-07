@@ -138,7 +138,7 @@ def test_postgres_no_backfill_restore_and_guard_tampering(postgres, monkeypatch)
 
 def test_locked_literary_preview_fences_source_writes_and_never_grants_reuse(postgres, monkeypatch):
     """The fence prevents TOCTOU; substituted proof remains explicitly synthetic."""
-    from bookfactory import campaigns
+    from bookfactory import campaigns, providers
     from bookfactory.chapter_audits import ChapterAudit
     from test_semantic_source_guard_postgres import install
     with postgres() as db:
@@ -160,12 +160,24 @@ def test_locked_literary_preview_fences_source_writes_and_never_grants_reuse(pos
             with pytest.raises(ValueError, match='source is busy'):
                 literary_carry_proof.inspect_locked(verifier, project, audit_id)
     assert not calls
+    with postgres.begin() as writer:
+        # A direct SQL-style profile insert does not take the app advisory lock.
+        writer.add(providers.Profile(scope=project,preset='custom',bindings={}))
+        writer.flush()
+        with postgres.begin() as verifier:
+            with pytest.raises(ValueError,match='configuration is busy'):
+                literary_carry_proof.inspect_locked(verifier,project,audit_id)
     with postgres.begin() as verifier:
         result=literary_carry_proof.inspect_locked(verifier, project, audit_id)
         assert result=={'can_reuse_checks':False, 'transport':'test'}
         with postgres() as writer:
             with pytest.raises(sa.exc.DBAPIError, match='Semantic source guard busy'):
                 writer.execute(sa.text('UPDATE literature_projects SET title=title WHERE id=:id'), {'id':project})
+            writer.rollback()
+        with postgres() as writer:
+            writer.execute(sa.text("SET LOCAL lock_timeout='1s'"))
+            with pytest.raises(sa.exc.DBAPIError):
+                writer.execute(sa.text("INSERT INTO routing_revisions(scope,preset,bindings,created_at) VALUES (:p,'custom','{}',1)"), {'p':project})
             writer.rollback()
     assert calls==[True]
     with postgres.begin() as db:
@@ -179,6 +191,7 @@ def test_literary_carry_migration_prevents_direct_mutation_and_downgrade(postgre
     """The actual 0077 SQL enforces immutability independently of the ORM."""
     from bookfactory import campaigns
     from bookfactory.chapter_audits import ChapterAudit
+    from bookfactory import literary_carry_record
     from bookfactory.literary_carry_record import LiteraryCarryRecord
     with postgres() as db:
         project=literature.create_project(literature.ProjectCreate(title='Мир'),db)['id']
@@ -202,14 +215,36 @@ def test_literary_carry_migration_prevents_direct_mutation_and_downgrade(postgre
         LiteraryCarryRecord.__table__.drop(conn)
         monkeypatch.setattr(migration,'op',Operations(MigrationContext.configure(conn)))
         migration.upgrade()
+        assert literary_carry_record.record_guard_installed(db)
         row_id=str(uuid4())
         db.add(LiteraryCarryRecord(id=row_id,project_id=project,audit_id=audit_id,
             new_canon_head_id=commit_id,proof={'can_reuse_checks':False},proof_hash='0'*64))
         db.flush()
+    # Migration and row are committed before a second connection attempts DDL.
+    with postgres.begin() as db:
+        conn=db.connection()
+        monkeypatch.setattr(migration,'op',Operations(MigrationContext.configure(conn)))
+        assert literary_carry_record.record_guard_installed(db)
+        assert literary_carry_record._lock_record_table(db)
+        with postgres() as other:
+            other.execute(sa.text("SET LOCAL lock_timeout='1s'"))
+            with pytest.raises(sa.exc.DBAPIError):
+                other.execute(sa.text('DROP TRIGGER literary_carry_record_immutable ON literary_carry_records'))
+            other.rollback()
         with pytest.raises(sa.exc.DBAPIError,match='immutable'):
             with db.begin_nested():
                 db.execute(sa.text('UPDATE literary_carry_records SET proof_hash=:v WHERE id=:id'),{'v':'1'*64,'id':row_id})
         with pytest.raises(sa.exc.DBAPIError,match='immutable'):
             with db.begin_nested(): db.execute(sa.text('DELETE FROM literary_carry_records WHERE id=:id'),{'id':row_id})
+        schema=conn.exec_driver_sql('SELECT current_schema()').scalar_one()
+        q=conn.dialect.identifier_preparer.quote_schema(schema)
+        conn.exec_driver_sql(f'DROP TRIGGER literary_carry_record_immutable ON {q}.literary_carry_records')
+        assert not literary_carry_record.record_guard_installed(db)
+        conn.exec_driver_sql(f'CREATE TRIGGER literary_carry_record_immutable BEFORE UPDATE OR DELETE ON {q}.literary_carry_records FOR EACH ROW EXECUTE FUNCTION {q}.protect_literary_carry_record()')
+        assert literary_carry_record.record_guard_installed(db)
+        conn.exec_driver_sql(f'CREATE OR REPLACE FUNCTION {q}.protect_literary_carry_record() RETURNS trigger AS $$ BEGIN RETURN NEW; END $$ LANGUAGE plpgsql')
+        assert not literary_carry_record.record_guard_installed(db)
+        conn.exec_driver_sql(migration.function_ddl(q).replace('CREATE FUNCTION','CREATE OR REPLACE FUNCTION',1))
+        assert literary_carry_record.record_guard_installed(db)
         with pytest.raises(RuntimeError,match='Cannot discard'):
             migration.downgrade()

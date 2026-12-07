@@ -337,13 +337,13 @@ def ensure_current(db, row):
     if row and row.status == "FAIL":
         from .chapter_finding_adjudication import admission_evidence
         return bool(admission_evidence(db, row))
-    if (
-        not row
-        or row.status != "PASS"
-        or not row.report
-        or literature.manifest_hash(current_manifest(db, row)) != row.manifest_sha256
-        or not independent_verified(db, row, campaigns.chapter(db, row.project_id, row.chapter_id).book_id)
-    ):
+    if not row or row.status != "PASS" or not row.report:
+        return False
+    current_hash=literature.manifest_hash(current_manifest(db,row))
+    if current_hash!=row.manifest_sha256:
+        from .literary_carry_record import reuse_for_audit
+        if not reuse_for_audit(db,row): return False
+    if not independent_verified(db, row, campaigns.chapter(db, row.project_id, row.chapter_id).book_id):
         return False
     def valid(report, binding, primary=None):
         report = {k: v for k, v in report.items() if k != "independent_review_method"}
@@ -378,6 +378,13 @@ def publication_blockers(db, p, b, evidence=None):
                     "report_sha256": literature.manifest_hash(audit.report),
                     "verification_sha256": literature.manifest_hash({"binding": audit.verification_binding, "report": audit.verification_report}),
                 }
+                current_hash=literature.manifest_hash(current_manifest(db,audit))
+                if current_hash!=audit.manifest_sha256:
+                    from .literary_carry_record import reuse_for_audit
+                    carry=reuse_for_audit(db,audit)
+                    if not carry: raise ValueError('Literary carry became stale')
+                    evidence[ch.id].update({'literary_carry_id':carry.id,'literary_carry_hash':carry.proof_hash,
+                                            'current_manifest_sha256':current_hash})
                 if audit.status == "FAIL":
                     from .chapter_finding_adjudication import admission_evidence
                     evidence[ch.id]["finding_reviews_sha256"] = literature.manifest_hash(admission_evidence(db, audit))
@@ -403,6 +410,20 @@ def enqueue(db, p, c):
         and previous[0].status in ("running", "queued")
     ):
         return previous[0]
+    # Optional, fail-closed optimization: reconstruct both live model proofs
+    # and all source dependencies in one short transaction. No provider call
+    # is made here; failure takes the normal fresh-audit path.
+    from . import literary_carry_record
+    if (previous and previous[0].status=='PASS' and previous[0].manifest_sha256!=digest
+        and literary_carry_record.ENABLED and literary_carry_record.REUSE_ENABLED):
+        try:
+            with db.begin_nested():
+                literary_carry_record.prepare(db,p,previous[0].id)
+                if not literary_carry_record.reuse_for_audit(db,previous[0]):
+                    raise ValueError('Literary carry cannot be verified')
+            return previous[0]
+        except (HTTPException,ValueError,TypeError,KeyError,AttributeError):
+            pass
     from .independent_audits import choose
     verification_binding = chapter_reasoning_binding(choose(db, p, manifest["book_id"], manifest["binding"]))
     row = ChapterAudit(
@@ -496,7 +517,7 @@ def results(project_id: str, chapter_id: str, db: Database):
     except HTTPException:
         digest = None
     def admission_confirmed(a):
-        if not audits or a.id != audits[0].id or a.status not in ("PASS", "FAIL") or a.manifest_sha256 != digest:
+        if not audits or a.id != audits[0].id or a.status not in ("PASS", "FAIL"):
             return False
         try:
             return bool(ensure_current(db, a))
@@ -524,7 +545,7 @@ def results(project_id: str, chapter_id: str, db: Database):
                 "model": a.binding["model"],
                 "provider": a.binding["provider"],
                 "manifest_sha256": a.manifest_sha256,
-                "current": a.manifest_sha256 == digest,
+                "current": a.manifest_sha256 == digest or admission_confirmed(a),
                 "admission_confirmed": admission_confirmed(a),
                 "report": a.report or a.primary_report,
                 "audit_phase": a.audit_phase,
