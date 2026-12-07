@@ -3,7 +3,7 @@
 A valid historical bundle does not prove that the branch or target is still
 current, nor that the hidden-state snapshot is complete. A worker must hold
 the project and branch locks and independently rebuild those inputs before it
-can disclose prose. No batch worker is connected to this contract yet.
+can disclose prose. The registered worker and context release remain disabled.
 """
 
 import copy
