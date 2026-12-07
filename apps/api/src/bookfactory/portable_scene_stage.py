@@ -898,3 +898,11 @@ def verify_editor_after_verifier(bundle,intent,revision,verifier,quality,style,c
     derived=copy.deepcopy(ancestry); derived['head_id']=revision.id
     return _verify(bundle,intent,revision,accepted_revision=accepted_revision,
                    authorized_source=previous['source'],verified_editor_ancestry=derived)
+
+
+def capture_editor_after_verifier(rows,intent,revision,verifier,quality,style,continuity,extractor,
+                                  regression,editor,original_revision,accepted_revision=None):
+    bundle=_capture_writer_quality_bundle(rows)
+    verify_editor_after_verifier(bundle,intent,revision,verifier,quality,style,continuity,extractor,
+                                 regression,editor,original_revision,accepted_revision)
+    return bundle
