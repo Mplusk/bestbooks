@@ -266,7 +266,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                 jobs.execute.run(run_id)
                 with factory() as db:
                     stopped=db.get(jobs.Run,run_id)
-                    assert stopped.status=='paused_review' and 'не поддерживается' in stopped.error
+                    assert stopped.status=='paused_stale' and 'Нет подтверждённой цепочки' in stopped.error
                 assert calls.count('editor')==1
                 return
             with factory() as db:
