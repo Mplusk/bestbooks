@@ -689,25 +689,33 @@ function ProjectPage() {
   );
 }
 
-function ScenePage() {
+export function ScenePage() {
   const { id = '', sceneId = '' } = useParams();
+  return <SceneLoader key={JSON.stringify([id, sceneId])} id={id} sceneId={sceneId} />;
+}
+function SceneLoader({ id, sceneId }: { id: string; sceneId: string }) {
   const q = useQuery({
     queryKey: ['scene', id, sceneId],
     queryFn: () => api<Scene>(`/projects/${urlId(id)}/scenes/${urlId(sceneId)}`),
   });
-  if (q.isLoading)
+  const [initial, setInitial] = useState<Scene | null>(null);
+  // Capture the first fresh server response, never the pre-existing cache.
+  // Once open, keep the same editor even if a background refetch fails.
+  useEffect(() => {
+    if (q.isFetchedAfterMount && q.data && !q.error) setInitial(old => old ?? q.data);
+  }, [q.isFetchedAfterMount, q.data, q.error]);
+  if (initial) return <RichScene key={initial.id} projectId={id} initial={initial} />;
+  if (!q.error)
     return (
       <div className="page">
         <Loading />
       </div>
     );
-  if (q.error || !q.data)
-    return (
-      <div className="page">
-        <ErrorBox error={q.error} />
-      </div>
-    );
-  return <RichScene key={q.data.id} projectId={id} initial={q.data} />;
+  return (
+    <div className="page">
+      <ErrorBox error={q.error} />
+    </div>
+  );
 }
 const roleLabels: Record<string, string> = {
   author_proposal: 'Предложенная замена',
