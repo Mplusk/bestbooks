@@ -87,6 +87,21 @@ def test_changed_completed_graph_discards_received_model_output(trace_job,monkey
         assert not any(step.get('role')=='extractor' for step in run.steps)
 
 
+def test_queued_cursor_past_last_node_stops_without_network(trace_job,monkeypatch):
+    client,factory,project,_,old_id,_=trace_job
+    run_id,_=start_local(client,factory,old_id,project)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id)
+        run.stage=len(run.routing['sequence'])
+    calls=[]
+    monkeypatch.setattr(jobs,'call',lambda *args,**kwargs:calls.append(True))
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status=='paused_stale' and run.error
+    assert calls==[]
+
+
 def test_experimental_ledger_preserves_rejected_extraction(trace_job,monkeypatch,tmp_path):
     from bookfactory import scene_stage_evidence as proof
     client,factory,project,_,old_id,_=trace_job
