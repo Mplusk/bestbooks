@@ -2643,11 +2643,11 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     if role in PAIRS:
         payload = json.dumps({k: v for k, v in source.items() if k != "accepted_scene_anchor_evidence"}, ensure_ascii=False)
     if role == 'style_confirmation':
-        from .style_confirmation_contract import METHOD as STYLE_CONFIRMATION_METHOD, PROMPT as STYLE_CONFIRMATION_PROMPT
+        from .style_confirmation_contract import METHOD as STYLE_CONFIRMATION_METHOD, PROMPT as STYLE_CONFIRMATION_PROMPT, request_payload
         if source.get('method') != STYLE_CONFIRMATION_METHOD:
             raise ProviderError('style_confirmation_contract_invalid')
         sys_prompt=STYLE_CONFIRMATION_PROMPT
-        payload=json.dumps(source,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+        payload=request_payload(source)
     from .capabilities import generation_limits
 
     cap, limit = generation_limits(

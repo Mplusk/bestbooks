@@ -34,10 +34,12 @@ def plan_for(snapshot, binding, producer_steps):
     if (len(reviews)!=1 or literature.manifest_hash(reviews[0])!=snapshot.get('style_step_hash')
         or not any(isinstance(s,dict) and s.get('role') in {'writer','editor','extractor'} for s in producer_steps)):
         raise ValueError('Producer and exact style review are required')
-    if not names or any(not isinstance(s,dict) or not s.get('provider') or not _name(s.get('actual_model'))
+    if not names or any(not isinstance(s,dict) or s.get('status')!='succeeded'
+                        or s.get('role') not in {'writer','editor','extractor','style_reviewer'}
+                        or not s.get('provider') or not _name(s.get('actual_model'))
                         or not _identity_names(s).isdisjoint(names) for s in producer_steps):
         raise ValueError('Verifier is not proven independent of every producer')
-    payload=json.dumps(snapshot,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+    payload=contract.request_payload(snapshot)
     schema=jobs.strict_schema(contract.Confirmation)
     sha=lambda s:hashlib.sha256(s.encode('utf-8')).hexdigest()
     return {'method':'style-confirmation-plan-v1','source_manifest_hash':literature.manifest_hash(snapshot),

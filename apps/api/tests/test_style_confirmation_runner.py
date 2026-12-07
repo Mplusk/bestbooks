@@ -13,8 +13,8 @@ def scenario(monkeypatch,*,transport_error=False,stale=False):
     snapshot=runner.contract.build_input(source,revision,review)
     binding={'provider':'ollama','model':'deepseek-v4-pro','resolved_model':'deepseek-v4-pro',
              'family':'responses','fallbacks':[]}
-    producers=[{'role':'writer','provider':'ollama','model':'glm-5.3','actual_model':'glm-5.3'},
-               {'role':'extractor','provider':'ollama','model':'glm-5.3-flash','actual_model':'glm-5.3-flash'},review]
+    producers=[{'role':'writer','status':'succeeded','provider':'ollama','model':'glm-5.3','actual_model':'glm-5.3'},
+               {'role':'extractor','status':'succeeded','provider':'ollama','model':'glm-5.3-flash','actual_model':'glm-5.3-flash'},review]
     events=[]
     response={'method':runner.contract.METHOD,'input_hash':literature.manifest_hash(snapshot),'coverage':'COMPLETE',
               'findings':[{'finding_id':snapshot['findings'][0]['finding_id'],
@@ -23,6 +23,7 @@ def scenario(monkeypatch,*,transport_error=False,stale=False):
     class Transport:
         attempt_log=[]
         def generate(self,model,family,prompt,payload,limit,schema,stream=False):
+            assert json.loads(payload)['input_hash']==literature.manifest_hash(snapshot)
             self.on_semantic_wire('chat_completions',prompt,payload,schema,{'test':True})
             if transport_error: raise ProviderError('unknown_remote_outcome')
             return Result(json.dumps(response,ensure_ascii=False),model,'fixture')
