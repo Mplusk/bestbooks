@@ -120,8 +120,7 @@ def validate_routes(run, db=None):
             or not scene_pipeline_intent.valid(db, run) or not style_provisional.eligible(db, run)):
             raise ValueError('Не подтверждён защищённый маршрут пакетного конвейера')
         role, critic = style_provisional.verifier_route(routing)
-        from . import branch_observations
-        if role != 'literary_critic' or (not branch_observations.valid(routing) and bindings.get('quality') != critic):
+        if role != 'literary_critic' or bindings.get('quality') != critic:
             raise ValueError('Не назначен независимый литературный критик')
     for role in sequence:
         if pipeline and role == 'scene_local_preflight':

@@ -79,7 +79,8 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         if scenario in ('extra', 'specialist_synthetic', 'advisory_synthetic', 'specialist_invalid', 'batch_specialist_synthetic'):
             roles['plot_expert'] = 'glm-5.3' if scenario == 'specialist_invalid' else ('deepseek-v4-pro' if scenario == 'advisory_synthetic' else 'extra-expert')
         if scenario == 'advisory_synthetic':
-            roles.update(dialogue_expert='glm-5.3', linguist='glm-5.3', final_reviewer='deepseek-v4-pro')
+            roles.update(dialogue_expert='glm-5.3', character_expert='glm-5.3', emotional_expert='glm-5.3',
+                         linguist='glm-5.3', audience_expert='glm-5.3', final_reviewer='deepseek-v4-pro')
         if scenario == 'batch_specialist_synthetic':
             roles['linguist'] = 'extra-expert-2'
         db.add(providers.Profile(scope='book:' + book, preset='custom',
@@ -167,11 +168,12 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
     monkeypatch.setattr(scene_writer_provenance, 'provider_receipt',
                         lambda receipt: isinstance(receipt, dict) and receipt.get('transport') == 'test')
     monkeypatch.setattr(capabilities, 'observe', lambda *_a, **_kw: None)
-    calls = []
+    calls = []; delivered = []
     class Transport:
         attempt_log = []
         def generate(self, model, family, prompt, payload, limit, schema, stream=False):
             calls.append(model)
+            if scenario=='advisory_synthetic': delivered.append((model,prompt,payload,schema))
             if hasattr(self, 'on_semantic_wire'):
                 self.on_semantic_wire('chat_completions', prompt, payload, schema, {'test': True})
             if scenario == 'writer_resume' and model in {'glm-5.3-flash', 'deepseek-v4-pro', 'extra-expert', 'kimi-k3.1-pro'}:
@@ -200,11 +202,13 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                 output = json.dumps({'method': style_confirmation_runner.contract.PROVISIONAL_METHOD,
                     'input_hash': body['input_hash'], 'coverage': 'COMPLETE', 'findings': [], 'omissions': []})
             elif scenario == 'advisory_synthetic' and 'литературный эксперт' in prompt.lower():
-                criterion = next(k for k in ('dialogue','plot','vocabulary') if 'критерий '+k in prompt)
+                criterion = next(k for k in ('dialogue','plot','characters','emotion','vocabulary','audience') if 'критерий '+k in prompt)
                 checks = ([{'name':'contradictions','status':'CLEAR'}] if criterion=='plot' else
                           [{'name':'spelling','status':'CLEAR'},{'name':'punctuation','status':'CLEAR'}] if criterion=='vocabulary' else [])
+                findings=([{'criterion':'dialogue','severity':'HIGH','quote':'Кот у окна.',
+                            'explanation':'Тестовое неподтверждённое замечание','recommendation':'Тест'}] if criterion=='dialogue' else [])
                 output=json.dumps({'coverage':{'criterion':criterion,'status':'CHECKED','quote':'Кот у окна.','reason':'Тест'},
-                                   'checks':checks,'findings':[]},ensure_ascii=False)
+                                   'checks':checks,'findings':findings},ensure_ascii=False)
             elif model == 'glm-5.3-flash' and not (schema and 'coverage' in schema.get('properties',{})):
                 output = json.dumps({'facts': []})
             elif scenario in ('specialist_synthetic', 'batch_specialist_synthetic') and model in ('extra-expert', 'extra-expert-2'):
@@ -538,7 +542,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         with factory.begin() as db: style_confirmation_apply.apply(db, confirmations[0])
         from bookfactory import scene_resume
         monkeypatch.setattr(scene_resume, 'ENABLED', True)
-        expected = ((6,'dialogue_expert'),(7,'plot_expert'),(8,'linguist'),(9,'literary_critic'),(10,'quality'),(11,'quality_verifier')) if scenario=='advisory_synthetic' else ((6,'plot_expert'),(7,'quality'),(8,'quality_verifier'))
+        expected = ((6,'dialogue_expert'),(7,'plot_expert'),(8,'character_expert'),(9,'emotional_expert'),(10,'linguist'),(11,'audience_expert'),(12,'literary_critic'),(13,'quality'),(14,'quality_verifier')) if scenario=='advisory_synthetic' else ((6,'plot_expert'),(7,'quality'),(8,'quality_verifier'))
         for expected_stage, expected_role in expected:
             stage = expected_stage - 1
             assert client.post(P + f'/jobs/{run_id}/pause').status_code == 200
@@ -563,9 +567,32 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                     final = current.steps[-1]
                     assert final['role'] == 'final_validate' and final['status'] in {'FAIL','INCONCLUSIVE'}
         if scenario == 'specialist_synthetic': assert calls.count('extra-expert') == 1
+        if scenario == 'advisory_synthetic':
+            with factory() as db:
+                current=db.get(jobs.Run,run_id)
+                observations=[step for step in current.steps if step.get('advisory') is True]
+                assert len(observations)==7 and observations[0]['output']['findings'][0]['severity']=='HIGH'
+                primary=next(step for step in current.steps if step.get('role')=='quality')
+                verifier=next(step for step in current.steps if step.get('role')=='quality_verifier')
+                assert primary['actual_model']=='deepseek-v4-pro' and verifier['actual_model']=='glm-5.3-flash'
+                assert primary['output']['findings']==[] and verifier['output']['findings']==[]
+                assert primary['transport']==verifier['transport']=='test'
+            final_calls=[entry for entry in delivered if entry[0] in ('deepseek-v4-pro','glm-5.3-flash')
+                         and entry[3] and 'coverage' in entry[3].get('properties',{})]
+            assert len(final_calls)==2 and all('specialist_reports' not in entry[2] for entry in final_calls)
         assert calls.count('kimi-k3.1-pro') == 2  # independent style check and literary critic
         archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
         assert archive.status_code == 200, archive.text
+        if scenario == 'advisory_synthetic':
+            from bookfactory.archive_full import Archive,validate_archive
+            with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+                saved=Archive.model_validate_json(zipped.read('project.json'))
+            damaged=copy.deepcopy(saved)
+            finding=next(e for h in damaged.history if h.kind=='scene_stage_evidence'
+                for e in h.data['archived_scene_stage_evidence']['entries']
+                if e.get('kind')=='special_result' and e.get('data',{}).get('record',{}).get('advisory'))
+            finding['data']['record']['advisory']=False
+            with pytest.raises(ValueError): validate_archive(damaged,allow_original_canon=True)
         from test_restore_original_ids import client_for, post_archive
         restored, engine = client_for(tmp_path / 'specialist-profile.db')
         try:

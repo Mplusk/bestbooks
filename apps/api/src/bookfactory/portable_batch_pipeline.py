@@ -49,7 +49,7 @@ def verify(run, project_id, revisions, history):
     immutable = ('bindings', 'configuration', 'preset', 'sources', 'software_version', 'local_checkpoint_method',
                  'specialist_guard_method', 'lqe_resume_guard_method', 'review_extractor_guard_method',
                  'review_defer_final_method', 'editor_regression_guard_method',
-                 'scene_branch_pipeline', 'branch_writer_guard_method', 'branch_observations_method', 'batch_draft', 'specialists')
+                 'scene_branch_pipeline', 'branch_writer_guard_method', 'batch_draft', 'specialists')
     if (frozen.get('scene_id') != run.get('scene_id') or frozen.get('self_style_candidate_method') != style_provisional.METHOD
         or any(initial_route.get(k) != routing.get(k) for k in immutable)
         or initial_route.get('sequence') != sequence or intent.get('run_status') != 'succeeded'
@@ -60,8 +60,7 @@ def verify(run, project_id, revisions, history):
         raise ValueError('Замороженный маршрут не соответствует запуску')
     scene_branch_contract.verify_archive(frozen.get('branch_ancestry'), revisions)
     role, critic = style_provisional.verifier_route(routing)
-    from . import branch_observations
-    if role != 'literary_critic' or (not branch_observations.valid(routing) and routing.get('bindings', {}).get('quality') != critic):
+    if role != 'literary_critic' or routing.get('bindings', {}).get('quality') != critic:
         raise ValueError('Не назначен конечный независимый критик')
     locals_ = [s for s in steps if isinstance(s, dict) and s.get('role') == ROLE]
     preflights = bundles('scene_preflight', 'archived_scene_preflight')
