@@ -440,10 +440,19 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
             assert review_v2_evidence.continuity(s,run) is None
         if failure in {'auto_cache','auto_unknown','auto_unproven'}:
             monkeypatch.setattr(scene_stage_evidence,'receipt_in_transaction',original_receipt)
+            # Fixture only: allow an isolated run to reach succeeded; all model receipts remain test.
+            def synthetic_final(db,project_id,scene_id,revision_id,source,steps,run):
+                coverage={'kind':'final_validation','not_run':[],'branch_id':source.get('branch_id'),
+                          'source_manifest_hash':literature.manifest_hash(source)}
+                report=literature.Validation(id=literature.uid(),project_id=project_id,scene_id=scene_id,
+                    revision_id=revision_id,status='PASS',coverage=coverage,issues=[])
+                db.add(report);db.flush();return literature.validation_json(report)
+            monkeypatch.setattr(literature,'final_validate',synthetic_final)
             jobs.execute.run(new)
             with factory.begin() as s:
                 current=s.get(jobs.Run,new)
                 assert current.status=='succeeded',(current.status,current.error)
+                assert all(step.get('transport') in (None,'local','test') for step in current.steps)
                 s.get(jobs.Run,old_id).status='cancelled'
                 scene=s.get(literature.Scene,current.scene_id)
                 body={'project_id':project,'scene_id':scene.id,'kind':'review',
@@ -459,12 +468,22 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
                         steps=[{'role':'style_reviewer','status':'unknown_remote_outcome'}]))
             if failure=='auto_unproven':
                 monkeypatch.setattr(scene_writer_provenance,'provider_receipt',actual_provider_receipt)
+            from bookfactory import scene_resume as resume_module
+            original_helper=resume_module._resume_guarded_continuity
+            helper_calls=[]
+            def helper_trace(*args,**kwargs):
+                helper_calls.append('entered')
+                try: return original_helper(*args,**kwargs)
+                except Exception as exc:
+                    helper_calls.append(type(exc).__name__+': '+str(exc));raise
+            monkeypatch.setattr(resume_module,'_resume_guarded_continuity',helper_trace)
             response=client.post(P+'/jobs',json=body,headers={'Idempotency-Key':'auto-guarded'})
             if failure in {'auto_unknown','auto_unproven'}:
                 assert response.status_code==409,response.text
                 assert len(calls)==previous_calls
                 return
-            assert response.status_code==202,response.text
+            assert response.status_code==202,(response.text,helper_calls)
+            assert helper_calls==['entered'],helper_calls
             reused=response.json()['id']
             assert len(calls)==previous_calls
             repeat=client.post(P+'/jobs',json=body,headers={'Idempotency-Key':'auto-guarded'})
