@@ -3,6 +3,7 @@ on:
   push:
     branches-ignore:
       - deploy-ready
+      - codex/branch-writer-final-ci
   pull_request:
   workflow_dispatch:
 permissions:
