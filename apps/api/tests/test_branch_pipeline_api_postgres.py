@@ -81,9 +81,9 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                                 probes={'resolved/chatCompletions': model}), 'chatCompletions')
     monkeypatch.setattr(jobs, 'get_binding', binding)
     monkeypatch.setattr(providers, 'get_binding', binding)
-    if scenario in ('guided', 'semi_auto', 'batch_draft'):
+    if scenario in ('guided', 'semi_auto', 'batch_draft', 'portable_synthetic'):
         from bookfactory import campaigns
-        if scenario == 'batch_draft':
+        if scenario in ('batch_draft', 'portable_synthetic'):
             from bookfactory import batch_disclosure, qualification, settings
             monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', True)
             monkeypatch.setattr(batch_disclosure, 'WORKER_AVAILABLE', True)
@@ -98,7 +98,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             monkeypatch.setattr(settings, 'snapshot', synthetic_autopilot)
         response = client.post(P + '/campaigns', headers={'Idempotency-Key': 'synthetic-campaign'},
             json={'project_id': project, 'chapter_id': chapter, 'scene_ids': [scene], 'kind': 'write',
-                  'branch_id': branch_id, 'workflow_mode': scenario})
+                  'branch_id': branch_id, 'workflow_mode': 'batch_draft' if scenario == 'portable_synthetic' else scenario})
         assert response.status_code == 202, response.text
         campaign_id = response.json()['id']
         with factory() as db:
@@ -113,7 +113,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
     if scenario == 'extra':
         assert response.status_code == 409 and 'Экспертные проходы' in response.text, response.text
         return
-    assert response.status_code == (200 if scenario in ('guided', 'semi_auto', 'batch_draft') else 202), response.text
+    assert response.status_code == (200 if scenario in ('guided', 'semi_auto', 'batch_draft', 'portable_synthetic') else 202), response.text
     if scenario == 'cancel':
         run_id = response.json()['id']
         assert client.post(P + f'/jobs/{run_id}/cancel').json()['status'] == 'cancelled'
@@ -175,6 +175,14 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             return Result(output, model, 'fixture')
         def close(self): pass
     monkeypatch.setattr(jobs, 'adapter', lambda _: Transport())
+    if scenario in ('batch_draft', 'portable_synthetic'):
+        # Test-only identity shim: the actual synthetic records stay test.
+        def batch_synthetic_identity(run, role, step):
+            route = run.routing.get('bindings', {}).get(role, {})
+            return step if (step.get('transport') == 'test' and step.get('provider') == route.get('provider')
+                            and step.get('model') == route.get('model')
+                            and step.get('actual_model') == route.get('resolved_model')) else None
+        monkeypatch.setattr(literature, 'scene_step_identity', batch_synthetic_identity)
     scheduled, confirmations = [], []
     monkeypatch.setattr(jobs.execute, 'apply_async', lambda args, retry: scheduled.append(args[0]))
     monkeypatch.setattr(worker.execute, 'apply_async', lambda args, retry: confirmations.append(args[0]))
@@ -235,6 +243,12 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                     result = next(s for s in current.steps if s.get('role') == 'quality')
                     assert result['reviewer_role'] == 'literary_critic'
                     assert result['actual_model'] == 'kimi-k3.1-pro' and result['transport'] == 'test'
+        # Snapshot this fixture as a stopped, unqualified campaign; never
+        # export the test run as a completed provider-backed campaign.
+        from bookfactory import campaigns
+        with factory.begin() as db:
+            campaign = db.get(campaigns.Campaign, campaign_id)
+            campaign.status, campaign.job_id = 'cancelled', None
         archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
         assert archive.status_code == 200, archive.text
         from bookfactory.archive_full import Archive
@@ -286,7 +300,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         row = SimpleNamespace(**frozen)
         pin = batch_draft_guard.capture(project, branch_id, scene, head, revision, row, report,
                                         frozen['source'], method='batch-draft-pin-v2')
-        value = {'method': portable_batch_warnings.PIPELINE_METHOD, 'campaign_id': 'synthetic-campaign',
+        value = {'method': portable_batch_warnings.PIPELINE_METHOD, 'campaign_id': campaign_id,
             'project_id': project, 'chapter_id': chapter, 'branch_id': branch_id, 'scene_ids': [scene],
             'cursor': 1, 'status': 'needs_audit', 'warnings': [], 'entries': [{'pin': pin,
                 'head': vars(head), 'run': frozen, 'report': vars(report)}]}

@@ -110,7 +110,7 @@ def verify(bundle, project_id, revisions, history=None):
     from .campaigns import provider_steps_verified, uncertain_campaign_run
     from .qualification import independent_review_evidence
     from .lqe_independent import model_name
-    for scene_id, entry in zip(v['scene_ids'], v['entries']):
+    for index, (scene_id, entry) in enumerate(zip(v['scene_ids'], v['entries'])):
         if not isinstance(entry, dict) or set(entry) != {'pin','head','run','report'}:
             raise ValueError('Неполная история предупреждения')
         pin, head, run, report = (entry[k] for k in ('pin','head','run','report'))
@@ -118,6 +118,17 @@ def verify(bundle, project_id, revisions, history=None):
             raise ValueError('Неполные исходные данные')
         if pipeline and pin.get('method') != 'batch-draft-pin-v2':
             raise ValueError('Пакетный снимок не содержит литературные замечания')
+        if pipeline:
+            marker = run.get('routing', {}).get('batch_draft') if isinstance(run.get('routing'), dict) else None
+            previous = [item['pin'] for item in v['entries'][:index] if isinstance(item, dict) and 'pin' in item]
+            if (not isinstance(marker, dict) or set(marker) != {'campaign_id','cursor','pins','initial_revision_id'}
+                or marker.get('campaign_id') != v['campaign_id'] or marker.get('cursor') != index
+                or len(previous) != index or marker.get('pins') != previous
+                or not isinstance(marker.get('initial_revision_id'), str)):
+                raise ValueError('Запуск не связан с позицией пакетной кампании')
+            initial = revisions.get(marker['initial_revision_id'])
+            if not initial or initial.scene_id != scene_id or initial.text.strip():
+                raise ValueError('Не найдена исходная пустая версия пакетного запуска')
         if (any(not isinstance(pin.get(k), str) or not pin[k] for k in ('scene_id','run_id','revision_id','report_id'))
             or not isinstance(run.get('steps'), list) or any(not isinstance(s,dict) or not isinstance(s.get('role'),str)
                                                             for s in run['steps'])
