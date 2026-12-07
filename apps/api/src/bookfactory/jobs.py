@@ -1,5 +1,6 @@
 """Durable scene jobs. PostgreSQL owns progress; Redis carries opaque delivery notices."""
 
+import copy
 import hashlib
 import json
 import math
@@ -35,7 +36,7 @@ def semantic_raw_response_scope(callback, wire_callback=None):
 
 
 @contextmanager
-def _review_checkpoint_scope(run, fence, role, binding):
+def _review_checkpoint_scope(run, fence, role, binding, deferred_raw=None):
     callbacks = None
     reuse_callback = None
     raw_token = wire_token = None
@@ -56,6 +57,14 @@ def _review_checkpoint_scope(run, fence, role, binding):
         callbacks = (lambda payload,prompt,schema: scene_stage_evidence.prepare(run.id,fence,role,binding,payload,prompt,schema),
                      lambda payload,prompt,schema: scene_stage_evidence.dispatch(run.id,fence,payload,prompt,schema))
         def capture_raw(raw):
+            if role=='extractor' and run.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1':
+                from .semantic_raw_receipt import MAX_RAW_RESPONSE_BYTES
+                if (deferred_raw is None or deferred_raw or not isinstance(raw,dict)
+                    or not isinstance(raw.get('raw_response'),str)
+                    or len(raw['raw_response'].encode('utf-8'))>MAX_RAW_RESPONSE_BYTES):
+                    raise ProviderError('unknown_remote_outcome')
+                deferred_raw.append(copy.deepcopy(raw))
+                return True
             try: return scene_stage_evidence.receipt(run.id,fence,raw)
             except Exception as exc: raise ProviderError('unknown_remote_outcome') from exc
         def capture_wire(wire):
@@ -3488,6 +3497,7 @@ def execute(id):
             db.flush()
     retry_delay_seconds = None
     private_reuse = None
+    deferred_raw = []
     try:
         with heartbeat(id, fence):
             previous = [
@@ -3556,7 +3566,7 @@ def execute(id):
                     for step in r.steps
                 ):
                     instructions += "\n" + lqe_quality.QUOTE_RETRY
-                with _review_checkpoint_scope(r, fence, role, binding):
+                with _review_checkpoint_scope(r, fence, role, binding, deferred_raw):
                     record = call(
                         binding,
                         c,
@@ -3816,6 +3826,7 @@ def execute(id):
         if (not error and role=='extractor' and isinstance(r.routing,dict)
             and r.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'):
             from . import specialist_source_guard, scene_pipeline_preflight
+            from sqlalchemy.exc import SQLAlchemyError as ExtractorFenceDBError
             guard=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
                 specialist_source_guard.SpecialistSourceFence.run_id==r.id,
                 specialist_source_guard.SpecialistSourceFence.fence==fence).with_for_update(skip_locked=True))
@@ -3824,15 +3835,16 @@ def execute(id):
             try:
                 plan=scene_stage_evidence._checked_row(db,r.id,fence,'plan')
                 wire=scene_stage_evidence._checked_row(db,r.id,fence,'wire')
-                receipt=scene_stage_evidence._checked_row(db,r.id,fence,'receipt')
-                if (receipt.data.get('wire_id')!=wire.id or current_run_source(db,r)!=r.source
+                if (len(deferred_raw)!=1 or current_run_source(db,r)!=r.source
                     or not scene_pipeline_preflight.extraction_allowed(db,r)):
                     raise ValueError('Extractor source changed')
                 resume=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
                 if resume is not None and not scene_resume.valid(db,r,resume,completing_guard_id=guard.id):
                     raise ValueError('Extractor continuation changed')
-                specialist_source_guard.complete(db,plan,wire)
-            except (ValueError,TypeError,KeyError,AttributeError,HTTPException):
+                with db.begin_nested():
+                    specialist_source_guard.complete(db,plan,wire)
+                    scene_stage_evidence.receipt_in_transaction(db,r.id,fence,deferred_raw[0],wait=False)
+            except (ValueError,TypeError,KeyError,AttributeError,HTTPException,ExtractorFenceDBError):
                 guard.status='unknown_remote_outcome'
                 r.status,r.error,r.lease='unknown_remote_outcome','unknown_remote_outcome',0
                 log(db,r)

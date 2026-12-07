@@ -247,8 +247,8 @@ def test_v2_resume_rejects_tampered_preflight(trace_job,monkeypatch,v2_real_migr
     with factory() as s: assert not s.scalar(select(scene_resume.SceneResumeIntent.id))
 
 
-@pytest.mark.parametrize('crash',[False,True])
-def test_v2_resume_wire_fences_source_and_configuration(trace_job,monkeypatch,v2_real_migrations,crash):
+@pytest.mark.parametrize('failure',[None,'transport','receipt'])
+def test_v2_resume_wire_fences_source_and_configuration(trace_job,monkeypatch,v2_real_migrations,failure):
     if not os.getenv('BOOKFACTORY_TEST_POSTGRES'): pytest.skip('Требуется PostgreSQL с защитой 0079')
     import json
     import sqlalchemy as sa
@@ -266,17 +266,18 @@ def test_v2_resume_wire_fences_source_and_configuration(trace_job,monkeypatch,v2
     response=client.post(P+f'/jobs/{origin}/resume-from/1',headers={'Idempotency-Key':'fence-case'})
     assert response.status_code==202,response.text
     new=response.json()['id'];checks=[]
-    original_receipt=scene_stage_evidence.receipt
-    def receipt_then_check(*args):
-        result=original_receipt(*args)
+    original_receipt=scene_stage_evidence.receipt_in_transaction
+    def receipt_then_check(*args,**kwargs):
+        result=original_receipt(*args,**kwargs)
         with factory.begin() as s:
             row=s.scalar(select(guard.SpecialistSourceFence).where(guard.SpecialistSourceFence.run_id==new))
             assert row and row.status=='running'
             with pytest.raises(sa.exc.DBAPIError):
                 with s.begin_nested(): s.execute(sa.text('UPDATE provider_connections SET generation=generation+1 WHERE id=:id'),{'id':connection})
             checks.append('after receipt')
+        if failure=='receipt': raise ValueError('Synthetic transaction failure after receipt')
         return result
-    monkeypatch.setattr(scene_stage_evidence,'receipt',receipt_then_check)
+    monkeypatch.setattr(scene_stage_evidence,'receipt_in_transaction',receipt_then_check)
     class Transport:
         attempt_log=[]
         def count_tokens(self,*args): return 1
@@ -290,17 +291,19 @@ def test_v2_resume_wire_fences_source_and_configuration(trace_job,monkeypatch,v2
                     with pytest.raises(sa.exc.DBAPIError):
                         with s.begin_nested(): s.execute(sa.text(sql),params)
                     checks.append(sql)
-            if crash: raise RuntimeError('Synthetic interrupted transport')
+            if failure=='transport': raise RuntimeError('Synthetic interrupted transport')
             return Result(json.dumps({'facts':[]}),'version-'+model,'fixture',{})
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
     jobs.execute.run(new)
-    assert len(checks)==(2 if crash else 3)
+    assert len(checks)==(2 if failure=='transport' else 3)
     with factory.begin() as s:
         row=s.scalar(select(guard.SpecialistSourceFence).where(guard.SpecialistSourceFence.run_id==new))
         run=s.get(jobs.Run,new)
-        if crash:
+        if failure:
             assert row.status=='unknown_remote_outcome' and run.status=='unknown_remote_outcome'
+            assert not s.scalar(select(scene_stage_evidence.SceneStageEvidence.id).where(
+                scene_stage_evidence.SceneStageEvidence.run_id==new,scene_stage_evidence.SceneStageEvidence.kind=='receipt'))
             monkeypatch.setattr(guard,'ENABLED',False)  # Simulate reloaded settings; DB fence must survive.
             with pytest.raises(sa.exc.DBAPIError):
                 with s.begin_nested(): s.execute(sa.text('UPDATE provider_connections SET generation=generation+1 WHERE id=:id'),{'id':connection})
