@@ -87,7 +87,7 @@ def valid_stage_extensions(initial, routing, kind):
     return True
 
 
-def valid_stage_cursor(run):
+def valid_stage_cursor(run, initial_routing=None):
     """Reject skipped, duplicated and out-of-order completed executable nodes.
 
     This verifies the structural prefix only; provenance of every response is
@@ -97,6 +97,7 @@ def valid_stage_cursor(run):
     seq=run.routing.get('sequence')
     if not isinstance(seq,list) or type(run.stage) is not int or not 0<=run.stage<=len(seq): return False
     successes=[0]*len(seq)
+    completed={}
     last=-1
     for record in run.steps:
         if not isinstance(record,dict): return False
@@ -109,7 +110,26 @@ def valid_stage_cursor(run):
         if record.get('status') in {'succeeded','reused'}:
             if index>=run.stage: return False
             successes[index]+=1
-    return all(value==1 for value in successes[:run.stage])
+            completed[index]=record
+    if not all(value==1 for value in successes[:run.stage]): return False
+    if initial_routing is not None:
+        original=initial_routing.get('sequence') if isinstance(initial_routing,dict) else None
+        if not isinstance(original,list): return False
+        for index in range(len(original),len(seq)):
+            role=seq[index]
+            if role not in {'editor','regression_previous','regression_original',ROLE}: continue
+            previous=completed.get(index-1)
+            if not previous: return False
+            regression=previous.get('regression')
+            if role=='editor' and previous.get('role')!='quality_verifier': return False
+            if role in {'regression_previous','regression_original'}:
+                expected='editor' if role=='regression_previous' else 'regression_previous'
+                if previous.get('role')!=expected or not isinstance(regression,dict) or regression.get('status')!='PENDING': return False
+            if role==ROLE:
+                if (previous.get('role') not in {'regression_previous','regression_original'}
+                    or not isinstance(regression,dict) or regression.get('status')!='PASS'
+                    or not previous.get('result_revision_id')): return False
+    return True
 
 
 def attach(db: Session, run):
