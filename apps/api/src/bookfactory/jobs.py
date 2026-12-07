@@ -3044,6 +3044,13 @@ def execute(id):
                 return
             from . import batch_disclosure
             marker = r.routing['batch_draft']
+            if (r.stage == 0 and isinstance(marker,dict) and marker.get('cursor',0) > 0
+                and not (batch_disclosure.WORKER_AVAILABLE and batch_disclosure.CONTEXT_TRANSFER_AVAILABLE)
+                and db.scalar(select(batch_disclosure.BatchDisclosureIntent.id).where(
+                    batch_disclosure.BatchDisclosureIntent.run_id == r.id))):
+                r.status,r.error,r.lease = 'paused_review','Проверка контекста отключена; продолжение остановлено',0
+                log(db,r)
+                return
             if (batch_disclosure.WORKER_AVAILABLE and batch_disclosure.CONTEXT_TRANSFER_AVAILABLE
                 and r.stage == 0 and isinstance(marker,dict) and marker.get('cursor',0) > 0):
                 # Claim the same short barriers as the source/config triggers.
