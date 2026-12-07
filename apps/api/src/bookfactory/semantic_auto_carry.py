@@ -6,7 +6,7 @@ verification may create a carry record. Restored journal entries stay inert.
 import importlib.util
 from pathlib import Path
 from fastapi import APIRouter,Depends,HTTPException
-from sqlalchemy import ForeignKey,Integer,String,UniqueConstraint,CheckConstraint,Index,select,text
+from sqlalchemy import ForeignKey,Integer,String,UniqueConstraint,CheckConstraint,Index,select,text,or_
 from sqlalchemy.orm import Mapped,mapped_column
 from sqlalchemy.exc import DBAPIError
 from . import literature,semantic_pair_tasks,semantic_auto_compare,jobs
@@ -153,6 +153,20 @@ def _next(db,cursor):
                 or manifest.get('canon_head_id')!=head.parent_id or not isinstance(manifest.get('scenes'),list)
                 or not manifest['scenes'] or any(not isinstance(s,dict) or s.get('scene_id')==scene.id
                                                   or not isinstance(s.get('scene_id'),str) for s in manifest['scenes'])): continue
+            # A new audit or head is not a fresh allowance for the same
+            # scene/chapter issue. Keep the existing journal authoritative;
+            # it may be too stale to retry, which deliberately requires review.
+            prior=db.scalar(select(SemanticAutoCarryAttempt.id)
+                .join(semantic_pair_tasks.SemanticPairTask,
+                      semantic_pair_tasks.SemanticPairTask.id==SemanticAutoCarryAttempt.task_id)
+                .join(ChapterAudit,ChapterAudit.id==SemanticAutoCarryAttempt.audit_id)
+                .where(SemanticAutoCarryAttempt.project_id==project.id,
+                       semantic_pair_tasks.SemanticPairTask.project_id==project.id,
+                       semantic_pair_tasks.SemanticPairTask.scene_id==scene.id,
+                       ChapterAudit.project_id==project.id,ChapterAudit.chapter_id==audit.chapter_id,
+                       or_(SemanticAutoCarryAttempt.audit_id!=audit.id,
+                           SemanticAutoCarryAttempt.canon_head_id!=head.id)).limit(1))
+            if prior:continue
             scope=select(SemanticAutoCarryAttempt).where(
                 SemanticAutoCarryAttempt.project_id==project.id,SemanticAutoCarryAttempt.audit_id==audit.id,
                 SemanticAutoCarryAttempt.canon_head_id==head.id)
