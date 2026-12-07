@@ -3,6 +3,7 @@ on:
   push:
     branches-ignore:
       - deploy-ready
+      - codex/early-resume-pg
   pull_request:
   workflow_dispatch:
 permissions:
