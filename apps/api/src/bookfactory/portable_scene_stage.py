@@ -492,7 +492,7 @@ def _capture_writer_quality_bundle(rows):
             'run_id':start['run_id'],'fence':start['fence'],'entries':entries}
 
 
-def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepted_revision=None,*,authorized_source=None,verified_author=None,verified_editor_ancestry=None):
+def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepted_revision=None,*,authorized_source=None,verified_author=None,verified_editor_ancestry=None,verified_previous_bundle=None):
     if (not isinstance(bundle,dict) or set(bundle) not in ({'method','id','project_id','run_id','fence','entries'},
            {'method','id','project_id','run_id','fence','entries','source_fence_history'})
         or bundle['method']!='scene-stage-evidence-history-v1' or not isinstance(bundle['entries'],list)
@@ -759,9 +759,12 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
             if (len(prior)!=1 or not isinstance(prior[0].get('data'),dict)
                 or prior[0]['data'].get('method')!='scene-regression-candidate-v1'):
                 raise ValueError('Не найдена первая оценка правки')
-            _verify(previous,intent,revision,editor_entry=editor_entry,accepted_revision=accepted_revision)
+            if verified_previous_bundle is None:
+                _verify(previous,intent,revision,editor_entry=editor_entry,accepted_revision=accepted_revision)
+            elif not same_bundle(previous,verified_previous_bundle):
+                raise ValueError('История предыдущего сравнения не совпадает')
             scene_stage_evidence.verify_original_regression(p,raw,value['editor_data'],prior[0]['data'],value['record'],
-                ancestry=intent['intent'].get('editor_ancestry'))
+                ancestry=(verified_editor_ancestry if verified_editor_ancestry is not None else intent['intent'].get('editor_ancestry')))
         else:
             scene_stage_evidence.verify_first_regression(p,raw,value['editor_data'],value['record'],
                 ancestry=intent['intent'].get('editor_ancestry'))
@@ -939,4 +942,46 @@ def capture_regression_after_next_editor(rows,intent,revision,next_editor,verifi
     bundle=_capture_writer_quality_bundle(rows)
     verify_regression_after_next_editor(bundle,intent,revision,next_editor,verifier,quality,style,
                                         continuity,extractor,regression,editor,original_revision,accepted_revision)
+    return bundle
+
+
+def verify_original_after_next_regression(bundle,intent,revision,next_regression,next_editor,verifier,quality,style,
+                                          continuity,extractor,regression,editor,original_revision,accepted_revision=None,
+                                          after_revision=None):
+    """Verify the second baseline check and optional unpromoted transition."""
+    verify_regression_after_next_editor(next_regression,intent,revision,next_editor,verifier,quality,style,
+                                        continuity,extractor,regression,editor,original_revision,accepted_revision)
+    from .specialist_source_guard import verify_archive as verify_fence
+    verify_fence(next_regression)
+    if not isinstance(next_regression.get('source_fence_history'),dict) or next_regression['source_fence_history'].get('status')!='completed':
+        raise ValueError('Не подтверждён исход предыдущего сравнения')
+    def one(group,kind):
+        found=[row for row in group.get('entries',[]) if isinstance(row,dict) and row.get('kind')==kind]
+        if len(found)!=1 or not isinstance(found[0].get('data'),dict): raise ValueError('Недостаточно данных сравнения с исходником')
+        return found[0]
+    prior=one(next_regression,'start')['data']; result=one(next_regression,'regression')['data'].get('record')
+    edit=one(next_editor,'edit_candidate'); start=one(bundle,'start')['data']; prefix=prior.get('predecessor_snapshot')
+    if (not isinstance(prefix,list) or not isinstance(result,dict) or result.get('role')!='regression_previous'
+        or result.get('status')!='succeeded' or result.get('regression',{}).get('status')!='PENDING'
+        or start.get('role')!='regression_original' or type(start.get('stage_index')) is not int
+        or type(prior.get('stage_index')) is not int or start['stage_index']!=prior['stage_index']+1
+        or start.get('predecessor_snapshot')!=[*prefix,result] or start.get('source')!=prior.get('source')
+        or start.get('accepted_revision_id')!=prior.get('accepted_revision_id')
+        or bundle.get('run_id')!=next_regression.get('run_id') or bundle.get('project_id')!=next_regression.get('project_id')
+        or type(bundle.get('fence')) is not int or bundle['fence']<=next_regression.get('fence',bundle['fence'])):
+        raise ValueError('Сравнение с исходником не связано с предыдущим результатом')
+    ancestry=intent.get('intent',{}).get('editor_ancestry')
+    if not isinstance(ancestry,dict) or ancestry.get('head_id')!=original_revision.id:
+        raise ValueError('Не подтверждена исходная редакторская история')
+    derived=copy.deepcopy(ancestry); derived['head_id']=revision.id
+    return _verify(bundle,intent,revision,after_revision=after_revision,editor_entry=edit,accepted_revision=accepted_revision,
+                   authorized_source=prior['source'],verified_editor_ancestry=derived,verified_previous_bundle=next_regression)
+
+
+def capture_original_after_next_regression(rows,intent,revision,next_regression,next_editor,verifier,quality,style,
+                                           continuity,extractor,regression,editor,original_revision,accepted_revision=None,
+                                           after_revision=None):
+    bundle=_capture_writer_quality_bundle(rows)
+    verify_original_after_next_regression(bundle,intent,revision,next_regression,next_editor,verifier,quality,style,
+                                          continuity,extractor,regression,editor,original_revision,accepted_revision,after_revision)
     return bundle

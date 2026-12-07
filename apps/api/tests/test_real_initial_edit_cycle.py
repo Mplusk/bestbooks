@@ -375,6 +375,8 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                             if case in {108,109}:
                                 from bookfactory import scene_editor_resume
                                 assert scene_editor_resume.next_original_candidate(db,continued)
+                                if case==109:
+                                    portable_proof=scene_editor_resume.next_original_candidate(db,continued,return_proof=True)
                                 saved=continued.steps; changed=copy.deepcopy(saved)
                                 changed[-1]['regression']['status']='PASS'; continued.steps=changed
                                 assert not scene_editor_resume.next_original_candidate(db,continued)
@@ -391,6 +393,25 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                 transitions=db.scalars(select(proof.SceneStageEvidence).where(
                                     proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.kind=='transition')).all()
                                 assert len(transitions)==2
+                                from bookfactory import portable_scene_stage
+                                first=portable_proof['previous']['previous']
+                                first['revision']=db.get(literature.Revision,first['revision'].id)
+                                first['original_revision']=db.get(literature.Revision,first['original_revision'].id)
+                                if first['accepted_revision'] is not None:
+                                    first['accepted_revision']=db.get(literature.Revision,first['accepted_revision'].id)
+                                group=db.scalars(select(proof.SceneStageEvidence).where(
+                                    proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.fence==continued.fence)).all()
+                                bundle=portable_scene_stage.capture_original_after_next_regression(
+                                    group,next_regression=portable_proof['regression'],next_editor=portable_proof['previous']['editor'],
+                                    after_revision=db.get(literature.Revision,continued.source['scene_revision_id']),**first)
+                                forged=copy.deepcopy(bundle)
+                                row=next(row for row in forged['entries'] if row['kind']=='regression')
+                                row['data']['previous_bundle']['entries'][0]['data']['fence']=-1
+                                row['data_hash']=literature.manifest_hash(row['data'])
+                                with pytest.raises(ValueError):
+                                    portable_scene_stage.verify_original_after_next_regression(
+                                        forged,next_regression=portable_proof['regression'],next_editor=portable_proof['previous']['editor'],
+                                        after_revision=db.get(literature.Revision,continued.source['scene_revision_id']),**first)
                             assert calls.count('regression')==4
                 return
             with factory() as db:
