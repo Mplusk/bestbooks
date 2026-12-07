@@ -216,3 +216,39 @@ def test_ollama_incomplete_verifier_keeps_primary_and_safe_diagnostics(client, m
     assert report["primary_status"] == "PASS" and report["report"]["output"]
     assert "private words" not in json.dumps(report)
     assert calls == ["m", "v"]
+    from sqlalchemy import select
+    from bookfactory.chapter_audit_ledger import ChapterAuditEvidence
+    with client.factory() as db:
+        receipts=db.scalars(select(ChapterAuditEvidence).where(
+            ChapterAuditEvidence.audit_id==run, ChapterAuditEvidence.kind=='receipt')).all()
+        failed=[entry.evidence for entry in receipts if entry.evidence.get('outcome')=='incomplete']
+        assert len(failed)==1 and failed[0]['response_text']==''
+        assert failed[0]['transport']=='unknown'  # synthetic subclass, not a provider receipt
+        assert 'private words' not in json.dumps(failed)
+
+
+def test_incomplete_response_without_receipt_stays_unknown_and_is_not_replayed(client, monkeypatch):  # noqa: F811
+    from bookfactory import chapter_audit_ledger
+    from bookfactory.adapters import OllamaAdapter
+    _, path, _, _, raw, _, _ = setup(client, monkeypatch)
+    calls=[]
+    class Transport(OllamaAdapter):
+        def __init__(self): pass
+        def count_tokens(self, *_): return 100
+        def generate(self, model, family, system, payload, limit, schema):
+            calls.append(model)
+            if model=='v': raise self.incomplete('length',model,'fixture',{'completion_tokens':8000})
+            return SimpleNamespace(text=json.dumps(raw),model=model,response_id='fixture')
+        def close(self): pass
+    monkeypatch.setattr(chapter_audits,'adapter',lambda _:Transport())
+    real_receipt=chapter_audit_ledger.receipt
+    def receipt(work, plan_id, result, transport, **kwargs):
+        if getattr(result,'outcome',None)=='incomplete': raise RuntimeError('storage unavailable')
+        return real_receipt(work,plan_id,result,transport,**kwargs)
+    monkeypatch.setattr(chapter_audit_ledger,'receipt',receipt)
+    run=client.post(path).json()['id']
+    chapter_audits.audit_chapter.run(run); chapter_audits.audit_chapter.run(run)
+    report=client.get(path).json()['reports'][0]
+    assert report['status']=='unknown_remote_outcome' and calls==['m','v']
+    chapter_audits.audit_chapter.run(run)
+    assert calls==['m','v']

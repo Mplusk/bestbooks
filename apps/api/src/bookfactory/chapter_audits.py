@@ -724,6 +724,21 @@ def audit_chapter(audit_id):
                 report = {"_segmented_step": True, "output": report}
     except Exception as exc:
         error = normalize_error(exc)
+        if (error == 'incomplete' and isinstance(api, OllamaAdapter)
+            and isinstance(getattr(exc, 'bookfactory_result', None), dict)
+            and attempt_plan and not attempt_receipt):
+            # Ollama's adapter raises this only after receiving a response
+            # whose finish reason says it is incomplete. Persist that known
+            # outcome separately; it can never validate as a literary report.
+            # If receipt storage fails, preserve the unknown-outcome fence.
+            from types import SimpleNamespace
+            try:
+                chapter_audit_ledger.receipt(work, attempt_plan,
+                    SimpleNamespace(text='', model=None, response_id=None, outcome='incomplete'),
+                    attempt_transport, session_factory=SessionLocal)
+                attempt_receipt = True
+            except Exception:
+                pass
         if attempt_plan and not attempt_receipt:
             # A request may have reached the provider; never silently retry it.
             error = 'unknown_remote_outcome'

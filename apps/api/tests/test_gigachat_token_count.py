@@ -89,14 +89,18 @@ def test_chapter_review_uses_same_token_count_without_dropping_scenes(client, mo
                         SimpleNamespace(input_limit=64000, output_limit=8000), "chatCompletions")
     monkeypatch.setattr(providers, "get_binding", lambda *_: gigachat_binding)
     monkeypatch.setattr(chapter_audits, "get_binding", lambda *_: gigachat_binding)
-    text = "Сторож провёл друзей по тропинке. " * 1500
+    # Keep the full oversized input while using a realistic short unique
+    # quotation in each provider finding. Echoing the entire scene in every
+    # field creates a multi-megabyte synthetic answer unrelated to token count.
+    quote = "На рассвете старый сторож поднял фонарь."
+    text = quote + " " + "Сторож провёл друзей по тропинке. " * 1500
     changed = client.put(
         base + "/scenes/" + first["id"],
         json={"expected_revision_id": first["revision_id"], "text": text},
     ).json()
     for row in raw["coverage"]:
-        row["quote"] = text
-    raw["transitions"][0].update(left_revision_id=changed["revision_id"], left_quote=text)
+        row["quote"] = quote
+    raw["transitions"][0].update(left_revision_id=changed["revision_id"], left_quote=quote)
     seen = []
 
     def handle(request):
