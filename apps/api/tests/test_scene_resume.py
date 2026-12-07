@@ -152,6 +152,9 @@ def test_v2_resume_after_durable_local_preflight(trace_job,monkeypatch,v2_real_m
     client,factory,project,_,old_id,_=trace_job
     monkeypatch.setattr(scene_resume,'ENABLED',True)
     monkeypatch.setattr(scene_stage_evidence,'ENABLED',True)
+    from bookfactory import providers
+    with factory.begin() as s:
+        for model in s.scalars(select(providers.Catalog)).all(): model.input_limit=64000
     origin,_=start_local(client,factory,old_id,project)
     jobs.execute.run(origin)
     with factory.begin() as s:
@@ -243,6 +246,9 @@ def test_v2_resume_wire_fences_source_and_configuration(trace_job,monkeypatch,v2
     from test_scene_pipeline_preflight import start_local
     client,factory,project,connection,old_id,_=trace_job
     monkeypatch.setattr(scene_resume,'ENABLED',True);monkeypatch.setattr(scene_stage_evidence,'ENABLED',True)
+    from bookfactory import providers
+    with factory.begin() as s:
+        for model in s.scalars(select(providers.Catalog)).all(): model.input_limit=64000
     origin,_=start_local(client,factory,old_id,project)
     jobs.execute.run(origin)
     with factory.begin() as s: s.get(jobs.Run,origin).status='succeeded'
@@ -273,10 +279,13 @@ def test_v2_resume_wire_fences_source_and_configuration(trace_job,monkeypatch,v2
         run=s.get(jobs.Run,new)
         if crash:
             assert row.status=='unknown_remote_outcome' and run.status=='unknown_remote_outcome'
+            monkeypatch.setattr(guard,'ENABLED',False)  # Simulate reloaded settings; DB fence must survive.
             with pytest.raises(sa.exc.DBAPIError):
                 with s.begin_nested(): s.execute(sa.text('UPDATE provider_connections SET generation=generation+1 WHERE id=:id'),{'id':connection})
         else:
             assert row.status=='completed' and run.stage==2, (run.status,run.error)
+    archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+    assert archive.status_code==200,archive.text
 
 
 def test_v2_restart_race_with_scene_edit_postgres(trace_job,monkeypatch,v2_real_migrations):
