@@ -669,7 +669,10 @@ with Session(create_engine("sqlite:///" + sys.argv[1])) as db:
             assert again.status_code==200,again.text
             with zipfile.ZipFile(io.BytesIO(again.content)) as zipped:
                 again_data=json.loads(zipped.read('project.json'))
-            same=next(h for h in again_data['history'] if h['kind']=='batch_disclosure')['data']['archived_batch_disclosure']
+            same=next(h['data']['archived_batch_disclosure'] for h in again_data['history']
+                      if h['kind']=='batch_disclosure'
+                      and h['data']['archived_batch_disclosure']['value']['writer_history']['value']['run_id']
+                      == writer['value']['run_id'])
             assert same['value']['writer_history']==writer
         finally:
             restored.close(); engine.dispose()
