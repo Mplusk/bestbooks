@@ -162,6 +162,33 @@ def attest_stopped_worker(db, task_id, attestation, confirmed_stopped):
     return row
 
 
+def attest_stopped_writer(db, fence_id, attestation, confirmed_stopped):
+    """Record an operator's verification of a stopped unknown writer, never retry it."""
+    from . import archive_evidence, batch_source_guard, jobs
+    if confirmed_stopped is not True or not isinstance(attestation,str) or not 30 <= len(attestation.strip()) <= 2000:
+        raise ValueError('Требуется подтверждение остановки всех исполнителей и описание проверки')
+    attestation=attestation.strip()
+    archive_evidence.check_sensitive({'attestation':attestation})
+    project_id=db.scalar(select(BatchWriterFence.project_id).where(BatchWriterFence.id==fence_id))
+    if not project_id or not batch_source_guard.lock(db,project_id):
+        raise ValueError('Не удалось заблокировать исходные данные')
+    fence=db.scalar(select(BatchWriterFence).where(BatchWriterFence.id==fence_id)
+                    .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    run=(db.scalar(select(jobs.Run).where(jobs.Run.id==fence.run_id)
+                   .with_for_update(skip_locked=True).execution_options(populate_existing=True)) if fence else None)
+    if (not fence or not run or run.project_id!=project_id or fence.project_id!=project_id
+        or run.status!='unknown_remote_outcome' or run.fence not in (fence.fence,fence.fence+1)
+        or fence.status not in ('running','unknown_remote_outcome')):
+        raise ValueError('Не найдено задание с неизвестным исходом')
+    prior=db.scalar(select(BatchWriterFenceRelease).where(BatchWriterFenceRelease.fence_id==fence.id))
+    if prior:
+        if prior.attestation!=attestation: raise ValueError('Подтверждение уже записано')
+        return prior
+    row=BatchWriterFenceRelease(id=literature.uid(),fence_id=fence.id,attestation=attestation)
+    db.add(row); db.flush()
+    return row
+
+
 def record_intent(db, run, snapshot):
     """Bind an inert intent to locked current campaign pins, without a call.
 

@@ -109,6 +109,8 @@ def test_batch_writer_fence_blocks_source_and_config_until_known(postgres, monke
                    {'x':'allowed','id':ids[0][0]})
         db.execute(sa.text('UPDATE provider_connections SET generation=generation+1 WHERE id=:id'),
                    {'id':connection_id})
+        from bookfactory import jobs
+        db.get(jobs.Run,run_id).fence=2
         with pytest.raises(sa.exc.DBAPIError):
             with db.begin_nested():
                 db.execute(sa.text("UPDATE batch_writer_fences SET status='running' WHERE id=:id"),{'id':fence_id})
@@ -125,8 +127,13 @@ def test_batch_writer_fence_blocks_source_and_config_until_known(postgres, monke
                            {'x':'blocked-unknown','id':ids[0][0]})
         # A separately recorded explicit attestation releases the barrier; it
         # does not certify the lost response or cause a retry.
-        db.add(batch_disclosure.BatchWriterFenceRelease(id=str(uuid4()),fence_id=lost_id,
-               attestation='Operator verified the external worker is permanently stopped.'))
-        db.flush()
+        from bookfactory import jobs
+        run=db.get(jobs.Run,run_id)
+        run.status='unknown_remote_outcome'; run.fence=3; db.flush()
+        with pytest.raises(ValueError):
+            batch_disclosure.attest_stopped_writer(db,lost_id,'Operator verified the external worker is permanently stopped.',False)
+        batch_disclosure.attest_stopped_writer(db,lost_id,
+            'Operator verified the external worker is permanently stopped.',True)
         db.execute(sa.text('UPDATE literature_projects SET title=:x WHERE id=:id'),
                    {'x':'released','id':ids[0][0]})
+        assert run.status=='unknown_remote_outcome'
