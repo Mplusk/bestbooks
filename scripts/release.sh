@@ -20,7 +20,7 @@ mkdir -p "$deployment_root/shared"
 exec 9>"$deployment_root/shared/deploy.lock"
 flock -w 120 9
 export BOOKFACTORY_ENV_FILE="$env_file" BOOKFACTORY_STATE_DIR="$state"
-compose=(docker compose --env-file "$env_file" -f "$root/compose.yaml")
+compose=(docker compose --env-file "$root/deploy/pipeline.env" --env-file "$env_file" -f "$root/compose.yaml")
 "${compose[@]}" config --quiet
 # Build before blocking requests. A failed build never enters maintenance.
 "${compose[@]}" build api web

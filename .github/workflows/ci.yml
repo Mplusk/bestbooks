@@ -65,6 +65,9 @@ jobs:
           BOOKFACTORY_SEMANTIC_AUTOCOMPARE_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-lqe-resume-compose.py false true
           docker compose --env-file .env.ci config --format json | python3 scripts/check-batch-context-compose.py false
           BOOKFACTORY_BATCH_CONTEXT_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-batch-context-compose.py true
+          docker compose --env-file deploy/pipeline.env --env-file .env.ci config --format json | python3 scripts/check-pipeline-profile-compose.py
+          printf 'BOOKFACTORY_SCENE_RESUME_ENABLED=false\n' > "$RUNNER_TEMP/pipeline-override.env"
+          docker compose --env-file deploy/pipeline.env --env-file .env.ci --env-file "$RUNNER_TEMP/pipeline-override.env" config --format json | python3 scripts/check-pipeline-profile-compose.py --resume-disabled
       - name: Verify server backup retention safety
         run: |
           python3 scripts/tests/test_backup_retention.py
