@@ -168,7 +168,7 @@ def test_automatic_worker_installs_guard_on_real_adapter(monkeypatch,stop_at):
     monkeypatch.setattr(chapter_audits,'heartbeat',lambda *_:nullcontext())
     monkeypatch.setattr(permits,'permit',lambda:nullcontext())
     monkeypatch.setattr(chapter_audits,'require_automatic_dispatch',require)
-    monkeypatch.setattr(chapter_audits.chapter_audit_ledger,'reserve',lambda *_:'synthetic-plan')
+    monkeypatch.setattr(chapter_audits.chapter_audit_ledger,'reserve',lambda *_,**_kw:'synthetic-plan')
     monkeypatch.setattr(chapter_audits,'complete',lambda *args, **kwargs:completed.append(args))
     chapter_audits.audit_chapter.run('synthetic')
     assert calls==(['/api/v2/oauth'] if stop_at=='count' else ['/api/v2/oauth','/v1/tokens/count','/api/v2/oauth'])
