@@ -34,6 +34,7 @@ def inspect(db):
         'batch_context': batch_disclosure.WORKER_AVAILABLE and batch_disclosure.CONTEXT_TRANSFER_AVAILABLE,
         'batch_feature': campaigns.BATCH_DRAFT_AVAILABLE,
         'editor_pipeline': scene_editor_resume.ENABLED,
+        'original_regression': getattr(scene_editor_resume,'ORIGINAL_AVAILABLE',False),
         'literary_resume': lqe_resume_link.ENABLED,
         'review_reuse': stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE,
         'review_reuse_chain': review_reuse_chain.ENABLED,
@@ -58,12 +59,12 @@ def inspect(db):
         guards={key: 'unsupported' if postgres is False else 'unknown' for key in (
             'semantic_source','batch_source','specialist_source','style_confirmation','semantic_auto_carry')}
 
-    def prerequisites(flag_names, guard_names, *, qualification=False):
+    def prerequisites(flag_names, guard_names, *, qualification=False, scope='child_branch'):
         disabled=[name for name in flag_names if not flags[name]]
         missing=[name for name in guard_names if guards[name] in ('missing','unsupported')]
         unknown=[name for name in guard_names if guards[name]=='unknown']
         state='blocked' if disabled or missing else 'unknown' if unknown else 'configured'
-        return {'state':state, 'disabled_flags':disabled, 'missing_guards':missing, 'unknown_guards':unknown,
+        return {'scope':scope, 'state':state, 'disabled_flags':disabled, 'missing_guards':missing, 'unknown_guards':unknown,
                 'profile':'not_checked', 'qualification':'not_checked' if qualification else 'not_required_for_start'}
 
     branch_flags=['google_blocked','branch_pipeline','writer_pipeline','stage_evidence','source_guard']
@@ -80,6 +81,8 @@ def inspect(db):
         'flags':flags, 'guards':guards,
         'guarded_modes': {
             'guided':prerequisites(branch_flags,branch_guards),
+            'main_guided':prerequisites(['google_blocked','stage_evidence','source_guard','scene_resume'],
+                                        branch_guards,scope='main_branch'),
             'semi_auto':prerequisites(branch_flags,branch_guards,qualification=True),
             'batch_draft':prerequisites(batch_flags,batch_guards,qualification=True),
             'branch_specialists':prerequisites(specialist_flags,branch_guards),
@@ -89,11 +92,12 @@ def inspect(db):
                                                             [*branch_guards,'style_confirmation']),
         },
         'semantic': {
+            'scope':'stored_revision_pair',
             'local_revision_preview':'available_in_api',
-            'fact_comparison':prerequisites(semantic_flags,['semantic_source']),
-            'automatic_comparison':prerequisites(automatic_flags,['semantic_source']),
+            'fact_comparison':prerequisites(semantic_flags,['semantic_source'],scope='stored_revision_pair'),
+            'automatic_comparison':prerequisites(automatic_flags,['semantic_source'],scope='stored_revision_pair'),
             'automatic_carry':prerequisites([*automatic_flags,'literary_carry_record','literary_carry_reuse'],
-                                             ['semantic_source','semantic_auto_carry']),
+                                             ['semantic_source','semantic_auto_carry'],scope='stored_revision_pair'),
         },
         'limits': [
             'configured означает только выполненные системные условия API; профиль, доказательства и очередь проверяются отдельно.',
