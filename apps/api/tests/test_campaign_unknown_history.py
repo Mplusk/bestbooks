@@ -16,7 +16,7 @@ def test_campaign_and_direct_resume_reject_uncertain_history(client, monkeypatch
     with client.factory.begin() as db:
         routing=campaigns._campaign_route_snapshot(db,project,book)
         db.add(jobs.Run(id=run_id,project_id=project,scene_id=scene,kind='review',body_hash='test',
-            status='paused_provider',stage=0,error='rate_limit',source={},routing={'sequence':['extractor']},
+            status='paused_provider',stage=0,error='rate_limit',source={},routing={**routing['route'],'sequence':['extractor']},
             instructions='',steps=[{'role':'extractor','status':'failed','error':history_error,'transport':'test'}]))
         db.add(campaigns.Campaign(id=campaign_id,project_id=project,chapter_id=chapter,request_key='test',
             body_hash='test',scene_ids=[scene],kind='review',job_id=run_id,status='paused_provider',cursor=0,
@@ -47,7 +47,7 @@ def test_known_provider_failure_can_still_resume(client):
     with client.factory.begin() as db:
         routing=campaigns._campaign_route_snapshot(db,project,book)
         db.add(jobs.Run(id=run_id,project_id=project,scene_id=scene,kind='review',body_hash='test',
-            status='paused_provider',stage=0,error='rate_limit',source={},routing={'sequence':['extractor']},
+            status='paused_provider',stage=0,error='rate_limit',source={},routing={**routing['route'],'sequence':['extractor']},
             instructions='',steps=[{'role':'extractor','status':'failed','error':'rate_limit','transport':'test'}]))
         db.add(campaigns.Campaign(id=campaign_id,project_id=project,chapter_id=chapter,request_key='test',
             body_hash='test',scene_ids=[scene],kind='review',job_id=run_id,status='paused_provider',cursor=0,
