@@ -135,6 +135,13 @@ def downgrade():
         return
     schema = bind.exec_driver_sql('SELECT current_schema()').scalar_one()
     q = bind.dialect.identifier_preparer.quote_schema(schema)
+    # Prevent a task/fence from being created between the emptiness check and
+    # removal of its guards. Lock all affected tables together before reading;
+    # NOWAIT makes concurrent work abort the rollback rather than risk a deadlock.
+    tables = sorted(set(previous().GUARD_TABLES + CONFIG_TABLES + (
+        'batch_disclosure_tasks', 'batch_writer_fences', 'batch_writer_fence_releases')))
+    quoted = ', '.join(f'{q}.{bind.dialect.identifier_preparer.quote(table)}' for table in tables)
+    op.execute(f'LOCK TABLE {quoted} IN ACCESS EXCLUSIVE MODE NOWAIT')
     if (bind.exec_driver_sql(f"SELECT 1 FROM {q}.batch_disclosure_tasks WHERE status IN ('running','unknown_remote_outcome') LIMIT 1").first()
         or bind.exec_driver_sql(f"SELECT 1 FROM {q}.batch_writer_fences LIMIT 1").first()):
         raise RuntimeError('Cannot remove active batch disclosure guard')

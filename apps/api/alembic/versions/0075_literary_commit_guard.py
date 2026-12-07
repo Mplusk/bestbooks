@@ -69,4 +69,6 @@ def downgrade():
         op.execute(f'DROP TRIGGER literary_canon_commit_stamp ON {q}.literature_canon_commits')
         op.execute(f'DROP FUNCTION {q}.protect_literary_canon_commit()')
         op.execute(f'DROP FUNCTION {q}.stamp_literary_canon_commit()')
+    elif bind.exec_driver_sql('SELECT 1 FROM literature_canon_commits WHERE literary_provenance_v IS NOT NULL LIMIT 1').first():
+        raise RuntimeError('Cannot discard protected canon commit provenance')
     op.drop_column('literature_canon_commits', 'literary_provenance_v')

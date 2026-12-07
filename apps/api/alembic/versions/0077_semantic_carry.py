@@ -40,5 +40,7 @@ def downgrade():
             raise RuntimeError('Cannot discard literary carry evidence')
         op.execute(f'DROP TRIGGER literary_carry_record_immutable ON {q}.literary_carry_records')
         op.execute(f'DROP FUNCTION {q}.protect_literary_carry_record()')
+    elif bind.exec_driver_sql('SELECT 1 FROM literary_carry_records LIMIT 1').first():
+        raise RuntimeError('Cannot discard literary carry evidence')
     op.drop_index('ix_literary_carry_records_project_id', table_name='literary_carry_records')
     op.drop_table('literary_carry_records')
