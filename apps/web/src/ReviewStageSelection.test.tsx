@@ -66,6 +66,23 @@ it('offers the v2 style stage and retries an uncertain response with the same ke
   expect(keys).toEqual(['00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000001']);
 });
 
+it('offers final validation in v2 and recovers its saved request after reload',async()=>{
+  const key='00000000-0000-4000-8000-000000000001';
+  sessionStorage.setItem('bookfactory.review-stage-selection.v1:old',JSON.stringify({stage:4,key,taskId:null}));
+  const value={method:'review-resume-v2-options-v1',run_id:'old',executable_graph:false,
+    options:['scene_local_preflight','extractor','continuity_reviewer','style_reviewer','final_validate'].map((role,stage_index)=>(
+      {stage_index,role,candidate:stage_index===4,completed_result_recorded:true,reason:'Сервер проверит зависимости.'}))};
+  const fetcher=vi.fn(async (url:string,_init?:RequestInit)=>Response.json(url.endsWith('/resume-options')?value:
+    {id:'new',retry_of:'old',kind:'review'}));
+  vi.stubGlobal('fetch',fetcher);show();open();
+  const items=await screen.findAllByRole('listitem');expect(items).toHaveLength(5);
+  expect(within(items[4]).getByText('Итоговая проверка сервера')).toBeTruthy();
+  fireEvent.click(within(items[4]).getByRole('button',{name:'Проверить отправку с прежним ключом'}));
+  await screen.findByRole('link',{name:'Открыть созданную задачу'});
+  expect(fetcher.mock.calls[1][0]).toBe('/api/v1/jobs/old/resume-from/4');
+  expect(new Headers(fetcher.mock.calls[1][1]?.headers).get('Idempotency-Key')).toBe(key);
+});
+
 it('selects only a supported stage and links the resulting task',async()=>{
   vi.spyOn(crypto,'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000001');
   const fetcher=vi.fn(async (url:string)=>Response.json(url.endsWith('/resume-options')?options():{id:'new',retry_of:'old',kind:'review'}));

@@ -60,3 +60,40 @@ it('recovers the original request after reload even when the current stage has c
   expect(fetcher.mock.calls[1][0]).toBe('/api/v1/jobs/task%2F1/resume-here/3');
   expect(new Headers(fetcher.mock.calls[1][1]?.headers).get('Idempotency-Key')).toBe(key);
 });
+
+it.each([408, 429])('keeps the original request after an uncertain HTTP %s and a later conflict', async status => {
+  const key = 'b01f45a5-d454-47e3-ab09-d8f84f23f10a';
+  vi.spyOn(crypto, 'randomUUID').mockReturnValue(key);
+  let posts = 0;
+  const fetcher = vi.fn(async (_url: string, init?: RequestInit) => {
+    if (init?.method !== 'POST') return json(available);
+    posts++;
+    return posts === 1 ? json({detail: 'Неизвестный исход'}, status)
+      : posts === 2 ? json({detail: 'Пока занято'}, 409) : json(job);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  const onQueued = vi.fn(); render(<InplaceContinuation runId="task/1" onQueued={onQueued} />);
+  fireEvent.click(screen.getByText('Продолжение с сохранённого этапа'));
+  fireEvent.click(await screen.findByRole('button', {name: 'Продолжить с этого этапа'}));
+  fireEvent.click(await screen.findByRole('button', {name: 'Проверить отправку с прежним ключом'}));
+  expect((await screen.findByRole('alert')).textContent).toContain('Пока занято');
+  fireEvent.click(screen.getByRole('button', {name: 'Проверить отправку с прежним ключом'}));
+  await waitFor(() => expect(onQueued).toHaveBeenCalledOnce());
+  const calls = fetcher.mock.calls.filter(call => call[1]?.method === 'POST');
+  expect(calls.map(call => new Headers(call[1]?.headers).get('Idempotency-Key'))).toEqual([key, key, key]);
+});
+
+it('allows recovery with the saved key when the availability endpoint is down', async () => {
+  const key = 'b01f45a5-d454-47e3-ab09-d8f84f23f10a';
+  sessionStorage.setItem('bookfactory.inplace-resume.v1:task/1', JSON.stringify({key, stage: 3}));
+  const fetcher = vi.fn(async (_url: string, init?: RequestInit) => init?.method === 'POST' ? json(job)
+    : json({detail: 'unavailable'}, 503));
+  vi.stubGlobal('fetch', fetcher);
+  const onQueued = vi.fn(); render(<InplaceContinuation runId="task/1" onQueued={onQueued} />);
+  fireEvent.click(screen.getByText('Продолжение с сохранённого этапа'));
+  await screen.findByRole('alert');
+  fireEvent.click(screen.getByRole('button', {name: 'Проверить отправку с прежним ключом'}));
+  await waitFor(() => expect(onQueued).toHaveBeenCalledOnce());
+  expect(fetcher.mock.calls[1][0]).toBe('/api/v1/jobs/task%2F1/resume-here/3');
+  expect(new Headers(fetcher.mock.calls[1][1]?.headers).get('Idempotency-Key')).toBe(key);
+});

@@ -47,11 +47,13 @@ export function InplaceContinuation({runId, onQueued}: {runId: string; onQueued:
   }, [opened, runId]);
 
   async function submit() {
-    if (!availability || (!availability.available && !uncertain) || busy || storageError) return;
+    if ((!uncertain && !availability?.available) || busy || storageError) return;
+    const recovering = uncertain;
     setBusy(true); setError('');
     try {
       if (!key.current) {
         const created = crypto.randomUUID();
+        if (!availability) throw new Error('Этап продолжения не подтверждён.');
         try { sessionStorage.setItem(storageKey, JSON.stringify({key: created, stage: availability.stage_index})); }
         catch { setStorageError(true); throw new Error('Не удалось сохранить ключ отправки; продолжение заблокировано.'); }
         key.current = created;
@@ -68,11 +70,11 @@ export function InplaceContinuation({runId, onQueued}: {runId: string; onQueued:
       if (alive.current) { setUncertain(false); onQueued(); }
     } catch (e) {
       if (alive.current) {
-        if (e instanceof ApiError && e.status < 500) {
+        if (!recovering && e instanceof ApiError && [400, 401, 403, 404, 409, 422].includes(e.status)) {
           try { sessionStorage.removeItem(storageKey); key.current = null; pendingStage.current = null; }
           catch { setStorageError(true); }
         }
-        setUncertain(Boolean(key.current) && (!(e instanceof ApiError) || e.status >= 500));
+        setUncertain(Boolean(key.current));
         setError(e instanceof Error ? e.message : 'Не удалось подтвердить продолжение.');
       }
     } finally { if (alive.current) setBusy(false); }
@@ -83,7 +85,7 @@ export function InplaceContinuation({runId, onQueued}: {runId: string; onQueued:
     <p>Завершённые этапы сохраняются. Сервер повторно проверит исходный текст, результаты и настройки моделей перед запуском.</p>
     {opened && !availability && !error && <p role="status">Проверяем возможность продолжения…</p>}
     {availability && <p>{availability.reason}</p>}
-    {availability && (availability.available || uncertain) && <button className="button" type="button" disabled={busy || storageError}
+    {opened && (availability?.available || uncertain) && <button className="button" type="button" disabled={busy || storageError}
       onClick={() => void submit()}>{busy ? 'Отправляем…' : uncertain ? 'Проверить отправку с прежним ключом' : 'Продолжить с этого этапа'}</button>}
     {uncertain && <p>Ответ на предыдущую отправку не получен. Повтор с тем же ключом не создаёт второе продолжение.</p>}
     {error && <p role="alert">{error}</p>}
