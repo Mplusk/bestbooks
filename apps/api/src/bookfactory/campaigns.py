@@ -500,6 +500,11 @@ def accept_chapter_atomic(project_id: str, chapter_id: str, body: ChapterAcceptI
                                  if automatic_consensus else None),
         )
         db.add(commit)
+        # PostgreSQL enforces the origin -> canon commit FK immediately.
+        # Flush the commit before creating its origin; both remain in this
+        # transaction, so a failed origin still rolls the acceptance back.
+        if automatic_consensus and commit.auto_state_fact_ids:
+            db.flush()
         if automatic_consensus:
             for fact in facts_by_scene[sid]:
                 if fact.predicate.strip().casefold() in STATE_PREDICATES:
