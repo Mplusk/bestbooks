@@ -46,30 +46,33 @@ def lock_model_configuration(db):
     ensure_configuration_idle(db)
 
 
-def try_lock_model_configuration(db):
+def try_lock_model_configuration(db, *, completing_batch_task=None):
     """Nonblocking variant for callers already holding project/run locks."""
     if db.get_bind().dialect.name == 'postgresql':
         if not db.scalar(text('SELECT pg_try_advisory_xact_lock(:key)'), {'key': 18695673560544068}):
             return False
     try:
-        ensure_configuration_idle(db)
+        ensure_configuration_idle(db, completing_batch_task=completing_batch_task)
     except HTTPException:
         return False
     return True
 
 
-def ensure_configuration_idle(db):
+def ensure_configuration_idle(db, *, completing_batch_task=None):
     # A committed dispatch may still be in flight, including after worker
     # loss. Hold no database locks across the network; instead prevent
     # configuration writes until the outcome is known. Unknown outcomes are
     # deliberately sticky until independently resolved.
     from .batch_disclosure import BatchDisclosureTask, BatchDisclosureRelease
-    if db.scalar(select(BatchDisclosureTask.id).where(
+    batch_busy=select(BatchDisclosureTask.id).where(
         (BatchDisclosureTask.status == 'running') | (
             (BatchDisclosureTask.status == 'unknown_remote_outcome') & ~select(BatchDisclosureRelease.id).where(
                 BatchDisclosureRelease.task_id == BatchDisclosureTask.id,
                 BatchDisclosureRelease.fence == BatchDisclosureTask.fence).exists())
-    ).limit(1)):
+    )
+    if completing_batch_task is not None:
+        batch_busy=batch_busy.where(BatchDisclosureTask.id != completing_batch_task)
+    if db.scalar(batch_busy.limit(1)):
         raise HTTPException(409, 'Настройки заняты проверкой пакетного черновика; исход вызова должен быть установлен')
     # Only guarded snapshots or fact-review tasks participate: old blind
     # comparisons do not have a durable guard and must remain inert history.
