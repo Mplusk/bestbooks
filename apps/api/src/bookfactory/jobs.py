@@ -3920,8 +3920,9 @@ def execute(id):
                 if len(deferred_raw)!=1 or current_run_source(db,r)!=r.source:
                     raise ValueError('Extractor source changed')
                 if role=='regression_previous':
-                    from . import scene_editor_resume
-                    if not scene_editor_resume.ENABLED or not scene_editor_resume.candidate(db,r,active_fence=fence):
+                    from . import scene_editor_resume, inplace_resume
+                    if (not scene_editor_resume.ENABLED or not scene_editor_resume.candidate(db,r,active_fence=fence)
+                        or not inplace_resume._routing_current(db,r)):
                         raise ValueError('Editor predecessor changed')
                 if role=='extractor' and not scene_pipeline_preflight.extraction_allowed(db,r):
                     raise ValueError('Extractor preflight changed')

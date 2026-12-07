@@ -403,8 +403,9 @@ def wire(run_id, fence, value):
         if guarded:
             from . import scene_specialist_provenance
             if run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1' and plan.data.get('role')=='regression_previous':
-                from . import scene_editor_resume
-                predecessors=scene_editor_resume.ENABLED and scene_editor_resume.candidate(db,run,active_fence=fence)
+                from . import scene_editor_resume, inplace_resume
+                predecessors=(scene_editor_resume.ENABLED and scene_editor_resume.candidate(db,run,active_fence=fence)
+                              and inplace_resume._routing_current(db,run))
             elif run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1' and plan.data.get('role')=='writer':
                 from . import scene_branch_contract
                 intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))

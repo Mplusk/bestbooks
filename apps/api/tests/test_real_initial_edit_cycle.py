@@ -17,10 +17,10 @@ from test_scene_resume import v2_real_migrations  # noqa:F401
 from test_lqe_regression import passing_review
 
 
-@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,8,9,10,11,12,13])
+@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,8,9,10,11,12,13])
 def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target,request):
     case=target
-    guarded=70<=target<=76
+    guarded=70<=target<=79
     if guarded:
         target=7
         if trace_job[1].kw['bind'].dialect.name!='postgresql': pytest.skip('requires PostgreSQL triggers')
@@ -62,6 +62,16 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             calls.append(model)
             if guarded and model=='regression':
                 self.on_semantic_wire('openai_responses',instruction,payload,args[1],{})
+                if case==77:
+                    import sqlalchemy as sa
+                    with factory.begin() as s:
+                        for sql,params in [('UPDATE literature_projects SET title=:v WHERE id=:id',{'v':'blocked','id':project}),
+                                           ('UPDATE provider_connections SET generation=generation+1 WHERE id=:id',{'id':connection_id})]:
+                            with pytest.raises(sa.exc.DBAPIError):
+                                with s.begin_nested(): s.execute(sa.text(sql),params)
+                if case==79:
+                    from bookfactory import scene_editor_resume
+                    monkeypatch.setattr(scene_editor_resume,'ENABLED',False)
                 if case==76:
                     from bookfactory.adapters import ProviderError
                     raise ProviderError('unknown_remote_outcome')
@@ -155,26 +165,42 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             result=(client.post(P+f'/jobs/{run_id}/resume') if case==71 else
                     client.post(P+f'/jobs/{run_id}/resume-here/7',headers={'Idempotency-Key':'guarded-editor'}))
             assert result.status_code in {200,202},result.text
+            if case==78:
+                original_receipt=proof.receipt_in_transaction
+                def fail_after_receipt(*args,**kwargs):
+                    original_receipt(*args,**kwargs)
+                    raise ValueError('Synthetic failure after receipt, before application')
+                monkeypatch.setattr(proof,'receipt_in_transaction',fail_after_receipt)
             jobs.execute.run(run_id)
             with factory() as db:
                 continued=db.get(jobs.Run,run_id)
                 wires=db.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
                     proof.SceneStageEvidence.kind=='wire')).all()
                 budgets=[w.data.get('wire',{}) for w in wires if w.data.get('wire',{}).get('requested_model')=='regression']
-                if case==76:
+                if case in {76,78,79}:
                     assert continued.status=='unknown_remote_outcome' and calls.count('regression')==1
                 else:
                     assert budgets
                     print('synthetic regression input bytes / cap / output reserve:',
                           budgets[-1]['input_bound_bytes'],budgets[-1]['effective_input_cap'],budgets[-1]['reserved_output_tokens'])
                     assert continued.stage==8 and calls.count('regression')==1,(continued.status,continued.error,budgets)
-            if case==76:
+            if case in {76,78,79}:
                 assert client.post(P+f'/jobs/{run_id}/resume').status_code==409
                 jobs.execute.run(run_id)
                 assert calls.count('regression')==1
                 return
             archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
             assert archive.status_code==200,archive.text
+            if case==70:
+                from test_restore_original_ids import client_for,post_archive
+                restored,engine=client_for(tmp_path/'guarded-editor.db')
+                try:
+                    imported=post_archive(restored,archive.content)
+                    assert imported.status_code==201,imported.text
+                    exported=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                    assert exported.status_code==200,exported.text
+                finally:
+                    restored.close(); engine.dispose()
             return
         # Exercise only the inert portable history; no live continuation is
         # authorized by this synthetic decision or its test transport.
