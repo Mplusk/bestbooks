@@ -1,5 +1,6 @@
 """Disposable PostgreSQL trigger coverage; no external model calls."""
 import importlib.util
+import re
 from pathlib import Path
 from uuid import uuid4
 
@@ -8,24 +9,43 @@ import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
-from bookfactory import batch_disclosure, batch_source_guard
+from bookfactory import batch_disclosure, batch_source_guard, providers
 from test_postgres_integration import postgres  # noqa:F401
 from test_semantic_source_guard_postgres import install, seed
 
 
-def test_batch_writer_fence_blocks_source_and_config_until_known(postgres, monkeypatch):
+def install_batch_guard(postgres, monkeypatch):
     install(postgres, monkeypatch)
-    ids, run_id = seed(postgres)
     path = Path(__file__).parents[1] / 'alembic' / 'versions' / '0076_batch_source_guard.py'
     spec = importlib.util.spec_from_file_location('bf_batch_guard_test', path)
     migration = importlib.util.module_from_spec(spec); spec.loader.exec_module(migration)
     with postgres.begin() as db:
         conn = db.connection()
+        schema=conn.exec_driver_sql('SELECT current_schema()').scalar_one()
+        q=conn.dialect.identifier_preparer.quote_schema(schema)
+        for filename,function,trigger,table in (
+            ('0067_batch_disclosure_intents.py','protect_batch_disclosure_intent','batch_disclosure_intent_immutable','batch_disclosure_intents'),
+            ('0069_batch_disclosure_results.py','protect_batch_disclosure_result','batch_disclosure_result_immutable','batch_disclosure_results'),
+            ('0070_batch_disclosure_dispatch.py','protect_batch_disclosure_wire','batch_disclosure_wire_immutable','batch_disclosure_wires'),
+            ('0071_batch_disclosure_releases.py','protect_batch_disclosure_release','batch_disclosure_release_immutable','batch_disclosure_releases'),
+        ):
+            source=(path.parent/filename).read_text(encoding='utf-8')
+            body=re.search(re.escape(function)+r'\(\) RETURNS trigger AS \$\$(.*?)\$\$',source,re.DOTALL).group(1)
+            conn.exec_driver_sql(f'CREATE FUNCTION {q}.{function}() RETURNS trigger AS $body${body}$body$ LANGUAGE plpgsql')
+            conn.exec_driver_sql(f'CREATE TRIGGER {trigger} BEFORE UPDATE OR DELETE ON {q}.{table} FOR EACH ROW EXECUTE FUNCTION {q}.{function}()')
         # Metadata creates the tables but not migration triggers.
         conn.exec_driver_sql('DROP TABLE batch_writer_fence_releases')
         conn.exec_driver_sql('DROP TABLE batch_writer_fences')
         monkeypatch.setattr(migration, 'op', Operations(MigrationContext.configure(conn)))
         migration.upgrade()
+
+
+def test_batch_writer_fence_blocks_source_and_config_until_known(postgres, monkeypatch):
+    install_batch_guard(postgres, monkeypatch)
+    ids, run_id = seed(postgres)
+    with postgres.begin() as db:
+        connection=providers.Connection(id=str(uuid4()),provider='ollama',name='synthetic')
+        db.add(connection); db.flush(); connection_id=connection.id
     with postgres.begin() as db:
         assert batch_source_guard.installed(db)
         assert batch_source_guard.lock(db, ids[0][0])
@@ -37,6 +57,10 @@ def test_batch_writer_fence_blocks_source_and_config_until_known(postgres, monke
             with db.begin_nested():
                 db.execute(sa.text('UPDATE literature_projects SET title=:x WHERE id=:id'),
                            {'x':'blocked','id':ids[0][0]})
+        with pytest.raises(sa.exc.DBAPIError):
+            with db.begin_nested():
+                db.execute(sa.text('UPDATE provider_connections SET generation=generation+1 WHERE id=:id'),
+                           {'id':connection_id})
         # An unrelated project is unaffected.
         db.execute(sa.text('UPDATE literature_projects SET title=:x WHERE id=:id'),
                    {'x':'allowed','id':ids[1][0]})
@@ -48,6 +72,26 @@ def test_batch_writer_fence_blocks_source_and_config_until_known(postgres, monke
         row=db.get(batch_disclosure.BatchWriterFence,fence_id); row.status='completed'; db.flush()
         db.execute(sa.text('UPDATE literature_projects SET title=:x WHERE id=:id'),
                    {'x':'allowed','id':ids[0][0]})
+        db.execute(sa.text('UPDATE provider_connections SET generation=generation+1 WHERE id=:id'),
+                   {'id':connection_id})
         with pytest.raises(sa.exc.DBAPIError):
             with db.begin_nested():
                 db.execute(sa.text("UPDATE batch_writer_fences SET status='running' WHERE id=:id"),{'id':fence_id})
+    with postgres.begin() as db:
+        assert batch_source_guard.lock(db, ids[0][0])
+        lost=batch_disclosure.BatchWriterFence(id=str(uuid4()),project_id=ids[0][0],run_id=run_id,
+                                              fence=2,status='running')
+        db.add(lost); db.flush(); lost_id=lost.id
+        lost.status='unknown_remote_outcome'; db.flush()
+    with postgres.begin() as db:
+        with pytest.raises(sa.exc.DBAPIError):
+            with db.begin_nested():
+                db.execute(sa.text('UPDATE literature_projects SET title=:x WHERE id=:id'),
+                           {'x':'blocked-unknown','id':ids[0][0]})
+        # A separately recorded explicit attestation releases the barrier; it
+        # does not certify the lost response or cause a retry.
+        db.add(batch_disclosure.BatchWriterFenceRelease(id=str(uuid4()),fence_id=lost_id,
+               attestation='Operator verified the external worker is permanently stopped.'))
+        db.flush()
+        db.execute(sa.text('UPDATE literature_projects SET title=:x WHERE id=:id'),
+                   {'x':'released','id':ids[0][0]})

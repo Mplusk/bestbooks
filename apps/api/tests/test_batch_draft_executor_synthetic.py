@@ -18,7 +18,7 @@ from test_campaigns import client  # noqa: F401
                                      'archive_cancel', 'archive_cancel_pending', 'archive_stale',
                                      'archive_cancel_inflight', 'archive_cancel_unknown', 'archive_cancel_lease',
                                          'archive_disclosure', 'continuity'])
-def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkeypatch, tmp_path, scenario):
+def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkeypatch, tmp_path, scenario, real_pg_guard=False):
     monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', True)
     monkeypatch.setattr(jobs, 'SessionLocal', client.factory)
     monkeypatch.setattr(jobs, 'heartbeat', lambda *_: nullcontext())
@@ -266,7 +266,8 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
             monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',True)
             monkeypatch.setattr(batch_disclosure,'CONTEXT_TRANSFER_AVAILABLE',True)
             # SQLite has no database triggers; positive test only, never provider evidence.
-            monkeypatch.setattr(batch_source_guard,'lock',lambda *_: True)
+            if not real_pg_guard:
+                monkeypatch.setattr(batch_source_guard,'lock',lambda *_: True)
             route=[{'connection_id':bindings[role]['connection_id'],'provider':bindings[role]['provider'],
                     'model':bindings[role]['model'],'family':'test','credential_generation':1}
                    for role in ('continuity_reviewer','style_reviewer')]
