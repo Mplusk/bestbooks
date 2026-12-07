@@ -3546,6 +3546,16 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                 or intents[0].get('intent',{}).get('final_checkpoint_method')!='scene-final-checkpoint-v1'
                 or len(parents)!=1 or parents[0].get('scene_id')!=record.get('scene_id')):
                 raise ValueError('Не найдено намерение итоговой проверки')
+            ref=record.get('resume_ref')
+            if ref is not None:
+                decisions=[h.data.get('archived_scene_inplace_resume') for h in data.history
+                           if h.kind=='scene_inplace_resume' and isinstance(h.data.get('archived_scene_inplace_resume'),dict)
+                           and h.data['archived_scene_inplace_resume'].get('id')==ref['id']]
+                if (len(decisions)!=1 or decisions[0].get('run_id')!=record.get('run_id')
+                    or decisions[0].get('stage')!=record.get('stage_index')
+                    or decisions[0].get('fence')!=ref['fence']
+                    or decisions[0].get('snapshot_hash')!=ref['snapshot_hash']):
+                    raise ValueError('Не найдено решение о продолжении итоговой проверки')
             if sum(h.kind=='scene_final_checkpoint' and h.id==history.id for h in data.history)!=1:
                 raise ValueError('Повторная контрольная точка итоговой проверки')
         if history.kind == 'scene_preflight':

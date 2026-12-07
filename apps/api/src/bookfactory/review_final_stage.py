@@ -2,6 +2,7 @@
 import os
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from . import literature
@@ -20,6 +21,16 @@ def run_local(db,run):
             or not scene_stage_evidence.ENABLED or not providers.try_lock_model_configuration(db)
             or not inplace_resume._routing_current(db,run)):
             raise ValueError('Final stage is unavailable')
+        decision=db.scalar(select(inplace_resume.InplaceResumeDecision).where(
+            inplace_resume.InplaceResumeDecision.run_id==run.id,
+            inplace_resume.InplaceResumeDecision.stage==run.stage,
+            inplace_resume.InplaceResumeDecision.fence==run.fence))
+        resume_ref=None
+        if decision is not None:
+            if not inplace_resume.valid_decision(db,run,decision):
+                raise ValueError('Final continuation decision changed')
+            resume_ref={'method':'review-final-inplace-v1','id':decision.id,
+                        'snapshot_hash':decision.snapshot_hash,'fence':decision.fence}
         with scene_pipeline_preflight._guarded_source(db,run) as source:
             if source!=run.source or not review_v2_evidence.style(db,run):
                 raise ValueError('Final stage source or evidence changed')
@@ -31,7 +42,10 @@ def run_local(db,run):
             blocked=any(p['status']!='PASS' for p in plans) or any(f['severity'] in {'major','blocker'} for f in findings)
             with db.begin_nested():
                 report=literature.final_validate(db,run.project_id,run.scene_id,source['scene_revision_id'],source,run.steps,run=run)
-                scene_final_checkpoint.capture(db,run,report)
+                if resume_ref is None:
+                    scene_final_checkpoint.capture(db,run,report)
+                else:
+                    scene_final_checkpoint.capture(db,run,report,resume_ref)
                 run.steps=[*run.steps,{'role':'final_validate','status':report['status'],'output':jsonable_encoder(report)}]
                 if unverified:
                     run.status,run.error='paused_review','Проверяющий не подтвердил цитату'
