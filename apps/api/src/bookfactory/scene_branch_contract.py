@@ -31,8 +31,12 @@ def capture(db,run):
     """Capture only a current child of main, with an unchanged parent snapshot."""
     source=run.source if run else None
     if (not isinstance(source,dict) or not source.get('branch_id') or not source.get('scene_revision_id')
+        or source.get('project_id')!=run.project_id or source.get('scene_id')!=run.scene_id
         or not specialist_source_guard.lock(db,run.project_id)):
         raise ValueError('Ветка или блокировка исходных данных недоступна')
+    scene=db.get(literature.Scene,run.scene_id)
+    if not scene or scene.project_id!=run.project_id:
+        raise ValueError('Сцена принадлежит другому проекту')
     branch=db.scalar(select(Branch).where(Branch.id==source['branch_id'],Branch.project_id==run.project_id)
                      .with_for_update(skip_locked=True).execution_options(populate_existing=True))
     parent=db.scalar(select(Branch).where(Branch.id==branch.parent_id,Branch.project_id==run.project_id)
@@ -46,10 +50,12 @@ def capture(db,run):
                      for h in parent_heads}
     head=db.scalar(select(BranchHead).where(BranchHead.branch_id==branch.id,BranchHead.scene_id==run.scene_id)
                    .with_for_update(skip_locked=True).execution_options(populate_existing=True))
-    if (parent_snapshot!=branch.parent_snapshot or parent.canon_head_id!=branch.canon_head_id
+    if (run.scene_id not in parent_snapshot or parent_snapshot!=branch.parent_snapshot or parent.canon_head_id!=branch.canon_head_id
         or not head or head.draft_revision_id!=source['scene_revision_id']):
         raise ValueError('Голова ветки или родительский снимок изменились')
     chain=_chain(db,run.scene_id,head.draft_revision_id,head.accepted_revision_id)
+    if source.get('text')!=db.get(literature.Revision,head.draft_revision_id).text:
+        raise ValueError('Текст не соответствует текущей ревизии ветки')
     return {'method':METHOD,'project_id':run.project_id,'scene_id':run.scene_id,'branch_id':branch.id,
             'parent_id':parent.id,'canon_head_id':branch.canon_head_id,'parent_snapshot':copy.deepcopy(parent_snapshot),
             'initial_revision_id':head.draft_revision_id,'accepted_revision_id':head.accepted_revision_id,
@@ -83,6 +89,7 @@ def verify_archive(frozen,revisions):
         or any(not isinstance(frozen.get(k),str) or not frozen[k] for k in
                ('project_id','scene_id','branch_id','parent_id','initial_revision_id'))
         or frozen['branch_id']==frozen['parent_id'] or not isinstance(frozen.get('parent_snapshot'),dict)
+        or frozen.get('scene_id') not in frozen['parent_snapshot']
         or any(value is not None and (not isinstance(value,str) or not value) for value in
                (frozen.get('canon_head_id'),frozen.get('accepted_revision_id')))
         or any(not isinstance(k,str) or not k or not isinstance(v,dict)
@@ -93,6 +100,12 @@ def verify_archive(frozen,revisions):
         or len(frozen['initial_ancestry'])>MAX_ANCESTRY):
         raise ValueError('История ветки повреждена')
     seen=set(); previous=frozen.get('initial_revision_id')
+    for scene_id,head in frozen['parent_snapshot'].items():
+        for revision_id in head.values():
+            if revision_id is not None:
+                revision=revisions.get(revision_id)
+                if (not revision or revision.scene_id!=scene_id or revision.sha256!=literature.digest(revision.text)):
+                    raise ValueError('Не найдена ревизия родительского снимка')
     for saved in frozen['initial_ancestry']:
         if not isinstance(saved,dict) or set(saved)!={'id','parent_id','sha256'} or saved['id']!=previous or saved['id'] in seen:
             raise ValueError('История предков ветки повреждена')

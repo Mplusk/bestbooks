@@ -3238,7 +3238,10 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                 from .scene_branch_contract import verify_archive as verify_branch_archive
                 verify_branch_archive(branch_contract,revs)
                 branch=branches.get(branch_contract['branch_id']); parent=branches.get(branch_contract['parent_id'])
-                if not branch or not parent or branch.is_main or not parent.is_main or branch.parent_id!=parent.id:
+                canon=commits.get(branch_contract['canon_head_id']) if branch_contract['canon_head_id'] else None
+                if (not branch or not parent or branch.is_main or not parent.is_main or branch.parent_id!=parent.id
+                    or branch.parent_snapshot!=branch_contract['parent_snapshot']
+                    or (branch_contract['canon_head_id'] is not None and (not canon or canon.branch_id!=parent.id))):
                     raise ValueError('Не найдена исходная ветка конвейера')
             parents = [h.data for h in data.history if h.kind == 'run' and h.data.get('origin_ref') == bundle['run_id']]
             if len(parents) != 1 or parents[0].get('scene_id') != snapshot.get('scene_id') or parents[0].get('status') != bundle['run_status']:
