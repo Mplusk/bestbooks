@@ -1,0 +1,99 @@
+"""Inert archive replay of an in-place continuation decision."""
+import copy
+import re
+
+from . import archive_evidence, literature, scene_pipeline_intent
+from .inplace_resume import METHOD
+
+
+def capture(row,run):
+    value={'format':'inplace-resume-history-v1','id':row.id,'project_id':row.project_id,
+           'run_id':row.run_id,'stage':row.stage,'fence':row.fence,'key_hash':row.key_hash,
+           'snapshot':copy.deepcopy(row.snapshot),'snapshot_hash':row.snapshot_hash}
+    if (not run or run.project_id!=row.project_id or run.id!=row.run_id
+        or not isinstance(run.steps,list) or run.steps[:row.stage]!=row.snapshot.get('steps')):
+        raise ValueError('История запуска не совпадает с решением о продолжении')
+    shape(value,row.project_id)
+    return value
+
+
+def shape(value,project_id):
+    fields={'format','id','project_id','run_id','stage','fence','key_hash','snapshot','snapshot_hash'}
+    if not isinstance(value,dict) or set(value)!=fields or value.get('format')!='inplace-resume-history-v1':
+        raise ValueError('Повреждена история продолжения')
+    archive_evidence.check_sensitive(value)
+    s=value.get('snapshot'); expected={'method','project_id','run_id','scene_id','stage','fence',
+        'source_hash','routing_hash','steps_hash','key_hash','source','routing','steps'}
+    if (value.get('project_id')!=project_id or not isinstance(s,dict) or set(s)!=expected
+        or s.get('method')!=METHOD or s.get('project_id')!=project_id or s.get('run_id')!=value.get('run_id')
+        or type(value.get('stage')) is not int or value['stage'] not in {1,2,3,4}
+        or type(value.get('fence')) is not int or value['fence']<1
+        or s.get('stage')!=value['stage'] or s.get('fence')!=value['fence'] or s.get('key_hash')!=value.get('key_hash')
+        or not isinstance(value.get('id'),str) or not value['id'] or not isinstance(value.get('run_id'),str)
+        or not isinstance(value.get('key_hash'),str) or not re.fullmatch('[0-9a-f]{64}',value['key_hash'])
+        or literature.manifest_hash(s)!=value.get('snapshot_hash')
+        or not isinstance(s.get('source'),dict) or not isinstance(s.get('routing'),dict) or not isinstance(s.get('steps'),list)
+        or s['source'].get('project_id')!=project_id or s['source'].get('scene_id')!=s.get('scene_id')
+        or s['source_hash']!=literature.manifest_hash(s['source'])
+        or s['routing_hash']!=literature.manifest_hash(s['routing'])
+        or s['steps_hash']!=literature.manifest_hash(s['steps'])
+        or not scene_pipeline_intent.non_google_routes(s['routing'])):
+        raise ValueError('Снимок продолжения повреждён')
+    sequence=s['routing'].get('sequence')
+    if (not isinstance(sequence,list) or sequence[:5]!=['writer','scene_local_preflight','extractor','continuity_reviewer','style_reviewer']
+        or len(s['steps'])!=value['stage'] or any(not isinstance(step,dict) or step.get('role')!=sequence[i]
+            or step.get('stage_index')!=i or step.get('status')!='succeeded' or step.get('error') is not None
+            for i,step in enumerate(s['steps']))):
+        raise ValueError('Префикс продолжения повреждён')
+    return True
+
+
+def verify(value,project_id,revisions,history):
+    """Require all originating attempts and their exact saved effects."""
+    shape(value,project_id); s=value['snapshot']; run_id=value['run_id']; stage=value['stage']
+    revision=revisions.get(s['source'].get('scene_revision_id'))
+    if (not revision or revision.scene_id!=s['scene_id'] or revision.text!=s['source'].get('text')
+        or revision.sha256!=literature.digest(revision.text)):
+        raise ValueError('Не найдена версия продолжения')
+    intents=[h.data.get('archived_scene_pipeline_intent') for h in history if h.kind=='scene_pipeline_intent'
+             and isinstance(h.data.get('archived_scene_pipeline_intent'),dict)
+             and h.data['archived_scene_pipeline_intent'].get('run_id')==run_id]
+    if len(intents)!=1 or intents[0].get('intent',{}).get('initial_routing')!=s['routing']:
+        raise ValueError('Не найден исходный маршрут продолжения')
+    groups=[h.data.get('archived_scene_stage_evidence') for h in history if h.kind=='scene_stage_evidence'
+            and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
+            and h.data['archived_scene_stage_evidence'].get('run_id')==run_id]
+    def entries(kind):
+        return [entry for group in groups for entry in group.get('entries',[])
+                if isinstance(entry,dict) and entry.get('kind')==kind]
+    transitions=entries('transition')
+    if len(transitions)!=1 or not isinstance(transitions[0].get('data'),dict):
+        raise ValueError('Не найден переход автора')
+    transition=transitions[0]['data']; writer_group=next((group for group in groups
+        if any(isinstance(entry,dict) and entry.get('id')==transitions[0]['id'] for entry in group.get('entries',[]))),None)
+    if not writer_group or transition.get('method')!='scene-writer-transition-candidate-v1' or transition.get('after_source')!=s['source']:
+        raise ValueError('Переход автора не соответствует источнику')
+    receipts=[entry.get('data',{}).get('response') for entry in writer_group['entries'] if entry.get('kind')=='receipt']
+    plans=[entry.get('data') for entry in writer_group['entries'] if entry.get('kind')=='plan']
+    writer=s['steps'][0]
+    if (len(receipts)!=1 or len(plans)!=1 or not isinstance(receipts[0],dict) or not isinstance(plans[0],dict)
+        or writer.get('result_revision_id')!=revision.id or writer.get('output')!=receipts[0].get('raw_response')
+        or any(writer.get(k)!=receipts[0].get(k) for k in ('provider','model','actual_model','transport','response_id'))
+        or writer.get('source_hash')!=plans[0].get('request_hash') or writer.get('prompt_sha256')!=plans[0].get('prompt_hash')):
+        raise ValueError('Ответ автора не соответствует сохранённому результату')
+    if stage>=2:
+        preflights=[h.data.get('archived_scene_preflight') for h in history if h.kind=='scene_preflight'
+                    and isinstance(h.data.get('archived_scene_preflight'),dict)
+                    and h.data['archived_scene_preflight'].get('run_id')==run_id]
+        if sum(item.get('record')==s['steps'][1] for item in preflights)!=1:
+            raise ValueError('Не найдена локальная проверка продолжения')
+    for index,kind in ((2,'extract_result'),(3,'review_result')):
+        if stage>index:
+            matches=[entry.get('data',{}).get('record') for entry in entries(kind)]
+            if sum(item==s['steps'][index] for item in matches)!=1:
+                raise ValueError('Не найден выполненный этап продолжения')
+    runs=[h.data for h in history if h.kind=='run' and h.data.get('origin_ref')==run_id]
+    if len(runs)!=1 or not isinstance(runs[0].get('steps'),list): raise ValueError('Не найдена история запуска')
+    brief=[{key:step.get(key) for key in ('role','status','target_revision_id')} for step in s['steps']]
+    if runs[0]['steps'][:stage]!=brief: raise ValueError('История запуска не соответствует решению')
+    return True

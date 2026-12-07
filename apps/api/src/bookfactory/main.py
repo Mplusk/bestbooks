@@ -65,6 +65,7 @@ from . import canon_fact_link  # Register immutable revision correspondence.
 from . import semantic_pair_tasks
 from . import review_reuse
 from . import scene_resume
+from . import inplace_resume
 from . import stage_checkpoints
 from . import stage_graph
 
@@ -140,6 +141,7 @@ for module in (
     semantic_pair_tasks,
     review_reuse,
     scene_resume,
+    inplace_resume,
     stage_checkpoints,
     stage_graph,
 ):

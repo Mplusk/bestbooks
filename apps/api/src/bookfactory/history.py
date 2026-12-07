@@ -101,6 +101,10 @@ def safe_data(kind, data, include_payload):
         return {'archived_scene_preflight':data['archived_scene_preflight']} if (
             include_payload and isinstance(data,dict) and set(data) == {'archived_scene_preflight'}
         ) else {}
+    if kind == 'scene_inplace_resume':
+        return {'archived_scene_inplace_resume':data['archived_scene_inplace_resume']} if (
+            include_payload and isinstance(data,dict) and set(data)=={'archived_scene_inplace_resume'}
+        ) else {}
     if kind == 'scene_pipeline_intent':
         return {'archived_scene_pipeline_intent':data['archived_scene_pipeline_intent']} if (
             include_payload and isinstance(data,dict) and set(data) == {'archived_scene_pipeline_intent'}
