@@ -556,6 +556,9 @@ def claim(db, task_id, now):
     if not intent or intent.project_id != project.id or not run or run.project_id != project.id:
         task.status,task.error = 'paused_stale','Не подтверждены исходные данные'
         return None
+    # Pausing a campaign must leave an unsent review queued and reusable.
+    if run.status == 'paused_user':
+        return None
     if task.ordinal not in (1,2):
         task.status,task.error = 'paused_review','Неверный этап проверки'
         return None
@@ -581,6 +584,12 @@ def claim(db, task_id, now):
         assert_current(db,run,intent)
     except (ValueError,TypeError,KeyError,AttributeError):
         task.status,task.error = 'paused_stale','Исходный снимок или настройки изменились'
+        return None
+    # assert_current locks the campaign through validate_campaign_pins. A
+    # pause/cancel requested before this transaction may not send another call.
+    from .campaigns import Campaign
+    campaign=db.get(Campaign,intent.snapshot.get('campaign_id'))
+    if campaign and campaign.status in {'pause_requested','paused_user','cancel_requested','cancelled'}:
         return None
     fence = task.fence + 1
     dispatch,payload = dispatch_input(intent,task.ordinal,fence)
