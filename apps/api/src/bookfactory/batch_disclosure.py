@@ -369,7 +369,7 @@ def verify_history(snapshot, first, second):
     return {'status': 'historical_unverified', 'can_disclose': False}
 
 
-def assert_current(db, run, intent):
+def assert_current(db, run, intent, allow_paused=False):
     """Recheck live inputs while caller owns a short database transaction.
 
     This performs no network call and does not by itself authorize a dispatch.
@@ -385,7 +385,8 @@ def assert_current(db, run, intent):
     if (intent.snapshot_sha256 != literature.manifest_hash(snapshot)
         or intent.project_id != run.project_id or intent.run_id != run.id
         or snapshot['target_source'] != run.source or run.stage != 0
-        or run.status not in {'queued','waiting_disclosure','running','pause_requested'}):
+        or run.status not in ({'queued','waiting_disclosure','running','pause_requested','paused_user'}
+                              if allow_paused else {'queued','waiting_disclosure','running','pause_requested'})):
         raise ValueError('Исходные данные раскрытия изменились')
     batch_draft_guard.validate_campaign_pins(db, run)
     marker = run.routing.get('batch_draft') or {}
@@ -556,6 +557,9 @@ def claim(db, task_id, now):
     if not intent or intent.project_id != project.id or not run or run.project_id != project.id:
         task.status,task.error = 'paused_stale','Не подтверждены исходные данные'
         return None
+    # Pausing a campaign must leave an unsent review queued and reusable.
+    if run.status == 'paused_user':
+        return None
     if task.ordinal not in (1,2):
         task.status,task.error = 'paused_review','Неверный этап проверки'
         return None
@@ -581,6 +585,12 @@ def claim(db, task_id, now):
         assert_current(db,run,intent)
     except (ValueError,TypeError,KeyError,AttributeError):
         task.status,task.error = 'paused_stale','Исходный снимок или настройки изменились'
+        return None
+    # assert_current locks the campaign through validate_campaign_pins. A
+    # pause/cancel requested before this transaction may not send another call.
+    from .campaigns import Campaign
+    campaign=db.get(Campaign,intent.snapshot.get('campaign_id'))
+    if campaign and campaign.status in {'pause_requested','paused_user','cancel_requested','cancelled'}:
         return None
     fence = task.fence + 1
     dispatch,payload = dispatch_input(intent,task.ordinal,fence)
@@ -669,7 +679,9 @@ def finish(db, task_id, fence, *, result=None, raw_response=None, error=False):
                     .with_for_update(skip_locked=True).execution_options(populate_existing=True))
     try:
         if not run or run.project_id != project.id: raise ValueError('Нет запуска')
-        assert_current(db,run,intent)
+        # The dispatch is already fenced; pausing stops the next request,
+        # but must not discard a valid response that has already arrived.
+        assert_current(db,run,intent,True)
     except (ValueError,TypeError,KeyError,AttributeError):
         task.status,task.error,task.lease = 'paused_stale','Исходный снимок или настройки изменились',0
         return task

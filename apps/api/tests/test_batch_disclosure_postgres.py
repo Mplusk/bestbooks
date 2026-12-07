@@ -309,3 +309,109 @@ def test_batch_release_postgres_migration_is_immutable(monkeypatch):
 
 
 from test_postgres_integration import postgres  # noqa:F401,E402
+
+@pytest.mark.parametrize('case',['pause_before_tick','pause_before_dispatch','pause_inflight','stale_inflight','unknown_inflight'])
+def test_batch_campaign_pause_preserves_disclosure(postgres,monkeypatch,case):
+    """Campaign pause never repeats a fenced synthetic reviewer request."""
+    import copy,json
+    from sqlalchemy import select
+    from bookfactory import batch_disclosure, batch_draft_guard, campaigns, jobs, literature, providers, scene_disclosure
+    from bookfactory.branches import Branch
+    from test_batch_source_guard_postgres import install_batch_guard
+    from test_batch_disclosure import sample
+    install_batch_guard(postgres,monkeypatch)
+    monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',True)
+    monkeypatch.setattr(campaigns,'_require_campaign_route',lambda *_:None)
+    monkeypatch.setattr(campaigns,'_require_campaign_run_route',lambda *_:None)
+    # The test isolates campaign/dispatch state; snapshot structure, connection
+    # generation locks, result schema and actual DB source fences stay real.
+    monkeypatch.setattr(batch_draft_guard,'validate_campaign_pins',lambda *_:None)
+    source_changed={'value':False}
+    monkeypatch.setattr(jobs,'current_run_source',lambda _db,run: {**run.source,'text':'changed'} if source_changed['value'] else run.source)
+    monkeypatch.setattr(literature,'scene_step_identity',lambda _run,_role,step:step)
+    with postgres() as db:
+        project=literature.create_project(literature.ProjectCreate(title='Тест паузы'),db)['id']
+        book=literature.create_book(project,literature.BookCreate(title='Книга'),db)['id']
+        previous=literature.create_scene(project,book,literature.SceneCreate(title='Один',text='Письмо лежало у окна.'),db)
+        target=literature.create_scene(project,book,literature.SceneCreate(title='Два',text=''),db)
+    snapshot,results=sample()
+    snapshot.update(project_id=project,branch_id='branch',campaign_id='campaign')
+    old_source,new_source,pin,steps=(snapshot[k] for k in ('previous_source','target_source','previous_pin','previous_steps'))
+    old_source.update(project_id=project,branch_id='branch',scene_id=previous['id'],scene_revision_id=previous['revision_id'])
+    new_source.update(project_id=project,branch_id='branch',scene_id=target['id'],scene_revision_id=target['revision_id'])
+    steps[0]['result_revision_id']=previous['revision_id']
+    pin.update(project_id=project,branch_id='branch',scene_id=previous['id'],revision_id=previous['revision_id'],
+               source_sha256=literature.manifest_hash(old_source),steps_sha256=literature.manifest_hash(steps),run_id='previous')
+    for result in results: result['snapshot_hash']=literature.manifest_hash(snapshot)
+    with postgres.begin() as db:
+        db.add(Branch(id='branch',project_id=project,title='Ветка',is_main=False,parent_snapshot={}))
+        db.add(campaigns.Chapter(id='chapter',project_id=project,book_id=book,title='Глава',order=0))
+        for binding in snapshot['bindings']:
+            db.add(providers.Connection(id=binding['connection_id'],provider=binding['provider'],name='Synthetic',secret='',enabled=True,generation=1))
+            db.flush()
+            db.add(providers.Catalog(connection_id=binding['connection_id'],model=binding['model'],name='Synthetic',raw={},methods=[],input_limit=1000,output_limit=1000))
+        db.add(jobs.Run(id='previous',project_id=project,scene_id=previous['id'],kind='write',body_hash='a'*64,
+                        status='succeeded',source=copy.deepcopy(old_source),routing={},steps=copy.deepcopy(steps)))
+        db.add(jobs.Run(id='target',project_id=project,scene_id=target['id'],kind='write',body_hash='b'*64,
+                        status='waiting_disclosure',stage=0,source=copy.deepcopy(new_source),steps=[],routing={'sequence':['writer'],
+                        'batch_draft':{'cursor':1,'campaign_id':'campaign','pins':[copy.deepcopy(pin)]}}))
+        db.flush()
+        db.add(campaigns.Campaign(id='campaign',project_id=project,chapter_id='chapter',branch_id='branch',
+            request_key='test',body_hash='c'*64,scene_ids=[previous['id'],target['id']],kind='write',instructions='',
+            config_snapshot={'campaign_workflow_mode':'batch_draft'},cursor=1,job_id='target',status='running'))
+        db.add(batch_disclosure.BatchDisclosureIntent(id='intent',project_id=project,run_id='target',source_run_id='previous',
+                     snapshot=copy.deepcopy(snapshot),snapshot_sha256=literature.manifest_hash(snapshot)))
+        db.flush()
+        db.add(batch_disclosure.BatchDisclosureTask(id='task',project_id=project,intent_id='intent',status='queued',ordinal=1,fence=0,lease=0))
+    monkeypatch.setattr(scene_disclosure,'freeze_routes',lambda db,*_: [
+        {**binding,'credential_generation':db.get(providers.Connection,binding['connection_id']).generation} for binding in snapshot['bindings']])
+    def pause(tick=True):
+        with postgres() as db: campaigns.campaign_action('campaign','pause',db)
+        if tick:
+            with postgres() as db: campaigns.tick_campaigns(db)
+    def resume():
+        with postgres() as db: campaigns.campaign_action('campaign','resume',db)
+    def claim():
+        with postgres.begin() as db: return batch_disclosure.claim(db,'task',100)
+    def finish(work,result):
+        with postgres.begin() as db:
+            batch_disclosure.finish(db,'task',work['fence'],result=result,
+                raw_response=json.dumps(result['output'],ensure_ascii=False) if result else None,error=result is None)
+    if case=='pause_before_tick':
+        pause(False)
+        assert claim() is None
+        with postgres() as db: campaigns.tick_campaigns(db)
+    elif case=='pause_before_dispatch':
+        pause()
+        assert claim() is None
+    else:
+        first=claim()
+        assert first and first['ordinal']==1
+        pause()
+        if case=='stale_inflight': source_changed['value']=True
+        finish(first,None if case=='unknown_inflight' else results[0])
+        with postgres() as db:
+            task=db.get(batch_disclosure.BatchDisclosureTask,'task')
+            assert db.get(jobs.Run,'target').status=='paused_user'
+            if case in {'stale_inflight','unknown_inflight'}:
+                assert task.status==('paused_stale' if case=='stale_inflight' else 'unknown_remote_outcome')
+                assert db.scalar(select(batch_disclosure.BatchDisclosureResult.id)) is None
+                return
+            assert task.status=='queued' and task.ordinal==2
+            assert len(db.scalars(select(batch_disclosure.BatchDisclosureResult)).all())==1
+        assert claim() is None
+    with postgres() as db:
+        task=db.get(batch_disclosure.BatchDisclosureTask,'task')
+        assert task.status=='queued' and db.get(jobs.Run,'target').status=='paused_user'
+    resume()
+    if case in {'pause_before_tick','pause_before_dispatch'}:
+        first=claim(); assert first and first['ordinal']==1
+        finish(first,results[0])
+    second=claim(); assert second and second['ordinal']==2
+    finish(second,results[1])
+    with postgres() as db:
+        task=db.get(batch_disclosure.BatchDisclosureTask,'task')
+        assert task.status=='checked' and db.get(jobs.Run,'target').stage==0
+        assert [x.ordinal for x in db.scalars(select(batch_disclosure.BatchDisclosureResult).order_by(batch_disclosure.BatchDisclosureResult.ordinal))]==[1,2]
+        assert len(db.scalars(select(batch_disclosure.BatchDisclosureWire)).all())==4
+        assert db.get(literature.Scene,target['id']).accepted_revision_id is None
