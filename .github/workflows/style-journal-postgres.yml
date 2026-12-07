@@ -1,7 +1,7 @@
 name: Focused style confirmation PostgreSQL journal
 on:
   push:
-    branches: [codex/style-confirmation-proof]
+    branches: [codex/branch-writer-diagnose-ci]
 permissions:
   contents: read
 jobs:

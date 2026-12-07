@@ -3,6 +3,7 @@ on:
   push:
     branches-ignore:
       - deploy-ready
+      - codex/branch-writer-diagnose-ci
       - codex/style-confirmation-proof
   pull_request:
   workflow_dispatch:

@@ -190,7 +190,19 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
             phases.append(('save_ai_draft','injected'))
             raise HTTPException(409,'synthetic failure')
         monkeypatch.setattr(literature,'save_ai_draft',fail_after_saved_receipt)
-    jobs.execute.run(run_id)
+    import sys
+    previous_trace=sys.gettrace()
+    def trace_exception(frame,event,arg):
+        if event=='exception' and frame.f_code.co_filename.endswith('jobs.py'):
+            kind,exc,_=arg
+            if isinstance(exc,Exception):
+                phases.append(('jobs-exception',frame.f_lineno,kind.__name__,str(exc)))
+        return trace_exception
+    sys.settrace(trace_exception)
+    try:
+        jobs.execute.run(run_id)
+    finally:
+        sys.settrace(previous_trace)
     with factory() as db:
         run=db.get(jobs.Run,run_id); head=db.get(BranchHead,(branch_id,scene_id))
         guard=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
