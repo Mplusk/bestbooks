@@ -3056,8 +3056,9 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             for entry in manifest['scenes']:
                 if not isinstance(entry,dict): raise ValueError('Повреждена сцена аудита')
                 revision=revs.get(entry.get('revision_id'))
+                entry_text = (entry.get('source') or {}).get('text') if manifest.get('kind') == 'literary_chapter_v1' else entry.get('text')
                 if (not revision or revision.scene_id!=entry.get('scene_id')
-                    or revision.text!=entry.get('text') or revision.sha256!=entry.get('sha256')):
+                    or revision.text!=entry_text or revision.sha256!=entry.get('sha256')):
                     raise ValueError('Снимок аудита не соответствует ревизии')
             siblings=[h.data.get('archived_chapter_audit_evidence',{}) for h in data.history
                       if h.kind=='chapter_audit_evidence']

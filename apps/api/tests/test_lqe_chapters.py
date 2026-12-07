@@ -136,6 +136,51 @@ def test_chapter_role_budget_and_shared_window(client, monkeypatch):  # noqa: F8
     assert observed == [24000, 8000]
 
 
+def test_literary_journal_preserves_both_synthetic_calls_in_archive(client, monkeypatch, tmp_path):
+    import pytest
+    from sqlalchemy import select
+    from sqlalchemy.orm import sessionmaker
+    from bookfactory import chapter_audit_ledger, independent_audits
+    from bookfactory.chapter_audit_ledger import ChapterAuditEvidence
+    from bookfactory.history import ArchiveHistory
+    from test_restore_original_ids import client_for, post_archive
+
+    _, path, *_rest, project, _book = setup(client, monkeypatch)
+    audit_id = client.post(path).json()['id']
+    audits.audit_chapter.run(audit_id)
+    audits.audit_chapter.run(audit_id)
+    assert client.get(path).json()['reports'][0]['status'] == 'PASS'
+    with client.factory() as db:
+        rows = db.scalars(select(ChapterAuditEvidence).where(ChapterAuditEvidence.audit_id == audit_id)).all()
+        assert len(rows) == 4
+        plans = [row for row in rows if row.kind == 'plan']
+        receipts = [row for row in rows if row.kind == 'receipt']
+        assert {row.evidence['phase'] for row in plans} == {'primary', 'verification'}
+        assert all(row.evidence['transport'] == 'unknown' for row in rows)
+        assert {row.evidence['plan_id'] for row in receipts} == {row.id for row in plans}
+        audit = db.get(audits.ChapterAudit, audit_id)
+        audit.verification_binding = {**audit.verification_binding,
+                                      'primary_resolved_model': 'resolved-m', 'resolved_model': 'resolved-v'}
+        monkeypatch.setattr(independent_audits, 'verified', lambda *_: True)
+        with pytest.raises(ValueError, match='Literary receipt or request does not match'):
+            chapter_audit_ledger.verify_literary_live(db, audit)
+        db.rollback()
+    route = f'/api/v1/projects/{project}/archive-export?include_evidence=true'
+    exported = client.get(route)
+    assert exported.status_code == 200, exported.text
+    target, engine = client_for(tmp_path / 'literary-archive.db')
+    try:
+        restored = post_archive(target, exported.content)
+        assert restored.status_code == 201, restored.text
+        with sessionmaker(engine)() as db:
+            evidence = db.scalars(select(ArchiveHistory).where(ArchiveHistory.kind == 'chapter_audit_evidence')).all()
+            assert len(evidence) == 2
+            assert all(row.data['archived_chapter_audit_evidence']['plan']['transport'] == 'unknown' for row in evidence)
+            assert not db.scalars(select(ChapterAuditEvidence)).all()
+        assert target.get(route).status_code == 200
+    finally:
+        target.close()
+        engine.dispose()
 def test_whole_chapter_and_freshness(client, monkeypatch):  # noqa: F811
     base, path, first, second, raw, p, b = setup(client, monkeypatch)
     assert client.get(path).json()["reports"] == []
@@ -367,6 +412,13 @@ def test_segmented_chapter_queue_and_replay(client, monkeypatch):  # noqa: F811
         assert row["status"] == expected, row
     assert len(calls) == 5
     assert row["report"]["segments"][0]["first_invalid"]
+    from sqlalchemy import select
+    from bookfactory.chapter_audit_ledger import ChapterAuditEvidence
+    with client.factory() as db:
+        attempts = db.scalars(select(ChapterAuditEvidence).where(ChapterAuditEvidence.audit_id == rid)).all()
+        assert len(attempts) == 10
+        assert {item.fence for item in attempts} == {1, 2, 3, 4, 5}
+        assert all(item.evidence['transport'] == 'unknown' for item in attempts)
     with client.factory.begin() as db:
         assert not chapters.publication_blockers(db, p, b)
         audit = db.get(audits.ChapterAudit, rid)

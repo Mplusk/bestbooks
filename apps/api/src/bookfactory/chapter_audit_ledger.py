@@ -61,20 +61,49 @@ def _insert(db, audit, fence, kind, evidence):
     return row
 
 
-def reserve(work, instruction, payload, schema, output_limit, transport):
+def reserve(work, instruction, payload, schema, output_limit, transport, *, session_factory=None):
     from .chapter_audits import ChapterAudit, require_automatic_state
+    from . import lqe_chapters
     from .literature import Project
-    if transport not in {'provider', 'test'}:
+    literary = work['manifest'].get('kind') == lqe_chapters.KIND
+    if transport not in ({'provider', 'test', 'unknown'} if literary else {'provider', 'test'}):
         raise ValueError('Unknown audit transport')
-    with SessionLocal.begin() as db:
-        require_automatic_state(db, work)
+    with (session_factory or SessionLocal).begin() as db:
+        if work.get('automatic_campaign_id'):
+            require_automatic_state(db, work)
         project_id = work['manifest'].get('project_id')
         locked = db.scalar(select(Project).where(Project.id == project_id).with_for_update(skip_locked=True))
         if not locked: raise ValueError('Audit project is unavailable')
         audit = db.scalar(select(ChapterAudit).where(ChapterAudit.id == work['id']).with_for_update())
         if not audit or audit.status != 'running' or audit.fence != work['fence']:
             raise ValueError('Audit attempt changed')
-        require_automatic_state(db, work)
+        if work.get('automatic_campaign_id'):
+            require_automatic_state(db, work)
+        elif literary:
+            # Pin the entire current input and route while holding the same
+            # project/audit locks as claim. Never hold this transaction over a
+            # network call. The receipt is evidence, not permission to reuse.
+            from .literature import manifest_hash
+            from .independent_audits import current
+            from .campaigns import chapter
+            from .providers import get_binding, require_operation
+            from fastapi import HTTPException
+            try:
+                ch = chapter(db, audit.project_id, audit.chapter_id)
+                selected = audit.verification_binding if audit.audit_phase == 'verification' else audit.binding
+                conn, model, family = get_binding(db, selected)
+                if (audit.manifest != work['manifest'] or selected != work['binding']
+                    or manifest_hash(audit.manifest) != audit.manifest_sha256
+                    or manifest_hash(lqe_chapters.current_manifest(db, audit)) != audit.manifest_sha256
+                    or conn.provider != selected.get('provider') or conn.generation != selected.get('credential_generation')
+                    or family != selected.get('family')
+                    or not current(db, audit.project_id, ch.book_id, audit.verification_binding, audit.binding)):
+                    raise ValueError('Literary audit input or route changed')
+                require_operation(conn, model, family, selected.get('reviewer_role') or selected.get('role') or 'style_reviewer')
+            except HTTPException as exc:
+                raise ValueError('Literary audit input or route changed') from exc
+        else:
+            raise ValueError('Audit journal requires a supported workflow')
         return _insert(db, audit, work['fence'], 'plan', {
             'version': 1, 'audit_id': audit.id, 'project_id': audit.project_id,
             'fence': work['fence'], 'phase': audit.audit_phase,
@@ -84,10 +113,10 @@ def reserve(work, instruction, payload, schema, output_limit, transport):
         }).id
 
 
-def receipt(work, plan_id, result, transport):
+def receipt(work, plan_id, result, transport, *, session_factory=None):
     from .chapter_audits import ChapterAudit
     from .literature import Project
-    with SessionLocal.begin() as db:
+    with (session_factory or SessionLocal).begin() as db:
         project_id = work['manifest'].get('project_id')
         locked = db.scalar(select(Project).where(Project.id == project_id).with_for_update(skip_locked=True))
         if not locked: raise ValueError('Audit project is unavailable')
@@ -149,3 +178,79 @@ def verify_live(db, audit):
             raise ValueError('Invalid audit receipt content') from exc
         if any(report.get(key) != value for key, value in parsed.items()):
             raise ValueError('Audit report differs from response')
+
+
+def verify_literary_live(db, audit):
+    """Verify a narrow, unsegmented live LQE journal; never grants reuse.
+
+    Old reports, mocked or unknown transports, unresolved aliases, retries,
+    passage identifiers and segmented reports fail closed in this first
+    verifier. Archived journals are inert and cannot satisfy this live check.
+    """
+    from . import independent_audits, lqe_chapters
+    from .campaigns import chapter
+    from .lqe_quality import InvalidQuote
+
+    manifest = audit.manifest
+    if (not isinstance(manifest, dict) or manifest.get('kind') != lqe_chapters.KIND
+        or audit.manifest_sha256 != manifest_hash(manifest)
+        or not independent_audits.verified(db, audit, chapter(db, audit.project_id, audit.chapter_id).book_id)):
+        raise ValueError('Literary audit is not a verified two-model PASS')
+    binding = audit.verification_binding
+    primary = independent_audits.canonical(binding.get('primary_resolved_model'))
+    secondary = independent_audits.canonical(binding.get('resolved_model'))
+    if not primary or not secondary or primary == secondary:
+        raise ValueError('Literary model identities are not pinned')
+    expected_body = {'chapter_title': manifest['chapter_title'], 'scenes': [
+        {'revision_id': scene['revision_id'], 'title': scene['title'], **scene['source']}
+        for scene in manifest['scenes']]}
+    expected_payload = json.dumps(expected_body, ensure_ascii=False, separators=(',', ':'))
+    expected_schema = lqe_chapters.provider_schema(manifest['schema'], len(manifest['scenes']))
+    seen = set()
+    for phase, route, report, expected_model in (
+        ('primary', audit.binding, audit.primary_report, primary),
+        ('verification', audit.verification_binding, audit.verification_report, secondary),
+    ):
+        if (route.get('provider') not in {'openai', 'ollama', 'deepseek', 'gigachat'}
+            or route.get('quote_protocol') or not isinstance(report, dict)
+            or 'segments' in report or 'first_invalid' in report or 'retry_instruction' in report):
+            raise ValueError('Unsupported literary audit evidence')
+        raw = report.get('output')
+        fence = raw.get('_ledger_fence') if isinstance(raw, dict) else None
+        if type(fence) is not int or fence in seen:
+            raise ValueError('Missing literary audit attempt')
+        seen.add(fence)
+        rows = db.scalars(select(ChapterAuditEvidence).where(
+            ChapterAuditEvidence.audit_id == audit.id, ChapterAuditEvidence.fence == fence)).all()
+        pairs = {row.kind: row for row in rows}
+        if len(rows) != 2 or set(pairs) != {'plan', 'receipt'}:
+            raise ValueError('Incomplete literary audit attempt')
+        plan, receipt = pairs['plan'], pairs['receipt']
+        p, r = plan.evidence, receipt.evidence
+        if (any(row.project_id != audit.project_id or row.evidence_sha256 != manifest_hash(row.evidence)
+                for row in rows)
+            or p.get('version') != 1 or p.get('audit_id') != audit.id or p.get('project_id') != audit.project_id
+            or p.get('fence') != fence or p.get('phase') != phase or p.get('manifest') != manifest
+            or p.get('binding') != route or p.get('instruction') != manifest['system']
+            or p.get('payload') != expected_payload or p.get('schema') != expected_schema
+            or type(p.get('output_limit')) is not int or p['output_limit'] <= 0
+            or not provider_transport(p.get('transport'))
+            or r.get('version') != 1 or r.get('plan_id') != plan.id
+            or r.get('plan_sha256') != plan.evidence_sha256 or not provider_transport(r.get('transport'))
+            or independent_audits.canonical(r.get('actual_model')) != expected_model
+            or r.get('actual_model') != raw.get('_actual_model')
+            or r.get('response_id') != raw.get('_response_id')):
+            raise ValueError('Literary receipt or request does not match')
+        try:
+            parsed = lqe_chapters.ChapterQuality.model_validate_json(r['response_text']).model_dump()
+            if parsed != {key: value for key, value in raw.items() if not key.startswith('_')}:
+                raise ValueError('Literary output differs from receipt')
+            recomputed = lqe_chapters.assess(manifest, raw)
+            saved = {key: value for key, value in report.items() if key != 'independent_review_method'}
+            if recomputed != saved or recomputed['quality']['blockers']:
+                raise ValueError('Literary assessment changed')
+        except (KeyError, TypeError, InvalidQuote) as exc:
+            raise ValueError('Invalid literary audit receipt') from exc
+    return {'method': 'live-literary-ledger-v1', 'audit_id': audit.id,
+            'manifest_sha256': audit.manifest_sha256, 'fences': sorted(seen),
+            'can_reuse_checks': False}

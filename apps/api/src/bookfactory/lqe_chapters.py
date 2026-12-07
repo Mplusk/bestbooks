@@ -234,7 +234,7 @@ def assess(manifest, raw):
         raw = chapter_quotes.validate_resolved(manifest, raw)
     parsed = ChapterQuality.model_validate(
         {k: v for k, v in single_scene_output(scenes, raw).items()
-         if k not in ("_actual_model", "_response_id")}
+         if k not in ("_actual_model", "_response_id", "_ledger_fence")}
     )
     text = "\n\n".join(s["source"]["text"] for s in scenes)
     review = parsed.model_dump(exclude={"transitions"})

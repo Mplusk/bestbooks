@@ -28,7 +28,7 @@ def verify(bundle, project_id):
         or bundle['plan_sha256']!=manifest_hash(p) or p.get('version')!=1
         or p.get('audit_id')!=bundle['audit_id'] or p.get('project_id')!=project_id
         or p.get('fence')!=bundle['fence'] or p.get('phase') not in {'primary','verification'}
-        or p.get('transport') not in {'provider','test'} or not isinstance(p.get('manifest'),dict)
+        or p.get('transport') not in {'provider','test','unknown'} or not isinstance(p.get('manifest'),dict)
         or p['manifest'].get('project_id')!=project_id or not isinstance(p.get('binding'),dict)
         or not isinstance(p.get('instruction'),str) or not isinstance(p.get('payload'),str)
         or not isinstance(p.get('schema'),dict) or type(p.get('output_limit')) is not int):
@@ -42,6 +42,7 @@ def verify(bundle, project_id):
         d=r['data']
         if (d.get('version')!=1 or d.get('plan_id')!=bundle['plan_id']
             or d.get('plan_sha256')!=bundle['plan_sha256'] or d.get('transport')!=p['transport']
-            or not isinstance(d.get('response_text'),str) or not isinstance(d.get('actual_model'),str)):
+            or not isinstance(d.get('response_text'),str)
+            or (d.get('actual_model') is not None and not isinstance(d.get('actual_model'),str))):
             raise ValueError('Audit receipt does not match plan')
     check_sensitive(bundle)
