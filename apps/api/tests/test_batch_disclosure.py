@@ -32,6 +32,16 @@ def sample():
     return snapshot, results
 
 
+def test_limited_sections_respect_exact_hashes_and_size():
+    text='С' * 1801
+    snapshot={'previous_text':text,'sections':scene_disclosure.sections(text)}
+    parts=batch_disclosure._limited_sections(snapshot)
+    assert len(parts)==2 and sum(len(part['text']) for part in parts)==1200
+    assert ''.join(part['text'] for part in parts)==text[:1200]
+    snapshot['sections'][0]['sha256']='0'*64
+    with pytest.raises(ValueError): batch_disclosure._limited_sections(snapshot)
+
+
 def test_portable_dispatch_replays_inputs_and_receipts_only_as_inert_history():
     import json
     from types import SimpleNamespace
@@ -80,7 +90,9 @@ def test_portable_dispatch_replays_inputs_and_receipts_only_as_inert_history():
 
 
 def test_disabled_batch_disclosure_worker_never_contacts_model(monkeypatch):
-    from bookfactory import batch_disclosure_worker, providers
+    from bookfactory import batch_disclosure_worker, jobs, providers
+    assert jobs.celery.tasks['bookfactory.batch_disclosure'].name == batch_disclosure_worker.run.name
+    assert 'bookfactory.batch_disclosure_worker' in jobs.celery.conf.include
     monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',False)
     monkeypatch.setattr(providers,'adapter',lambda *_: pytest.fail('Доступ к модели запрещён'))
     assert batch_disclosure_worker.run('task') is None
@@ -240,6 +252,16 @@ def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypa
         assert len(db.scalars(select(batch_disclosure.BatchDisclosureWire)).all()) == 4
         db.flush()
         assert batch_disclosure.inspect_live_evidence(db,run)['can_disclose'] is False
+        # This is only a gated candidate, never an installed writer context.
+        # Identity/transport checks above are explicitly substituted for test.
+        with pytest.raises(ValueError,match='пока недоступна'):
+            batch_disclosure.prepare_limited_context(db,run)
+        monkeypatch.setattr(batch_disclosure,'CONTEXT_TRANSFER_AVAILABLE',True)
+        candidate=batch_disclosure.prepare_limited_context(db,run)
+        assert candidate['target_scene_id']==target['id'] and candidate['complete'] is True
+        assert ''.join(section['text'] for section in candidate['sections'])==snapshot['previous_text']
+        assert 'previous_scene' not in run.routing.get('writer_context',{}) or not run.routing['writer_context']['previous_scene']
+        monkeypatch.setattr(batch_disclosure,'CONTEXT_TRANSFER_AVAILABLE',False)
         # Without the explicit test-only identity replacement, test-labelled
         # responses must never be treated as real model evidence.
         with monkeypatch.context() as check:

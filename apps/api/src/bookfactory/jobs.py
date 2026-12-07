@@ -156,7 +156,7 @@ class IncompatibleExtraction(HTTPException):
 
 celery = Celery(
     "bookfactory",
-    include=["bookfactory.main", "bookfactory.audit_worker", "bookfactory.chapter_audits", "bookfactory.anchor_disclosure_worker"],
+    include=["bookfactory.main", "bookfactory.audit_worker", "bookfactory.chapter_audits", "bookfactory.anchor_disclosure_worker", "bookfactory.batch_disclosure_worker"],
     broker=os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
 )
 celery.conf.update(
