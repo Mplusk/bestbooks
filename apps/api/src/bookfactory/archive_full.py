@@ -447,7 +447,7 @@ def values(obj, names):
 def remap_refs(value, ids, field=""):
     # Text can itself look like a UUID; only fields that actually carry
     # references and snapshot dictionary keys are eligible for remapping.
-    if field in {"archived_scene_final_checkpoint", "archived_literary_carry", "archived_scene_inplace_resume", "archived_lqe_resume_link", "archived_scene_resume_intent", "archived_story_event_bundle", "archived_fact_state_bundle", "archived_auto_fact_state_origin", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_batch_disclosure", "archived_scene_preflight", "archived_scene_pipeline_intent", "archived_scene_stage_evidence", "archived_chapter_audit_evidence", "archived_review_reuse_chain_intent"}:
+    if field in {"archived_style_confirmation", "archived_scene_final_checkpoint", "archived_literary_carry", "archived_scene_inplace_resume", "archived_lqe_resume_link", "archived_scene_resume_intent", "archived_story_event_bundle", "archived_fact_state_bundle", "archived_auto_fact_state_origin", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_batch_disclosure", "archived_scene_preflight", "archived_scene_pipeline_intent", "archived_scene_stage_evidence", "archived_chapter_audit_evidence", "archived_review_reuse_chain_intent"}:
         # Original run IDs and hashes are evidence, not local references.
         return value
     if isinstance(value, str):
@@ -1234,7 +1234,7 @@ def export_archive(
     try:
         history = [
             {"id": x.id, "kind": x.kind, "data": safe_data(x.kind, x.data,
-                include_history_payload or (include_evidence and x.kind in {"scene_final_checkpoint", "literary_carry", "scene_inplace_resume", "lqe_resume_link", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "chapter_audit_evidence", "semantic_guard", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"}))}
+                include_history_payload or (include_evidence and x.kind in {"style_confirmation", "scene_final_checkpoint", "literary_carry", "scene_inplace_resume", "lqe_resume_link", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "chapter_audit_evidence", "semantic_guard", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"}))}
             for x in db.scalars(
                 select(ArchiveHistory).where(ArchiveHistory.project_id == project_id)
             ).all()
@@ -1653,6 +1653,52 @@ def export_archive(
             raise HTTPException(409, 'Нельзя перенести историю локальных проверок без потерь') from exc
     if any(row.project_id!=project_id or row.run_id not in local_ids for row in stage_evidence):
         raise HTTPException(409,'История вызовов сценового конвейера не связана с запуском')
+    from .style_confirmation_journal import StyleConfirmationTask, StyleConfirmationEvidence, StyleConfirmationRelease
+    style_tasks=db.scalars(select(StyleConfirmationTask).where(or_(StyleConfirmationTask.project_id==project_id,
+        StyleConfirmationTask.run_id.in_(all_project_run_ids),
+        StyleConfirmationTask.scene_id.in_(select(Scene.id).where(Scene.project_id==project_id))))).all()
+    if (style_tasks or any(h['kind']=='style_confirmation' for h in history)) and not include_evidence:
+        raise HTTPException(409,'Для независимой проверки стиля нужен архив с доказательствами')
+    if style_tasks:
+        from .portable_style_confirmation import capture as capture_style_confirmation
+        try:
+            with db.begin_nested():
+                locked=db.scalars(select(StyleConfirmationTask).where(StyleConfirmationTask.id.in_([t.id for t in style_tasks]))
+                    .order_by(StyleConfirmationTask.id).with_for_update(nowait=True).execution_options(populate_existing=True)).all()
+                if len(locked)!=len(style_tasks): raise ValueError('История проверки стиля занята')
+                for task in locked:
+                    if task.project_id!=project_id or task.run_id not in all_project_run_ids:
+                        raise ValueError('Проверка стиля принадлежит другому проекту')
+                    source_run=next((r for r in potential if r.id==task.run_id),None)
+                    if not source_run or source_run.scene_id!=task.scene_id:
+                        raise ValueError('Не найден исходный запуск проверки стиля')
+                    style_steps=[s for s in task.input.get('producer_steps',[]) if isinstance(s,dict) and s.get('role')=='style_reviewer']
+                    expected_kind=('style_candidate' if len(style_steps)==1 and style_steps[0].get('status')=='provisional' else 'review_result')
+                    matches=[row for row in stage_evidence if row.run_id==task.run_id and row.kind==expected_kind
+                             and isinstance(row.data,dict) and len(style_steps)==1 and row.data.get('record')==style_steps[0]]
+                    confirmed=[row for row in stage_evidence if row.run_id==task.run_id and row.kind=='review_result'
+                               and isinstance(row.data,dict) and row.data.get('method')=='scene-style-confirmed-result-v2'
+                               and row.data.get('confirmation',{}).get('id')==task.id]
+                    present=(sum(step==style_steps[0] for step in source_run.steps)==1 if len(style_steps)==1 else False)
+                    applied=(len(confirmed)==1 and sum(step==confirmed[0].data.get('record') for step in source_run.steps)==1)
+                    if len(style_steps)!=1 or len(matches)!=1 or present==applied:
+                        raise ValueError('Не найдено исходное свидетельство проверки стиля')
+                    if expected_kind=='style_candidate' and (task.input.get('challenge',{}).get('candidate_id')!=matches[0].id
+                        or task.input['challenge'].get('candidate_hash')!=matches[0].data_hash):
+                        raise ValueError('Не найден точный кандидат проверки стиля')
+                    from .style_confirmation_producer_links import verify as verify_producer_links
+                    producer_rows=[{'run_id':row.run_id,'fence':row.fence,'kind':row.kind,'data':row.data}
+                                   for row in stage_evidence if row.run_id==task.run_id]
+                    verify_producer_links(producer_rows,task.input.get('producer_steps'),task.run_id)
+                    confirmation_rows=db.scalars(select(StyleConfirmationEvidence).where(StyleConfirmationEvidence.task_id==task.id)).all()
+                    confirmation_release=db.scalar(select(StyleConfirmationRelease).where(StyleConfirmationRelease.task_id==task.id))
+                    confirmation_revision=db.get(Revision,task.input.get('challenge',{}).get('revision_id'))
+                    bundle=capture_style_confirmation(task,confirmation_rows,confirmation_release,confirmation_revision)
+                    if applied and confirmed[0].data.get('confirmation')!=bundle:
+                        raise ValueError('Применённое подтверждение отличается от журнала')
+                    history.append({'id':task.id,'kind':'style_confirmation','data':{'archived_style_confirmation':bundle}})
+        except (OperationalError,ValueError,TypeError,KeyError,AttributeError) as exc:
+            raise HTTPException(409,'Нельзя перенести историю независимой проверки стиля без потерь') from exc
     from .inplace_resume import InplaceResumeDecision
     from sqlalchemy import inspect
     decisions=[]
@@ -2085,7 +2131,7 @@ def export_archive(
             for x in historical_books
         ],
     )
-    if data.canon_fact_revision_links or data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"scene_final_checkpoint", "literary_carry", "scene_inplace_resume", "lqe_resume_link", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "chapter_audit_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("fact_states") or r.coverage.get("approved_decision_ids") for r in data.validations):
+    if data.canon_fact_revision_links or data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"style_confirmation", "scene_final_checkpoint", "literary_carry", "scene_inplace_resume", "lqe_resume_link", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "chapter_audit_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("fact_states") or r.coverage.get("approved_decision_ids") for r in data.validations):
         try:
             validate_archive(data, allow_original_canon=include_evidence)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -2719,6 +2765,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
         "batch_disclosure": {"archived_batch_disclosure"},
         "scene_preflight": {"archived_scene_preflight"},
         "scene_final_checkpoint": {"archived_scene_final_checkpoint"},
+        "style_confirmation": {"archived_style_confirmation"},
         "scene_inplace_resume": {"archived_scene_inplace_resume"},
         "lqe_resume_link": {"archived_lqe_resume_link"},
         "scene_pipeline_intent": {"archived_scene_pipeline_intent"},
@@ -2729,6 +2776,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
     }
     scene_stage_ids=set()
     scene_stage_attempts=set()
+    style_confirmation_entry_ids=set()
     for history in data.history:
         if history.kind not in allowed_history or set(history.data) - allowed_history[history.kind]:
             raise ValueError("Некорректная историческая запись")
@@ -2738,6 +2786,46 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             if not allow_original_canon or not isinstance(bundle,dict) or bundle.get('id')!=history.id:
                 raise ValueError('История литературного продолжения требует исходных ID')
             verify_lqe_resume(bundle,data.source_project_id,revs,data.history)
+        if history.kind=='style_confirmation':
+            from .portable_style_confirmation import verify as verify_style_confirmation
+            bundle=history.data.get('archived_style_confirmation')
+            if (not allow_original_canon or set(history.data)!={'archived_style_confirmation'}
+                or not isinstance(bundle,dict) or history.id!=bundle.get('id')):
+                raise ValueError('История проверки стиля требует исходных ID')
+            frozen=bundle.get('input',{}); challenge=frozen.get('challenge',{}) if isinstance(frozen,dict) else {}
+            revision=revs.get(challenge.get('revision_id')) if isinstance(challenge,dict) else None
+            verify_style_confirmation(bundle,data.source_project_id,revision)
+            producers=frozen['producer_steps']
+            style=next(step for step in producers if step.get('role')=='style_reviewer')
+            groups=[h.data.get('archived_scene_stage_evidence') for h in data.history
+                    if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
+                    and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']]
+            expected_kind='style_candidate' if style.get('status')=='provisional' else 'review_result'
+            matches=[entry for group in groups for entry in group.get('entries',[])
+                     if isinstance(entry,dict) and entry.get('kind')==expected_kind
+                     and isinstance(entry.get('data'),dict) and entry['data'].get('record')==style]
+            parents=[h.data for h in data.history if h.kind=='run' and h.data.get('origin_ref')==bundle['run_id']]
+            if len(matches)!=1 or len(parents)!=1 or parents[0].get('scene_id')!=bundle['scene_id']:
+                raise ValueError('Не найдено исходное свидетельство проверки стиля')
+            if expected_kind=='style_candidate' and (challenge.get('candidate_id')!=matches[0].get('id')
+                or challenge.get('candidate_hash')!=matches[0].get('data_hash')):
+                raise ValueError('Не найден точный кандидат проверки стиля')
+            from .style_confirmation_producer_links import verify as verify_producer_links
+            verify_producer_links([entry for group in groups for entry in group.get('entries',[])],producers,bundle['run_id'])
+            applied=[entry for group in groups for entry in group.get('entries',[])
+                     if isinstance(entry,dict) and entry.get('kind')=='review_result'
+                     and isinstance(entry.get('data'),dict)
+                     and entry['data'].get('method')=='scene-style-confirmed-result-v2'
+                     and entry['data'].get('confirmation',{}).get('id')==bundle['id']]
+            if len(applied)>1 or (applied and applied[0]['data'].get('confirmation')!=bundle):
+                raise ValueError('Применённое подтверждение отличается от архивного журнала')
+            for entry in bundle['entries']:
+                if entry['id'] in style_confirmation_entry_ids: raise ValueError('Повторная запись проверки стиля')
+                style_confirmation_entry_ids.add(entry['id'])
+            owners=[h for h in data.history if h.kind=='style_confirmation' and isinstance(h.data.get('archived_style_confirmation'),dict)
+                    and h.data['archived_style_confirmation'].get('run_id')==bundle['run_id']
+                    and h.data['archived_style_confirmation'].get('style_step_hash')==bundle['style_step_hash']]
+            if len(owners)!=1: raise ValueError('Повторная проверка исходного отчёта стиля')
         if history.kind=='scene_inplace_resume':
             from .portable_inplace_resume import verify as verify_inplace
             bundle=history.data.get('archived_scene_inplace_resume')

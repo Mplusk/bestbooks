@@ -100,6 +100,20 @@ def test_independent_reviews_are_required_after_each_generated_version():
     assert not q.independent_review_evidence([gemini_source, *gemini_review])
 
 
+def test_confirmed_style_identity_cannot_cover_a_different_or_missing_review():
+    def step(role,model):
+        return {'role':role,'status':'succeeded','provider':'ollama','actual_model':model}
+    writer=step('writer','glm-5.3'); extractor=step('extractor','glm-5.3-flash')
+    continuity=step('continuity_reviewer','deepseek-v4-pro'); style=step('style_reviewer','glm-5.3')
+    steps=[writer,extractor,continuity,style]
+    assert not q.independent_review_evidence(steps)
+    assert q._independent_review_evidence(steps,(style,step('style_confirmation','kimi-k3.1-pro')))
+    assert not q._independent_review_evidence(steps,(style,step('style_confirmation','glm-5.3')))
+    assert not q._independent_review_evidence(steps,(style,step('style_confirmation','glm-5.3-flash')))
+    assert not q._independent_review_evidence(steps,({**style,'actual_model':'other'},step('style_confirmation','kimi-k3.1-pro')))
+    assert not q._independent_review_evidence(steps,(style,{**step('style_confirmation','kimi-k3.1-pro'),'fallback_index':0}))
+
+
 def test_tied_historical_qualification_is_unverified_and_new_attempt_orders_after_it(monkeypatch):
     from sqlalchemy import create_engine
     from sqlalchemy.orm import Session

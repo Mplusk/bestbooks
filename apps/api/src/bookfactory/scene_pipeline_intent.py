@@ -150,6 +150,9 @@ def attach(db: Session, run):
            'routing_hash':literature.manifest_hash(run.routing)}
     if scene_stage_evidence.ENABLED:
         value['final_checkpoint_method']='scene-final-checkpoint-v1'
+        from . import style_provisional
+        if style_provisional.eligible(db,run):
+            value['self_style_candidate_method']=style_provisional.METHOD
     # Pin a known initial graph. Legacy/special editor-only runs retain their
     # existing guards; do not silently invent dependencies for them.
     from . import scene_execution_dag

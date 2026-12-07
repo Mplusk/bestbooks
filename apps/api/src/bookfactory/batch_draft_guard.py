@@ -389,14 +389,14 @@ def completed_draft_pin(db, campaign, run):
     from . import jobs, literature, lqe_independent
     from .branches import BranchHead
     from .campaigns import provider_steps_verified, uncertain_campaign_run
-    from .qualification import independent_review_evidence, qualifies_for_automatic_acceptance
+    from .qualification import independent_review_evidence_current, qualifies_for_automatic_acceptance
     from .campaigns import chapter
 
     def reject():
         raise ValueError("Независимая проверка черновика не подтверждена")
 
     if (uncertain_campaign_run(run) or not provider_steps_verified(run)
-        or not independent_review_evidence(run.steps)
+        or not independent_review_evidence_current(db,run)
         or not qualifies_for_automatic_acceptance(db, run, chapter(db, campaign.project_id, campaign.chapter_id).book_id)):
         reject()
     validate_campaign_pins(db, run)

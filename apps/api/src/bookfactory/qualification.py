@@ -172,7 +172,7 @@ def qualifies_for_automatic_acceptance(db, run, book_id):
         if binding.get("resolved") and step.get("actual_model") != binding["resolved"]:
             return False
     return bool(run.steps and run.steps[-1]["role"] == "final_validate"
-                and independent_review_evidence(run.steps))
+                and independent_review_evidence_current(db,run))
 
 
 def independent_review_evidence(steps):
@@ -181,13 +181,47 @@ def independent_review_evidence(steps):
     This is an extra gate for automatic acceptance only. A model identifier that
     was not reported by the provider is not evidence of independence.
     """
+    return _independent_review_evidence(steps,None)
+
+
+def independent_review_evidence_current(db,run):
+    """Use a style confirmation only after checking its live immutable journal."""
+    from . import scene_stage_evidence, style_confirmation_apply
+    if not scene_stage_evidence.ENABLED:
+        return independent_review_evidence(run.steps)
+    if db.get_bind().dialect.name=='sqlite':
+        from sqlalchemy import inspect
+        if not inspect(db.connection()).has_table(scene_stage_evidence.SceneStageEvidence.__tablename__):
+            return independent_review_evidence(run.steps)
+    rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+        scene_stage_evidence.SceneStageEvidence.run_id==run.id,
+        scene_stage_evidence.SceneStageEvidence.kind=='review_result')).all()
+    confirmed=[row.data for row in rows if isinstance(row.data,dict)
+               and row.data.get('method')=='scene-style-confirmed-result-v2']
+    if not confirmed:
+        return independent_review_evidence(run.steps)
+    if len(confirmed)!=1 or not style_confirmation_apply.confirmed_current(db,run,confirmed[0]):
+        return False
+    value=confirmed[0]; record=value.get('record')
+    if not isinstance(record,dict) or sum(step==record for step in run.steps)!=1:
+        return False
+    entries=value['confirmation']['entries']
+    results=[row['data']['record'] for row in entries if row.get('kind')=='result']
+    if len(results)!=1 or not isinstance(results[0],dict): return False
+    return _independent_review_evidence(run.steps,(record,results[0]))
+
+
+def _independent_review_evidence(steps,confirmed_style):
     producers = {"writer", "editor", "extractor"}
     reviewers = {"continuity_reviewer", "style_reviewer"}
 
     def identity(step):
         if step.get("fallback_index") is not None:
             return None
-        provider, model = step.get("provider"), step.get("actual_model")
+        identity_step=(confirmed_style[1] if confirmed_style and step==confirmed_style[0] else step)
+        if identity_step.get('fallback_index') is not None:
+            return None
+        provider, model = identity_step.get("provider"), identity_step.get("actual_model")
         if not isinstance(provider, str) or not provider.strip():
             return None
         if not isinstance(model, str) or not model.strip():

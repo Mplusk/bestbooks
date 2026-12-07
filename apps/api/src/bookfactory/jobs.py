@@ -171,7 +171,7 @@ class IncompatibleExtraction(HTTPException):
 
 celery = Celery(
     "bookfactory",
-    include=["bookfactory.main", "bookfactory.audit_worker", "bookfactory.chapter_audits", "bookfactory.anchor_disclosure_worker", "bookfactory.batch_disclosure_worker"],
+    include=["bookfactory.main", "bookfactory.audit_worker", "bookfactory.chapter_audits", "bookfactory.anchor_disclosure_worker", "bookfactory.batch_disclosure_worker", "bookfactory.style_confirmation_worker"],
     broker=os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
 )
 celery.conf.update(
@@ -278,6 +278,8 @@ PROMPTS = {
     "editor": lqe_edits.EDIT_PROMPT,
     "quality": lqe_quality.PROMPT,
     "quality_verifier": lqe_quality.PROMPT + "\nПовторно и независимо оцени исходную сцену. Не скрывай недостатки.",
+    # Internal-only role, never exposed as a user-selectable profile role.
+    "style_confirmation": "Проверь исходный отчёт о стиле.",
     **dict.fromkeys(sorted(PAIRS), lqe_regression.PAIR_PROMPT),
     "extractor": (
         "Извлеки из исходной прозы атомарные утверждения и точные цитаты. "
@@ -2550,6 +2552,9 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
         cls=ReviewOutput
     if role == "proposal_reviewer":
         cls = ProposalReview
+    if role == 'style_confirmation':
+        from .style_confirmation_contract import Confirmation
+        cls = Confirmation
     if role in SNAPSHOT_ROLES:
         cls = CorrectedSnapshotReviewOutput if corrected_review else SnapshotReviewOutput
     if role in EFFECT_ROLES:
@@ -2653,6 +2658,12 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     )
     if role in PAIRS:
         payload = json.dumps({k: v for k, v in source.items() if k != "accepted_scene_anchor_evidence"}, ensure_ascii=False)
+    if role == 'style_confirmation':
+        from .style_confirmation_contract import METHOD as STYLE_CONFIRMATION_METHOD, PROVISIONAL_METHOD, PROMPT as STYLE_CONFIRMATION_PROMPT, request_payload
+        if source.get('method') not in {STYLE_CONFIRMATION_METHOD,PROVISIONAL_METHOD}:
+            raise ProviderError('style_confirmation_contract_invalid')
+        sys_prompt=STYLE_CONFIRMATION_PROMPT
+        payload=request_payload(source)
     from .capabilities import generation_limits
 
     cap, limit = generation_limits(
@@ -2665,6 +2676,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     schema = None
     if cls:
         schema = configuration.get("output_schemas", {}).get(cls.__name__) or strict_schema(cls)
+        if role == 'style_confirmation':
+            schema=strict_schema(cls)
         if fact_review:
             schema=strict_schema(cls)
         if cls is specialists.FocusReview:
@@ -3348,11 +3361,28 @@ def execute(id):
                 scene_edit_provenance.valid_extraction_predecessor(db,r,r.source,r.stage,r.fence+1,require_current=True)
                 if role=='continuity_reviewer' else scene_edit_provenance.valid_continuity_predecessor(
                     db,r,r.source,r.stage,r.fence+1,require_current=True)))
-            if not ((writer_predecessor and different_writer_model(db,r,binding)) or
-                    (edit_predecessor and different_editor_model(db,r,binding))):
-                r.status,r.error,r.lease='paused_review','Для проверки нужна другая модель, чем автор текста',0
-                log(db,r)
-                return
+            independent=((writer_predecessor and different_writer_model(db,r,binding)) or
+                         (edit_predecessor and different_editor_model(db,r,binding)))
+            if not independent:
+                from . import style_provisional
+                provisional=(role=='style_reviewer' and writer_predecessor and pipeline_intent
+                    and pipeline_intent.intent.get('self_style_candidate_method')==style_provisional.METHOD
+                    and style_provisional.eligible(db,r))
+                if provisional:
+                    # The output is stored as an untrusted candidate, never a
+                    # validation or an automatic transition.
+                    pass
+                else:
+                    reason='Для проверки нужна другая модель, чем автор текста'
+                    if (role=='style_reviewer' and writer_predecessor and style_provisional.journal.ENABLED
+                        and style_provisional.runner.ENABLED):
+                        try:
+                            style_provisional.verifier_route(r.routing)
+                        except style_provisional.StyleRouteError as exc:
+                            reason=str(exc)
+                    r.status,r.error,r.lease='paused_review',reason,0
+                    log(db,r)
+                    return
         if role == "proposal_reviewer":
             candidates = [s for s in r.steps if s.get("role") in {"architect", "planner", "summarizer"} and s.get("status") == "succeeded"]
             if len(candidates) != 1 or known_identity_overlap(
@@ -4158,6 +4188,20 @@ def execute(id):
                             log(db, r)
                             return
                     elif role in REVIEWERS:
+                        from . import style_provisional, scene_review_provenance
+                        if (role=='style_reviewer' and pipeline_intent is not None
+                            and pipeline_intent.intent.get('self_style_candidate_method')==style_provisional.METHOD
+                            and style_provisional.eligible(db,r)
+                            and not scene_review_provenance.different_writer_model(db,r,{'model':record.get('actual_model')})):
+                            record['status']='provisional'
+                            r.steps=[*r.steps[:-1],dict(record)]
+                            try:
+                                scene_stage_evidence.capture_style_candidate(db,r,fence,record)
+                            except (ValueError,TypeError,KeyError,AttributeError) as exc:
+                                raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
+                            r.status,r.error,r.lease='paused_review','Ожидается независимое подтверждение проверки стиля',0
+                            log(db,r)
+                            return
                         if private_reuse is not None:
                             from . import review_reuse
                             marker = r.routing.get('review_reuse')

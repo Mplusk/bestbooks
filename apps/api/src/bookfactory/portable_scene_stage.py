@@ -305,10 +305,22 @@ def verify_style_after_writer(bundle,intent,revision,continuity,extractor,writer
         from .jobs import quality_identity_overlap
         author=writer_responses[0].get('response') if len(writer_responses)==1 else None
         style=style_responses[0].get('response') if len(style_responses)==1 else None
+        candidate=entries(bundle,'style_candidate')
+        same=(isinstance(author,dict) and isinstance(style,dict) and author.get('actual_model') and style.get('actual_model')
+              and quality_identity_overlap({'model':author['actual_model']},{'model':style['actual_model']}))
         if (not isinstance(author,dict) or not isinstance(style,dict)
             or not author.get('actual_model') or not style.get('actual_model')
-            or quality_identity_overlap({'model':author['actual_model']},{'model':style['actual_model']})):
+            or (same and (len(candidate)!=1
+                          or any(x.get('method')!='scene-style-confirmed-result-v2' for x in entries(bundle,'review_result'))
+                          or intent.get('intent',{}).get('self_style_candidate_method')!='style-self-candidate-v1'))
+            or (not same and candidate)):
             raise ValueError('Проверку стиля выполнила модель автора')
+        confirmed=entries(bundle,'review_result')
+        if same and confirmed:
+            from .style_confirmation_producer_links import verify as verify_producer_links
+            verification=confirmed[0].get('confirmation',{})
+            verify_producer_links(writer['entries']+extractor['entries']+bundle['entries'],
+                                  verification.get('input',{}).get('producer_steps'),bundle['run_id'])
     return _verify(bundle,intent,revision,accepted_revision=accepted_revision,authorized_source=first[0]['source'])
 
 
@@ -427,9 +439,9 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
     if 'plan' not in kinds:
         if len(kinds)!=1: raise ValueError('Неполная история попытки')
         return True
-    if ('wire' in kinds or 'receipt' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'transition' in kinds or 'extract_result' in kinds or 'review_result' in kinds or 'quality_result' in kinds or 'final_result' in kinds or 'special_result' in kinds) and 'dispatch' not in kinds:
+    if ('wire' in kinds or 'receipt' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'transition' in kinds or 'extract_result' in kinds or 'review_result' in kinds or 'quality_result' in kinds or 'final_result' in kinds or 'special_result' in kinds or 'style_candidate' in kinds) and 'dispatch' not in kinds:
         raise ValueError('Нет подтверждения отправки')
-    if ('transition' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'extract_result' in kinds or 'review_result' in kinds or 'quality_result' in kinds or 'final_result' in kinds or 'special_result' in kinds) and 'receipt' not in kinds:
+    if ('transition' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'extract_result' in kinds or 'review_result' in kinds or 'quality_result' in kinds or 'final_result' in kinds or 'special_result' in kinds or 'style_candidate' in kinds) and 'receipt' not in kinds:
         raise ValueError('Нет исходного ответа для истории перехода')
     plan=kinds['plan']; p=plan['data']; source=p.get('source'); routing=p.get('routing'); binding=p.get('binding')
     if any(p.get(key)!=start.get(key) for key in ('project_id','run_id','scene_id','fence','stage_index','role',
@@ -528,8 +540,11 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
     reviewed=kinds.get('review_result')
     if reviewed:
         value=reviewed['data']
-        if (set(value)!={'method','plan_id','plan_hash','receipt_id','receipt_hash','record','validation'}
-            or value.get('method') not in {'scene-continuity-result-v1','scene-style-result-v1'} or value.get('plan_id')!=plan['id']
+        confirmed=value.get('method')=='scene-style-confirmed-result-v2'
+        fields={'method','plan_id','plan_hash','receipt_id','receipt_hash','record','validation'}
+        if confirmed: fields.add('confirmation')
+        if (set(value)!=fields
+            or value.get('method') not in {'scene-continuity-result-v1','scene-style-result-v1','scene-style-confirmed-result-v2'} or value.get('plan_id')!=plan['id']
             or value.get('plan_hash')!=plan['data_hash'] or value.get('receipt_id')!=kinds['receipt']['id']
             or value.get('receipt_hash')!=kinds['receipt']['data_hash']):
             raise ValueError('Результат проверки не соответствует ответу')
@@ -537,6 +552,30 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
             scene_stage_evidence.verify_continuity_result(p,raw,value['record'],value['validation'],revision)
         else:
             scene_stage_evidence.verify_style_result(p,raw,value['record'],value['validation'],revision)
+        if confirmed:
+            from .portable_style_confirmation import verify as verify_confirmation
+            confirmation=value['confirmation']; candidate=kinds.get('style_candidate')
+            verify_confirmation(confirmation,source['project_id'],revision)
+            rows={e['kind']:e['data'] for e in confirmation['entries']}
+            challenge=confirmation['input']['challenge']
+            expected={**candidate['data']['record'],'status':'succeeded','validation_id':value['validation']['id']} if candidate else None
+            if (not candidate or confirmation.get('status')!='succeeded' or confirmation.get('run_id')!=bundle['run_id']
+                or confirmation['input'].get('run_fence')!=bundle['fence'] or confirmation['input'].get('source')!=source
+                or challenge.get('candidate_id')!=candidate['id'] or challenge.get('candidate_hash')!=candidate['data_hash']
+                or value['record']!=expected or rows.get('raw',{}).get('transport')!='provider'
+                or rows.get('result',{}).get('assessment')!='CONSISTENT'):
+                raise ValueError('Независимое подтверждение стиля не связано с кандидатом')
+    provisional=kinds.get('style_candidate')
+    if provisional:
+        value=provisional['data']
+        if (set(value)!={'method','plan_id','plan_hash','receipt_id','receipt_hash','record'}
+            or value.get('method')!='style-self-candidate-v1' or value.get('plan_id')!=plan['id']
+            or value.get('plan_hash')!=plan['data_hash'] or value.get('receipt_id')!=kinds['receipt']['id']
+            or value.get('receipt_hash')!=kinds['receipt']['data_hash']
+            or (reviewed and reviewed['data'].get('method')!='scene-style-confirmed-result-v2')
+            or intent.get('intent',{}).get('self_style_candidate_method')!='style-self-candidate-v1'):
+            raise ValueError('Кандидат стиля не соответствует исходному ответу')
+        scene_stage_evidence.verify_style_candidate(p,raw,value['record'],revision)
     specialist=kinds.get('special_result')
     if specialist:
         value=specialist['data']

@@ -129,7 +129,8 @@ def _writer_quality_chain(db,run,source,stage_index,fence,*,require_current,qual
             scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
         writes=[r for r in rows if r.kind=='transition']; extracts=[r for r in rows if r.kind=='extract_result']
         continuity=[r for r in rows if r.kind=='review_result' and r.data.get('method')=='scene-continuity-result-v1']
-        styles=[r for r in rows if r.kind=='review_result' and r.data.get('method')=='scene-style-result-v1']
+        styles=[r for r in rows if r.kind=='review_result' and r.data.get('method') in
+                {'scene-style-result-v1','scene-style-confirmed-result-v2'}]
         qualities=[r for r in rows if r.kind=='quality_result' and r.data.get('method')=='scene-quality-result-v1']
         groups=(writes,extracts,continuity,styles,*([qualities] if quality else []))
         if any(len(x)!=1 for x in groups): return False
@@ -158,6 +159,9 @@ def _writer_quality_chain(db,run,source,stage_index,fence,*,require_current,qual
             if not valid_continuity_predecessor(db,run,source,stage_index,fence,require_current=True): return False
         style=styles[0]; record=style.data.get('record'); saved=style.data.get('validation')
         if not isinstance(record,dict) or not isinstance(saved,dict): return False
+        if style.data.get('method')=='scene-style-confirmed-result-v2':
+            from .style_confirmation_apply import confirmed_current
+            if not confirmed_current(db,run,style.data): return False
         if require_current:
             validation=db.get(literature.Validation,saved.get('id'))
             if (not validation or sum(s==record for s in run.steps)!=1
