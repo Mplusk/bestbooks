@@ -34,9 +34,12 @@ def current_evidence(db, run, *, reconstruct=True):
         route=run.routing
         expert_sequence = specialist_sequence(route) if isinstance(route, dict) else None
         sequence = expert_sequence or SEQUENCE
+        from . import branch_final_stage
+        terminal=(isinstance(route,dict) and route.get('branch_defer_final_method')==branch_final_stage.METHOD
+                  and branch_final_stage.ENABLED and sequence==SEQUENCE and run.stage==len(sequence))
         if (not isinstance(run.source,dict) or not run.source.get('branch_id')
             or not isinstance(route,dict) or route.get('sequence')!=sequence
-            or run.kind!='write' or type(run.stage) is not int or not 1<=run.stage<len(sequence)
+            or run.kind!='write' or type(run.stage) is not int or not (1<=run.stage<len(sequence) or terminal)
             or not isinstance(run.steps,list) or len(run.steps)!=run.stage or run.error is not None
             or any(not isinstance(step,dict) or step.get('role')!=sequence[i]
                    or step.get('stage_index')!=i or step.get('status')!='succeeded'
@@ -82,6 +85,28 @@ def current_evidence(db, run, *, reconstruct=True):
             db,run,run.source,run.stage,run.fence+1,require_current=True): return False
         if run.stage>=6 and not scene_review_provenance.valid_quality_predecessor(
             db,run,run.source,run.stage,run.fence+1,require_current=True): return False
+        if terminal and not scene_review_provenance.valid_verifier_predecessor(
+            db,run,run.source,run.stage,run.fence+1,require_current=True): return False
+        if terminal:
+            starts=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+                scene_stage_evidence.SceneStageEvidence.run_id==run.id,
+                scene_stage_evidence.SceneStageEvidence.kind=='start')).all()
+            expected={(i,role) for i,role in enumerate(sequence) if role!='scene_local_preflight'}
+            actual=[(r.data.get('stage_index'),r.data.get('role')) for r in starts if isinstance(r.data,dict)]
+            if len(actual)!=len(starts) or len(actual)!=len(expected) or set(actual)!=expected: return False
+            guards=db.scalars(select(specialist_source_guard.SpecialistSourceFence).where(
+                specialist_source_guard.SpecialistSourceFence.run_id==run.id)).all()
+            if len(guards)!=len(starts) or {g.fence for g in guards}!={s.fence for s in starts}: return False
+            for guard in guards:
+                wire=db.scalar(select(scene_stage_evidence.SceneStageEvidence).where(
+                    scene_stage_evidence.SceneStageEvidence.run_id==run.id,
+                    scene_stage_evidence.SceneStageEvidence.fence==guard.fence,
+                    scene_stage_evidence.SceneStageEvidence.kind=='wire'))
+                if (guard.project_id!=run.project_id or guard.status!='completed' or not wire
+                    or wire.id!=guard.wire_id or wire.data_hash!=guard.wire_hash
+                    or not isinstance(wire.data,dict) or wire.data.get('source_fence',{}).get('id')!=guard.id
+                    or db.scalar(select(specialist_source_guard.SpecialistSourceFenceRelease.id).where(
+                        specialist_source_guard.SpecialistSourceFenceRelease.fence_id==guard.id))): return False
         if not providers.try_lock_model_configuration(db): return False
         if not reconstruct: return inplace_resume._routing_current(db,run)
         savepoint=db.begin_nested()

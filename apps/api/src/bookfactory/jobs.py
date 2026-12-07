@@ -3214,6 +3214,12 @@ def execute(id):
                 log(db,r)
                 return
             from . import review_final_stage
+            from . import branch_final_stage, scene_branch_inplace_resume
+            if (isinstance(r.routing,dict) and r.routing.get('branch_defer_final_method')==branch_final_stage.METHOD
+                and r.kind=='write' and r.routing.get('sequence')==scene_branch_inplace_resume.SEQUENCE
+                and type(r.stage) is int and r.stage==len(r.routing['sequence'])):
+                branch_final_stage.run_local(db,r)
+                return
             if (isinstance(r.routing,dict) and r.routing.get('review_defer_final_method')==review_final_stage.METHOD
                 and r.kind=='review' and isinstance(r.routing.get('sequence'),list)
                 and type(r.stage) is int and r.stage==len(r.routing['sequence'])):
@@ -4591,6 +4597,19 @@ def execute(id):
                             if not scene_execution_dag.terminal_allowed(r, pipeline_intent.intent):
                                 raise HTTPException(409, 'Не подтверждены этапы до итоговой проверки')
                         from . import review_final_stage
+                        from . import branch_final_stage, scene_branch_inplace_resume
+                        if (r.kind=='write' and role=='quality_verifier'
+                            and sequence==scene_branch_inplace_resume.SEQUENCE
+                            and r.routing.get('branch_defer_final_method')==branch_final_stage.METHOD
+                            and not db.scalar(select(Campaign.id).where(Campaign.job_id==r.id).limit(1))
+                            and branch_final_stage.clear_for_defer(db,r)):
+                            if not branch_final_stage.ENABLED:
+                                r.status,r.error,r.lease='paused_review','Итоговый локальный этап ветки отключён',0
+                            else:
+                                r.status='paused_user' if pending=='pause_requested' else 'queued'
+                                r.error,r.lease,r.due=None,0,0
+                            log(db,r)
+                            return
                         if (r.kind=='review' and role=='style_reviewer' and
                             r.routing.get('review_defer_final_method')==review_final_stage.METHOD):
                             if not review_final_stage.ENABLED:

@@ -191,3 +191,47 @@ def valid_style_predecessor(db,run,source,stage_index,fence,*,require_current,co
 
 def valid_quality_predecessor(db,run,source,stage_index,fence,*,require_current,completing_guard_id=None):
     return _writer_quality_chain(db,run,source,stage_index,fence,require_current=require_current,quality=True,completing_guard_id=completing_guard_id)
+
+
+def valid_verifier_predecessor(db,run,source,stage_index,fence,*,require_current):
+    """Verify the complete immutable writer-to-independent-review chain."""
+    from .portable_scene_pipeline_intent import capture as capture_intent
+    from .portable_scene_stage import (capture as capture_stage, capture_extractor_after_writer,
+        capture_continuity_after_writer, capture_style_after_writer, capture_quality_after_writer,
+        capture_quality_verifier_after_writer)
+    try:
+        if not valid_quality_predecessor(db,run,source,stage_index,fence,require_current=require_current): return False
+        intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
+        rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
+        def find(kind, method=None):
+            found=[r for r in rows if r.kind==kind and (method is None or r.data.get('method') in method)]
+            if len(found)!=1: raise ValueError('Missing or ambiguous predecessor')
+            return found[0]
+        w=find('transition'); x=find('extract_result')
+        c=find('review_result',{'scene-continuity-result-v1'})
+        s=find('review_result',{'scene-style-result-v1','scene-style-confirmed-result-v2'})
+        q=find('quality_result',{'scene-quality-result-v1'})
+        v=find('quality_result',{'scene-quality-verifier-result-v1'})
+        selected=[w,x,c,s,q,v]
+        if any(a.fence>=b.fence for a,b in zip(selected,selected[1:])) or v.fence>=fence: return False
+        if require_current and sum(step==v.data.get('record') for step in run.steps)!=1: return False
+        starts=[r for r in rows if r.fence==v.fence and r.kind=='start']
+        receipts=[r for r in rows if r.fence==v.fence and r.kind=='receipt']
+        if (len(starts)!=1 or starts[0].data.get('stage_index')!=stage_index-1
+            or starts[0].data.get('source')!=source or len(receipts)!=1
+            or not scene_writer_provenance.provider_receipt(receipts[0].data.get('response'))): return False
+        groups=lambda r:[item for item in rows if item.fence==r.fence]
+        before=db.get(literature.Revision,intent.intent['initial_source']['scene_revision_id'])
+        revision=db.get(literature.Revision,source['scene_revision_id'])
+        accepted_id=starts[0].data.get('accepted_revision_id')
+        accepted=db.get(literature.Revision,accepted_id) if accepted_id else None
+        portable=capture_intent(db,intent,run,before)
+        writer=capture_stage(groups(w),portable,before,revision,accepted_revision=accepted)
+        extract=capture_extractor_after_writer(groups(x),portable,revision,writer,before,accepted)
+        continuity=capture_continuity_after_writer(groups(c),portable,revision,extract,writer,before,accepted)
+        style=capture_style_after_writer(groups(s),portable,revision,continuity,extract,writer,before,accepted)
+        quality=capture_quality_after_writer(groups(q),portable,revision,style,continuity,extract,writer,before,accepted)
+        capture_quality_verifier_after_writer(groups(v),portable,revision,quality,style,continuity,extract,writer,before,accepted)
+        return True
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return False
