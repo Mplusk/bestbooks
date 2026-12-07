@@ -66,6 +66,18 @@ def test_sqlite_carry_downgrade_refuses_to_discard_evidence(monkeypatch):
     engine.dispose()
 
 
+def test_historical_migration_helper_never_drops_nonempty_journal():
+    from migration_test_helpers import drop_empty_semantic_carry_journal
+    engine = sa.create_engine('sqlite://')
+    with engine.begin() as conn:
+        conn.exec_driver_sql('CREATE TABLE semantic_auto_carry_attempts (id VARCHAR PRIMARY KEY)')
+        conn.exec_driver_sql("INSERT INTO semantic_auto_carry_attempts VALUES ('evidence')")
+        with pytest.raises(AssertionError):
+            drop_empty_semantic_carry_journal(conn, None)
+        assert conn.exec_driver_sql('SELECT COUNT(*) FROM semantic_auto_carry_attempts').scalar_one() == 1
+    engine.dispose()
+
+
 def install_earlier_immutability(conn):
     schema = conn.exec_driver_sql('SELECT current_schema()').scalar_one()
     q = conn.dialect.identifier_preparer.quote_schema(schema)
@@ -252,6 +264,8 @@ def test_literary_carry_migration_prevents_direct_mutation_and_downgrade(postgre
     migration=importlib.util.module_from_spec(spec); spec.loader.exec_module(migration)
     with postgres.begin() as db:
         conn=db.connection()
+        from migration_test_helpers import drop_empty_semantic_carry_journal
+        drop_empty_semantic_carry_journal(conn, conn.exec_driver_sql('SELECT current_schema()').scalar_one())
         LiteraryCarryRecord.__table__.drop(conn)
         monkeypatch.setattr(migration,'op',Operations(MigrationContext.configure(conn)))
         migration.upgrade()

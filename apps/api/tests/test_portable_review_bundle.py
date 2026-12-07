@@ -97,11 +97,31 @@ def test_export_fails_closed_for_canonical_omission_before_roundtrip_exists(monk
     from bookfactory import archive_full
 
     class DB:
+        def begin_nested(self):
+            from contextlib import nullcontext
+            return nullcontext()
+        def scalars(self, query):
+            return SimpleNamespace(all=lambda: [])
         def scalar(self, query): return "stored-canonical-omission"
 
     monkeypatch.setattr(archive_full, "project", lambda *a, **k: object())
     with pytest.raises(HTTPException) as error:
         archive_full.export_archive("p", DB())
+    assert error.value.status_code == 409
+
+
+def test_export_reports_a_busy_semantic_journal_as_conflict(monkeypatch):
+    from fastapi import HTTPException
+    from sqlalchemy.exc import OperationalError
+    from bookfactory import archive_full
+
+    class BusyDB:
+        def begin_nested(self):
+            raise OperationalError('select journal', {}, Exception('busy'))
+
+    monkeypatch.setattr(archive_full, 'project', lambda *a, **k: object())
+    with pytest.raises(HTTPException) as error:
+        archive_full.export_archive('p', BusyDB())
     assert error.value.status_code == 409
 
 

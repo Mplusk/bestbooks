@@ -116,6 +116,8 @@ def test_postgres_migration_freezes_json_and_allows_status(postgres,monkeypatch)
         schema=conn.scalar(sa.text('SELECT current_schema()'))
         assert re.fullmatch(r'bf_test_[0-9a-f]{32}',schema or '')
         assert 'semantic_pair_tasks' in sa.inspect(conn).get_table_names(schema=schema)
+        from migration_test_helpers import drop_empty_semantic_carry_journal
+        drop_empty_semantic_carry_journal(conn, schema)
         # Exact checked disposable schema, never an unqualified DROP against public.
         assert 'semantic_pair_releases' in sa.inspect(conn).get_table_names(schema=schema)
         conn.execute(sa.text('DROP TABLE "'+schema+'"."semantic_pair_releases"'))
@@ -138,6 +140,8 @@ def test_postgres_downgrade_never_falls_through_to_another_schema(postgres, monk
         schema=conn.scalar(sa.text('SELECT current_schema()'))
         assert re.fullmatch(r'bf_test_[0-9a-f]{32}',schema or '')
         sibling=schema+'_other'
+        from migration_test_helpers import drop_empty_semantic_carry_journal
+        drop_empty_semantic_carry_journal(conn, schema)
         conn.execute(sa.text('CREATE SCHEMA "'+sibling+'"'))
         conn.execute(sa.text('CREATE TABLE "'+sibling+'".semantic_pair_tasks (id VARCHAR PRIMARY KEY)'))
         assert 'semantic_pair_releases' in sa.inspect(conn).get_table_names(schema=schema)

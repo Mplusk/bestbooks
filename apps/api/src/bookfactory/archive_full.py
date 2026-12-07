@@ -10,6 +10,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import DateTime, ForeignKey, String, or_, select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .db import Base, get_db
@@ -888,7 +889,6 @@ def export_archive(
     from .history import ArchiveHistory
     # Do not wait for a worker holding a task/run lock while export holds the
     # project lock: fail and retry, avoiding both torn proofs and lock inversion.
-    from sqlalchemy.exc import OperationalError
     try:
         with db.begin_nested():
             disclosure_tasks = db.scalars(select(SceneDisclosure).where(

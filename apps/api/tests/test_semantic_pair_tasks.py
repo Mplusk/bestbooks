@@ -663,6 +663,8 @@ def test_empty_downgrade_succeeds(site,monkeypatch):
     with factory.kw['bind'].begin() as connection:
         schema=migration_test_schema(connection)
         assert 'semantic_pair_tasks' in inspect(connection).get_table_names(schema=schema)
+        from migration_test_helpers import drop_empty_semantic_carry_journal
+        drop_empty_semantic_carry_journal(connection, schema)
         # This test exercises the older task migration in isolation. Remove
         # its newer, empty dependent table in the same disposable schema.
         assert 'semantic_pair_releases' in inspect(connection).get_table_names(schema=schema)
