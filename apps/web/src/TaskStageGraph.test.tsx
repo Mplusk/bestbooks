@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import { TaskStageGraph } from './TaskStageGraph';
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals(); });
 const stage = (index: number, role: string, state: string, result: unknown = null) => ({ index, role, state,
   sequence_predecessor: index ? index - 1 : null, record_count: result ? 1 : 0, result });
 const response = (runId: string, changes: Record<string, unknown> = {}) => ({ run_id: runId, run_status: 'running',
@@ -17,6 +17,22 @@ const show = (runId = 'one') => {
   return render(<QueryClientProvider client={client}><MemoryRouter><TaskStageGraph runId={runId} /></MemoryRouter></QueryClientProvider>);
 };
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), {status, headers:{'Content-Type':'application/json'}});
+
+it('keeps continuation recovery visible for a cancelled origin',async()=>{
+  sessionStorage.setItem('bookfactory.review-stage-selection.v1:one',JSON.stringify({
+    stage:5,key:'00000000-0000-4000-8000-000000000001',taskId:null}));
+  const fetcher=vi.fn(async (url:string)=>url.endsWith('/stage-graph') ? json(response('one',{run_status:'cancelled'}))
+    : url.endsWith('/resume-options') ? json({method:'lqe-resume-options-v1',run_id:'one',executable_graph:false,
+      options:[{stage_index:5,role:'quality_verifier',candidate:false,completed_result_recorded:true,reason:'Исходный запуск завершён.'}]})
+    : json({id:'continued',retry_of:'one',kind:'write'}));
+  vi.stubGlobal('fetch',fetcher);show();
+  fireEvent.click(await screen.findByText('Выбрать этап продолжения'));
+  await screen.findByText('Исходный запуск завершён.');
+  fireEvent.click(await screen.findByRole('button',{name:'Проверить отправку с прежним ключом'}));
+  expect((await screen.findByRole('link',{name:'Открыть созданную задачу'})).getAttribute('href'))
+    .toBe('/runs?run=continued#task-details');
+  sessionStorage.clear();
+});
 
 it('shows ordered saved stages without claiming success or safe repeat', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => json(response('one'))));

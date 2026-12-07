@@ -381,8 +381,18 @@ def wire(run_id, fence, value):
             raise ValueError('Scene stage transport builder changed')
         if guarded:
             from . import scene_specialist_provenance
+            if run.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1' and plan.data.get('role')=='extractor':
+                from . import scene_pipeline_preflight, scene_resume
+                predecessors=scene_pipeline_preflight.extraction_allowed(db,run) is True
+                row=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==run.id))
+                if row is not None: predecessors=bool(predecessors and scene_resume.valid(db,run,row))
+            elif run.routing.get('lqe_resume_guard_method') is not None:
+                from . import lqe_resume_link
+                predecessors=lqe_resume_link.valid(db,run)
+            else:
+                predecessors=scene_specialist_provenance.valid_predecessors(db,run,fence,require_current=True)
             if (not specialist_source_guard.current_binding(db,plan.data.get('binding'),plan.data.get('role'))
-                or not scene_specialist_provenance.valid_predecessors(db,run,fence,require_current=True)):
+                or not predecessors):
                 raise ValueError('Specialist predecessor changed before transport')
         guard_id=literature.uid() if guarded and value.get('within_limit') else None
         data={'method':'scene-stage-wire-v1',
@@ -400,40 +410,45 @@ def receipt(run_id, fence, raw):
     """Store a non-authoritative response without waiting on the project row."""
     from . import jobs
     with jobs.SessionLocal.begin() as db:
-        plan=_checked_row(db,run_id,fence,'plan'); delivery=_checked_row(db,run_id,fence,'dispatch')
-        _checked_origin(db,plan,delivery)
-        archive_receipt_lock(db,plan.project_id,wait=True)
-        if (plan.project_id!=delivery.project_id or delivery.data.get('plan_id')!=plan.id
-            or delivery.data.get('plan_hash')!=plan.data_hash or not isinstance(raw,dict)
-            or raw.get('role')!=plan.data.get('role') or raw.get('provider')!=plan.data.get('binding',{}).get('provider')
-            or raw.get('model')!=plan.data.get('binding',{}).get('model')
-            or raw.get('transport') not in {'test','provider'} or not isinstance(raw.get('raw_response'),str)
-            or raw.get('source_hash')!=delivery.data.get('request_hash')
-            or raw.get('prompt_sha256')!=delivery.data.get('prompt_hash')
-            or raw.get('schema_sha256')!=delivery.data.get('schema_hash')):
-            raise ValueError('Scene stage receipt does not match delivery')
-        from .semantic_raw_receipt import MAX_RAW_RESPONSE_BYTES
-        if len(raw['raw_response'].encode('utf-8'))>MAX_RAW_RESPONSE_BYTES:
-            raise ValueError('Scene stage receipt exceeds the size limit')
-        wire_id=None; wire_hash=None
-        route=db.scalar(select(SceneStageEvidence).where(SceneStageEvidence.run_id==run_id,
-                        SceneStageEvidence.fence==fence,SceneStageEvidence.kind=='wire'))
-        if raw['transport']=='provider' or route is not None:
-            route=_checked_row(db,run_id,fence,'wire')
-            if (route.project_id!=plan.project_id or route.data.get('plan_id')!=plan.id
-                or route.data.get('dispatch_id')!=delivery.id or route.data.get('dispatch_hash')!=delivery.data_hash
-                or route.data.get('verification')!='unverified_adapter_metadata'
-                or not route.data.get('wire',{}).get('within_limit')):
-                raise ValueError('Scene stage transport evidence missing')
-            wire_id,wire_hash=route.id,route.data_hash
-        from . import specialist_source_guard
-        if specialist_source_guard.required(plan.data.get('routing'),plan.data.get('role')):
-            specialist_source_guard.complete(db,plan,route)
-        _append(db,plan.project_id,run_id,fence,'receipt',{'method':'scene-stage-receipt-v1',
-                'plan_id':plan.id,'plan_hash':plan.data_hash,'dispatch_id':delivery.id,
-                'dispatch_hash':delivery.data_hash,'wire_id':wire_id,'wire_hash':wire_hash,'response':copy.deepcopy(raw)})
-    return True
+        return receipt_in_transaction(db,run_id,fence,raw,wait=True)
 
+
+def receipt_in_transaction(db,run_id,fence,raw,*,wait):
+    plan=_checked_row(db,run_id,fence,'plan'); delivery=_checked_row(db,run_id,fence,'dispatch')
+    _checked_origin(db,plan,delivery)
+    if not archive_receipt_lock(db,plan.project_id,wait=wait):
+        raise ValueError('Scene stage archive is busy')
+    if (plan.project_id!=delivery.project_id or delivery.data.get('plan_id')!=plan.id
+        or delivery.data.get('plan_hash')!=plan.data_hash or not isinstance(raw,dict)
+        or raw.get('role')!=plan.data.get('role') or raw.get('provider')!=plan.data.get('binding',{}).get('provider')
+        or raw.get('model')!=plan.data.get('binding',{}).get('model')
+        or raw.get('transport') not in {'test','provider'} or not isinstance(raw.get('raw_response'),str)
+        or raw.get('source_hash')!=delivery.data.get('request_hash')
+        or raw.get('prompt_sha256')!=delivery.data.get('prompt_hash')
+        or raw.get('schema_sha256')!=delivery.data.get('schema_hash')):
+        raise ValueError('Scene stage receipt does not match delivery')
+    from .semantic_raw_receipt import MAX_RAW_RESPONSE_BYTES
+    if len(raw['raw_response'].encode('utf-8'))>MAX_RAW_RESPONSE_BYTES:
+        raise ValueError('Scene stage receipt exceeds the size limit')
+    wire_id=None; wire_hash=None
+    route=db.scalar(select(SceneStageEvidence).where(SceneStageEvidence.run_id==run_id,
+                    SceneStageEvidence.fence==fence,SceneStageEvidence.kind=='wire'))
+    if raw['transport']=='provider' or route is not None:
+        route=_checked_row(db,run_id,fence,'wire')
+        if (route.project_id!=plan.project_id or route.data.get('plan_id')!=plan.id
+            or route.data.get('dispatch_id')!=delivery.id or route.data.get('dispatch_hash')!=delivery.data_hash
+            or route.data.get('verification')!='unverified_adapter_metadata'
+            or not route.data.get('wire',{}).get('within_limit')):
+            raise ValueError('Scene stage transport evidence missing')
+        wire_id,wire_hash=route.id,route.data_hash
+    from . import specialist_source_guard
+    if (specialist_source_guard.required(plan.data.get('routing'),plan.data.get('role'))
+        and not (plan.data.get('role')=='extractor' and plan.data.get('routing',{}).get('review_extractor_guard_method')=='review-extractor-source-fence-v1')):
+        specialist_source_guard.complete(db,plan,route)
+    _append(db,plan.project_id,run_id,fence,'receipt',{'method':'scene-stage-receipt-v1',
+            'plan_id':plan.id,'plan_hash':plan.data_hash,'dispatch_id':delivery.id,
+            'dispatch_hash':delivery.data_hash,'wire_id':wire_id,'wire_hash':wire_hash,'response':copy.deepcopy(raw)})
+    return True
 
 def verify_extractor_result(plan,raw,record,facts,revision):
     from types import SimpleNamespace
@@ -758,8 +773,12 @@ def capture_quality_verifier_result(db,run,fence,record,*,writer_origin=None):
     elif plan.data.get('source')==db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
         scene_pipeline_intent.ScenePipelineIntent.run_id==run.id)).intent.get('initial_source'):
         from . import scene_initial_provenance, scene_specialist_provenance, lqe_independent
-        previous=(scene_specialist_provenance.valid_predecessors(db,run,fence,require_current=True)
-                  if run.routing.get('specialists') else scene_initial_provenance.valid(db,run,run.stage,fence,require_current=True))
+        if run.routing.get('lqe_resume_guard_method') is not None:
+            from . import lqe_resume_link
+            previous=lqe_resume_link.valid(db,run)
+        else:
+            previous=(scene_specialist_provenance.valid_predecessors(db,run,fence,require_current=True)
+                      if run.routing.get('specialists') else scene_initial_provenance.valid(db,run,run.stage,fence,require_current=True))
         if (not previous
             or not lqe_independent.independent_source_author(run.source,record)):
             raise ValueError('Independent predecessor or source author is not confirmed')

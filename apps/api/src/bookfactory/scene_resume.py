@@ -57,18 +57,45 @@ def _immutable(*_args):
     raise ValueError('Scene resume intent is immutable')
 
 
+def _v2_review_route(routing):
+    from . import scene_pipeline_intent
+    return (isinstance(routing,dict) and routing.get('scene_pipeline')==scene_pipeline_intent.METHOD
+            and routing.get('sequence')==['scene_local_preflight','extractor','continuity_reviewer','style_reviewer']
+            and scene_pipeline_intent.non_google_routes(routing))
+
+
+def _supported_route(routing, target):
+    if isinstance(routing,dict) and routing.get('scene_pipeline') is not None:
+        return target in (0,1) and _v2_review_route(routing)
+    return review_reuse.non_google_routes(routing)
+
+
+def _v2_preflight_valid(db, run):
+    from . import scene_pipeline_preflight as local
+    if not isinstance(run.steps,list) or not isinstance(run.source,dict): return False
+    records=[s for s in run.steps if isinstance(s,dict) and s.get('stage_index')==0]
+    if len(records)!=1: return False
+    record=records[0]
+    revision=db.get(literature.Revision,run.source.get('scene_revision_id'))
+    if record.get('status')!='succeeded' or not local.verify(record,run.source,run.project_id,run.scene_id,0,revision):
+        return False
+    method=run.routing.get('local_checkpoint_method')
+    return method is None or method=='scene-local-checkpoint-v1' and local.checkpoint_matches(db,run,record)
+
+
 def _snapshot(origin, current, target, key):
     if (origin.id == current.id or origin.project_id != current.project_id or origin.scene_id != current.scene_id
         or origin.kind != 'review' or current.kind != 'review' or origin.status != 'succeeded' or origin.error is not None
         or not known_origin_history(origin)
         or current.retry_of != origin.id or not isinstance(origin.source,dict) or origin.source != current.source
         or not isinstance(origin.routing,dict) or not isinstance(current.routing,dict)
-        or not review_reuse.non_google_routes(current.routing) or type(target) is not int or target not in range(4)
+        or not _supported_route(current.routing,target) or type(target) is not int or target not in range(4)
         or not isinstance(current.steps,list) or not isinstance(origin.steps,list)
         or not isinstance(current.instructions,str) or current.instructions!=origin.instructions):
         raise ValueError('Неподходящий источник возобновления')
     clean_route=json.loads(json.dumps({k:v for k,v in current.routing.items() if k != 'review_reuse'},allow_nan=False))
-    if clean_route != origin.routing or origin.routing.get('sequence') != ['extractor','continuity_reviewer','style_reviewer']:
+    if (clean_route != origin.routing or not (origin.routing.get('sequence') == ['extractor','continuity_reviewer','style_reviewer']
+        or target in (0,1) and _v2_review_route(origin.routing))):
         raise ValueError('Маршрут изменился')
     if current.stage != (0 if target == 0 else 1) or len(current.steps) != (0 if target == 0 else 1):
         raise ValueError('Неподходящий префикс этапов')
@@ -80,7 +107,7 @@ def _snapshot(origin, current, target, key):
             'prefix':copy.deepcopy(current.steps),'key_hash':hashlib.sha256(key.encode()).hexdigest()}
 
 
-def valid(db, current, row, *, require_enabled=True, require_current_config=True):
+def valid(db, current, row, *, require_enabled=True, require_current_config=True, completing_guard_id=None):
     """Recheck immutable input and each materialised dependency before work."""
     from . import jobs, revalidation, review_reuse_chain
     try:
@@ -116,17 +143,34 @@ def valid(db, current, row, *, require_enabled=True, require_current_config=True
             or origin.source!=current.source or value.get('source_hash')!=literature.manifest_hash(current.source)
             or value.get('routing_hash')!=literature.manifest_hash(current.routing)
             or value.get('origin_steps_hash')!=literature.manifest_hash(origin.steps)
-            or not review_reuse.non_google_routes(current.routing)
+            or not _supported_route(current.routing,row.target_stage)
             or {k:v for k,v in current.routing.items() if k!='review_reuse'}!=origin.routing
             or not isinstance(value.get('prefix'),list) or not isinstance(current.steps,list)
-            or type(current.stage) is not int or current.stage<(0 if row.target_stage==0 else 1) or current.stage>3
+            or type(current.stage) is not int or current.stage<(0 if row.target_stage==0 else 1)
+            or current.stage>(4 if _v2_review_route(current.routing) else 3)
             or current.steps[:len(value['prefix'])]!=value['prefix']):
             return False
+        if _v2_review_route(current.routing):
+            from . import scene_pipeline_intent
+            if (row.target_stage not in (0,1) or not scene_pipeline_intent.valid(db,origin) or not _v2_preflight_valid(db,origin)
+                or not scene_pipeline_intent.valid(db,current)): return False
+            if row.target_stage==1:
+                if (current.routing.get('local_checkpoint_method')!='scene-local-checkpoint-v1'
+                    or current.routing.get('review_extractor_guard_method')!='review-extractor-source-fence-v1'
+                    or not _v2_preflight_valid(db,current) or value['prefix']!=origin.steps[:1]): return False
+                if require_current_config:
+                    from . import specialist_source_guard
+                    if not specialist_source_guard.installed(db): return False
         if row.target_stage:
-            if len(value['prefix'])!=1 or not jobs.valid_reused_extraction(db,current,value['prefix'][0]): return False
+            if len(value['prefix'])!=1: return False
+            if not _v2_review_route(current.routing) and not jobs.valid_reused_extraction(db,current,value['prefix'][0]): return False
             if require_current_config:
-                scene=db.get(literature.Scene,current.scene_id)
-                if not scene or not revalidation._routing_is_current(db,current.project_id,scene,origin,current.source): return False
+                if _v2_review_route(current.routing):
+                    from . import inplace_resume, providers
+                    if not providers.try_lock_model_configuration(db,completing_specialist_fence=completing_guard_id) or not inplace_resume._routing_current(db,current): return False
+                else:
+                    scene=db.get(literature.Scene,current.scene_id)
+                    if not scene or not revalidation._routing_is_current(db,current.project_id,scene,origin,current.source): return False
         elif value['prefix']:
             return False
         if row.target_stage in (2,3) and not review_reuse.valid_intent(db,current): return False
@@ -143,6 +187,70 @@ def resume_options(run_id: str, db=Depends(get_db)):
     origin=db.get(jobs.Run,run_id)
     if not origin: raise HTTPException(404,'Задание не найдено')
     literature.project(db,origin.project_id)
+    if origin.kind=='write':
+        from . import lqe_resume_link, scene_initial_provenance, scene_pipeline_intent, scene_pipeline_preflight, scene_stage_evidence, scene_writer_provenance, specialist_source_guard
+        route=origin.routing if isinstance(origin.routing,dict) else {}
+        steps=origin.steps if isinstance(origin.steps,list) else []
+        reasons=[]
+        if not ENABLED or not lqe_resume_link.ENABLED or not scene_stage_evidence.ENABLED or not scene_writer_provenance.ENABLED:
+            reasons.append('Продолжение литературной проверки отключено.')
+        elif not lqe_resume_link.storage_installed(db) or not specialist_source_guard.installed(db):
+            reasons.append('Защита источника или хранилище продолжения недоступны.')
+        if (origin.status!='paused_user' or origin.error is not None or origin.stage!=5
+            or not isinstance(origin.source,dict) or origin.source.get('branch_id') is not None
+            or route.get('sequence')!=list(scene_initial_provenance.SEQUENCE)
+            or route.get('specialists') or route.get('provisional_base') or not known_origin_history(origin)
+            or not scene_pipeline_intent.non_google_routes(route)):
+            reasons.append('Задача не остановлена перед независимой литературной проверкой или исход не подтверждён.')
+        sequence=scene_initial_provenance.SEQUENCE
+        complete=(len(steps)==5 and all(isinstance(step,dict) and step.get('role')==sequence[index]
+            and step.get('stage_index')==index and step.get('status')=='succeeded'
+            and step.get('error') is None for index,step in enumerate(steps)))
+        rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+            scene_stage_evidence.SceneStageEvidence.run_id==origin.id)).all()
+        receipts=[row for row in rows if row.kind=='receipt' and isinstance(row.data,dict)
+                  and scene_writer_provenance.provider_receipt(row.data.get('response'))]
+        intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent.id).where(
+            scene_pipeline_intent.ScenePipelineIntent.run_id==origin.id,
+            scene_pipeline_intent.ScenePipelineIntent.project_id==origin.project_id))
+        checkpoint=db.scalar(select(scene_pipeline_preflight.SceneLocalCheckpoint.id).where(
+            scene_pipeline_preflight.SceneLocalCheckpoint.run_id==origin.id,
+            scene_pipeline_preflight.SceneLocalCheckpoint.project_id==origin.project_id,
+            scene_pipeline_preflight.SceneLocalCheckpoint.stage_index==0))
+        if (not complete or len(receipts)!=4 or not intent or not checkpoint
+            or any(row.project_id!=origin.project_id for row in rows)
+            or not lqe_resume_link.known_terminal_attempt(rows)):
+            reasons.append('Не найдены все записи исходных этапов или есть неизвестная последующая попытка.')
+        from .campaigns import Campaign
+        if db.scalar(select(Campaign.id).where(Campaign.job_id==origin.id).limit(1)):
+            reasons.append('Продолжение кампании требует сохранения её состояния.')
+        return {'method':'lqe-resume-options-v1','run_id':run_id,'options':[{'stage_index':5,
+            'role':'quality_verifier','candidate':not reasons,'completed_result_recorded':bool(complete),
+            'reason':' '.join(reasons) if reasons else 'Предварительный кандидат; сервер повторно проверит исходные данные, маршрут и доказательства.'}],
+            'executable_graph':False,'limitations':['Поддержан только переход к независимой литературной проверке.',
+                'Список предварительный и не подтверждает актуальность или право на публикацию.']}
+    if origin.kind=='review' and _v2_review_route(origin.routing):
+        from . import scene_pipeline_intent
+        basic=bool(ENABLED and origin.status=='succeeded' and origin.error is None
+                   and isinstance(origin.source,dict) and not origin.source.get('branch_id')
+                   and known_origin_history(origin) and scene_pipeline_intent.valid(db,origin)
+                   and _v2_preflight_valid(db,origin))
+        from . import scene_stage_evidence, specialist_source_guard
+        reuse=bool(basic and scene_stage_evidence.ENABLED
+                   and origin.routing.get('local_checkpoint_method')=='scene-local-checkpoint-v1'
+                   and origin.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'
+                   and specialist_source_guard.installed(db))
+        return {'method':'review-resume-v2-options-v1','run_id':run_id,
+                'options':[{'stage_index':0,'role':'scene_local_preflight','candidate':basic,
+                    'completed_result_recorded':any(isinstance(s,dict) and s.get('role')=='scene_local_preflight'
+                        and s.get('status')=='succeeded' for s in origin.steps),
+                    'reason':('Проверка начнётся заново с локального этапа; прежние результаты не переносятся.' if basic
+                              else 'Не подтверждены условия повторного запуска.')},
+                    {'stage_index':1,'role':'extractor','candidate':reuse,'completed_result_recorded':bool(reuse),
+                     'reason':('Подтверждённый локальный результат переносится; извлечение и последующие проверки выполняются заново.' if reuse
+                               else 'Не подтверждена неизменяемая локальная контрольная точка.')}],
+                'executable_graph':False,'limitations':['Доступны только два первых этапа.',
+                    'Актуальность источника и назначений проверяется при создании задания.']}
     names=('extractor','continuity_reviewer','style_reviewer','final_validate')
     options=[]
     route=origin.routing if isinstance(origin.routing,dict) else {}
@@ -190,6 +298,14 @@ def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_leng
     if not origin: raise HTTPException(409,'Исходное задание изменяется')
     existing=db.scalar(select(jobs.Run).where(jobs.Run.project_id==origin.project_id,jobs.Run.request_key==idempotency_key))
     if existing:
+        if stage_index==5:
+            from . import lqe_resume_link
+            link=db.scalar(select(lqe_resume_link.LqeResumeLink).where(lqe_resume_link.LqeResumeLink.run_id==existing.id))
+            if (not link or link.origin_run_id!=origin.id or link.project_id!=origin.project_id
+                or link.scene_id!=origin.scene_id or link.target_stage!=stage_index
+                or link.snapshot_hash!=literature.manifest_hash(link.snapshot)):
+                raise HTTPException(409,'Ключ запроса уже связан с другой задачей')
+            return jobs.show(existing,True)
         row=db.scalar(select(SceneResumeIntent).where(SceneResumeIntent.run_id==existing.id))
         if (not row or not isinstance(row.intent,dict) or row.origin_run_id!=run_id or row.target_stage!=stage_index
             or row.project_id!=origin.project_id or row.intent_hash!=literature.manifest_hash(row.intent)
@@ -199,6 +315,33 @@ def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_leng
         return jobs.show(existing,True)
     if not ENABLED:
         raise HTTPException(409,'Возобновление этого конвейера пока недоступно')
+    if stage_index==5:
+        from . import lqe_resume_link
+        from .campaigns import Campaign
+        from .scene_pipeline_intent import METHOD as PIPELINE_METHOD
+        from sqlalchemy.exc import IntegrityError
+        if (not lqe_resume_link.ENABLED or origin.kind!='write' or origin.status!='paused_user'
+            or db.scalar(select(Campaign.id).where(Campaign.job_id==origin.id).limit(1))):
+            raise HTTPException(409,'Литературное продолжение пока недоступно')
+        body=jobs.TaskInput(project_id=origin.project_id,scene_id=origin.scene_id,kind='write',
+                            instructions=origin.instructions,scene_pipeline=PIPELINE_METHOD)
+        try:
+            current=jobs.start(db,body,key=idempotency_key,retry_of=origin.id,commit=False,
+                               lqe_resume_origin_id=origin.id)
+            current.stage=stage_index
+            current.steps=copy.deepcopy(origin.steps)
+            value=lqe_resume_link.candidate(db,origin,current,reconstruct=True)
+            db.add(lqe_resume_link.LqeResumeLink(project_id=current.project_id,scene_id=current.scene_id,
+                run_id=current.id,origin_run_id=origin.id,target_stage=stage_index,
+                snapshot=value,snapshot_hash=literature.manifest_hash(value)))
+            origin.status,origin.error,origin.due,origin.lease='cancelled',None,0,0
+            jobs.log(db,origin)
+            db.flush()
+        except (ValueError,TypeError,KeyError,AttributeError,HTTPException,IntegrityError) as exc:
+            db.rollback()
+            raise HTTPException(409,'Не подтверждён литературный префикс') from exc
+        db.commit()
+        return jobs.show(current,True)
     if type(stage_index) is not int or stage_index not in range(4):
         raise HTTPException(409,'Этап пока не поддерживается')
     if not known_origin_history(origin):
@@ -232,19 +375,36 @@ def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_leng
             raise HTTPException(409,'Не подтверждён переход после написания') from exc
         db.commit()
         return jobs.show(current,True)
+    if _v2_review_route(origin.routing) and stage_index not in (0,1):
+        raise HTTPException(409,'Повторное использование результатов этого графа пока недоступно')
     if stage_index in (2,3):
         result=review_reuse._resume_review(run_id,stage_index-1,idempotency_key,db,commit=False)
         current=db.get(jobs.Run,result['id'])
     else:
+        pipeline = _v2_review_route(origin.routing)
         body=jobs.TaskInput(project_id=origin.project_id,scene_id=origin.scene_id,kind='review',
-            instructions=origin.instructions,**({'reuse_extraction_run_id':origin.id,
-                'reuse_expected_revision_id':origin.source.get('scene_revision_id')} if stage_index==1 else {}))
+            instructions=origin.instructions,**({'scene_pipeline':'local-preflight-v1'} if pipeline else {}),
+            **({'reuse_extraction_run_id':origin.id,
+                'reuse_expected_revision_id':origin.source.get('scene_revision_id')} if stage_index==1 and not pipeline else {}))
         current=jobs.start(db,body,key=idempotency_key,retry_of=origin.id,commit=False)
     try:
+        if _v2_review_route(current.routing) and stage_index==1:
+            from . import scene_stage_evidence, scene_pipeline_preflight as local, specialist_source_guard
+            if (not scene_stage_evidence.ENABLED or current.routing.get('local_checkpoint_method')!='scene-local-checkpoint-v1'
+                or current.routing.get('review_extractor_guard_method')!='review-extractor-source-fence-v1'
+                or not specialist_source_guard.installed(db)
+                or not _v2_preflight_valid(db,origin) or current.source!=origin.source):
+                raise ValueError('Не подтверждена исходная локальная контрольная точка')
+            local.checkpoint(db,current,origin.steps[0])
+            current.steps=[copy.deepcopy(origin.steps[0])]; current.stage=1
         intent=_snapshot(origin,current,stage_index,idempotency_key)
-        if stage_index and not jobs.valid_reused_extraction(db,current,current.steps[0]):
+        if _v2_review_route(current.routing):
+            from . import scene_pipeline_intent
+            if not scene_pipeline_intent.valid(db,origin) or not _v2_preflight_valid(db,origin) or not scene_pipeline_intent.valid(db,current):
+                raise ValueError('Не подтверждён снимок конвейера')
+        if stage_index and not _v2_review_route(current.routing) and not jobs.valid_reused_extraction(db,current,current.steps[0]):
             raise ValueError('Не подтверждено исходное извлечение')
-        if stage_index:
+        if stage_index and not _v2_review_route(current.routing):
             from . import revalidation
             scene=db.get(literature.Scene,current.scene_id)
             if not scene or not revalidation._routing_is_current(db,current.project_id,scene,origin,current.source):

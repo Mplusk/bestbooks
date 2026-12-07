@@ -35,6 +35,9 @@ def test_profile_snapshot_and_legacy_compatibility():
     from bookfactory.batch_disclosure import BatchDisclosureTask, BatchDisclosureRelease
     BatchDisclosureTask.__table__.create(engine)
     BatchDisclosureRelease.__table__.create(engine)
+    from bookfactory.specialist_source_guard import SpecialistSourceFence, SpecialistSourceFenceRelease
+    SpecialistSourceFence.__table__.create(engine)
+    SpecialistSourceFenceRelease.__table__.create(engine)
     with Session(engine) as db:
         settings.save(db, "policies", {"repair_rounds": 1, "lqe_minimum": 88})
         before = settings.snapshot(db)

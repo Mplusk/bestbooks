@@ -66,6 +66,7 @@ erDiagram
     literature_validations
     login_credentials
     login_limits
+    lqe_resume_links
     model_catalog
     omission_canon_provenance
     omission_proposals
@@ -271,6 +272,10 @@ erDiagram
     literature_projects ||--o{ literature_validations : "project_id"
     literature_revisions ||--o{ literature_validations : "revision_id"
     literature_scenes ||--o{ literature_validations : "scene_id"
+    editorial_runs ||--o{ lqe_resume_links : "origin_run_id"
+    literature_projects ||--o{ lqe_resume_links : "project_id"
+    editorial_runs ||--o{ lqe_resume_links : "run_id"
+    literature_scenes ||--o{ lqe_resume_links : "scene_id"
     provider_connections ||--o{ model_catalog : "connection_id"
     literature_canon_commits ||--o{ omission_canon_provenance : "commit_id"
     literature_facts ||--o{ omission_canon_provenance : "fact_id"
@@ -1161,6 +1166,19 @@ erDiagram
 | `key` | VARCHAR(64) | нет | PK |
 | `count` | INTEGER | нет | — |
 | `expires` | BIGINT | нет | — |
+
+## lqe_resume_links
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `origin_run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `target_stage` | INTEGER | нет | — |
+| `snapshot` | JSON | нет | — |
+| `snapshot_hash` | VARCHAR(64) | нет | — |
 
 ## model_catalog
 

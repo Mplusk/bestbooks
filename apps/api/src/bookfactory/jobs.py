@@ -1,5 +1,6 @@
 """Durable scene jobs. PostgreSQL owns progress; Redis carries opaque delivery notices."""
 
+import copy
 import hashlib
 import json
 import math
@@ -35,7 +36,7 @@ def semantic_raw_response_scope(callback, wire_callback=None):
 
 
 @contextmanager
-def _review_checkpoint_scope(run, fence, role, binding):
+def _review_checkpoint_scope(run, fence, role, binding, deferred_raw=None):
     callbacks = None
     reuse_callback = None
     raw_token = wire_token = None
@@ -56,6 +57,14 @@ def _review_checkpoint_scope(run, fence, role, binding):
         callbacks = (lambda payload,prompt,schema: scene_stage_evidence.prepare(run.id,fence,role,binding,payload,prompt,schema),
                      lambda payload,prompt,schema: scene_stage_evidence.dispatch(run.id,fence,payload,prompt,schema))
         def capture_raw(raw):
+            if role=='extractor' and run.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1':
+                from .semantic_raw_receipt import MAX_RAW_RESPONSE_BYTES
+                if (deferred_raw is None or deferred_raw or not isinstance(raw,dict)
+                    or not isinstance(raw.get('raw_response'),str)
+                    or len(raw['raw_response'].encode('utf-8'))>MAX_RAW_RESPONSE_BYTES):
+                    raise ProviderError('unknown_remote_outcome')
+                deferred_raw.append(copy.deepcopy(raw))
+                return True
             try: return scene_stage_evidence.receipt(run.id,fence,raw)
             except Exception as exc: raise ProviderError('unknown_remote_outcome') from exc
         def capture_wire(wire):
@@ -1203,7 +1212,7 @@ def review_retry_feedback(db, project_id, scene_id, source, prior):
     return retry_feedback(source["text"], report.issues)
 
 
-def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origin_id=None):
+def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origin_id=None, lqe_resume_origin_id=None):
     from sqlalchemy.exc import IntegrityError
 
     h = hashlib.sha256(data.model_dump_json(exclude_none=True).encode()).hexdigest()
@@ -1573,6 +1582,13 @@ def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origi
             raise HTTPException(409, 'Для этого конвейера нужны модели без Google, включая резервные')
         routing['scene_pipeline'] = data.scene_pipeline
         routing['sequence'] = [item for role in routing['sequence'] for item in ((ROLE, role) if role == 'extractor' else (role,))]
+    if lqe_resume_origin_id is not None:
+        from . import lqe_resume_link, specialist_source_guard
+        if (not lqe_resume_link.ENABLED or not lqe_resume_link.storage_installed(db) or not specialist_source_guard.installed(db)
+            or not data.scene_pipeline or data.kind!='write' or data.branch_id is not None
+            or retry_of!=lqe_resume_origin_id or not key or writer_resume_origin_id is not None):
+            raise HTTPException(409,'Литературное продолжение недоступно')
+        routing['lqe_resume_guard_method']=lqe_resume_link.GUARD_METHOD
     r = Run(
         id=uid(),
         project_id=data.project_id,
@@ -3086,6 +3102,12 @@ def execute(id):
                 r.status,r.error,r.lease = 'paused_stale','Не подтверждён снимок сценового конвейера',0
                 log(db,r)
                 return
+            if r.routing.get('lqe_resume_guard_method') is not None:
+                from . import lqe_resume_link
+                if not lqe_resume_link.valid(db,r):
+                    r.status,r.error,r.lease='paused_review','Не подтверждён литературный префикс',0
+                    log(db,r)
+                    return
             # Until an immutable, portable transition chain is available, a
             # changed snapshot has no authority to make another model call.
             if r.source != pipeline_intent.intent.get('initial_source'):
@@ -3271,8 +3293,12 @@ def execute(id):
             from . import scene_initial_provenance, lqe_independent
             from . import scene_specialist_provenance
             primary_quality=[s for s in r.steps if s.get('role')=='quality' and s.get('status')=='succeeded'] if role=='quality_verifier' else []
-            previous=(scene_specialist_provenance.valid_predecessors(db,r,r.fence+1,require_current=True)
-                      if r.routing.get('specialists') else scene_initial_provenance.valid(db,r,r.stage,r.fence+1,require_current=True))
+            if r.routing.get('lqe_resume_guard_method') is not None:
+                from . import lqe_resume_link
+                previous=lqe_resume_link.valid(db,r)
+            else:
+                previous=(scene_specialist_provenance.valid_predecessors(db,r,r.fence+1,require_current=True)
+                          if r.routing.get('specialists') else scene_initial_provenance.valid(db,r,r.stage,r.fence+1,require_current=True))
             prior_specialists=[s for s in r.steps if s.get('role') in specialists.ROLES and s.get('status')=='succeeded']
             if (not previous
                 or not lqe_independent.independent_source_author(r.source,binding,actual=False)
@@ -3501,6 +3527,7 @@ def execute(id):
             db.flush()
     retry_delay_seconds = None
     private_reuse = None
+    deferred_raw = []
     try:
         with heartbeat(id, fence):
             previous = [
@@ -3569,7 +3596,7 @@ def execute(id):
                     for step in r.steps
                 ):
                     instructions += "\n" + lqe_quality.QUOTE_RETRY
-                with _review_checkpoint_scope(r, fence, role, binding):
+                with _review_checkpoint_scope(r, fence, role, binding, deferred_raw):
                     record = call(
                         binding,
                         c,
@@ -3826,6 +3853,32 @@ def execute(id):
             r.due, r.lease = now() + 5, 0
             log(db, r)
             return
+        if (not error and role=='extractor' and isinstance(r.routing,dict)
+            and r.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'):
+            from . import specialist_source_guard, scene_pipeline_preflight
+            from sqlalchemy.exc import SQLAlchemyError as ExtractorFenceDBError
+            guard=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
+                specialist_source_guard.SpecialistSourceFence.run_id==r.id,
+                specialist_source_guard.SpecialistSourceFence.fence==fence).with_for_update(skip_locked=True))
+            if not guard or not specialist_source_guard.lock(db,r.project_id,completing_fence_id=guard.id):
+                return
+            try:
+                plan=scene_stage_evidence._checked_row(db,r.id,fence,'plan')
+                wire=scene_stage_evidence._checked_row(db,r.id,fence,'wire')
+                if (len(deferred_raw)!=1 or current_run_source(db,r)!=r.source
+                    or not scene_pipeline_preflight.extraction_allowed(db,r)):
+                    raise ValueError('Extractor source changed')
+                resume=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
+                if resume is not None and not scene_resume.valid(db,r,resume,completing_guard_id=guard.id):
+                    raise ValueError('Extractor continuation changed')
+                with db.begin_nested():
+                    specialist_source_guard.complete(db,plan,wire)
+                    scene_stage_evidence.receipt_in_transaction(db,r.id,fence,deferred_raw[0],wait=False)
+            except (ValueError,TypeError,KeyError,AttributeError,HTTPException,ExtractorFenceDBError):
+                guard.status='unknown_remote_outcome'
+                r.status,r.error,r.lease='unknown_remote_outcome','unknown_remote_outcome',0
+                log(db,r)
+                return
         observed_model = True
         if not error and private_reuse is None:
             from .capabilities import observe
