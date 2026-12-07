@@ -119,9 +119,10 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             elif model == 'deepseek-v4-pro':
                 output = json.dumps({'findings': [], 'summary': 'Тест',
                     'extraction_coverage': {'status': 'PASS', 'reason': 'Тест'},
-                    'plan_compliance': {'status': 'PASS', 'reason': 'Тест', 'quote': 'Кот у окна.'}}, ensure_ascii=False)
+                    'plan_compliance': {'status': 'PASS', 'reason': 'Тест', 'quote': 'Кот у окна.'},
+                    'extraction_span_assessments': []}, ensure_ascii=False)
             else:
-                output = json.dumps({'findings': [], 'summary': 'Тест'}, ensure_ascii=False)
+                output = json.dumps({'findings': [], 'summary': 'Тест', 'extraction_span_assessments': []}, ensure_ascii=False)
             return Result(output, model, 'fixture')
         def close(self): pass
     monkeypatch.setattr(jobs, 'adapter', lambda _: Transport())
