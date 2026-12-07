@@ -10,11 +10,22 @@ def capture(db,row,run,revision):
     bundle={'method':'scene-pipeline-intent-history-v1','id':row.id,'project_id':row.project_id,
             'run_id':row.run_id,'intent':copy.deepcopy(row.intent),'intent_hash':row.intent_hash,
             'run_status':run.status,'run_error':run.error}
-    verify(bundle,row.project_id,revision)
+    ancestry=bundle['intent'].get('editor_ancestry')
+    revisions=None
+    if ancestry is not None:
+        from . import editor_ancestry
+        current=editor_ancestry.capture(db,row.project_id,run.scene_id,ancestry.get('head_id'))
+        if current!=ancestry:
+            raise ValueError('Изменилась редакторская история')
+        ids={item['id'] for item in ancestry['revisions']}
+        parent=ancestry['revisions'][-1].get('parent_id')
+        if parent: ids.add(parent)
+        revisions={ident:db.get(literature.Revision,ident) for ident in ids}
+    verify(bundle,row.project_id,revision,revisions=revisions)
     return bundle
 
 
-def verify(bundle,project_id,revision):
+def verify(bundle,project_id,revision,*,revisions=None):
     fields={'method','id','project_id','run_id','intent','intent_hash','run_status','run_error'}
     if (not isinstance(bundle,dict) or set(bundle) != fields or bundle.get('method') != 'scene-pipeline-intent-history-v1'
         or bundle.get('project_id') != project_id or not isinstance(bundle.get('id'),str)
@@ -38,6 +49,14 @@ def verify(bundle,project_id,revision):
         if not isinstance(graph,dict) or not scene_execution_dag.valid_frozen_graph(graph,graph.get('kind'),routing):
             raise ValueError('История содержит неизвестный граф конвейера')
     branch=value.get('branch_ancestry')
+    ancestry=value.get('editor_ancestry')
+    if ancestry is not None:
+        from . import editor_ancestry, scene_editor_resume
+        if (not isinstance(ancestry,dict) or ancestry.get('project_id')!=project_id
+            or ancestry.get('scene_id')!=value.get('scene_id') or ancestry.get('head_id')!=revision.id
+            or routing.get('editor_regression_guard_method')!=scene_editor_resume.GUARD_METHOD):
+            raise ValueError('Редакторская история не связана с запуском')
+        editor_ancestry.verify_archive(ancestry,revisions)
     if source.get('branch_id') is not None:
         from .scene_branch_contract import METHOD as BRANCH_METHOD
         if (not isinstance(branch,dict) or branch.get('method')!=BRANCH_METHOD

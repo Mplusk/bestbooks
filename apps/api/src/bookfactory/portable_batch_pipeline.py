@@ -39,7 +39,7 @@ def verify(run, project_id, revisions, history):
         raise ValueError('Не найдено единственное намерение')
     intent = intents[0]; frozen = intent.get('intent', {}); initial = frozen.get('initial_source', {})
     original = revisions.get(initial.get('scene_revision_id')); revision = revisions.get(source.get('scene_revision_id'))
-    portable_scene_pipeline_intent.verify(intent, project_id, original)
+    portable_scene_pipeline_intent.verify(intent, project_id, original,revisions=revisions)
     initial_route = frozen.get('initial_routing', {})
     immutable = ('bindings', 'configuration', 'preset', 'sources', 'software_version', 'local_checkpoint_method',
                  'specialist_guard_method', 'lqe_resume_guard_method', 'review_extractor_guard_method',
