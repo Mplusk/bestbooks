@@ -310,7 +310,8 @@ def test_batch_release_postgres_migration_is_immutable(monkeypatch):
 
 from test_postgres_integration import postgres  # noqa:F401,E402
 
-@pytest.mark.parametrize('case',['pause_before_tick','pause_before_dispatch','pause_inflight','stale_inflight','unknown_inflight'])
+@pytest.mark.parametrize('case',['pause_before_tick','pause_before_dispatch','pause_inflight','stale_inflight','unknown_inflight',
+                                 'cancel_before_dispatch','cancel_inflight','cancel_unknown','cancel_after_checked'])
 def test_batch_campaign_pause_preserves_disclosure(postgres,monkeypatch,case):
     """Campaign pause never repeats a fenced synthetic reviewer request."""
     import copy,json
@@ -389,6 +390,51 @@ def test_batch_campaign_pause_preserves_disclosure(postgres,monkeypatch,case):
         with postgres.begin() as db:
             batch_disclosure.finish(db,'task',work['fence'],result=result,
                 raw_response=json.dumps(result['output'],ensure_ascii=False) if result else None,error=result is None)
+    if case.startswith('cancel_'):
+        from bookfactory import portable_batch_dispatch
+        first=None
+        if case!='cancel_before_dispatch':
+            first=claim(); assert first and first['ordinal']==1
+        if case=='cancel_after_checked':
+            finish(first,results[0])
+            second=claim(); assert second and second['ordinal']==2
+            finish(second,results[1])
+        with postgres() as db: campaigns.campaign_action('campaign','cancel',db)
+        assert claim() is None
+        with postgres() as db: campaigns.tick_campaigns(db)
+        if case in {'cancel_inflight','cancel_unknown'}:
+            with postgres() as db:
+                assert db.get(campaigns.Campaign,'campaign').status=='cancel_requested'
+                assert db.get(jobs.Run,'target').status=='waiting_disclosure'
+            finish(first,None if case=='cancel_unknown' else results[0])
+            with postgres() as db: campaigns.tick_campaigns(db)
+        with postgres() as db:
+            campaign=db.get(campaigns.Campaign,'campaign'); run=db.get(jobs.Run,'target')
+            task=db.get(batch_disclosure.BatchDisclosureTask,'task')
+            assert campaign.status=='cancelled'
+            assert run.status==('waiting_disclosure' if case=='cancel_unknown' else 'cancelled')
+            assert task.status==('unknown_remote_outcome' if case=='cancel_unknown' else
+                                'checked' if case=='cancel_after_checked' else 'paused_review')
+            wires=db.scalars(select(batch_disclosure.BatchDisclosureWire)
+                             .order_by(batch_disclosure.BatchDisclosureWire.ordinal,batch_disclosure.BatchDisclosureWire.kind)).all()
+            rows=db.scalars(select(batch_disclosure.BatchDisclosureResult).order_by(batch_disclosure.BatchDisclosureResult.ordinal)).all()
+            assert len(wires)==(0 if case=='cancel_before_dispatch' else 1 if case=='cancel_unknown' else 4 if case=='cancel_after_checked' else 2)
+            assert len(rows)==(2 if case=='cancel_after_checked' else 1 if case=='cancel_inflight' else 0)
+            intent=db.get(batch_disclosure.BatchDisclosureIntent,'intent')
+            portable=portable_batch_dispatch.capture(task,wires)
+            data={'id':intent.id,'project_id':intent.project_id,'snapshot':intent.snapshot,'snapshot_sha256':intent.snapshot_sha256}
+            assert not portable_batch_dispatch.verify(portable,data,[{'ordinal':r.ordinal,'result':r.result} for r in rows])['can_disclose']
+            assert all(r.result['transport']=='test' for r in rows)
+            if case=='cancel_unknown': assert 'неизвестен' in campaign.reason
+            assert db.get(literature.Scene,target['id']).accepted_revision_id is None
+        assert claim() is None
+        if case=='cancel_after_checked':
+            monkeypatch.setattr(batch_disclosure,'CONTEXT_TRANSFER_AVAILABLE',True)
+            monkeypatch.setattr(batch_disclosure,'inspect_live_evidence',lambda *_: {'intent_id':'intent','snapshot_sha256':literature.manifest_hash(snapshot)})
+            with postgres() as db:
+                with pytest.raises(ValueError,match='приостановлена или отменена'):
+                    batch_disclosure.prepare_limited_context(db,db.get(jobs.Run,'target'))
+        return
     if case=='pause_before_tick':
         pause(False)
         assert claim() is None

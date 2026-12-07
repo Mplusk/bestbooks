@@ -1315,6 +1315,21 @@ def finish_autopilot(db: Session, obj: Campaign):
     obj.reason = "Глава прошла аудит и принята автоматически по квалифицированному профилю."
 
 
+def _locked_waiting_disclosure(db, run):
+    """Return busy/task without waiting while campaign and run locks are held."""
+    if run.status!='waiting_disclosure': return False,None
+    from . import batch_disclosure
+    task_id=db.scalar(select(batch_disclosure.BatchDisclosureTask.id)
+        .join(batch_disclosure.BatchDisclosureIntent,
+              batch_disclosure.BatchDisclosureTask.intent_id==batch_disclosure.BatchDisclosureIntent.id)
+        .where(batch_disclosure.BatchDisclosureIntent.run_id==run.id))
+    if not task_id: return False,None
+    task=db.scalar(select(batch_disclosure.BatchDisclosureTask)
+        .where(batch_disclosure.BatchDisclosureTask.id==task_id)
+        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    return (not task or task.status=='running'),task
+
+
 def tick_campaigns(db: Session):
     """Called by the durable dispatcher. A row lock serializes actions and job creation."""
     ids = db.scalars(
@@ -1540,6 +1555,15 @@ def tick_campaigns(db: Session):
                 obj.status = "paused_provider"
                 obj.reason = "Запуск не найден"
             elif obj.status == "cancel_requested":
+                busy,task=_locked_waiting_disclosure(db,run)
+                if busy: continue
+                if task and task.status=='unknown_remote_outcome':
+                    obj.status='cancelled'
+                    obj.reason='Кампания отменена; исход отправленной проверки неизвестен, повтор запрещён.'
+                    db.commit()
+                    continue
+                if task and task.status=='queued':
+                    task.status,task.error,task.lease='paused_review','Кампания отменена',0
                 before = run.status
                 if run.status in ("running", "pause_requested", "cancel_requested"):
                     run.status = "cancel_requested"
@@ -1554,26 +1578,13 @@ def tick_campaigns(db: Session):
                 if run.status == "running":
                     run.status = "pause_requested"
                 elif run.status in ("queued", "waiting_retry", "waiting_disclosure"):
-                    if run.status == 'waiting_disclosure':
-                        from . import batch_disclosure
-                        task_id=db.scalar(select(batch_disclosure.BatchDisclosureTask.id)
-                            .join(batch_disclosure.BatchDisclosureIntent,
-                                  batch_disclosure.BatchDisclosureTask.intent_id==batch_disclosure.BatchDisclosureIntent.id)
-                            .where(batch_disclosure.BatchDisclosureIntent.run_id==run.id))
-                        if task_id:
-                            task=db.scalar(select(batch_disclosure.BatchDisclosureTask)
-                                .where(batch_disclosure.BatchDisclosureTask.id==task_id)
-                                .with_for_update(skip_locked=True).execution_options(populate_existing=True))
-                            # Never touch the run while an issued request holds
-                            # its durable source fence. A busy task may be in
-                            # the middle of acquiring that fence.
-                            if not task or task.status=='running':
-                                continue
-                            if task.status=='unknown_remote_outcome':
-                                obj.status='paused_provider'
-                                obj.reason='Неизвестен исход проверки контекста; автоматический повтор запрещён.'
-                                db.commit()
-                                continue
+                    busy,task=_locked_waiting_disclosure(db,run)
+                    if busy: continue
+                    if task and task.status=='unknown_remote_outcome':
+                        obj.status='paused_provider'
+                        obj.reason='Неизвестен исход проверки контекста; автоматический повтор запрещён.'
+                        db.commit()
+                        continue
                     run.status = "paused_user"
                     obj.status = "paused_user"
                 elif run.status == "succeeded":

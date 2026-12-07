@@ -234,7 +234,7 @@ def test_snapshot_rejects_changed_inputs(field):
 
 def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypatch):
     from sqlalchemy import select
-    from bookfactory import batch_draft_guard, batch_source_guard, jobs, providers
+    from bookfactory import batch_draft_guard, batch_source_guard, campaigns, jobs, providers
     # This fixture is SQLite and tests only the synthetic protocol. The real
     # PostgreSQL lock and triggers are verified separately, never implied here.
     monkeypatch.setattr(batch_source_guard, 'lock', lambda *_,**__: True)
@@ -260,6 +260,12 @@ def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypa
                        status='queued',stage=0,source=copy.deepcopy(current),steps=[],routing={'batch_draft':{
                            'cursor':1,'campaign_id':'c','pins':[copy.deepcopy(pin)]}})
         db.add_all([old,run]); db.flush()
+        db.add(campaigns.Chapter(id='chapter',project_id=project,book_id=book,title='Глава',order=0))
+        db.flush()
+        db.add(campaigns.Campaign(id='c',project_id=project,chapter_id='chapter',branch_id=branch,
+            request_key='test',body_hash='c'*64,scene_ids=[prior['id'],target['id']],kind='write',
+            instructions='',config_snapshot={'campaign_workflow_mode':'batch_draft'},cursor=1,job_id=run.id,status='running'))
+        db.flush()
         # Isolate intent binding/idempotency; campaign pin verification is not
         # simulated as a successful real review or a provider response.
         monkeypatch.setattr(batch_draft_guard, 'validate_campaign_pins', lambda *_: None)
@@ -316,6 +322,16 @@ def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypa
         candidate=batch_disclosure.prepare_limited_context(db,run)
         assert candidate['target_scene_id']==target['id'] and candidate['complete'] is True
         assert ''.join(section['text'] for section in candidate['sections'])==snapshot['previous_text']
+        campaign=db.get(campaigns.Campaign,'c'); campaign.status='cancel_requested'; db.flush()
+        with pytest.raises(ValueError,match='приостановлена или отменена'):
+            batch_disclosure.prepare_limited_context(db,run)
+        # A writer whose request already completed under the original fence
+        # may save that response even after cancellation was requested.
+        run.status='running';run.fence=1
+        db.add(batch_disclosure.BatchWriterFence(id='completed-fence',project_id=project,run_id=run.id,fence=1,status='completed'))
+        db.flush()
+        assert batch_disclosure.prepare_limited_context(db,run)==candidate
+        campaign.status='running';run.status='queued';db.flush()
         assert 'previous_scene' not in run.routing.get('writer_context',{}) or not run.routing['writer_context']['previous_scene']
         monkeypatch.setattr(batch_disclosure,'CONTEXT_TRANSFER_AVAILABLE',False)
         # Without the explicit test-only identity replacement, test-labelled
