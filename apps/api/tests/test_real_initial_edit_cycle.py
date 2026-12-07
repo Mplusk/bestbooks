@@ -50,7 +50,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
     scene=created['id']
     if case==96:
         with factory.begin() as db:
-            literature.save_ai_draft(db,project,scene,created['revision_id'],original,'openai')
+            literature.save_ai_draft(db,project,scene,created['revision_id'],original,None,revision_source='reviewed_edit')
     for kind in ('style','plan'):
         doc=client.post(P+f'/projects/{project}/documents',json={'kind':kind,'title':kind,'content':'Для теста'}).json()
         assert client.post(P+f'/projects/{project}/documents/{doc["id"]}/approve').status_code==200
