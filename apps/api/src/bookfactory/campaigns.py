@@ -1464,7 +1464,7 @@ def tick_campaigns(db: Session):
                             raise HTTPException(409, "Ревизия или квалификация изменились; вызов не выполнен")
                         from .batch_draft_guard import validate_routes
                         try:
-                            validate_routes(run)
+                            validate_routes(run,db=db) if branch_pipeline else validate_routes(run)
                         except ValueError as exc:
                             raise HTTPException(409, "Маршруты моделей не подтверждены; вызов не выполнен") from exc
                         if not branch_pipeline:

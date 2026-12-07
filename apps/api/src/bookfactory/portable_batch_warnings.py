@@ -6,6 +6,8 @@ from . import archive_evidence, batch_draft_guard, literature
 
 METHOD = 'batch-warning-history-v1'
 HISTORICAL_METHOD = 'batch-warning-history-v2'
+PIPELINE_METHOD = 'batch-warning-history-v3'
+HISTORICAL_PIPELINE_METHOD = 'batch-warning-history-v4'
 
 
 def _verify_literary_check(run, revision_id):
@@ -64,7 +66,10 @@ def capture(db, campaign):
             'report': {'id': report.id, 'project_id': report.project_id, 'scene_id': report.scene_id,
                        'revision_id': report.revision_id, 'status': report.status,
                        'coverage': copy.deepcopy(report.coverage), 'issues': copy.deepcopy(report.issues)}})
-    value = {'method': HISTORICAL_METHOD if historical else METHOD, 'campaign_id': campaign.id, 'project_id': campaign.project_id,
+    pipeline = any(isinstance(entry['run'].get('routing'), dict)
+                   and entry['run']['routing'].get('scene_pipeline') for entry in entries)
+    value = {'method': (HISTORICAL_PIPELINE_METHOD if historical else PIPELINE_METHOD) if pipeline
+                       else (HISTORICAL_METHOD if historical else METHOD), 'campaign_id': campaign.id, 'project_id': campaign.project_id,
              'chapter_id': campaign.chapter_id, 'branch_id': campaign.branch_id,
              'scene_ids': copy.deepcopy(campaign.scene_ids), 'cursor': campaign.cursor,
              'status': campaign.status, 'entries': entries, 'warnings': warnings}
@@ -82,14 +87,15 @@ def capture(db, campaign):
     return {'value': value, 'sha256': literature.manifest_hash(value)}
 
 
-def verify(bundle, project_id, revisions):
+def verify(bundle, project_id, revisions, history=None):
     if not isinstance(bundle, dict) or set(bundle) != {'value', 'sha256'} or not isinstance(bundle['value'], dict):
         raise ValueError('Повреждена история предупреждений')
     v = bundle['value']
-    if v.get('method') == HISTORICAL_METHOD:
-        return _verify_historical(bundle, project_id, revisions)
+    if v.get('method') in (HISTORICAL_METHOD, HISTORICAL_PIPELINE_METHOD):
+        return _verify_historical(bundle, project_id, revisions, history)
+    pipeline = v.get('method') == PIPELINE_METHOD
     if (set(v) != {'method','campaign_id','project_id','chapter_id','branch_id','scene_ids','cursor','status','entries','warnings'}
-        or v['method'] != METHOD or v['project_id'] != project_id or v['status'] != 'needs_audit'
+        or v['method'] not in (METHOD, PIPELINE_METHOD) or v['project_id'] != project_id or v['status'] != 'needs_audit'
         or any(not isinstance(v[k], str) or not v[k] for k in ('campaign_id','project_id','chapter_id','branch_id'))
         or not isinstance(v['scene_ids'], list) or not v['scene_ids']
         or any(not isinstance(s, str) or not s for s in v['scene_ids'])
@@ -132,14 +138,20 @@ def verify(bundle, project_id, revisions):
             SimpleNamespace(**head), revision, SimpleNamespace(**run), SimpleNamespace(**report), run.get('source')):
             raise ValueError('Изменились исходные доказательства')
         run_obj = SimpleNamespace(**run)
-        batch_draft_guard.validate_routes(run_obj)
-        if (uncertain_campaign_run(run_obj) or not provider_steps_verified(run_obj)
-            or not independent_review_evidence(run_obj.steps)):
-            raise ValueError('Не подтверждены исходные модели')
+        if pipeline:
+            from .portable_batch_pipeline import verify as verify_pipeline
+            verify_pipeline(run, project_id, revisions, history)
+            if uncertain_campaign_run(run_obj):
+                raise ValueError('Не подтверждены исходные модели')
+        else:
+            batch_draft_guard.validate_routes(run_obj)
+            if (uncertain_campaign_run(run_obj) or not provider_steps_verified(run_obj)
+                or not independent_review_evidence(run_obj.steps)):
+                raise ValueError('Не подтверждены исходные модели')
         _verify_literary_check(run_obj, revision.id)
         for step in run_obj.steps:
             role = step.get('role')
-            if role == 'final_validate':
+            if role == 'final_validate' or (pipeline and role == 'scene_local_preflight'):
                 continue
             if role == 'quality_verifier':
                 role = run_obj.routing.get('quality_verifier_role')
@@ -169,7 +181,7 @@ def verify(bundle, project_id, revisions):
     return True
 
 
-def _verify_historical(bundle, project_id, revisions):
+def _verify_historical(bundle, project_id, revisions, history=None):
     """Verify historical pins; retain a stopped request only as unverified data."""
     v = bundle['value']
     keys = {'method','campaign_id','project_id','chapter_id','branch_id','scene_ids','cursor',
@@ -188,8 +200,9 @@ def _verify_historical(bundle, project_id, revisions):
     archive_evidence.check_sensitive(v)
     if v['cursor']:
         old = {key: copy.deepcopy(v[key]) for key in ('campaign_id','project_id','chapter_id','branch_id','cursor','entries','warnings')}
-        old.update(method=METHOD, scene_ids=v['scene_ids'][:v['cursor']], status='needs_audit')
-        verify({'value':old,'sha256':literature.manifest_hash(old)}, project_id, revisions)
+        old.update(method=PIPELINE_METHOD if v.get('method') == HISTORICAL_PIPELINE_METHOD else METHOD,
+                   scene_ids=v['scene_ids'][:v['cursor']], status='needs_audit')
+        verify({'value':old,'sha256':literature.manifest_hash(old)}, project_id, revisions, history)
     elif v['warnings']:
         raise ValueError('Предупреждения не связаны с проверенными сценами')
     pending = v['unfinished_run']
