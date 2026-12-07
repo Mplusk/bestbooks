@@ -319,7 +319,7 @@ def test_v2_paused_origin_with_prior_attempt_is_not_transferred(trace_job,monkey
         assert not s.scalar(select(scene_resume.SceneResumeIntent.id))
 
 
-@pytest.mark.parametrize('failure',[None,'auto_cache','auto_unknown','auto_unproven','receipt','apply','style_receipt','style_apply','style_transport',
+@pytest.mark.parametrize('failure',[None,'auto_cache','auto_unknown','auto_unproven','auto_builder_mismatch','auto_changed_profile','receipt','apply','style_receipt','style_apply','style_transport',
                                    'deferred_final','deferred_final_save','deferred_final_config','deferred_final_tamper'])
 def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatch,v2_real_migrations,failure,tmp_path):
     if not os.getenv('BOOKFACTORY_TEST_POSTGRES'): pytest.skip('Требуется PostgreSQL с защитой 0079')
@@ -438,7 +438,7 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
             assert proof and proof['record']['transport']=='test' and proof['stage_index']==2
             altered=copy.deepcopy(run.steps);altered[2]['output']['summary']='tampered';run.steps=altered
             assert review_v2_evidence.continuity(s,run) is None
-        if failure in {'auto_cache','auto_unknown','auto_unproven'}:
+        if failure in {'auto_cache','auto_unknown','auto_unproven','auto_builder_mismatch','auto_changed_profile'}:
             monkeypatch.setattr(scene_stage_evidence,'receipt_in_transaction',original_receipt)
             # Fixture only: allow an isolated run to reach succeeded; all model receipts remain test.
             def synthetic_final(db,project_id,scene_id,revision_id,source,steps,run):
@@ -468,6 +468,14 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
                         steps=[{'role':'style_reviewer','status':'unknown_remote_outcome'}]))
             if failure=='auto_unproven':
                 monkeypatch.setattr(scene_writer_provenance,'provider_receipt',actual_provider_receipt)
+            if failure=='auto_builder_mismatch':
+                from bookfactory import stage_checkpoints
+                monkeypatch.setattr(stage_checkpoints,'review_request_contract_hash',lambda:'f'*64)
+            if failure=='auto_changed_profile':
+                with factory.begin() as s:
+                    s.get(providers.Connection,connection).generation+=1
+            with factory() as s:
+                before_run_ids=set(s.scalars(select(jobs.Run.id)))
             from bookfactory import scene_resume as resume_module
             original_helper=resume_module._resume_guarded_continuity
             helper_calls=[]
@@ -478,9 +486,10 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
                     helper_calls.append(type(exc).__name__+': '+str(exc));raise
             monkeypatch.setattr(resume_module,'_resume_guarded_continuity',helper_trace)
             response=client.post(P+'/jobs',json=body,headers={'Idempotency-Key':'auto-guarded'})
-            if failure in {'auto_unknown','auto_unproven'}:
-                assert response.status_code==409,response.text
+            if failure in {'auto_unknown','auto_unproven','auto_builder_mismatch','auto_changed_profile'}:
+                assert response.status_code==409,(response.text,helper_calls)
                 assert len(calls)==previous_calls
+                with factory() as s: assert set(s.scalars(select(jobs.Run.id)))==before_run_ids
                 return
             assert response.status_code==202,(response.text,helper_calls)
             assert helper_calls==['entered'],helper_calls

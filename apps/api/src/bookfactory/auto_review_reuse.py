@@ -1,6 +1,6 @@
 """Opt-in matching review reuse, before any new extraction or model call.
 
-Only legacy main-branch review with explicit book/revision pins is supported.
+Only main-branch review with explicit book/revision pins is supported.
 All candidate execution and fresh Validation materialization remain in the
 existing review reuse protocol; no checkpoint output is applied here.
 """
@@ -102,6 +102,8 @@ def queue_auto_review(db, data, key):
             link_ok=bool(row and row.project_id==data.project_id and value.get('scene_id')==data.scene_id
                 and row.origin_run_id==existing.retry_of and row.target_stage==3
                 and value.get('version')=='scene-resume-continuity-v1' and value.get('run_id')==existing.id
+                and value.get('project_id')==data.project_id and value.get('origin_run_id')==existing.retry_of
+                and value.get('target_stage')==3 and value.get('body_hash')==body_hash
                 and value.get('key_hash')==hashlib.sha256(key.encode()).hexdigest()
                 and literature.manifest_hash(value)==row.intent_hash)
         if (existing.body_hash!=body_hash or existing.scene_id!=data.scene_id or existing.kind!='review'
