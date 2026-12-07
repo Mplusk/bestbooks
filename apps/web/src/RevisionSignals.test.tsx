@@ -21,13 +21,13 @@ function setup(response:unknown=impact(), latest={id:'s',revision_id:'b',text:ne
 it('compares the exact parent and verifies latest revision without calling a model', async ()=>{
   const paths=setup(); renderView(); fireEvent.click(screen.getByText('Сравнить с предыдущей версией'));
   expect(await screen.findByText(/Отрицания/)).toBeTruthy();
-  expect(screen.queryByText(/Две независимые модели согласились/)).toBeNull();
+  expect(screen.queryByText(/Две независимые модели не обнаружили значимых изменений в фактах/)).toBeNull();
   expect(paths).toEqual(['/api/v1/projects/p/scenes/s/revisions','/api/v1/projects/p/scenes/s/revision-impact?before_revision_id=a&after_revision_id=b','/api/v1/projects/p/scenes/s']);
 });
 it('shows semantic agreement only when the server verifies the exact saved pair',async()=>{
   setup({...impact(), automatic_comparison:'no_difference_supported'});
   renderView(); fireEvent.click(screen.getByText('Сравнить с предыдущей версией'));
-  expect(await screen.findByText(/Две независимые модели согласились/)).toBeTruthy();
+  expect(await screen.findByText(/Две независимые модели не обнаружили значимых изменений в фактах/)).toBeTruthy();
 });
 it('discards mismatched quotation and later changed revision', async ()=>{
   const invalid=impact(); invalid.semantic_signals.signals[0].before_evidence[0].quote='да';

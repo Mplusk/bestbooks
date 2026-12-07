@@ -105,10 +105,13 @@ def _automatic_comparison(db, project_id, scene_id, before_id, after_id):
         if status in {'queued', 'running', 'unknown_remote_outcome', 'failed', 'stale'}:
             return status
         result = comparison['result']
-        if status == 'succeeded' and isinstance(result, dict) and result.get('method') == NO_DIFF_METHOD:
-            items = result.get('items')
-            if isinstance(items, list) and len(items) == 1 and items[0].get('agreement') == 'no_difference_supported_by_two_models':
-                return 'no_difference_supported'
+        if status == 'succeeded' and isinstance(result, dict) and result.get('method') == 'semantic-fact-advisory-v1':
+            assessment = result.get('assessment')
+            if isinstance(assessment, dict) and assessment.get('method') == NO_DIFF_METHOD:
+                items = assessment.get('items')
+                if (isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict)
+                        and items[0].get('agreement') == 'no_difference_supported_by_two_models'):
+                    return 'no_difference_supported'
     except (HTTPException, ValueError, TypeError, KeyError, AttributeError):
         return 'unconfirmed'
     return 'unconfirmed'

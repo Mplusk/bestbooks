@@ -10,7 +10,7 @@ const automaticStatuses: Record<string, string> = {
   queued:'Независимое сравнение смысла в очереди.', running:'Две модели проверяют влияние правки на смысл.',
   failed:'Независимое сравнение завершилось ошибкой.', unknown_remote_outcome:'Исход независимого сравнения неизвестен.',
   stale:'Данные независимого сравнения устарели.', unconfirmed:'Независимое сравнение не подтвердило вывод.',
-  no_difference_supported:'Две независимые модели согласились, что проверенный фрагмент сохранил смысл.',
+  no_difference_supported:'Две независимые модели не обнаружили значимых изменений в фактах проверенного фрагмента.',
 };
 const labels:Record<string,string> = {negation:'Отрицания', intention:'Намерения', knowledge:'Знания и предположения', time:'Время', number:'Числа', dialogue:'Прямая речь'};
 const object = (v:unknown): v is Record<string,unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
