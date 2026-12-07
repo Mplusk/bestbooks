@@ -17,12 +17,12 @@ from test_scene_resume import v2_real_migrations  # noqa:F401
 from test_lqe_regression import passing_review
 
 
-@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,8,9,10,11,12,13])
+@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,8,9,10,11,12,13])
 def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target,request):
     case=target
-    guarded=70<=target<=97
+    guarded=70<=target<=99
     if guarded:
-        target=7 if case<=79 or case in {94,96,97} else 13 if case==95 else 12 if case>=86 else case-72
+        target=7 if case<=79 or case==94 or case>=96 else 13 if case==95 else 12 if case>=86 else case-72
         if trace_job[1].kw['bind'].dialect.name!='postgresql': pytest.skip('requires PostgreSQL triggers')
     if target==7 or guarded:
         request.getfixturevalue('v2_real_migrations')
@@ -45,10 +45,10 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
               'За окном медленно просыпался сад, и солнечный луч скользнул по старой дорожке. '
               'Почтальон поправил сумку и прислушался к тихому шороху листьев у ворот.')
     candidate=original.replace('маленький фонарь','фонарь')
-    initial=original.replace('старой дорожке','узкой дорожке') if case in {96,97} else original
+    initial=original.replace('старой дорожке','узкой дорожке') if case>=96 else original
     created=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Правка','text':initial}).json()
     scene=created['id']
-    if case in {96,97}:
+    if case>=96:
         with factory.begin() as db:
             literature.save_ai_draft(db,project,scene,created['revision_id'],original,None,revision_source='reviewed_edit')
     for kind in ('style','plan'):
@@ -63,7 +63,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
     if guarded:
         from bookfactory import scene_editor_resume
         monkeypatch.setattr(scene_editor_resume,'ENABLED',case!=94)
-        if case==97:
+        if case>=97:
             monkeypatch.setattr(scene_editor_resume,'ORIGINAL_AVAILABLE',True)
     if case>=80:
         # Diagnostic names and exception types only; all transport is synthetic.
@@ -118,7 +118,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             elif model=='regression':
                 pair=json.loads(payload); label='A' if pair['versions']['A']==candidate else 'B'
                 output=passing_review(pair,label)
-            elif len(calls) in ({2,3,10,11} if case==97 else {2,3,9,10}):
+            elif len(calls) in ({2,3,10,11} if case>=97 else {2,3,9,10}):
                 findings=([{'severity':'major','category':'STYLE','quote':'маленький фонарь',
                     'message':'Лишнее определение ослабляет ритм','suggestion':'Убрать определение'}] if len(calls)==3 else [])
                 output={'findings':findings,'summary':'Проверка','extraction_span_assessments':[{'span_id':'S1',
@@ -155,7 +155,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
         assert client.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
         return
     assert client.post(P+f'/jobs/{run_id}/pause').status_code==200
-    if case in {96,97}:
+    if case>=96:
         from bookfactory import scene_editor_resume
         with factory() as db:
             run=db.get(jobs.Run,run_id)
@@ -219,6 +219,21 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                 assert run.status=='paused_review' and 'не поддерживается' in run.error
             assert calls.count('regression')==1
         else:
+            if case in {98,99}:
+                assert client.post(P+f'/jobs/{run_id}/pause').status_code==200
+                if case==99:
+                    with factory.begin() as db:
+                        current=db.get(jobs.Run,run_id); changed=copy.deepcopy(current.steps)
+                        changed[-1]['regression']['comparisons'][0]['reviewer']='forged'
+                        current.steps=changed
+                    assert not client.get(P+f'/jobs/{run_id}/resume-here').json()['available']
+                    assert client.post(P+f'/jobs/{run_id}/resume').status_code==409
+                    assert calls.count('regression')==1
+                    return
+                preview=client.get(P+f'/jobs/{run_id}/resume-here')
+                assert preview.status_code==200 and preview.json()['available'],preview.text
+                resumed=client.post(P+f'/jobs/{run_id}/resume-here/8',headers={'Idempotency-Key':'resume-original'})
+                assert resumed.status_code==202,resumed.text
             for _ in range(7):
                 jobs.execute.run(run_id)
                 with factory() as db:
