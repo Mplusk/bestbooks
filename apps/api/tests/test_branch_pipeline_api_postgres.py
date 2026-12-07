@@ -17,7 +17,7 @@ from test_style_confirmation_journal_postgres import install
 
 
 @pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'), reason='PostgreSQL required')
-@pytest.mark.parametrize('scenario', ['complete', 'extra', 'cancel', 'guided', 'semi_auto', 'writer_resume'])
+@pytest.mark.parametrize('scenario', ['complete', 'extra', 'cancel', 'guided', 'semi_auto', 'writer_resume', 'writer_resume_stale', 'writer_resume_unknown'])
 def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, monkeypatch, tmp_path, scenario):
     client, factory, project, _, old_id, _ = trace_job
     install(factory, monkeypatch)
@@ -63,7 +63,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         roles = {'writer': 'glm-5.3', 'extractor': 'glm-5.3-flash',
                  'continuity_reviewer': 'deepseek-v4-pro', 'style_reviewer': 'glm-5.3',
                  'literary_critic': 'kimi-k3.1-pro'}
-        if scenario == 'writer_resume':
+        if scenario.startswith('writer_resume'):
             roles['style_reviewer'] = 'extra-expert'
         if scenario == 'extra':
             roles['plot_expert'] = 'extra-expert'
@@ -117,7 +117,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         assert 'specialists' not in run.routing
         assert scene_pipeline_intent.valid(db, run)
         intent = db.query(scene_pipeline_intent.ScenePipelineIntent).filter_by(run_id=run.id).one()
-        if scenario != 'writer_resume':
+        if not scenario.startswith('writer_resume'):
             assert intent.intent['self_style_candidate_method'] == 'style-self-candidate-v1'
         run_id = run.id
 
@@ -157,7 +157,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             return Result(output, model, 'fixture')
         def close(self): pass
     monkeypatch.setattr(jobs, 'adapter', lambda _: Transport())
-    if scenario == 'writer_resume':
+    if scenario.startswith('writer_resume'):
         from bookfactory import scene_resume
         monkeypatch.setattr(scene_resume, 'ENABLED', True)
         jobs.execute.run(run_id)
@@ -175,8 +175,29 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             assert new.source['branch_id'] == branch_id
             assert new.routing['sequence'][0] == 'scene_local_preflight'
             assert scene_pipeline_intent.valid(db, new)
+        if scenario == 'writer_resume_stale':
+            with factory.begin() as db:
+                db.get(literature.Project, project).title = 'Изменённый источник'
+            jobs.execute.run(resumed)
+            with factory() as db:
+                state = db.get(jobs.Run, resumed)
+                assert state.status in {'paused_stale', 'paused_review'}, (state.status, state.error)
+            assert calls == ['glm-5.3']
+            return
         jobs.execute.run(resumed)
         assert calls == ['glm-5.3']
+        if scenario == 'writer_resume_unknown':
+            from fastapi import HTTPException
+            monkeypatch.setattr(literature, 'save_ai_extractions',
+                lambda *_a, **_kw: (_ for _ in ()).throw(HTTPException(409, 'synthetic rollback')))
+            jobs.execute.run(resumed)
+            with factory() as db:
+                state = db.get(jobs.Run, resumed)
+                assert state.status == 'unknown_remote_outcome', (state.status, state.error)
+            assert calls == ['glm-5.3', 'glm-5.3-flash']
+            jobs.execute.run(resumed)
+            assert calls == ['glm-5.3', 'glm-5.3-flash']
+            return
         import sys
         failures = []
         previous_trace = sys.gettrace()
@@ -206,6 +227,22 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         assert calls == ['glm-5.3', 'glm-5.3-flash', 'deepseek-v4-pro', 'extra-expert']
         archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
         assert archive.status_code == 200, archive.text
+        from bookfactory.archive_full import Archive, validate_archive
+        for tamper in ('writer', 'branch'):
+            with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+                altered = Archive.model_validate_json(zipped.read('project.json'))
+            if tamper == 'writer':
+                evidence = next(item for item in altered.history if item.kind == 'scene_stage_evidence'
+                    and item.data.get('archived_scene_stage_evidence', {}).get('run_id') == run_id
+                    and any(entry.get('kind') == 'transition' for entry in item.data['archived_scene_stage_evidence'].get('entries', [])))
+                receipt = next(entry for entry in evidence.data['archived_scene_stage_evidence']['entries'] if entry.get('kind') == 'receipt')
+                receipt['data']['response']['actual_model'] = 'forged'
+            else:
+                original = next(item for item in altered.history if item.kind == 'scene_pipeline_intent'
+                    and item.data['archived_scene_pipeline_intent']['run_id'] == run_id)
+                original.data['archived_scene_pipeline_intent']['intent']['branch_ancestry']['branch_id'] = 'forged'
+            with pytest.raises(ValueError):
+                validate_archive(altered, allow_original_canon=True)
         from test_restore_original_ids import client_for, post_archive
         restored, engine = client_for(tmp_path / 'branch-writer-resume.db')
         try:
