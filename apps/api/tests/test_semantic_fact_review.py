@@ -331,6 +331,31 @@ def test_unknown_semantic_release_requires_explicit_attestation(site):
             db.delete(row); db.flush()
 
 
+def test_semantic_release_migration_is_immutable(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine
+    from sqlalchemy.exc import DBAPIError
+    path=Path(__file__).parents[1]/'alembic'/'versions'/'0072_semantic_pair_barrier.py'
+    spec=importlib.util.spec_from_file_location('semantic_release_migration',path)
+    migration=importlib.util.module_from_spec(spec); spec.loader.exec_module(migration)
+    engine=create_engine('sqlite://')
+    try:
+        with engine.begin() as conn:
+            conn.exec_driver_sql('CREATE TABLE literature_projects (id varchar(36) primary key)')
+            conn.exec_driver_sql('CREATE TABLE semantic_pair_tasks (id varchar(36) primary key)')
+            monkeypatch.setattr(migration,'op',Operations(MigrationContext.configure(conn)))
+            migration.upgrade()
+            conn.exec_driver_sql("INSERT INTO semantic_pair_releases (id,project_id,task_id,fence,attestation,created_at) VALUES ('r','p','t',1,'confirmed',1)")
+            with pytest.raises(DBAPIError): conn.exec_driver_sql("UPDATE semantic_pair_releases SET fence=2 WHERE id='r'")
+            with pytest.raises(DBAPIError): conn.exec_driver_sql("DELETE FROM semantic_pair_releases WHERE id='r'")
+            with pytest.raises(RuntimeError,match='Cannot discard'): migration.downgrade()
+    finally:
+        engine.dispose()
+
+
 def test_synthetic_fact_job_survives_two_archives_inertly(tmp_path,monkeypatch):
     import io,json,zipfile
     from sqlalchemy import select
