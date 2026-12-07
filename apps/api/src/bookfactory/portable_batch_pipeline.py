@@ -23,7 +23,9 @@ def verify(run, project_id, revisions, history):
         or source.get('scene_id') != run.get('scene_id')):
         raise ValueError('Источник пакетного запуска повреждён')
     sequence = ['writer', ROLE, 'extractor', 'continuity_reviewer', 'style_reviewer', 'quality', 'quality_verifier']
-    if routing.get('sequence') != sequence or routing.get('specialists'):
+    if (routing.get('sequence') != sequence or routing.get('specialists')
+        or len(steps) != len(sequence) + 1
+        or [step.get('role') if isinstance(step, dict) else None for step in steps] != [*sequence, 'final_validate']):
         raise ValueError('История содержит неподдерживаемые проходы или правки')
     def bundles(kind, field):
         return [h.data.get(field) for h in history if h.kind == kind and isinstance(h.data, dict)
@@ -96,16 +98,29 @@ def verify(run, project_id, revisions, history):
         if len(matches) != 1 or len(receipts) != 1 or receipts[0].get('response', {}).get('transport') != 'provider':
             raise ValueError('Нет ответа реального транспорта')
         step = matches[0]; by_role[role_name] = step
+        if (step.get('status') != 'succeeded' or step.get('stage_index') != sequence.index(role_name)
+            or step.get('fallback_index') is not None):
+            raise ValueError('Нарушена история выполненного этапа')
         if role_name == 'writer':
-            raw = receipts[0]['response']; transitions = entries(w, 'transition')
-            if (len(transitions) != 1 or step.get('output') != raw.get('raw_response')
+            raw = receipts[0]['response']; transitions = entries(w, 'transition'); plans = entries(w, 'plan')
+            if (len(transitions) != 1 or len(plans) != 1 or step.get('output') != raw.get('raw_response')
                 or step.get('result_revision_id') != revision.id
+                or step.get('revision_id') != original.id or step.get('target_revision_id') != original.id
+                or step.get('source_manifest_hash') != literature.manifest_hash(initial)
+                or any(step.get(a) != plans[0].get(b) for a, b in
+                       (('source_hash', 'request_hash'), ('prompt_sha256', 'prompt_hash'), ('schema_sha256', 'schema_hash')))
                 or any(step.get(k) != raw.get(k) for k in ('provider','model','actual_model','transport','response_id'))):
                 raise ValueError('Писатель не связан с квитанцией')
         else:
             results = entries(selected[role_name], result_kind[role_name])
             if len(results) != 1 or results[0].get('record') != step:
                 raise ValueError('Результат не связан с квитанцией этапа')
+        route_role = routing.get('quality_verifier_role') if role_name == 'quality_verifier' else role_name
+        if role_name == 'quality' and step.get('reviewer_role'):
+            route_role = step['reviewer_role']
+        if not isinstance(route_role, str) or not scene_step_identity(
+                type('FrozenRun', (), {'routing': routing})(), route_role, step):
+            raise ValueError('Фактическая модель не связана с маршрутом')
     style_results = entries(s, 'review_result')
     confirmed = style_results[0] if style_results else None
     tasks = bundles('style_confirmation', 'archived_style_confirmation')

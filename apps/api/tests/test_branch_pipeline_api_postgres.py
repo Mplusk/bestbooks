@@ -17,7 +17,7 @@ from test_style_confirmation_journal_postgres import install
 
 
 @pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'), reason='PostgreSQL required')
-@pytest.mark.parametrize('scenario', ['complete', 'extra', 'cancel', 'guided', 'semi_auto'])
+@pytest.mark.parametrize('scenario', ['complete', 'extra', 'cancel', 'guided', 'semi_auto', 'portable_synthetic'])
 def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, monkeypatch, tmp_path, scenario):
     client, factory, project, _, old_id, _ = trace_job
     install(factory, monkeypatch)
@@ -146,6 +146,11 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                     'input_hash': body['input_hash'], 'coverage': 'COMPLETE', 'findings': [], 'omissions': []})
             elif model == 'glm-5.3-flash':
                 output = json.dumps({'facts': []})
+            elif schema and 'coverage' in schema.get('properties', {}):
+                from bookfactory.lqe_metrics import KEYS
+                output = json.dumps({'spelling': 'CLEAR', 'punctuation': 'CLEAR', 'contradictions': 'CLEAR',
+                    'coverage': [{'criterion': k, 'status': 'CHECKED', 'quote': 'Кот у окна.', 'reason': 'Тест'}
+                                 for k in KEYS], 'findings': []}, ensure_ascii=False)
             elif model == 'deepseek-v4-pro':
                 output = json.dumps({'findings': [], 'summary': 'Тест',
                     'extraction_coverage': {'status': 'PASS', 'reason': 'Тест'},
@@ -184,6 +189,28 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         assert next(row for row in rows if row.kind == 'raw').data['transport'] == 'test'
         assert db.get(jobs.Run, run_id).status == 'paused_review'
     assert calls.count('kimi-k3.1-pro') == 1
+    if scenario == 'portable_synthetic':
+        # Explicit test-only relaxation lets synthetic journal rows reach the
+        # later stages. Their transport remains test, so they cannot qualify.
+        from bookfactory import style_confirmation_apply
+        from bookfactory.portable_style_confirmation import capture as capture_confirmation
+        def synthetic_bundle(db, task, revision):
+            rows = db.scalars(select(style_confirmation_journal.StyleConfirmationEvidence).where(
+                style_confirmation_journal.StyleConfirmationEvidence.task_id == task.id)).all()
+            return capture_confirmation(task, rows, None, revision)
+        monkeypatch.setattr(style_confirmation_apply, '_bundle', synthetic_bundle)
+        with factory.begin() as db:
+            style_confirmation_apply.apply(db, confirmations[0])
+        for expected_stage in (6, 7):
+            jobs.execute.run(run_id)
+            with factory() as db:
+                current = db.get(jobs.Run, run_id)
+                assert current.stage == expected_stage, (current.status, current.error, current.stage, calls)
+        with factory() as db:
+            assert all(step.get('transport') in (None, 'local', 'test') for step in db.get(jobs.Run, run_id).steps)
+        archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
+        assert archive.status_code == 200, archive.text
+        return
     if scenario in ('guided', 'semi_auto'):
         return  # The intentionally paused campaign has no completed warning archive yet.
     archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
