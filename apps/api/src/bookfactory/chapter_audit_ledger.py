@@ -181,13 +181,13 @@ def verify_live(db, audit):
 
 
 def verify_literary_live(db, audit):
-    """Verify a narrow, unsegmented live LQE journal; never grants reuse.
+    """Verify a narrow live LQE journal; never grants reuse.
 
     Old reports, mocked or unknown transports, unresolved aliases, retries,
-    passage identifiers and segmented reports fail closed in this first
-    verifier. Archived journals are inert and cannot satisfy this live check.
+    passage identifiers and any retries fail closed. Segments without retries
+    are reconstructed in order. Archived journals cannot satisfy this check.
     """
-    from . import independent_audits, lqe_chapters
+    from . import independent_audits, lqe_chapters, lqe_segments
     from .campaigns import chapter
     from .lqe_quality import InvalidQuote
 
@@ -207,15 +207,7 @@ def verify_literary_live(db, audit):
     expected_payload = json.dumps(expected_body, ensure_ascii=False, separators=(',', ':'))
     expected_schema = lqe_chapters.provider_schema(manifest['schema'], len(manifest['scenes']))
     seen = set()
-    for phase, route, report, expected_model in (
-        ('primary', audit.binding, audit.primary_report, primary),
-        ('verification', audit.verification_binding, audit.verification_report, secondary),
-    ):
-        if (route.get('provider') not in {'openai', 'ollama', 'deepseek', 'gigachat'}
-            or route.get('quote_protocol') or not isinstance(report, dict)
-            or 'segments' in report or 'first_invalid' in report or 'retry_instruction' in report):
-            raise ValueError('Unsupported literary audit evidence')
-        raw = report.get('output')
+    def verify_step(phase, route, raw, expected_model, instruction, payload, schema):
         fence = raw.get('_ledger_fence') if isinstance(raw, dict) else None
         if type(fence) is not int or fence in seen:
             raise ValueError('Missing literary audit attempt')
@@ -231,8 +223,8 @@ def verify_literary_live(db, audit):
                 for row in rows)
             or p.get('version') != 1 or p.get('audit_id') != audit.id or p.get('project_id') != audit.project_id
             or p.get('fence') != fence or p.get('phase') != phase or p.get('manifest') != manifest
-            or p.get('binding') != route or p.get('instruction') != manifest['system']
-            or p.get('payload') != expected_payload or p.get('schema') != expected_schema
+            or p.get('binding') != route or p.get('instruction') != instruction
+            or p.get('payload') != payload or p.get('schema') != schema
             or type(p.get('output_limit')) is not int or p['output_limit'] <= 0
             or not provider_transport(p.get('transport'))
             or r.get('version') != 1 or r.get('plan_id') != plan.id
@@ -245,12 +237,44 @@ def verify_literary_live(db, audit):
             parsed = lqe_chapters.ChapterQuality.model_validate_json(r['response_text']).model_dump()
             if parsed != {key: value for key, value in raw.items() if not key.startswith('_')}:
                 raise ValueError('Literary output differs from receipt')
-            recomputed = lqe_chapters.assess(manifest, raw)
-            saved = {key: value for key, value in report.items() if key != 'independent_review_method'}
-            if recomputed != saved or recomputed['quality']['blockers']:
-                raise ValueError('Literary assessment changed')
         except (KeyError, TypeError, InvalidQuote) as exc:
             raise ValueError('Invalid literary audit receipt') from exc
+
+    for phase, route, report, expected_model in (
+        ('primary', audit.binding, audit.primary_report, primary),
+        ('verification', audit.verification_binding, audit.verification_report, secondary),
+    ):
+        if (route.get('provider') not in {'openai', 'ollama', 'deepseek', 'gigachat'}
+            or route.get('quote_protocol') or not isinstance(report, dict)
+            or 'first_invalid' in report or 'retry_instruction' in report):
+            raise ValueError('Unsupported literary audit evidence')
+        saved = {key: value for key, value in report.items() if key != 'independent_review_method'}
+        try:
+            if 'segments' not in report:
+                raw = report.get('output')
+                verify_step(phase, route, raw, expected_model, manifest['system'], expected_payload, expected_schema)
+                recomputed = lqe_chapters.assess(manifest, raw)
+            else:
+                segments, synthesis = report['segments'], report.get('synthesis')
+                if (not isinstance(segments, list) or len(segments) != len(manifest['scenes'])
+                    or not isinstance(synthesis, dict) or len(segments) < 2):
+                    raise ValueError('Incomplete literary segments')
+                previous = []
+                for step in [*segments, synthesis]:
+                    if not isinstance(step, dict) or 'first_invalid' in step:
+                        raise ValueError('Unsupported literary retry')
+                    instruction, body = lqe_segments.request(manifest, previous)
+                    payload = json.dumps(body, ensure_ascii=False, separators=(',', ':'))
+                    verify_step(phase, route, step.get('output'), expected_model,
+                                instruction, payload, manifest['schema'])
+                    if len(previous) < len(segments):
+                        previous.append(step)
+                recomputed = lqe_segments.combine(manifest, segments, synthesis,
+                    audit.primary_report if phase == 'verification' else None)
+            if recomputed != saved or recomputed['quality']['blockers']:
+                raise ValueError('Literary assessment changed')
+        except (KeyError, TypeError, AttributeError, InvalidQuote) as exc:
+            raise ValueError('Invalid literary assessment') from exc
     return {'method': 'live-literary-ledger-v1', 'audit_id': audit.id,
             'manifest_sha256': audit.manifest_sha256, 'fences': sorted(seen),
             'can_reuse_checks': False}
