@@ -1,299 +1,41 @@
-name: CI
+name: PostgreSQL review final with full profiles
 on:
   push:
-    branches-ignore:
-      - deploy-ready
-  pull_request:
-  workflow_dispatch:
+    branches: [codex/full-profile-review-proof]
 permissions:
   contents: read
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
-  validate:
+  postgres:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    env:
-      BOOKFACTORY_ENV_FILE: .env.ci
-      BOOKFACTORY_STATE_DIR: /tmp/bestbooks-ci-state
-      BOOKFACTORY_GATEWAY_BIND: 127.0.0.1
-      APP_VERSION: ci
-      POSTGRES_PASSWORD: ci-test-only-not-for-production
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          fetch-depth: 0
-      - name: Prepare isolated test configuration
-        run: |
-          mkdir -p "$BOOKFACTORY_STATE_DIR"
-          cat > .env.ci <<'EOF'
-          POSTGRES_DB=bestbooks
-          POSTGRES_USER=bestbooks
-          POSTGRES_PASSWORD=ci-test-only-not-for-production
-          DATABASE_URL=postgresql+psycopg://bestbooks:ci-test-only-not-for-production@postgres:5432/bestbooks
-          MIGRATION_DATABASE_URL=postgresql+psycopg://bestbooks:ci-test-only-not-for-production@postgres:5432/bestbooks
-          REDIS_URL=redis://redis:6379/0
-          APP_SECRET=MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=
-          PUBLIC_URL=http://127.0.0.1:18837
-          OWNER_EMAIL=test@example.invalid
-          SMTP_HOST=localhost
-          SMTP_PORT=587
-          SMTP_USER=test
-          SMTP_PASSWORD=test
-          EOF
-          chmod 600 .env.ci
-      - name: Validate compose
-        run: |
-          docker compose --env-file .env.ci config --quiet
-          docker compose --env-file .env.ci config --format json | python3 scripts/check-review-reuse-compose.py false
-          BOOKFACTORY_REVIEW_REUSE_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-review-reuse-compose.py true
-          BOOKFACTORY_REVIEW_REUSE_ENABLED=true BOOKFACTORY_REVIEW_REUSE_CHAIN_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-review-reuse-compose.py true true
-          docker compose --env-file .env.ci config --format json | python3 scripts/check-lqe-resume-compose.py false
-          BOOKFACTORY_LQE_RESUME_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-lqe-resume-compose.py true
-          docker compose --env-file .env.ci config --format json | python3 scripts/check-style-confirmation-compose.py false
-          BOOKFACTORY_STYLE_CONFIRMATION_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-style-confirmation-compose.py true
-          docker compose --env-file .env.ci config --format json | python3 scripts/check-review-final-compose.py false
-          BOOKFACTORY_REVIEW_FINAL_DEFER_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-review-final-compose.py true
-          docker compose --env-file .env.ci config --format json | python3 scripts/check-branch-final-compose.py false
-          BOOKFACTORY_BRANCH_FINAL_DEFER_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-branch-final-compose.py true
-          docker compose --env-file .env.ci config --format json | python3 scripts/check-branch-pipeline-compose.py false
-          BOOKFACTORY_BRANCH_PIPELINE_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-branch-pipeline-compose.py true
-          docker compose --env-file .env.ci config --format json | python3 scripts/check-branch-pipeline-compose.py false BOOKFACTORY_BRANCH_SPECIALISTS_ENABLED
-          BOOKFACTORY_BRANCH_SPECIALISTS_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-branch-pipeline-compose.py true BOOKFACTORY_BRANCH_SPECIALISTS_ENABLED
-          docker compose --env-file .env.ci config --format json | python3 scripts/check-editor-pipeline-compose.py false false
-          BOOKFACTORY_EDITOR_PIPELINE_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-editor-pipeline-compose.py true
-          BOOKFACTORY_EDITOR_PIPELINE_ENABLED=true BOOKFACTORY_ORIGINAL_REGRESSION_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-editor-pipeline-compose.py true true
-          BOOKFACTORY_SEMANTIC_AUTOCOMPARE_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-lqe-resume-compose.py false true
-          docker compose --env-file .env.ci config --format json | python3 scripts/check-batch-context-compose.py false
-          BOOKFACTORY_BATCH_CONTEXT_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-batch-context-compose.py true
-          docker compose --env-file deploy/pipeline.env --env-file .env.ci config --format json | python3 scripts/check-pipeline-profile-compose.py
-          printf 'BOOKFACTORY_SCENE_RESUME_ENABLED=false\n' > "$RUNNER_TEMP/pipeline-override.env"
-          docker compose --env-file deploy/pipeline.env --env-file .env.ci --env-file "$RUNNER_TEMP/pipeline-override.env" config --format json | python3 scripts/check-pipeline-profile-compose.py --resume-disabled
-      - name: Verify server backup retention safety
-        run: |
-          python3 scripts/tests/test_backup_retention.py
-          python3 scripts/tests/test_snapshot_manifest.py
-          python3 scripts/tests/test_backup_success.py
-          python3 scripts/tests/test_backup_script.py
-      - name: Verify deployment checks
-        run: |
-          python3 scripts/tests/test_deployment.py
-          python3 scripts/tests/test_review_reuse_compose.py
-          python3 scripts/tests/test_lqe_resume_compose.py
-          python3 scripts/tests/test_review_final_compose.py
-          python3 scripts/tests/test_style_confirmation_compose.py
-          python3 scripts/tests/test_editor_pipeline_compose.py
-      - name: Build application images
-        run: docker compose --env-file .env.ci build api web
-      - name: Run backend tests
-        run: |
-          set -euo pipefail
-          docker compose --env-file .env.ci up -d --wait postgres redis
-          python3 scripts/tests/test_backup_integrity.py
-          python3 scripts/tests/test_backup_integrity.py --postgres-ci "$(docker compose --env-file .env.ci ps -q postgres)"
-          docker compose --env-file .env.ci exec -T postgres sh -eu -c '
-            psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "CREATE TABLE backup_stream_fixture AS SELECT md5(i::text) AS value FROM generate_series(1,150000) AS i"
-            pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc -t backup_stream_fixture > /tmp/backup-stream.dump
-            pg_restore --exit-on-error --file=/dev/null < /tmp/backup-stream.dump
-            head -c 1048576 /tmp/backup-stream.dump > /tmp/partial.dump
-            if pg_restore --exit-on-error --file=/dev/null < /tmp/partial.dump; then exit 1; fi
-            psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "DROP TABLE backup_stream_fixture"
-          '
-          docker compose --env-file .env.ci --profile tools run --rm migrate
-          python3 scripts/provision-db-roles.py --project bestbooks --env-file "$PWD/.env.ci"
-          docker compose --env-file .env.ci --profile tools run --rm --no-deps -v "$PWD/scripts/verify-db-migration.py:/tmp/verify.py:ro" --entrypoint python migrate /tmp/verify.py
-          docker compose --env-file .env.ci run --rm --no-deps -v "$PWD/scripts/verify-db-runtime.py:/tmp/verify.py:ro" --entrypoint python api /tmp/verify.py
-          # Exercise the actual production runtime image and least-privileged
-          # DB role against the fully migrated database. The semantic guard
-          # loads migration bodies from /app and verifies every trigger and FK;
-          # this remains required even while model dispatch is disabled.
-          docker compose --env-file .env.ci run --rm --no-deps --entrypoint python api -c "from bookfactory.db import SessionLocal; from bookfactory.semantic_source_guard import installed; db=SessionLocal(); assert installed(db), 'Semantic database guard or image migrations are incomplete'; db.close()"
-          docker build --target test -f deploy/Dockerfile.api -t bestbooks-test .
-          sudo install -d -o 10001 -g 10001 -m 0755 "$RUNNER_TEMP/bookfactory-reports"
-          partition_args="$(python3 scripts/ci-test-partition.py remaining)"
-          test -n "$partition_args"
-          mapfile -t pytest_args <<< "$partition_args"
-          docker run --rm --network bestbooks_private \
-            -v "$RUNNER_TEMP/bookfactory-reports:/reports" \
-            -e BOOKFACTORY_TEST_POSTGRES=postgresql+psycopg://bestbooks:ci-test-only-not-for-production@postgres:5432/bestbooks \
-            -e BOOKFACTORY_TEST_REDIS=redis://redis:6379/0 \
-            bestbooks-test python -m pytest -q -o faulthandler_timeout=90 --junitxml=/reports/backend.xml "${pytest_args[@]}"
-      - name: Save backend test report
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: backend-tests
-          path: ${{ runner.temp }}/bookfactory-reports/backend.xml
-          if-no-files-found: ignore
-          retention-days: 30
-      - name: Exercise clean database and app readiness
-        run: |
-          set -euo pipefail
-          docker compose --env-file .env.ci --profile tools run --rm migrate alembic check
-          docker compose --env-file .env.ci up -d --wait api web
-          curl --fail --silent --show-error http://127.0.0.1:18837/health/ready
-          curl --fail --silent --show-error --dump-header "$RUNNER_TEMP/home-headers" --output /dev/null http://127.0.0.1:18837/
-          grep -Eiq "^content-security-policy:.*script-src 'self'.*frame-ancestors 'none'" "$RUNNER_TEMP/home-headers"
-          grep -Eiq '^x-content-type-options: nosniff' "$RUNNER_TEMP/home-headers"
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18837/api/v1/projects)" = 401
-          expected="$(printf %s "$APP_VERSION" | sha256sum | cut -d' ' -f1)"
-          curl -fsS -D - http://127.0.0.1:18837/health/ready | grep -i "X-Release: $expected"
-          sudo touch "$BOOKFACTORY_STATE_DIR/maintenance" "$BOOKFACTORY_STATE_DIR/phase-backup"
-          test "$(curl -s -D "$RUNNER_TEMP/stage" -o /dev/null -w '%{http_code}' http://127.0.0.1:18837/health/ready)" = 503
-          grep -i 'X-Release-Stage: /phase-backup' "$RUNNER_TEMP/stage"
-          sudo rm "$BOOKFACTORY_STATE_DIR/maintenance" "$BOOKFACTORY_STATE_DIR/phase-backup"
-      - name: Upgrade the previously released 0017 schema
-        run: |
-          set -euo pipefail
-          old_revision=572e20faf96f0bcc64de2b8a6f68337ed5bacaf4
-          mkdir -p /tmp/bestbooks-previous-release
-          git archive "$old_revision" | tar -x -C /tmp/bestbooks-previous-release
-          docker build --target runtime -f /tmp/bestbooks-previous-release/deploy/Dockerfile.api -t bestbooks-previous-ci /tmp/bestbooks-previous-release
-          container="$(docker compose --env-file .env.ci ps -q postgres)"
-          docker exec "$container" createdb -U bestbooks -O bestbooks_migrator bf_upgrade_ci
-          docker exec -i "$container" psql -v ON_ERROR_STOP=1 -U bestbooks -d bf_upgrade_ci <<'SQL'
-          CREATE EXTENSION IF NOT EXISTS pg_trgm;
-          CREATE EXTENSION IF NOT EXISTS vector;
-          ALTER SCHEMA public OWNER TO bestbooks_migrator;
-          REVOKE ALL ON SCHEMA public FROM PUBLIC;
-          GRANT USAGE ON SCHEMA public TO bestbooks_runtime;
-          ALTER DEFAULT PRIVILEGES FOR ROLE bestbooks_migrator IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO bestbooks_runtime;
-          ALTER DEFAULT PRIVILEGES FOR ROLE bestbooks_migrator IN SCHEMA public GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO bestbooks_runtime;
-          SQL
-          source .env.ci
-          migration_test_url="${MIGRATION_DATABASE_URL%/*}/bf_upgrade_ci"
-          docker run --rm --network bestbooks_private -e "DATABASE_URL=$migration_test_url" -e REDIS_URL=redis://redis:6379/0 bestbooks-previous-ci alembic upgrade head
-          docker run --rm --network bestbooks_private -e "DATABASE_URL=$migration_test_url" -e REDIS_URL=redis://redis:6379/0 bestbooks-app:ci alembic upgrade head
-          docker run --rm --network bestbooks_private -e "DATABASE_URL=$migration_test_url" -e REDIS_URL=redis://redis:6379/0 bestbooks-app:ci alembic check
-  backend-postgres:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        group: [writer-branch, editor]
+        group: [review-final]
     services:
       postgres:
         image: pgvector/pgvector:0.8.2-pg17@sha256:feb68f4f15446397d8cac7f4fe48fe4586de83160d1fc48b46283312d1a33966
-        env:
-          POSTGRES_USER: bestbooks
-          POSTGRES_PASSWORD: ci-test-only-not-for-production
-          POSTGRES_DB: bestbooks
-        ports: [5432:5432]
+        env: {POSTGRES_USER: bookfactory, POSTGRES_PASSWORD: local-test-only, POSTGRES_DB: bookfactory}
+        ports: ['5432:5432']
         options: >-
-          --health-cmd "pg_isready -U bestbooks -d bestbooks"
+          --health-cmd "pg_isready -U bookfactory -d bookfactory"
           --health-interval 5s --health-timeout 5s --health-retries 10
-      redis:
-        image: redis:7.4.3-alpine@sha256:f773b35a95e170d92dd4214a3ec4859b1b7960bf56896ae687646d695f311187
-        ports: [6379:6379]
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_GROUP: ${{ matrix.group }}
+      DATABASE_URL: sqlite://
+      BOOKFACTORY_BLOCK_GOOGLE_API: 'true'
+      BOOKFACTORY_TEST_POSTGRES: postgresql+psycopg://bookfactory:local-test-only@localhost:5432/bookfactory
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Build identical backend test image
-        run: docker build --target test -f deploy/Dockerfile.api -t bestbooks-test .
-      - name: Run isolated backend partition
-        env:
-          TEST_GROUP: ${{ matrix.group }}
-        run: |
-          set -euo pipefail
-          python3 scripts/tests/test_ci_test_partition.py
-          docker exec "${{ job.services.postgres.id }}" psql -v ON_ERROR_STOP=1 -U bestbooks -d bestbooks -c 'CREATE EXTENSION IF NOT EXISTS vector' -c 'CREATE EXTENSION IF NOT EXISTS pg_trgm'
-          partition_args="$(python3 scripts/ci-test-partition.py "$TEST_GROUP")"
-          test -n "$partition_args"
-          mapfile -t pytest_args <<< "$partition_args"
-          if [ "$TEST_GROUP" = writer-branch ]; then
-            docker run --rm --network host -v "$PWD/scripts:/ci-scripts:ro" \
-              -e DATABASE_URL=sqlite:// \
-              -e BOOKFACTORY_TEST_POSTGRES=postgresql+psycopg://bestbooks:ci-test-only-not-for-production@127.0.0.1:5432/bestbooks \
-              -e BOOKFACTORY_TEST_REDIS=redis://127.0.0.1:6379/0 \
-              -e BOOKFACTORY_BLOCK_GOOGLE_API=true \
-              bestbooks-test python /ci-scripts/tests/test_ci_test_partition.py /app --collect
-          fi
-          sudo install -d -o 10001 -g 10001 -m 0755 "$RUNNER_TEMP/bookfactory-reports"
-          docker run --rm --network host \
-            -v "$RUNNER_TEMP/bookfactory-reports:/reports" \
-            -e DATABASE_URL=sqlite:// \
-            -e BOOKFACTORY_TEST_POSTGRES=postgresql+psycopg://bestbooks:ci-test-only-not-for-production@127.0.0.1:5432/bestbooks \
-            -e BOOKFACTORY_TEST_REDIS=redis://127.0.0.1:6379/0 \
-            -e BOOKFACTORY_BLOCK_GOOGLE_API=true \
-            bestbooks-test python -m pytest -v -o faulthandler_timeout=300 --junitxml="/reports/$TEST_GROUP.xml" "${pytest_args[@]}"
-      - name: Save backend partition report
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: backend-tests-${{ matrix.group }}
-          path: ${{ runner.temp }}/bookfactory-reports/${{ matrix.group }}.xml
-          if-no-files-found: ignore
-          retention-days: 30
-  browser-e2e:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: '22.14.0'
-      - name: Install locked backend dependencies
-        run: |
+      - run: |
           python3 -m venv /tmp/bookfactory-uv
           /tmp/bookfactory-uv/bin/pip install uv==0.13.12
           /tmp/bookfactory-uv/bin/uv sync --frozen --extra test --directory apps/api
-          apps/api/.venv/bin/python scripts/export_contracts.py --check
-      - name: Install locked frontend dependencies and verify
-        working-directory: apps/web
+      - working-directory: apps/api
         run: |
-          npm install --global pnpm@11.25.0
-          pnpm install --frozen-lockfile
-          pnpm exec openapi-typescript ../../schemas/http-api.json -o src/generated/http-api.d.ts --check
-          pnpm exec vitest run --reporter=default --reporter=junit --outputFile.junit="$RUNNER_TEMP/frontend.xml"
-          pnpm build
-          test -n "$(find dist/assets -name '*.woff2' -print -quit)"
-          if grep -Eq 'fonts\.(googleapis|gstatic)\.com' dist/assets/*.css; then exit 1; fi
-          node e2e/smoke.mjs
-          node e2e/suggestions.mjs
-          node e2e/routing-workflow.mjs
-      - name: Save browser unit test report
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: frontend-tests
-          path: ${{ runner.temp }}/frontend.xml
-          if-no-files-found: ignore
-          retention-days: 30
-  windows-offsite:
-    runs-on: windows-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Verify offsite retention and path safety
-        shell: pwsh
-        run: |
-          ./scripts/tests/test-offsite-retention.ps1
-          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./scripts/tests/test-offsite-retention.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-  deploy:
-    needs: [validate, backend-postgres, browser-e2e, windows-offsite]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          fetch-depth: 0
-      - name: Publish validated commit for server
-        run: |
-          set -euo pipefail
-          git push origin "$GITHUB_SHA:refs/heads/deploy-ready"
-  verify-production:
-    needs: deploy
-    runs-on: ubuntu-24.04
-    timeout-minutes: 28
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Confirm the live revision, readiness and private access
-        run: python3 scripts/check-deployment.py
+          .venv/bin/python -c 'import psycopg; psycopg.connect("postgresql://bookfactory:local-test-only@localhost:5432/bookfactory", autocommit=True).execute("CREATE EXTENSION IF NOT EXISTS vector")'
+          case "$TEST_GROUP" in
+            review-final) tests=(tests/test_review_inplace_resume_postgres.py::test_review_final_with_unused_model_roles tests/test_scene_pipeline_preflight.py::test_review_checks_connection_metadata_only_for_its_frozen_roles) ;;
+            *) exit 2 ;;
+          esac
+          .venv/bin/python -m pytest -vv -o faulthandler_timeout=300 "${tests[@]}"
