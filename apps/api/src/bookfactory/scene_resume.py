@@ -136,7 +136,7 @@ def valid(db, current, row, *, require_enabled=True, require_current_config=True
         if isinstance(value,dict) and value.get('version')=='writer-resume-v1':
             from . import writer_resume
             return bool((not require_enabled or ENABLED) and origin and writer_resume.valid(
-                db,origin,current,row,require_current=require_current_config))
+                db,origin,current,row,require_current=require_current_config,completing_guard_id=completing_guard_id))
         if isinstance(value,dict) and value.get('version')=='scene-resume-extract-v3':
             from . import review_v2_evidence
             return bool((not require_enabled or ENABLED) and review_v2_evidence.valid_link(

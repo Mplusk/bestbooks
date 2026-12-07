@@ -117,7 +117,7 @@ def snapshot(db, origin, current, key, *, require_current=True, allow_consumed=F
             'key_hash': hashlib.sha256(key.encode()).hexdigest(), 'prefix': copy.deepcopy(current.steps)}
 
 
-def valid(db, origin, current, row, *, require_current=True):
+def valid(db, origin, current, row, *, require_current=True, completing_guard_id=None):
     if not isinstance(current.request_key, str) or not current.request_key:
         return False
     # The new Run accumulates its own steps; the immutable intent binds its
@@ -126,7 +126,20 @@ def valid(db, origin, current, row, *, require_current=True):
         'id', 'kind', 'project_id', 'scene_id', 'retry_of', 'source', 'routing', 'instructions', 'body_hash')},
         stage=0, steps=[])
     try:
-        expected = snapshot(db, origin, initial, current.request_key, require_current=require_current,allow_consumed=True)
+        # A branch continuation owns a new disclosure fence, not the writer's
+        # old one. Verify the writer historically, then validate the original
+        # ancestry using the *current* run that owns the completing fence.
+        guarded_branch = bool(completing_guard_id and current.source.get('branch_id'))
+        if guarded_branch:
+            from . import scene_branch_contract
+            original_intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+                scene_pipeline_intent.ScenePipelineIntent.run_id==origin.id))
+            if (not original_intent or not isinstance(original_intent.intent,dict)
+                or not scene_branch_contract.current(db,current,original_intent.intent.get('branch_ancestry'),
+                                                     completing_fence_id=completing_guard_id)):
+                return False
+        expected = snapshot(db, origin, initial, current.request_key,
+                            require_current=require_current and not guarded_branch,allow_consumed=True)
         return (row.project_id == current.project_id and row.run_id == current.id
                 and row.origin_run_id == origin.id and row.target_stage == 1
                 and row.intent == expected and row.intent_hash == literature.manifest_hash(expected)

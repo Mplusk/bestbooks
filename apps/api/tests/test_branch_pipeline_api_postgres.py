@@ -177,11 +177,23 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             assert scene_pipeline_intent.valid(db, new)
         jobs.execute.run(resumed)
         assert calls == ['glm-5.3']
-        jobs.execute.run(resumed)
+        import sys
+        failures = []
+        previous_trace = sys.gettrace()
+        def trace_exception(frame, event, arg):
+            if event == 'exception' and frame.f_code.co_filename.endswith(('jobs.py', 'writer_resume.py', 'scene_resume.py', 'scene_branch_contract.py')):
+                kind, error, _ = arg
+                if isinstance(error, Exception): failures.append((frame.f_code.co_name, frame.f_lineno, kind.__name__, str(error)))
+            return trace_exception
+        sys.settrace(trace_exception)
+        try:
+            jobs.execute.run(resumed)
+        finally:
+            sys.settrace(previous_trace)
         assert calls == ['glm-5.3', 'glm-5.3-flash']
         with factory() as db:
             state = db.get(jobs.Run, resumed)
-            assert state.stage == 2, (state.status, state.error, state.steps)
+            assert state.stage == 2, (state.status, state.error, failures)
         archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
         assert archive.status_code == 200, archive.text
         from test_restore_original_ids import client_for, post_archive
