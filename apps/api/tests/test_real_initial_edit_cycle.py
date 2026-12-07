@@ -145,7 +145,8 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             assert len(contracts)==1,('unsupported synthetic response contract',sorted(properties),contracts)
             contract=contracts[0]
             retry_test = getattr(request.node, "bookfactory_quote_retry", None)
-            if guarded and (model=='regression' or case>=80 and len(calls)>=8 or retry_test and contract=='quality'):
+            if guarded and (model=='regression' or case>=80 and len(calls)>=8
+                            or retry_test is not None and contract=='quality'):
                 self.on_semantic_wire('openai_responses',instruction,payload,args[1],{})
                 if (case==77 or case==88 and len(calls)==11 or case==100 and model=='regression' and calls.count('regression')==2
                     or case==126 and contract=='quality' and 'ремешок сумки' in payload):

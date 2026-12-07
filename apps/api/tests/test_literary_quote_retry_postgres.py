@@ -7,7 +7,7 @@ import zipfile
 import pytest
 from sqlalchemy import select
 
-from bookfactory import jobs, scene_stage_evidence as proof
+from bookfactory import jobs, scene_quote_retry, scene_stage_evidence as proof
 from bookfactory.archive_full import Archive, validate_archive
 from test_job_model_trace import trace_job  # noqa: F401
 from test_private_workspace import P, site  # noqa: F401
@@ -31,6 +31,17 @@ def test_quote_retries_keep_both_attempts_and_continue_full_second_cycle(trace_j
     client, factory, project, _, _, _ = trace_job
     request.node.bookfactory_quote_retry = []
     original_execute = jobs.execute.run
+
+    def require_evidence(operation):
+        def checked(*args, **kwargs):
+            try:
+                return operation(*args, **kwargs)
+            except ValueError as exc:
+                pytest.fail(f"Synthetic worker failed at {operation.__name__}: {exc}")
+        return checked
+
+    for name in ("record_rejection", "prior_rejection", "mark_retry", "verify_retry_request"):
+        monkeypatch.setattr(scene_quote_retry, name, require_evidence(getattr(scene_quote_retry, name)))
 
     def execute_with_retry(run_id):
         original_execute(run_id)
