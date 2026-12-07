@@ -181,6 +181,68 @@ def test_literary_journal_preserves_both_synthetic_calls_in_archive(client, monk
     finally:
         target.close()
         engine.dispose()
+
+
+def test_synthetic_segmented_journal_replay_and_tamper(client, monkeypatch):
+    """Exercise replay with an explicitly overridden test-only trust boundary."""
+    import copy
+    import pytest
+    from sqlalchemy import select
+    from bookfactory import chapter_audit_ledger as ledger, independent_audits, literature
+
+    _, path, first, second, raw, _p, _b = setup(client, monkeypatch)
+    class SyntheticAdapter:
+        def count_tokens(self, _model, material):
+            return 100000 if first['text'] in material and second['text'] in material and 'opening' not in material else 100
+        def generate(self, model, _family, _system, payload, _limit, _schema):
+            scenes = json.loads(payload)['scenes']
+            output = copy.deepcopy(raw)
+            if len(scenes) == 1:
+                output['transitions'] = []
+                for item in output['coverage']:
+                    item['quote'] = scenes[0]['text']
+            return SimpleNamespace(text=json.dumps(output), model='resolved-'+model, response_id='synthetic')
+        def close(self): pass
+    monkeypatch.setattr(audits, 'adapter', lambda _: SyntheticAdapter())
+    audit_id = client.post(path).json()['id']
+    for _ in range(6):
+        audits.audit_chapter.run(audit_id)
+    assert client.get(path).json()['reports'][0]['status'] == 'PASS'
+    with client.factory() as db, db.no_autoflush:
+        audit = db.get(audits.ChapterAudit, audit_id)
+        audit.verification_binding = {**audit.verification_binding,
+            'primary_resolved_model': 'resolved-m', 'resolved_model': 'resolved-v'}
+        rows = db.scalars(select(ledger.ChapterAuditEvidence).where(ledger.ChapterAuditEvidence.audit_id == audit_id)).all()
+        assert len(rows) == 12 and all(row.evidence['transport'] == 'unknown' for row in rows)
+        # Test-only modification: no database commit and no real call is claimed.
+        for plan in [row for row in rows if row.kind == 'plan' and row.evidence['phase'] == 'verification']:
+            plan.evidence = {**plan.evidence, 'binding': audit.verification_binding}
+            plan.evidence_sha256 = literature.manifest_hash(plan.evidence)
+            receipt = next(row for row in rows if row.kind == 'receipt' and row.fence == plan.fence)
+            receipt.evidence = {**receipt.evidence, 'plan_sha256': plan.evidence_sha256}
+            receipt.evidence_sha256 = literature.manifest_hash(receipt.evidence)
+        monkeypatch.setattr(independent_audits, 'verified', lambda *_: True)
+        with pytest.raises(ValueError, match='Literary receipt or request does not match'):
+            ledger.verify_literary_live(db, audit)
+        monkeypatch.setattr(ledger, 'provider_transport', lambda label: label == 'unknown')
+        proof = ledger.verify_literary_live(db, audit)
+        assert proof['fences'] == [1, 2, 3, 4, 5, 6] and proof['can_reuse_checks'] is False
+        original_primary = audit.primary_report
+        audit.primary_report = {**original_primary, 'segments': original_primary['segments'][::-1]}
+        with pytest.raises(ValueError):
+            ledger.verify_literary_live(db, audit)
+        audit.primary_report = original_primary
+        old_route = audit.binding
+        audit.binding = {**old_route, 'provider': 'gemini'}
+        with pytest.raises(ValueError, match='Unsupported literary audit evidence'):
+            ledger.verify_literary_live(db, audit)
+        audit.binding = old_route
+        receipt = next(row for row in rows if row.kind == 'receipt')
+        receipt.evidence = {**receipt.evidence, 'response_text': '{}'}
+        receipt.evidence_sha256 = literature.manifest_hash(receipt.evidence)
+        with pytest.raises(ValueError):
+            ledger.verify_literary_live(db, audit)
+        db.rollback()
 def test_whole_chapter_and_freshness(client, monkeypatch):  # noqa: F811
     base, path, first, second, raw, p, b = setup(client, monkeypatch)
     assert client.get(path).json()["reports"] == []
