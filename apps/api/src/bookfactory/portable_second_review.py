@@ -76,6 +76,14 @@ def verify(continuity,stages,revision,extractor,original_bundle,prior,reports):
             raise ValueError('Проверку выполнила модель редактора')
         portable_scene_stage._verify(bundle,first['intent'],revision,accepted_revision=first['accepted_revision'],
                                      authorized_source=start['source'])
+        if role in {'quality','quality_verifier'} and any(
+            isinstance(entry,dict) and entry.get('kind')=='quote_reject' for entry in bundle.get('entries',[])
+        ):
+            if bundle is not stages[-1] or any(isinstance(entry,dict) and entry.get('kind')=='quality_result'
+                                                for entry in bundle.get('entries',[])):
+                raise ValueError('Отклонённый ответ не может продолжить проверку')
+            # A verified rejection is inert history, not a literary result.
+            return True
         result=_one(bundle,'review_result' if role=='style_reviewer' else 'quality_result')
         method={'style_reviewer':'scene-style-result-v1','quality':'scene-quality-result-v1',
                 'quality_verifier':'scene-quality-verifier-result-v1'}[role]

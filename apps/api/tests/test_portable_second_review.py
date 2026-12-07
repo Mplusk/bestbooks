@@ -51,6 +51,17 @@ def test_complete_prefixes_accept_synthetic_transport(monkeypatch,length):
     assert all(verifier._one(stage,'receipt')['response']['transport']=='test' for stage in stages)
 
 
+@pytest.mark.parametrize('rejected_index', [1, 2])
+def test_rejected_quality_is_only_an_inert_terminal_stage(monkeypatch, rejected_index):
+    continuity, stages, revision, extractor, original, prior, reports = scenario(monkeypatch)
+    stages[rejected_index]['entries'] = [e for e in stages[rejected_index]['entries'] if e['kind'] != 'quality_result']
+    stages[rejected_index]['entries'].append({'kind': 'quote_reject', 'data': {}})
+    assert verifier.verify(continuity, stages[:rejected_index + 1], revision, extractor, original, prior, reports)
+    if rejected_index == 1:
+        with pytest.raises(ValueError):
+            verifier.verify(continuity, stages, revision, extractor, original, prior, reports)
+
+
 @pytest.mark.parametrize('fault',['source','snapshot','fence','role','incomplete','unresolved',
                                   'first_editor','second_editor','same_critic','historical_id','historical_project','self_style','duplicate'])
 def test_invalid_or_ambiguous_evidence_is_rejected(monkeypatch,fault):
