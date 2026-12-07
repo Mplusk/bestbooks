@@ -79,7 +79,8 @@ def test_batch_disclosure_result_postgres_immutability_and_downgrade(monkeypatch
         admin.dispose()
 
 
-def test_batch_dispatch_concurrent_claim_and_late_receipt(postgres, monkeypatch):
+@pytest.mark.parametrize('ordering',['configuration_waits_for_claim','configuration_after_claim_commit'])
+def test_batch_dispatch_concurrent_claim_and_late_receipt(postgres, monkeypatch, ordering):
     """Two DB sessions, synthetic transport, no model API call."""
     import json
     from concurrent.futures import ThreadPoolExecutor
@@ -88,7 +89,12 @@ def test_batch_dispatch_concurrent_claim_and_late_receipt(postgres, monkeypatch)
     from bookfactory import batch_disclosure, jobs, literature, providers
     from fastapi import HTTPException
     from test_postgres_integration import postgres as _postgres  # noqa:F401
+    from test_batch_source_guard_postgres import install_batch_guard
+    import time
 
+    # create_all() does not install migration triggers or their functions.
+    # Exercise the actual guard rather than accepting a failed claim as a lock.
+    install_batch_guard(postgres,monkeypatch)
     monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',True)
     monkeypatch.setattr(batch_disclosure,'assert_current',lambda db,*_: providers.lock_configuration_barrier(db))
     with postgres() as db:
@@ -114,9 +120,11 @@ def test_batch_dispatch_concurrent_claim_and_late_receipt(postgres, monkeypatch)
             status='queued',ordinal=1,fence=0,lease=0)
         db.add(task); db.flush(); task_id=task.id
     locked,release,writer_started = Event(),Event(),Event()
+    writer_pid=[]
     def first():
         with postgres.begin() as db:
             work=batch_disclosure.claim(db,task_id,100)
+            assert work is not None and work['ordinal']==1
             locked.set(); assert release.wait(10)
             return work
     def second():
@@ -126,6 +134,7 @@ def test_batch_dispatch_concurrent_claim_and_late_receipt(postgres, monkeypatch)
     def configuration_writer():
         assert locked.wait(10)
         with postgres.begin() as db:
+            writer_pid.append(db.scalar(sa.text('SELECT pg_backend_pid()')))
             writer_started.set()
             try: providers.disable('c1',db)
             except HTTPException as error: return error.status_code
@@ -134,9 +143,23 @@ def test_batch_dispatch_concurrent_claim_and_late_receipt(postgres, monkeypatch)
         with ThreadPoolExecutor(max_workers=3) as pool:
             a=pool.submit(first); b=pool.submit(second)
             assert b.result(timeout=10) is None
-            writer=pool.submit(configuration_writer)
-            assert writer_started.wait(10)
-            release.set(); work=a.result(timeout=10)
+            if ordering=='configuration_waits_for_claim':
+                writer=pool.submit(configuration_writer)
+                assert writer_started.wait(10)
+                # The event only says the worker obtained a session; verify
+                # PostgreSQL actually reports it blocked before release.
+                deadline=time.monotonic()+10
+                while True:
+                    with postgres() as probe:
+                        waiting=probe.scalar(sa.text('SELECT cardinality(pg_blocking_pids(:pid)) > 0'),{'pid':writer_pid[0]})
+                    if waiting: break
+                    assert time.monotonic() < deadline, 'Configuration writer did not wait for the claim lock'
+                    time.sleep(.02)
+                assert not writer.done()
+                release.set(); work=a.result(timeout=10)
+            else:
+                release.set(); work=a.result(timeout=10)
+                writer=pool.submit(configuration_writer)
             assert writer.result(timeout=10) == 409
     finally:
         release.set()
@@ -163,6 +186,8 @@ def test_batch_dispatch_concurrent_claim_and_late_receipt(postgres, monkeypatch)
         batch_disclosure.attest_stopped_worker(db,task_id,
             'Все старые исполнители остановлены, завершение проверено оператором.',True)
         providers.lock_model_configuration(db)
+    with postgres() as db:
+        assert providers.disable('c1',db)['enabled'] is False
 
 
 def test_batch_disclosure_rechecks_postgres_configuration_after_rotation_and_lock(postgres, monkeypatch):
