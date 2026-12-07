@@ -100,23 +100,28 @@ def dispatch():
     semantic_pairs = []
     batch_disclosures = []
     with SessionLocal.begin() as db:
+        # A previously dispatched request may finish or expire after the
+        # setting is disabled. Preserve unknown outcomes regardless of the
+        # switch; never requeue a checked writer while context is disabled.
+        for task in db.scalars(select(batch_disclosure.BatchDisclosureTask).where(
+            batch_disclosure.BatchDisclosureTask.status == 'running',
+            batch_disclosure.BatchDisclosureTask.lease <= now()).with_for_update(skip_locked=True)):
+            batch_disclosure.expire(task,now())
+        for task in db.scalars(select(batch_disclosure.BatchDisclosureTask).where(
+            batch_disclosure.BatchDisclosureTask.status.in_(('checked','paused_review','paused_stale','unknown_remote_outcome'))
+        ).with_for_update(skip_locked=True)):
+            if task.status == 'checked' and not (batch_disclosure.WORKER_AVAILABLE and batch_disclosure.CONTEXT_TRANSFER_AVAILABLE):
+                continue
+            intent = db.get(batch_disclosure.BatchDisclosureIntent,task.intent_id)
+            run = (db.scalar(select(Run).where(Run.id == intent.run_id,Run.project_id == task.project_id)
+                   .with_for_update(skip_locked=True).execution_options(populate_existing=True)) if intent else None)
+            if run and run.status == 'waiting_disclosure':
+                run.status = {'checked':'queued','paused_review':'paused_review',
+                              'paused_stale':'paused_stale','unknown_remote_outcome':'unknown_remote_outcome'}[task.status]
+                run.error = None if task.status == 'checked' else (task.error or 'Проверка контекста не подтверждена')
+                run.due = 0
+                log(db,run)
         if batch_disclosure.WORKER_AVAILABLE and batch_disclosure.CONTEXT_TRANSFER_AVAILABLE:
-            for task in db.scalars(select(batch_disclosure.BatchDisclosureTask).where(
-                batch_disclosure.BatchDisclosureTask.status == 'running',
-                batch_disclosure.BatchDisclosureTask.lease <= now()).with_for_update(skip_locked=True)):
-                batch_disclosure.expire(task,now())
-            for task in db.scalars(select(batch_disclosure.BatchDisclosureTask).where(
-                batch_disclosure.BatchDisclosureTask.status.in_(('checked','paused_review','paused_stale','unknown_remote_outcome'))
-            ).with_for_update(skip_locked=True)):
-                intent = db.get(batch_disclosure.BatchDisclosureIntent,task.intent_id)
-                run = (db.scalar(select(Run).where(Run.id == intent.run_id,Run.project_id == task.project_id)
-                       .with_for_update(skip_locked=True).execution_options(populate_existing=True)) if intent else None)
-                if run and run.status == 'waiting_disclosure':
-                    run.status = {'checked':'queued','paused_review':'paused_review',
-                                  'paused_stale':'paused_stale','unknown_remote_outcome':'unknown_remote_outcome'}[task.status]
-                    run.error = None if task.status == 'checked' else (task.error or 'Проверка контекста не подтверждена')
-                    run.due = 0
-                    log(db,run)
             for task in db.scalars(select(batch_disclosure.BatchDisclosureTask).where(
                 batch_disclosure.BatchDisclosureTask.status == 'queued',
                 batch_disclosure.BatchDisclosureTask.lease <= now()).limit(4).with_for_update(skip_locked=True)):
