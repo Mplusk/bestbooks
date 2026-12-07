@@ -116,6 +116,8 @@ def verify(bundle, project_id, revisions, history=None):
         pin, head, run, report = (entry[k] for k in ('pin','head','run','report'))
         if not all(isinstance(x, dict) for x in (pin,head,run,report)):
             raise ValueError('Неполные исходные данные')
+        if pipeline and pin.get('method') != 'batch-draft-pin-v2':
+            raise ValueError('Пакетный снимок не содержит литературные замечания')
         if (any(not isinstance(pin.get(k), str) or not pin[k] for k in ('scene_id','run_id','revision_id','report_id'))
             or not isinstance(run.get('steps'), list) or any(not isinstance(s,dict) or not isinstance(s.get('role'),str)
                                                             for s in run['steps'])

@@ -18,7 +18,7 @@ from test_style_confirmation_journal_postgres import install
 
 
 @pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'), reason='PostgreSQL required')
-@pytest.mark.parametrize('scenario', ['complete', 'extra', 'cancel', 'guided', 'semi_auto', 'portable_synthetic'])
+@pytest.mark.parametrize('scenario', ['complete', 'extra', 'cancel', 'guided', 'semi_auto', 'batch_draft', 'portable_synthetic'])
 def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, monkeypatch, tmp_path, scenario):
     client, factory, project, _, old_id, _ = trace_job
     install(factory, monkeypatch)
@@ -81,8 +81,21 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                                 probes={'resolved/chatCompletions': model}), 'chatCompletions')
     monkeypatch.setattr(jobs, 'get_binding', binding)
     monkeypatch.setattr(providers, 'get_binding', binding)
-    if scenario in ('guided', 'semi_auto'):
+    if scenario in ('guided', 'semi_auto', 'batch_draft'):
         from bookfactory import campaigns
+        if scenario == 'batch_draft':
+            from bookfactory import batch_disclosure, qualification, settings
+            monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', True)
+            monkeypatch.setattr(batch_disclosure, 'WORKER_AVAILABLE', True)
+            monkeypatch.setattr(batch_disclosure, 'CONTEXT_TRANSFER_AVAILABLE', True)
+            monkeypatch.setattr(qualification, 'current', lambda *_: {
+                'status': 'qualified', 'configuration_hash': 'synthetic-qualification'})
+            original_snapshot = settings.snapshot
+            def synthetic_autopilot(db):
+                value = copy.deepcopy(original_snapshot(db))
+                value['policies']['values']['mode'] = 'autopilot'
+                return value
+            monkeypatch.setattr(settings, 'snapshot', synthetic_autopilot)
         response = client.post(P + '/campaigns', headers={'Idempotency-Key': 'synthetic-campaign'},
             json={'project_id': project, 'chapter_id': chapter, 'scene_ids': [scene], 'kind': 'write',
                   'branch_id': branch_id, 'workflow_mode': scenario})
@@ -100,7 +113,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
     if scenario == 'extra':
         assert response.status_code == 409 and 'Экспертные проходы' in response.text, response.text
         return
-    assert response.status_code == (200 if scenario in ('guided', 'semi_auto') else 202), response.text
+    assert response.status_code == (200 if scenario in ('guided', 'semi_auto', 'batch_draft') else 202), response.text
     if scenario == 'cancel':
         run_id = response.json()['id']
         assert client.post(P + f'/jobs/{run_id}/cancel').json()['status'] == 'cancelled'
@@ -255,16 +268,42 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                             lambda a, b: a.get('transport') == b.get('transport') == 'test'
                             and a.get('actual_model') != b.get('actual_model'))
         assert portable_batch_pipeline.verify(frozen, project, revisions, archived.history)
+        # Build a bounded in-memory PASS fixture to exercise the v3 envelope;
+        # no approval, qualification, or model response is written to the DB.
+        from types import SimpleNamespace
+        from bookfactory import batch_draft_guard, portable_batch_warnings
+        revision = revisions[frozen['source']['scene_revision_id']]
+        coverage = {'kind': 'final_validation', 'not_run': [], 'branch_id': branch_id,
+                    'source_manifest_hash': literature.manifest_hash(frozen['source'])}
+        report = SimpleNamespace(id='synthetic-report', project_id=project, scene_id=scene,
+            revision_id=revision.id, status='PASS', coverage=coverage, issues=[])
+        head = SimpleNamespace(branch_id=branch_id, scene_id=scene, draft_revision_id=revision.id,
+                               accepted_revision_id=None)
+        frozen['status'], frozen['error'] = 'succeeded', None
+        frozen['steps'][-1] = {'role': 'final_validate', 'status': 'PASS', 'output': {
+            'id': report.id, 'status': 'PASS', 'scene_id': scene, 'revision_id': revision.id,
+            'coverage': coverage, 'issues': []}}
+        row = SimpleNamespace(**frozen)
+        pin = batch_draft_guard.capture(project, branch_id, scene, head, revision, row, report,
+                                        frozen['source'], method='batch-draft-pin-v2')
+        value = {'method': portable_batch_warnings.PIPELINE_METHOD, 'campaign_id': 'synthetic-campaign',
+            'project_id': project, 'chapter_id': chapter, 'branch_id': branch_id, 'scene_ids': [scene],
+            'cursor': 1, 'status': 'needs_audit', 'warnings': [], 'entries': [{'pin': pin,
+                'head': vars(head), 'run': frozen, 'report': vars(report)}]}
+        bundle = {'value': value, 'sha256': literature.manifest_hash(value)}
+        assert portable_batch_warnings.verify(bundle, project, revisions, archived.history)
         without_confirmation = [h for h in archived.history if h.kind != 'style_confirmation']
         with pytest.raises(ValueError):
             portable_batch_pipeline.verify(frozen, project, revisions, without_confirmation)
+        with pytest.raises(ValueError):
+            portable_batch_warnings.verify(bundle, project, revisions, without_confirmation)
         damaged = copy.deepcopy(archived.history)
         confirmation = next(h.data['archived_style_confirmation'] for h in damaged if h.kind == 'style_confirmation')
         next(e for e in confirmation['entries'] if e['kind'] == 'raw')['data']['actual_model'] = 'tampered'
         with pytest.raises(ValueError):
             portable_batch_pipeline.verify(frozen, project, revisions, damaged)
         return
-    if scenario in ('guided', 'semi_auto'):
+    if scenario in ('guided', 'semi_auto', 'batch_draft'):
         return  # The intentionally paused campaign has no completed warning archive yet.
     archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
     assert archive.status_code == 200, archive.text
