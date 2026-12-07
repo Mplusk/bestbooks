@@ -447,7 +447,7 @@ def values(obj, names):
 def remap_refs(value, ids, field=""):
     # Text can itself look like a UUID; only fields that actually carry
     # references and snapshot dictionary keys are eligible for remapping.
-    if field in {"archived_style_confirmation", "archived_scene_final_checkpoint", "archived_literary_carry", "archived_scene_inplace_resume", "archived_lqe_resume_link", "archived_scene_resume_intent", "archived_story_event_bundle", "archived_fact_state_bundle", "archived_auto_fact_state_origin", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_batch_disclosure", "archived_scene_preflight", "archived_scene_pipeline_intent", "archived_scene_stage_evidence", "archived_chapter_audit_evidence", "archived_review_reuse_chain_intent"}:
+    if field in {"archived_style_confirmation", "archived_semantic_auto_carry", "archived_scene_final_checkpoint", "archived_literary_carry", "archived_scene_inplace_resume", "archived_lqe_resume_link", "archived_scene_resume_intent", "archived_story_event_bundle", "archived_fact_state_bundle", "archived_auto_fact_state_origin", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_batch_disclosure", "archived_scene_preflight", "archived_scene_pipeline_intent", "archived_scene_stage_evidence", "archived_chapter_audit_evidence", "archived_review_reuse_chain_intent"}:
         # Original run IDs and hashes are evidence, not local references.
         return value
     if isinstance(value, str):
@@ -788,6 +788,23 @@ def export_archive(
 ):
     # Serialize the complete snapshot with project-scoped author writes.
     p = project(db, project_id, lock=True)
+    # Until the bounded attempt journal can be restored with its pessimistic
+    # limit, silently dropping it would permit extra attempts after import.
+    # Include corrupt cross-project references as well as correctly scoped rows.
+    from .semantic_auto_carry import SemanticAutoCarryAttempt
+    from .semantic_pair_tasks import SemanticPairTask
+    from .chapter_audits import ChapterAudit
+    from .branches import CanonCommit
+    try:
+        with db.begin_nested():
+            journal_rows=db.scalars(select(SemanticAutoCarryAttempt).where(or_(
+                SemanticAutoCarryAttempt.project_id==project_id,
+                SemanticAutoCarryAttempt.task_id.in_(select(SemanticPairTask.id).where(SemanticPairTask.project_id==project_id)),
+                SemanticAutoCarryAttempt.audit_id.in_(select(ChapterAudit.id).where(ChapterAudit.project_id==project_id)),
+                SemanticAutoCarryAttempt.canon_head_id.in_(select(CanonCommit.id).where(CanonCommit.project_id==project_id)),
+            )).with_for_update(nowait=True)).all()
+    except OperationalError as exc:
+        raise HTTPException(409,'Журнал автоматических проверок занят, повторите экспорт позже') from exc
     from .omission_canon import OmissionCanonProvenance
     if not include_evidence and db.scalar(select(OmissionCanonProvenance.id).where(OmissionCanonProvenance.project_id == project_id).limit(1)):
         raise HTTPException(409, "Экспорт происхождения канонических пропусков пока не поддерживается")
@@ -801,6 +818,10 @@ def export_archive(
         AutoFactStateOrigin.commit_id.in_(select(CanonCommit.id).where(CanonCommit.project_id == project_id)),
     ))).all()
     include_evidence = include_evidence or db.get(archive_evidence.RestoredEvidence, project_id) is not None
+    if journal_rows and not include_evidence:
+        raise HTTPException(409,'Для журнала автоматических проверок нужен архив с доказательствами')
+    if any(row.project_id!=project_id for row in journal_rows):
+        raise HTTPException(409,'Журнал автоматических проверок ссылается на другой проект')
     from .batch_disclosure import BatchDisclosureIntent, BatchDisclosureResult, BatchDisclosureTask, BatchDisclosureWire, BatchDisclosureRelease, BatchWriterFence, BatchWriterFenceRelease
     from .jobs import Run
     writer_fences=db.scalars(select(BatchWriterFence).where(or_(
@@ -1234,13 +1255,20 @@ def export_archive(
     try:
         history = [
             {"id": x.id, "kind": x.kind, "data": safe_data(x.kind, x.data,
-                include_history_payload or (include_evidence and x.kind in {"style_confirmation", "scene_final_checkpoint", "literary_carry", "scene_inplace_resume", "lqe_resume_link", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "chapter_audit_evidence", "semantic_guard", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"}))}
+                include_history_payload or (include_evidence and x.kind in {"style_confirmation", "semantic_auto_carry", "scene_final_checkpoint", "literary_carry", "scene_inplace_resume", "lqe_resume_link", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "chapter_audit_evidence", "semantic_guard", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"}))}
             for x in db.scalars(
                 select(ArchiveHistory).where(ArchiveHistory.project_id == project_id)
             ).all()
         ]
     except ValueError as exc:
         raise HTTPException(409, 'Нельзя сохранить историю аудиторов без потери данных') from exc
+    from .portable_semantic_auto_carry import capture as capture_auto_carry
+    try:
+        for row in journal_rows:
+            history.append({'id':row.id,'kind':'semantic_auto_carry',
+                            'data':{'archived_semantic_auto_carry':capture_auto_carry(row)}})
+    except (ValueError,TypeError,KeyError,AttributeError) as exc:
+        raise HTTPException(409,'Нельзя сохранить журнал автоматических проверок') from exc
     if portable_batches:
         from .portable_batch_warnings import capture
         try:
@@ -2131,7 +2159,7 @@ def export_archive(
             for x in historical_books
         ],
     )
-    if data.canon_fact_revision_links or data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"style_confirmation", "scene_final_checkpoint", "literary_carry", "scene_inplace_resume", "lqe_resume_link", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "chapter_audit_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("fact_states") or r.coverage.get("approved_decision_ids") for r in data.validations):
+    if data.canon_fact_revision_links or data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"style_confirmation", "semantic_auto_carry", "scene_final_checkpoint", "literary_carry", "scene_inplace_resume", "lqe_resume_link", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "chapter_audit_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("fact_states") or r.coverage.get("approved_decision_ids") for r in data.validations):
         try:
             validate_archive(data, allow_original_canon=include_evidence)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -2703,6 +2731,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             raise ValueError("Повторяющаяся задача перепроверки")
         revalidation_keys.add(key)
     allowed_history = {
+        "semantic_auto_carry": {"archived_semantic_auto_carry"},
         'scene_resume_intent': {'archived_scene_resume_intent'},
         "run": {
             "origin_ref",
@@ -2780,6 +2809,12 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
     for history in data.history:
         if history.kind not in allowed_history or set(history.data) - allowed_history[history.kind]:
             raise ValueError("Некорректная историческая запись")
+        if history.kind=='semantic_auto_carry':
+            from .portable_semantic_auto_carry import verify as verify_auto_carry
+            bundle=history.data.get('archived_semantic_auto_carry')
+            if not allow_original_canon or not isinstance(bundle,dict) or bundle.get('id')!=history.id:
+                raise ValueError('Журнал автоматических проверок требует исходных ID')
+            verify_auto_carry(bundle,data.source_project_id)
         if history.kind=='lqe_resume_link':
             from .portable_lqe_resume import verify as verify_lqe_resume
             bundle=history.data.get('archived_lqe_resume_link')

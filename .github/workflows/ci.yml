@@ -53,6 +53,7 @@ jobs:
           BOOKFACTORY_LQE_RESUME_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-lqe-resume-compose.py true
           docker compose --env-file .env.ci config --format json | python3 scripts/check-style-confirmation-compose.py false
           BOOKFACTORY_STYLE_CONFIRMATION_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-style-confirmation-compose.py true
+          BOOKFACTORY_SEMANTIC_AUTOCOMPARE_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-lqe-resume-compose.py false true
       - name: Verify server backup retention safety
         run: |
           python3 scripts/tests/test_backup_retention.py

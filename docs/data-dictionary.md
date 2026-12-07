@@ -86,6 +86,7 @@ erDiagram
     scene_pipeline_intents
     scene_resume_intents
     scene_stage_evidence
+    semantic_auto_carry_attempts
     semantic_pair_releases
     semantic_pair_tasks
     specialist_source_fence_releases
@@ -314,6 +315,11 @@ erDiagram
     editorial_runs ||--o{ scene_resume_intents : "origin_run_id"
     literature_projects ||--o{ scene_resume_intents : "project_id"
     editorial_runs ||--o{ scene_resume_intents : "run_id"
+    literature_chapter_audits ||--o{ semantic_auto_carry_attempts : "audit_id"
+    literature_canon_commits ||--o{ semantic_auto_carry_attempts : "canon_head_id"
+    literary_carry_records |o--o{ semantic_auto_carry_attempts : "carry_id"
+    literature_projects ||--o{ semantic_auto_carry_attempts : "project_id"
+    semantic_pair_tasks ||--o{ semantic_auto_carry_attempts : "task_id"
     literature_projects ||--o{ semantic_pair_releases : "project_id"
     semantic_pair_tasks ||--o{ semantic_pair_releases : "task_id"
     literature_projects ||--o{ semantic_pair_tasks : "project_id"
@@ -1422,6 +1428,21 @@ erDiagram
 | `kind` | VARCHAR(16) | нет | — |
 | `data` | JSON | нет | — |
 | `data_hash` | VARCHAR(64) | нет | — |
+
+## semantic_auto_carry_attempts
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `audit_id` | VARCHAR(36) | нет | literature_chapter_audits.id |
+| `task_id` | VARCHAR(36) | нет | semantic_pair_tasks.id |
+| `canon_head_id` | VARCHAR(36) | нет | literature_canon_commits.id |
+| `carry_id` | VARCHAR(36) | да | literary_carry_records.id |
+| `attempts` | INTEGER | нет | — |
+| `status` | VARCHAR(20) | нет | — |
+| `reason` | VARCHAR(64) | да | — |
+| `lease` | INTEGER | нет | — |
 
 ## semantic_pair_releases
 
