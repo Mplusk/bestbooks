@@ -3858,7 +3858,11 @@ def execute(id):
                     or not previous
                     or (role=='quality_verifier' and (len(primary)!=1 or quality_identity_overlap({'model':primary[0].get('actual_model')},identity)))
                     or not scene_review_provenance.different_writer_model(db,origin,identity)):
-                    r.status,r.error,r.lease='paused_stale','Не подтверждены извлечение и фактическая модель',0
+                    if continuation_guard is not None:
+                        continuation_guard.status='unknown_remote_outcome'
+                        r.status,r.error,r.lease='unknown_remote_outcome','unknown_remote_outcome',0
+                    else:
+                        r.status,r.error,r.lease='paused_stale','Не подтверждены извлечение и фактическая модель',0
                     log(db,r)
                     return
             if role in {'writer', *PAIRS} or (r.routing.get('provisional_base') and role in {'extractor','continuity_reviewer','style_reviewer'}):

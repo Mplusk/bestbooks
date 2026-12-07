@@ -141,6 +141,11 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                 self.on_semantic_wire('chat_completions', prompt, payload, schema, {'test': True})
             if stream:
                 output = 'Кот у окна.'
+            elif schema and 'coverage' in schema.get('properties', {}):
+                from bookfactory.lqe_metrics import KEYS
+                output = json.dumps({'coverage': [{'criterion': key, 'status': 'CHECKED',
+                    'quote': 'Кот у окна.', 'reason': 'Тест'} for key in KEYS],
+                    'findings': [], 'spelling': 'CLEAR', 'punctuation': 'CLEAR', 'contradictions': 'CLEAR'}, ensure_ascii=False)
             elif 'input_hash' in json.loads(payload):
                 body = json.loads(payload)
                 output = json.dumps({'method': style_confirmation_runner.contract.PROVISIONAL_METHOD,
@@ -225,6 +230,19 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             state = db.get(jobs.Run, resumed)
             assert state.stage == 4, (state.status, state.error, state.steps)
         assert calls == ['glm-5.3', 'glm-5.3-flash', 'deepseek-v4-pro', 'extra-expert']
+        jobs.execute.run(resumed)
+        with factory() as db:
+            state = db.get(jobs.Run, resumed)
+            assert state.stage == 5, (state.status, state.error, state.steps)
+            verifier = state.routing['bindings']['quality_verifier']['model']
+        assert calls[-1] == 'kimi-k3.1-pro'
+        jobs.execute.run(resumed)
+        with factory() as db:
+            state = db.get(jobs.Run, resumed)
+            assert state.stage == 6, (state.status, state.error, state.steps)
+            assert state.steps[-1]['role'] == 'final_validate'
+            assert state.steps[-1]['status'] != 'PASS'
+        assert calls[-1] == verifier and calls.count('glm-5.3') == 1
         archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
         assert archive.status_code == 200, archive.text
         from bookfactory.archive_full import Archive, validate_archive
