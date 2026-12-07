@@ -4,6 +4,7 @@ on:
     branches-ignore:
       - deploy-ready
       - codex/editor-next-cycle-check
+      - codex/portable-verifier-archive-check
   pull_request:
   workflow_dispatch:
 permissions:
