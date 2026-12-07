@@ -269,6 +269,8 @@ PROMPTS = {
     "editor": lqe_edits.EDIT_PROMPT,
     "quality": lqe_quality.PROMPT,
     "quality_verifier": lqe_quality.PROMPT + "\nПовторно и независимо оцени исходную сцену. Не скрывай недостатки.",
+    # Internal-only role, never exposed as a user-selectable profile role.
+    "style_confirmation": "Проверь исходный отчёт о стиле.",
     **dict.fromkeys(sorted(PAIRS), lqe_regression.PAIR_PROMPT),
     "extractor": (
         "Извлеки из исходной прозы атомарные утверждения и точные цитаты. "
@@ -2534,6 +2536,9 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
         cls=ReviewOutput
     if role == "proposal_reviewer":
         cls = ProposalReview
+    if role == 'style_confirmation':
+        from .style_confirmation_contract import Confirmation
+        cls = Confirmation
     if role in SNAPSHOT_ROLES:
         cls = CorrectedSnapshotReviewOutput if corrected_review else SnapshotReviewOutput
     if role in EFFECT_ROLES:
@@ -2637,6 +2642,12 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     )
     if role in PAIRS:
         payload = json.dumps({k: v for k, v in source.items() if k != "accepted_scene_anchor_evidence"}, ensure_ascii=False)
+    if role == 'style_confirmation':
+        from .style_confirmation_contract import METHOD as STYLE_CONFIRMATION_METHOD, PROMPT as STYLE_CONFIRMATION_PROMPT
+        if source.get('method') != STYLE_CONFIRMATION_METHOD:
+            raise ProviderError('style_confirmation_contract_invalid')
+        sys_prompt=STYLE_CONFIRMATION_PROMPT
+        payload=json.dumps(source,ensure_ascii=False,sort_keys=True,separators=(',',':'))
     from .capabilities import generation_limits
 
     cap, limit = generation_limits(
@@ -2649,6 +2660,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     schema = None
     if cls:
         schema = configuration.get("output_schemas", {}).get(cls.__name__) or strict_schema(cls)
+        if role == 'style_confirmation':
+            schema=strict_schema(cls)
         if fact_review:
             schema=strict_schema(cls)
         if cls is specialists.FocusReview:
