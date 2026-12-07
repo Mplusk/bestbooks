@@ -65,11 +65,38 @@ def test_limited_sections_respect_exact_hashes_and_size():
     with pytest.raises(ValueError): batch_disclosure._limited_sections(snapshot)
 
 
-def test_portable_dispatch_replays_inputs_and_receipts_only_as_inert_history():
+@pytest.mark.parametrize('length', [1, 600, 601, 1200, 1201, 1801, 12000])
+def test_v2_selects_bounded_start_and_end_without_forging_continuity(length):
+    text=''.join(chr(0x410+i%32) for i in range(length))
+    sections=scene_disclosure.sections(text)
+    v1={'method':batch_disclosure.METHOD,'previous_text':text,'sections':sections}
+    v2={**v1,'method':batch_disclosure.METHOD_V2}
+    old=batch_disclosure._limited_sections(v1)
+    parts=batch_disclosure._limited_sections(v2)
+    assert [part['id'] for part in old] == [part['id'] for part in sections[:2]]
+    assert [parts[0]['id'],parts[-1]['id']] == [sections[0]['id'],sections[-1]['id']]
+    assert sum(len(part['text']) for part in parts) <= 1200
+    assert parts[0]['start'] == 0 and parts[-1]['end'] == len(text)
+    context={'method':'batch-limited-context-v2','sections':parts,'complete':len(parts)==len(sections)}
+    rendered=batch_disclosure.context_text(context)
+    if len(sections)>2:
+        assert rendered == parts[0]['text']+'\n[Между фрагментами пропущен текст предыдущей сцены.]\n'+parts[-1]['text']
+    else:
+        assert rendered == text
+    old_context={'method':'batch-limited-context-v1','sections':old,'complete':len(old)==len(sections)}
+    assert batch_disclosure.context_text(old_context)==text[:1200]
+    corrupt=copy.deepcopy(v2); corrupt['sections'][-1]['sha256']='0'*64
+    with pytest.raises(ValueError): batch_disclosure._limited_sections(corrupt)
+
+
+@pytest.mark.parametrize('method',[batch_disclosure.METHOD,batch_disclosure.METHOD_V2])
+def test_portable_dispatch_replays_inputs_and_receipts_only_as_inert_history(method):
     import json
     from types import SimpleNamespace
     from bookfactory import portable_batch_dispatch
     snapshot, results = sample()
+    snapshot['method']=method
+    for result in results: result['snapshot_hash']=literature.manifest_hash(snapshot)
     intent = {'id':'intent','project_id':'p','snapshot':snapshot,
               'snapshot_sha256':literature.manifest_hash(snapshot)}
     task = SimpleNamespace(id='task',project_id='p',intent_id='intent',status='checked',
