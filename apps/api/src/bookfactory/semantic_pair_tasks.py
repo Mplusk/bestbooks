@@ -17,7 +17,12 @@ SEMANTIC_FACT_REVIEW_ENABLED = os.getenv('BOOKFACTORY_SEMANTIC_FACT_REVIEW_ENABL
 
 
 def fact_review_barrier_supported(db):
-    return db.get_bind().dialect.name == 'postgresql'
+    from sqlalchemy.exc import SQLAlchemyError
+    from .semantic_source_guard import installed
+    try:
+        return installed(db)
+    except SQLAlchemyError:
+        return False
 
 
 class SemanticPairTask(Base):
