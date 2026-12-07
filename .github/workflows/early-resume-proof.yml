@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test_case: [146]
+        test_case: [False, True]
     timeout-minutes: 35
     services:
       postgres:
@@ -33,4 +33,4 @@ jobs:
       - working-directory: apps/api
         run: |
           .venv/bin/python -c 'import psycopg; psycopg.connect("postgresql://bookfactory:local-test-only@localhost:5432/bookfactory", autocommit=True).execute("CREATE EXTENSION IF NOT EXISTS vector")'
-          .venv/bin/python -c 'import bookfactory.main; import pytest; raise SystemExit(pytest.main(["-vv","-s","-x","tests/test_stage18_resume_archive_postgres.py::test_stage18_http_worker_archive_and_tamper[True]","tests/test_local_preflight_resume_link.py"]))'
+          .venv/bin/python -c 'import os; import bookfactory.main; import pytest; case=os.environ["TEST_CASE"].capitalize(); raise SystemExit(pytest.main(["-vv","-s","-x",f"tests/test_early_second_archive_postgres.py::test_early_second_decisions_portable[{case}]"]))'
