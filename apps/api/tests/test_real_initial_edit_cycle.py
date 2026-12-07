@@ -29,7 +29,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
     with factory.begin() as db:
         book=db.get(literature.Scene,db.get(jobs.Run,old_id).scene_id).book_id
         for model in ('writer','editor','regression'):
-            db.add(providers.Catalog(connection_id=connection_id,model=model,name=model,raw={},methods=[],probes={
+            db.add(providers.Catalog(connection_id=connection_id,model=model,name=model,input_limit=64000 if guarded else None,raw={},methods=[],probes={
                 'responses/stream':{'result':'supported','generation':1},
                 'responses/structured':{'result':'supported','generation':1},'resolved/responses':'version-'+model}))
         chosen=copy.deepcopy(bindings)
@@ -129,7 +129,10 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             jobs.execute.run(run_id)
             with factory() as db:
                 continued=db.get(jobs.Run,run_id)
-                assert continued.stage==8 and calls.count('regression')==1,(continued.status,continued.error)
+                wires=db.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                    proof.SceneStageEvidence.kind=='wire')).all()
+                budgets=[w.data.get('wire',{}) for w in wires if w.data.get('wire',{}).get('requested_model')=='regression']
+                assert continued.stage==8 and calls.count('regression')==1,(continued.status,continued.error,budgets)
             archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
             assert archive.status_code==200,archive.text
             return
