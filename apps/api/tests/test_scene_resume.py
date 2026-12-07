@@ -319,17 +319,19 @@ def test_v2_paused_origin_with_prior_attempt_is_not_transferred(trace_job,monkey
         assert not s.scalar(select(scene_resume.SceneResumeIntent.id))
 
 
-@pytest.mark.parametrize('failure',[None,'receipt','apply','style_receipt','style_apply','style_transport'])
+@pytest.mark.parametrize('failure',[None,'receipt','apply','style_receipt','style_apply','style_transport','deferred_final'])
 def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatch,v2_real_migrations,failure):
     if not os.getenv('BOOKFACTORY_TEST_POSTGRES'): pytest.skip('Требуется PostgreSQL с защитой 0079')
     import io,json,zipfile
     import sqlalchemy as sa
     from bookfactory import scene_resume,scene_stage_evidence,scene_writer_provenance,providers,specialist_source_guard as guard
+    from bookfactory import review_final_stage
     from bookfactory.adapters import Result
     from bookfactory.archive_full import Archive,validate_archive
     from test_scene_pipeline_preflight import start_local
     client,factory,project,connection,old_id,_=trace_job
     monkeypatch.setattr(scene_resume,'ENABLED',True);monkeypatch.setattr(scene_stage_evidence,'ENABLED',True)
+    monkeypatch.setattr(review_final_stage,'ENABLED',failure=='deferred_final')
     # Test-only identity shim; receipts and visible steps remain transport=test.
     actual_provider_receipt=scene_writer_provenance.provider_receipt
     monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda value:isinstance(value,dict) and value.get('transport')=='test')
@@ -468,15 +470,28 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
         jobs.execute.run(style_run)
         with factory() as s:
             resumed=s.get(jobs.Run,style_run)
-            if failure:
+            if failure in {'style_receipt','style_apply','style_transport'}:
                 assert resumed.stage==3 and resumed.status=='unknown_remote_outcome'
                 assert not s.scalar(select(scene_stage_evidence.SceneStageEvidence.id).where(
                     scene_stage_evidence.SceneStageEvidence.run_id==style_run,scene_stage_evidence.SceneStageEvidence.kind=='receipt'))
             else:
                 assert resumed.stage==4,(resumed.status,resumed.error,resumed.steps)
                 assert resumed.steps[3]['role']=='style_reviewer' and resumed.steps[3]['transport']=='test'
-        if failure:
+                proof=review_v2_evidence.style(s,resumed)
+                assert proof and proof['record']['transport']=='test' and proof['stage_index']==3
+        if failure in {'style_receipt','style_apply','style_transport'}:
             jobs.execute.run(style_run)
+        if failure=='deferred_final':
+            with factory() as s:
+                pending=s.get(jobs.Run,style_run)
+                assert pending.status=='queued' and pending.stage==4 and len(pending.steps)==4
+            assert client.post(P+f'/jobs/{style_run}/pause').status_code==200
+            assert client.post(P+f'/jobs/{style_run}/resume').status_code==200
+            jobs.execute.run(style_run)
+            with factory() as s:
+                finished=s.get(jobs.Run,style_run)
+                assert finished.status in {'succeeded','paused_review'} and finished.stage==4
+                assert len(finished.steps)==5 and finished.steps[-1]['role']=='final_validate'
         archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
         assert archive.status_code==200,archive.text
         with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped: copied=Archive.model_validate_json(zipped.read('project.json'))

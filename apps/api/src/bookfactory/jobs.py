@@ -3118,6 +3118,16 @@ def execute(id):
                 r.status,r.error,r.lease = 'paused_stale','Проект архивирован',0
                 log(db,r)
                 return
+            from . import review_final_stage
+            if (isinstance(r.routing,dict) and r.routing.get('review_defer_final_method')==review_final_stage.METHOD
+                and r.kind=='review' and isinstance(r.routing.get('sequence'),list)
+                and type(r.stage) is int and r.stage==len(r.routing['sequence'])):
+                if not scene_pipeline_intent.valid(db,r,pipeline_intent):
+                    r.status,r.error,r.lease='paused_stale','Не подтверждён снимок сценового конвейера',0
+                    log(db,r)
+                    return
+                review_final_stage.run_local(db,r)
+                return
             if (not scene_pipeline_intent.valid(db,r,pipeline_intent)
                 or not scene_pipeline_intent.valid_stage_cursor(r,pipeline_intent.intent.get('initial_routing'))
                 or (r.routing.get('local_checkpoint_method') is not None and not scene_stage_evidence.ENABLED)):
@@ -4350,6 +4360,15 @@ def execute(id):
                 r.stage += 1
                 sequence = r.routing.get("sequence", PIPELINES[r.kind])
                 if r.stage == len(sequence):
+                    from . import review_final_stage
+                    if (r.kind=='review' and role=='style_reviewer' and
+                        r.routing.get('review_defer_final_method')==review_final_stage.METHOD):
+                        if not review_final_stage.ENABLED:
+                            raise HTTPException(409,'Итоговый локальный этап отключён')
+                        r.status='paused_user' if pending=='pause_requested' else 'queued'
+                        r.error,r.lease,r.due=None,0,0
+                        log(db,r)
+                        return
                     if r.kind == "intention_review":
                         from .intention_review import verify
                         from .intention_source import build
