@@ -17,7 +17,7 @@ from test_style_confirmation_journal_postgres import install
 
 
 @pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'), reason='PostgreSQL required')
-@pytest.mark.parametrize('scenario', ['complete', 'extra', 'cancel', 'guided', 'semi_auto', 'writer_resume', 'writer_resume_stale', 'writer_resume_unknown', 'guided_pause', 'semi_auto_pause', 'guided_unknown', 'semi_auto_unknown'])
+@pytest.mark.parametrize('scenario', ['complete', 'extra', 'cancel', 'guided', 'semi_auto', 'writer_resume', 'writer_resume_stale', 'writer_resume_unknown', 'guided_pause', 'semi_auto_pause', 'guided_unknown', 'semi_auto_unknown', 'inplace_1', 'inplace_2', 'inplace_3', 'inplace_4', 'inplace_5', 'inplace_6', 'inplace_stale', 'inplace_unknown', 'inplace_rotated'])
 def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, monkeypatch, tmp_path, scenario):
     client, factory, project, _, old_id, _ = trace_job
     install(factory, monkeypatch)
@@ -63,7 +63,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         roles = {'writer': 'glm-5.3', 'extractor': 'glm-5.3-flash',
                  'continuity_reviewer': 'deepseek-v4-pro', 'style_reviewer': 'glm-5.3',
                  'literary_critic': 'kimi-k3.1-pro'}
-        if scenario.startswith('writer_resume'):
+        if scenario.startswith(('writer_resume', 'inplace_')):
             roles['style_reviewer'] = 'extra-expert'
         if scenario == 'extra':
             roles['plot_expert'] = 'extra-expert'
@@ -117,7 +117,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         assert 'specialists' not in run.routing
         assert scene_pipeline_intent.valid(db, run)
         intent = db.query(scene_pipeline_intent.ScenePipelineIntent).filter_by(run_id=run.id).one()
-        if not scenario.startswith('writer_resume'):
+        if not scenario.startswith(('writer_resume', 'inplace_')):
             assert intent.intent['self_style_candidate_method'] == 'style-self-candidate-v1'
         run_id = run.id
 
@@ -127,7 +127,8 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
     from bookfactory.adapters import Result
     monkeypatch.setattr(dispatcher, 'SessionLocal', factory)
     monkeypatch.setattr(worker, 'SessionLocal', factory)
-    monkeypatch.setattr(inplace_resume, '_routing_current', lambda *_: True)
+    if not scenario.startswith('inplace_'):
+        monkeypatch.setattr(inplace_resume, '_routing_current', lambda *_: True)
     monkeypatch.setattr(specialist_source_guard, 'current_binding', lambda *_: True)
     monkeypatch.setattr(scene_writer_provenance, 'provider_receipt',
                         lambda receipt: isinstance(receipt, dict) and receipt.get('transport') == 'test')
@@ -155,7 +156,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                                 probe.execute(text(statement), values)
             if stream:
                 output = 'Кот у окна.'
-            elif scenario.startswith('writer_resume') and schema and 'coverage' in schema.get('properties', {}):
+            elif scenario.startswith(('writer_resume', 'inplace_')) and schema and 'coverage' in schema.get('properties', {}):
                 from bookfactory.lqe_metrics import KEYS
                 output = json.dumps({'coverage': [{'criterion': key, 'status': 'CHECKED',
                     'quote': 'Кот у окна.', 'reason': 'Тест'} for key in KEYS],
@@ -176,6 +177,69 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             return Result(output, model, 'fixture')
         def close(self): pass
     monkeypatch.setattr(jobs, 'adapter', lambda _: Transport())
+    if scenario.startswith('inplace_'):
+        import copy
+        from bookfactory import scene_resume
+        monkeypatch.setattr(scene_resume, 'ENABLED', True)
+        stage = int(scenario[-1]) if scenario[-1].isdigit() else 2
+        for _ in range(stage):
+            jobs.execute.run(run_id)
+        with factory() as db:
+            state = db.get(jobs.Run, run_id)
+            assert state.stage == stage, (state.status, state.error, state.steps)
+            prefix = copy.deepcopy(state.steps)
+        assert client.post(P + f'/jobs/{run_id}/pause').status_code == 200
+        if scenario == 'inplace_stale':
+            with factory.begin() as db:
+                db.get(literature.Project, project).title = 'Изменённый источник'
+        if scenario == 'inplace_unknown':
+            with factory.begin() as db:
+                state = db.get(jobs.Run, run_id)
+                state.steps = [*state.steps, {'role':'extractor', 'stage_index':stage,
+                                              'status':'unknown_remote_outcome'}]
+        preview = client.get(P + f'/jobs/{run_id}/resume-here')
+        assert preview.status_code == 200, preview.text
+        if scenario in ('inplace_stale', 'inplace_unknown'):
+            assert preview.json()['available'] is False
+            assert client.post(P + f'/jobs/{run_id}/resume-here/{stage}',
+                headers={'Idempotency-Key':'branch-inplace'}).status_code == 409
+            return
+        assert preview.json()['available'] is True, preview.text
+        result = client.post(P + f'/jobs/{run_id}/resume-here/{stage}',
+                             headers={'Idempotency-Key':'branch-inplace'})
+        assert result.status_code == 202, result.text
+        assert result.json()['id'] == run_id and result.json()['branch_id'] == branch_id
+        assert client.post(P + f'/jobs/{run_id}/resume-here/{stage}',
+                           headers={'Idempotency-Key':'branch-inplace'}).json()['id'] == run_id
+        before = list(calls)
+        if scenario == 'inplace_rotated':
+            with factory.begin() as db:
+                db.get(providers.Connection, connection_id).generation += 1
+            jobs.execute.run(run_id)
+            with factory() as db:
+                state = db.get(jobs.Run, run_id)
+                assert state.status == 'paused_stale' and state.steps == prefix
+            assert calls == before
+            return
+        jobs.execute.run(run_id)
+        with factory() as db:
+            state = db.get(jobs.Run, run_id)
+            assert state.stage == stage + 1 and state.steps[:stage] == prefix, (state.status, state.error, state.steps)
+            assert state.source['branch_id'] == branch_id
+            if stage == 6:
+                assert state.steps[-1]['role'] == 'final_validate' and state.steps[-1]['status'] != 'PASS'
+        assert calls.count('glm-5.3') == 1
+        archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
+        assert archive.status_code == 200, archive.text
+        from test_restore_original_ids import client_for, post_archive
+        restored, engine = client_for(tmp_path / f'{scenario}.db')
+        try:
+            result = post_archive(restored, archive.content)
+            assert result.status_code == 201, result.text
+            assert restored.get(P + f'/projects/{project}/archive-export?include_evidence=true').status_code == 200
+        finally:
+            restored.close(); engine.dispose()
+        return
     if scenario.startswith('writer_resume'):
         from bookfactory import scene_resume
         monkeypatch.setattr(scene_resume, 'ENABLED', True)
