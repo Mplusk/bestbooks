@@ -34,4 +34,5 @@ jobs:
         working-directory: apps/api
         run: |
           .venv/bin/python -c 'import psycopg; psycopg.connect("postgresql://bookfactory:local-test-only@localhost:5432/bookfactory", autocommit=True).execute("CREATE EXTENSION IF NOT EXISTS vector")'
-          .venv/bin/python -m pytest -vv -x tests/test_batch_disclosure_end_to_end_postgres.py tests/test_batch_disclosure_recovery_postgres.py tests/test_batch_source_guard_postgres.py tests/test_batch_context_disable_recovery.py
+          .venv/bin/python -c 'import bookfactory.main; import pytest; raise SystemExit(pytest.main(["-vv","-x","tests/test_batch_disclosure_end_to_end_postgres.py","tests/test_batch_disclosure_recovery_postgres.py","tests/test_batch_source_guard_postgres.py","tests/test_batch_context_disable_recovery.py"]))'
+
