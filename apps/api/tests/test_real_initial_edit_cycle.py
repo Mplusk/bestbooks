@@ -24,10 +24,10 @@ def archived_stage_manifest(payload):
             if entry['kind']=='scene_stage_evidence' and 'archived_scene_stage_evidence' in entry['data']}
 
 
-@pytest.mark.parametrize('target',[*range(140,152), 7, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 8, 9, 10, 11, 12, 13])
+@pytest.mark.parametrize('target',[*range(160,165), *range(140,152), 7, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 8, 9, 10, 11, 12, 13])
 def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target,request):
     case=target
-    guarded=70<=target<=151
+    guarded=70<=target<=164
     if guarded:
         target=7 if case<=79 or case==94 or case>=96 else 13 if case==95 else 12 if case>=86 else case-72
         if trace_job[1].kw['bind'].dialect.name!='postgresql': pytest.skip('requires PostgreSQL triggers')
@@ -126,7 +126,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                         traceback.print_exc()
                         raise
                 monkeypatch.setattr(portable_scene_stage,'capture_editor_after_verifier',traced_capture)
-    calls=[]; race_asserted=[]
+    calls=[]; race_asserted=[]; unknown_after_resume=[]
     class Transport:
         attempt_log=[]
         def count_tokens(self,*args): return 1
@@ -145,6 +145,9 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             contract=contracts[0]
             if guarded and (model=='regression' or case>=80 and len(calls)>=8):
                 self.on_semantic_wire('openai_responses',instruction,payload,args[1],{})
+                if unknown_after_resume:
+                    from bookfactory.adapters import ProviderError
+                    raise ProviderError('unknown_remote_outcome')
                 if (case==77 or case==88 and len(calls)==11 or case==100 and model=='regression' and calls.count('regression')==2
                     or case==126 and contract=='quality' and 'ремешок сумки' in payload):
                     import sqlalchemy as sa
@@ -321,7 +324,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             if case>=140:
                 # Explicit test transport, same run and exact second-cycle boundary.
                 from bookfactory import inplace_resume, scene_edit_resume
-                stage=15+(case-140)//2
+                stage=({160:15,161:16,162:17,163:19,164:20}[case] if case>=160 else 15+(case-140)//2)
                 for _ in range(stage-15): jobs.execute.run(run_id)
                 with factory() as db:
                     run=db.get(jobs.Run,run_id)
@@ -369,6 +372,29 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                 assert first.status_code==202 and first.json()['id']==run_id,first.text
                 replay=client.post(P+f'/jobs/{run_id}/resume-here/{stage}',headers={'Idempotency-Key':key})
                 assert replay.status_code==202 and replay.json()['id']==run_id and len(calls)==attempted
+                if case>=160:
+                    unknown_after_resume.append(True)
+                    jobs.execute.run(run_id)
+                    with factory() as db:
+                        stopped=db.get(jobs.Run,run_id)
+                        assert stopped.status=='unknown_remote_outcome',(stopped.status,stopped.error,calls)
+                        assert stopped.stage==stage and db.get(literature.Scene,scene).revision_id==base
+                        assert db.get(literature.Scene,scene).accepted_revision_id==accepted
+                        from bookfactory import specialist_source_guard
+                        fence=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
+                            specialist_source_guard.SpecialistSourceFence.run_id==run_id,
+                            specialist_source_guard.SpecialistSourceFence.fence==stopped.fence))
+                        assert fence is not None and fence.status=='unknown_remote_outcome'
+                        evidence=db.scalars(select(proof.SceneStageEvidence).where(
+                            proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.fence==stopped.fence)).all()
+                        assert {row.kind for row in evidence}>={'start','wire'}
+                        assert all(row.kind!='receipt' for row in evidence)
+                    assert len(calls)==attempted+1
+                    jobs.execute.run(run_id)
+                    assert len(calls)==attempted+1
+                    assert client.post(P+f'/jobs/{run_id}/resume-here/{stage}',headers={'Idempotency-Key':key}).status_code==202
+                    assert len(calls)==attempted+1
+                    return
                 expected_head=base
                 if case%2:
                     if case%4==1:
