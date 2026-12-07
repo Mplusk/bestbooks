@@ -2,8 +2,11 @@
 import copy
 import io
 import json
+import os
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -16,7 +19,8 @@ from test_private_workspace import P, site  # noqa:F401
 from test_job_model_trace import trace_job  # noqa:F401
 
 
-@pytest.mark.parametrize('scenario',['ok','same_author','fact_changed'])
+@pytest.mark.parametrize('scenario',['ok','same_author','fact_changed','same_author_style',
+    pytest.param('validation_race',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required'))])
 def test_continue_after_proven_writer_without_rewriting(trace_job, monkeypatch, tmp_path, scenario):
     from bookfactory import capabilities, permits, providers
     client, factory, project, _, old_id, _ = trace_job
@@ -56,13 +60,17 @@ def test_continue_after_proven_writer_without_rewriting(trace_job, monkeypatch, 
                     fact=db.scalar(select(literature.Fact).where(literature.Fact.project_id==project,
                         literature.Fact.source_revision_id==jobs.scene_context(db,project,scene['id'])['scene_revision_id']))
                     fact.value='подмена'
+            if len(calls)==4 and scenario=='validation_race':
+                sent.set(); assert release.wait(10)
             result=('Тим увидел рассвет.' if len(calls)==1 else json.dumps({'facts':[
                 {'subject':'Тим','predicate':'sees','value':'рассвет',
                  'quote':'Тим увидел рассвет.','modality':'narrated_observation'}]},ensure_ascii=False)
-                 if len(calls)==2 else json.dumps({'findings':[],'summary':'Проверка',
+                 if len(calls)==2 else json.dumps({'findings':[],'summary':'Проверка'},ensure_ascii=False)
+                 if len(calls)==4 else json.dumps({'findings':[],'summary':'Проверка',
                     'extraction_coverage':{'status':'PASS','reason':'Тест'},
                     'plan_compliance':{'status':'PASS','reason':'Тест','quote':'Тим увидел рассвет.'}},ensure_ascii=False))
-            return Result(result, 'synthetic' if len(calls)==3 and scenario=='same_author' else model, 'fixture')
+            return Result(result, 'synthetic' if ((len(calls)==3 and scenario=='same_author')
+                          or (len(calls)==4 and scenario=='same_author_style')) else model, 'fixture')
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
     jobs.execute.run(origin_id)
@@ -141,7 +149,7 @@ def test_continue_after_proven_writer_without_rewriting(trace_job, monkeypatch, 
     jobs.execute.run(new_id)
     with factory() as db:
         run=db.get(jobs.Run,new_id)
-        if scenario!='ok':
+        if scenario in {'same_author','fact_changed'}:
             assert run.stage==2 and run.status=='paused_stale' and 'фактическая модель' in run.error
             assert db.scalar(select(literature.Validation.id).where(literature.Validation.scene_id==scene['id'])) is None
             assert not any(row.kind=='review_result' for row in db.scalars(select(proof.SceneStageEvidence).where(
@@ -150,11 +158,31 @@ def test_continue_after_proven_writer_without_rewriting(trace_job, monkeypatch, 
         assert run.stage==3,(run.status,run.error)
         assert run.steps[2]['role']=='continuity_reviewer' and run.steps[2]['actual_model']=='synthetic-reviewer'
     assert calls==['synthetic','synthetic','synthetic-reviewer']
-    jobs.execute.run(new_id)
+    sent,release=Event(),Event()
+    if scenario=='validation_race':
+        with ThreadPoolExecutor(1) as pool:
+            future=pool.submit(jobs.execute.run,new_id)
+            try:
+                assert sent.wait(10)
+                with factory.begin() as db:
+                    run=db.get(jobs.Run,new_id)
+                    validation=db.get(literature.Validation,run.steps[2]['validation_id'])
+                    validation.issues=[{'reason':'changed concurrently'}]
+            finally:
+                release.set()
+            future.result(timeout=15)
+    else:
+        jobs.execute.run(new_id)
     with factory() as db:
         run=db.get(jobs.Run,new_id)
-        assert run.stage==3 and run.status=='paused_review' and 'Независимость' in run.error
-    assert calls==['synthetic','synthetic','synthetic-reviewer']
+        if scenario in {'same_author_style','validation_race'}:
+            assert run.stage==3 and run.status=='paused_stale' and 'фактическая модель' in run.error
+            assert not any(row.kind=='review_result' and row.data.get('method')=='scene-style-result-v1'
+                for row in db.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==new_id)))
+            return
+        assert run.stage==4 and run.status=='paused_review', (run.status,run.error)
+        assert run.steps[3]['role']=='style_reviewer' and run.steps[3]['actual_model']=='synthetic-reviewer'
+    assert calls==['synthetic','synthetic','synthetic-reviewer','synthetic-reviewer']
     archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert archive.status_code==200,archive.text
     from bookfactory.archive_full import Archive, validate_archive
@@ -176,6 +204,14 @@ def test_continue_after_proven_writer_without_rewriting(trace_job, monkeypatch, 
     altered.history=[item for item in altered.history if not (item.kind=='scene_stage_evidence'
         and item.data.get('archived_scene_stage_evidence',{}).get('run_id')==new_id
         and any(entry.get('kind')=='review_result' for entry in item.data['archived_scene_stage_evidence'].get('entries',[])))]
+    with pytest.raises(ValueError):
+        validate_archive(altered,allow_original_canon=True)
+    with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+        altered=Archive.model_validate_json(zipped.read('project.json'))
+    altered.history=[item for item in altered.history if not (item.kind=='scene_stage_evidence'
+        and item.data.get('archived_scene_stage_evidence',{}).get('run_id')==new_id
+        and any(entry.get('kind')=='review_result' and entry.get('data',{}).get('method')=='scene-style-result-v1'
+                for entry in item.data['archived_scene_stage_evidence'].get('entries',[])))]
     with pytest.raises(ValueError):
         validate_archive(altered,allow_original_canon=True)
     from test_restore_original_ids import client_for, post_archive
