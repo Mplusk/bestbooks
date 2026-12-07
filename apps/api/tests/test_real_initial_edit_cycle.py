@@ -13,16 +13,24 @@ from bookfactory.adapters import Result
 from bookfactory.lqe_metrics import KEYS
 from test_private_workspace import P, site  # noqa:F401
 from test_job_model_trace import trace_job  # noqa:F401
+from test_scene_resume import v2_real_migrations  # noqa:F401
 from test_lqe_regression import passing_review
 
 
-@pytest.mark.parametrize('target',[8,9,10,11,12,13])
-def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target):
+@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,8,9,10,11,12,13])
+def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target,request):
+    case=target
+    guarded=70<=target<=79
+    if guarded:
+        target=7
+        if trace_job[1].kw['bind'].dialect.name!='postgresql': pytest.skip('requires PostgreSQL triggers')
+    if target==7:
+        request.getfixturevalue('v2_real_migrations')
     client,factory,project,connection_id,old_id,bindings=trace_job
     with factory.begin() as db:
         book=db.get(literature.Scene,db.get(jobs.Run,old_id).scene_id).book_id
         for model in ('writer','editor','regression'):
-            db.add(providers.Catalog(connection_id=connection_id,model=model,name=model,raw={},methods=[],probes={
+            db.add(providers.Catalog(connection_id=connection_id,model=model,name=model,input_limit=64000 if guarded else None,raw={},methods=[],probes={
                 'responses/stream':{'result':'supported','generation':1},
                 'responses/structured':{'result':'supported','generation':1},'resolved/responses':'version-'+model}))
         chosen=copy.deepcopy(bindings)
@@ -43,12 +51,30 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
     monkeypatch.setattr(scene_writer_provenance,'ENABLED',True)
     monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:isinstance(receipt,dict) and receipt.get('transport')=='test')
     monkeypatch.setattr(scene_resume,'ENABLED',True)
+    if guarded:
+        from bookfactory import scene_editor_resume
+        monkeypatch.setattr(scene_editor_resume,'ENABLED',True)
     calls=[]
     class Transport:
         attempt_log=[]
         def count_tokens(self,*args): return 1
         def generate(self,model,family,instruction,payload,*args,**kwargs):
             calls.append(model)
+            if guarded and model=='regression':
+                self.on_semantic_wire('openai_responses',instruction,payload,args[1],{})
+                if case==77:
+                    import sqlalchemy as sa
+                    with factory.begin() as s:
+                        for sql,params in [('UPDATE literature_projects SET title=:v WHERE id=:id',{'v':'blocked','id':project}),
+                                           ('UPDATE provider_connections SET generation=generation+1 WHERE id=:id',{'id':connection_id})]:
+                            with pytest.raises(sa.exc.DBAPIError):
+                                with s.begin_nested(): s.execute(sa.text(sql),params)
+                if case==79:
+                    from bookfactory import scene_editor_resume
+                    monkeypatch.setattr(scene_editor_resume,'ENABLED',False)
+                if case==76:
+                    from bookfactory.adapters import ProviderError
+                    raise ProviderError('unknown_remote_outcome')
             if model=='selected': output={'facts':[]}
             elif model=='editor': output={'edits':[{'original':'маленький фонарь','replacement':'фонарь'}]}
             elif model=='regression':
@@ -82,8 +108,135 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
         prefix=copy.deepcopy(run.steps)
         assert sum(step.get('role')=='editor' for step in run.steps)==1
         assert sum(step.get('role')=='extractor' for step in run.steps)==(2 if target>=10 else 1)
-        assert db.get(literature.Scene,scene).revision_id!=run.source['scene_revision_id']
+        assert (db.get(literature.Scene,scene).revision_id==run.source['scene_revision_id']) == (target==7)
+    if case==72:
+        jobs.execute.run(run_id)
+        with factory() as db:
+            continued=db.get(jobs.Run,run_id)
+            assert continued.stage==8 and calls.count('regression')==1,(continued.status,continued.error)
+        assert client.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
+        return
     assert client.post(P+f'/jobs/{run_id}/pause').status_code==200
+    if target==7:
+        from bookfactory import scene_editor_resume
+        with factory.begin() as db:
+            run=db.get(jobs.Run,run_id)
+            assert scene_editor_resume.candidate(db,run)
+            steps=copy.deepcopy(run.steps)
+            changed=copy.deepcopy(steps); changed[-1]['candidate']+=' подмена'
+            run.steps=changed
+            assert not scene_editor_resume.candidate(db,run)
+            assert not scene_edit_provenance.valid_editor_before_regression(db,run)
+            run.steps=steps
+            run.error='unknown_remote_outcome'
+            assert not scene_editor_resume.candidate(db,run)
+            run.error=None
+            savepoint=db.begin_nested()
+            try:
+                proof._append(db,project,run_id,run.fence+1,'start',{'role':'regression_previous'})
+                assert not scene_editor_resume.candidate(db,run)
+            finally:
+                savepoint.rollback()
+            with monkeypatch.context() as no_synthetic_receipt:
+                # Synthetic transport must never become provider evidence.
+                no_synthetic_receipt.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:False)
+                assert not scene_editor_resume.candidate(db,run)
+        assert calls.count('editor')==1 and calls.count('regression')==0
+        if guarded:
+            if case==73:
+                monkeypatch.setattr(scene_editor_resume,'ENABLED',False)
+                assert not client.get(P+f'/jobs/{run_id}/resume-here').json()['available']
+                assert client.post(P+f'/jobs/{run_id}/resume').status_code==409
+                return
+            if case==74:
+                with factory.begin() as db: db.get(providers.Connection,connection_id).generation+=1
+                assert not client.get(P+f'/jobs/{run_id}/resume-here').json()['available']
+                assert client.post(P+f'/jobs/{run_id}/resume').status_code==409
+                return
+            if case==75:
+                with factory.begin() as db:
+                    run=db.get(jobs.Run,run_id)
+                    proof._append(db,project,run_id,run.fence+1,'start',{'role':'regression_previous'})
+                assert not client.get(P+f'/jobs/{run_id}/resume-here').json()['available']
+                assert client.post(P+f'/jobs/{run_id}/resume').status_code==409
+                return
+            preview=client.get(P+f'/jobs/{run_id}/resume-here')
+            assert preview.status_code==200 and preview.json()['available'],preview.text
+            result=(client.post(P+f'/jobs/{run_id}/resume') if case==71 else
+                    client.post(P+f'/jobs/{run_id}/resume-here/7',headers={'Idempotency-Key':'guarded-editor'}))
+            assert result.status_code in {200,202},result.text
+            if case==78:
+                original_receipt=proof.receipt_in_transaction
+                def fail_after_receipt(*args,**kwargs):
+                    original_receipt(*args,**kwargs)
+                    raise ValueError('Synthetic failure after receipt, before application')
+                monkeypatch.setattr(proof,'receipt_in_transaction',fail_after_receipt)
+            jobs.execute.run(run_id)
+            with factory() as db:
+                continued=db.get(jobs.Run,run_id)
+                wires=db.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                    proof.SceneStageEvidence.kind=='wire')).all()
+                budgets=[w.data.get('wire',{}) for w in wires if w.data.get('wire',{}).get('requested_model')=='regression']
+                if case in {76,78,79}:
+                    assert continued.status=='unknown_remote_outcome' and calls.count('regression')==1
+                else:
+                    assert budgets
+                    print('synthetic regression input bytes / cap / output reserve:',
+                          budgets[-1]['input_bound_bytes'],budgets[-1]['effective_input_cap'],budgets[-1]['reserved_output_tokens'])
+                    assert continued.stage==8 and calls.count('regression')==1,(continued.status,continued.error,budgets)
+            if case in {76,78,79}:
+                assert client.post(P+f'/jobs/{run_id}/resume').status_code==409
+                jobs.execute.run(run_id)
+                assert calls.count('regression')==1
+                return
+            archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+            assert archive.status_code==200,archive.text
+            if case==70:
+                from test_restore_original_ids import client_for,post_archive
+                restored,engine=client_for(tmp_path/'guarded-editor.db')
+                try:
+                    imported=post_archive(restored,archive.content)
+                    assert imported.status_code==201,imported.text
+                    exported=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                    assert exported.status_code==200,exported.text
+                finally:
+                    restored.close(); engine.dispose()
+            return
+        # Exercise only the inert portable history; no live continuation is
+        # authorized by this synthetic decision or its test transport.
+        from bookfactory import inplace_resume
+        with factory.begin() as db:
+            run=db.get(jobs.Run,run_id); value=inplace_resume.snapshot(run,'a'*64)
+            db.add(inplace_resume.InplaceResumeDecision(project_id=project,run_id=run_id,key_hash='a'*64,
+                stage=7,fence=run.fence,snapshot=value,snapshot_hash=literature.manifest_hash(value)))
+        archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+        assert archive.status_code==200,archive.text
+        from bookfactory.archive_full import Archive,validate_archive
+        with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+            altered=Archive.model_validate_json(zipped.read('project.json'))
+        altered.history=[item for item in altered.history if not (item.kind=='scene_stage_evidence'
+            and any(entry.get('kind')=='edit_candidate' for entry in item.data.get('archived_scene_stage_evidence',{}).get('entries',[])))]
+        with pytest.raises(ValueError): validate_archive(altered,allow_original_canon=True)
+        from test_restore_original_ids import client_for,post_archive
+        restored,engine=client_for(tmp_path/'editor-pending.db')
+        try:
+            imported=post_archive(restored,archive.content)
+            assert imported.status_code==201,imported.text
+            assert restored.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
+            from sqlalchemy.orm import Session
+            with Session(engine) as db: assert db.scalar(select(jobs.Run.id)) is None
+        finally:
+            restored.close(); engine.dispose()
+        # A later archive may contain the first comparison after the saved
+        # decision; its later fence must not invalidate prior history.
+        assert client.post(P+f'/jobs/{run_id}/resume').status_code==200
+        jobs.execute.run(run_id)
+        with factory() as db:
+            continued=db.get(jobs.Run,run_id)
+            assert continued.stage==8 and calls.count('regression')==1,(continued.status,continued.error)
+        later=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+        assert later.status_code==200,later.text
+        return
     if target in (8,9,10,11,12,13):
         from sqlalchemy import event
         before_calls=list(calls); writes=[]; engine=factory.kw['bind']

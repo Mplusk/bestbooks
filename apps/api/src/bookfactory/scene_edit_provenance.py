@@ -34,7 +34,10 @@ def valid_editor_before_regression(db,run):
         rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
             scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
         edits=[row for row in rows if row.kind=='edit_candidate']
-        if len(edits)!=1 or edits[0].fence>run.fence: return False
+        steps=[step for step in run.steps if isinstance(step,dict) and step.get('role')=='editor'
+               and step.get('stage_index')==run.stage-1 and step.get('status')=='succeeded']
+        if (len(edits)!=1 or edits[0].fence>run.fence or not isinstance(edits[0].data,dict)
+            or len(steps)!=1 or edits[0].data.get('record')!=steps[0]): return False
         group=[row for row in rows if row.fence==edits[0].fence]
         starts=[row for row in group if row.kind=='start']
         receipts=[row for row in group if row.kind=='receipt']

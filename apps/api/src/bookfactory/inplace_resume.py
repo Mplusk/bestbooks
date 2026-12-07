@@ -56,6 +56,12 @@ def current_evidence(db,run,*,reconstruct=True):
         from .scene_resume import known_origin_history
         if not known_origin_history(run): return False
         sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
+        if isinstance(run.routing,dict) and run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1' and run.stage==7:
+            from . import scene_editor_resume, specialist_source_guard
+            return bool(scene_editor_resume.ENABLED and specialist_source_guard.installed(db)
+                        and scene_editor_resume.candidate(db,run)
+                        and jobs.current_run_source(db,run)==run.source
+                        and providers.try_lock_model_configuration(db) and _routing_current(db,run))
         if run.routing.get('local_checkpoint_method') is not None:
             if (run.routing.get('local_checkpoint_method')!='scene-local-checkpoint-v1'
                 or not scene_stage_evidence.ENABLED or not isinstance(run.steps,list)
