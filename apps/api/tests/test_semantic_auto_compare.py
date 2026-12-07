@@ -44,6 +44,7 @@ def seed(factory):
 def test_selects_only_direct_small_revision_and_existing_neighbor(site,monkeypatch):
     _,_,factory=site; ids=seed(factory)
     _install_synthetic_routes(monkeypatch)
+    monkeypatch.setattr(auto,'_potential_audit',lambda *_:True)
     with factory() as db:
         selected=auto._candidate(db,ids['scene'],ids['after'])
         assert selected and selected[2].before_report_id==ids['old_report'] and selected[2].after_report_id==ids['new_report']
@@ -54,8 +55,9 @@ def test_selects_only_direct_small_revision_and_existing_neighbor(site,monkeypat
 
 
 @pytest.mark.parametrize('status',['PASS','FAIL','INCONCLUSIVE'])
-def test_candidate_rejects_competing_reports_and_unknown_pair(site,status):
+def test_candidate_rejects_competing_reports_and_unknown_pair(site,status,monkeypatch):
     _,_,factory=site; ids=seed(factory)
+    monkeypatch.setattr(auto,'_potential_audit',lambda *_:True)
     with factory.begin() as db:
         db.add(literature.Validation(id=str(uuid4()),project_id=ids['project'],scene_id=ids['scene'],
             revision_id=ids['after'],status=status,coverage={},issues=[]))
@@ -81,8 +83,17 @@ def test_candidate_needs_neighbor_and_unchanged_accepted_head(site):
     with factory() as db: assert auto._candidate(db,ids['scene'],ids['after']) is None
 
 
+def test_synthetic_neighbor_pass_is_not_provider_evidence(site):
+    _,_,factory=site; ids=seed(factory)
+    with factory() as db:
+        scene=db.get(literature.Scene,ids['scene']);branch=db.get(Branch,ids['branch'])
+        assert not auto._potential_audit(db,scene,branch)
+        assert auto._candidate(db,ids['scene'],ids['after']) is None
+
+
 def test_candidate_does_not_schedule_when_reviewed_facts_already_differ(site,monkeypatch):
     _,_,factory=site; ids=seed(factory)
+    monkeypatch.setattr(auto,'_potential_audit',lambda *_:True)
     monkeypatch.setattr(pairs,'_source',lambda *_: (None,None,None,{
         'fact_review_source':{'method':'semantic-fact-assessments-v1'}}))
     with factory() as db:
@@ -114,6 +125,7 @@ def test_pg_fake_pass_reports_do_not_create_task(postgres,monkeypatch):
     from test_semantic_source_guard_postgres import install
     install(postgres,monkeypatch);ids=seed(postgres)
     monkeypatch.setattr(auto,'ENABLED',True);monkeypatch.setattr(pairs,'SEMANTIC_FACT_REVIEW_ENABLED',True)
+    monkeypatch.setattr(auto,'_potential_audit',lambda *_:True)
     monkeypatch.setattr(jobs,'call',lambda *_a,**_k:pytest.fail('Unverified data must not reach a model'))
     with postgres() as db: auto.tick(db)
     with postgres() as db:
@@ -122,6 +134,9 @@ def test_pg_fake_pass_reports_do_not_create_task(postgres,monkeypatch):
 
 
 def _install_synthetic_routes(monkeypatch):
+    # Test-only shortcut for an otherwise fully verified neighboring audit;
+    # it never attests that a provider or a real audit exists.
+    monkeypatch.setattr(auto,'_potential_audit',lambda *_:True)
     monkeypatch.setattr(pairs,'_routes',lambda *_:{'continuity_reviewer':{'provider':'ollama','model':'synthetic-one'},
                                                    'style_reviewer':{'provider':'deepseek','model':'synthetic-two'}})
     def source(db,project,scene,before,after,branch,fact_reports=None):

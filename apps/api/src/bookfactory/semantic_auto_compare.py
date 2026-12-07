@@ -37,7 +37,8 @@ def _previous_commit(db,branch,scene):
 def _potential_audit(db,scene,branch):
     """Avoid paying for a comparison when no neighboring audit can benefit."""
     from .chapter_audits import ChapterAudit
-    from .lqe_chapters import KIND
+    from .lqe_chapters import KIND, current_manifest, ensure_current
+    from .chapter_audit_ledger import verify_literary_live
     rows=db.scalars(select(ChapterAudit).where(ChapterAudit.project_id==scene.project_id,
         ChapterAudit.branch_id==branch.id,ChapterAudit.status=='PASS').order_by(
         ChapterAudit.created_at.desc(),ChapterAudit.id.desc()).limit(101)).all()
@@ -49,7 +50,14 @@ def _potential_audit(db,scene,branch):
             and isinstance(manifest.get('scenes'),list) and manifest['scenes']
             and all(isinstance(item,dict) and isinstance(item.get('scene_id'),str)
                     and item['scene_id']!=scene.id for item in manifest['scenes'])):
-            return True
+            try:
+                # Status alone is not model provenance. Reconstruct the
+                # current manifest and both provider-backed audit receipts.
+                if (literature.manifest_hash(current_manifest(db,audit))==audit.manifest_sha256
+                    and ensure_current(db,audit) and verify_literary_live(db,audit)):
+                    return True
+            except (HTTPException,ValueError,TypeError,KeyError,AttributeError):
+                continue
     return False
 
 
