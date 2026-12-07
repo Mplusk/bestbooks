@@ -86,6 +86,7 @@ jobs:
           python3 scripts/tests/test_review_final_compose.py
           python3 scripts/tests/test_style_confirmation_compose.py
           python3 scripts/tests/test_editor_pipeline_compose.py
+          python3 scripts/tests/test_pipeline_profile_compose.py
       - name: Build application images
         run: docker compose --env-file .env.ci build api web
       - name: Run backend tests
