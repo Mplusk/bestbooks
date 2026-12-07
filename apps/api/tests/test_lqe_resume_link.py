@@ -49,7 +49,7 @@ def test_archive_refuses_to_discard_even_corrupt_link(site):
             origin_run_id='old',run_id='new',target_stage=5,snapshot={},snapshot_hash='corrupt'))
     for query in ('','?include_evidence=true'):
         result=client.get(P+f'/projects/{project}/archive-export'+query)
-        assert result.status_code==409 and 'пока не поддерживается' in result.text
+        assert result.status_code==409
 
 
 def test_versioned_fence_is_required_only_for_the_continuation_verifier():

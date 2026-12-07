@@ -1,8 +1,8 @@
-"""Dormant storage for an eventual portable literary-prefix continuation.
+"""Guarded continuation after the primary review of an existing scene.
 
-No endpoint creates a link, no worker consumes it, and matching this record
-never grants permission to call a model or accept a scene. The selected narrow
-case is a nonempty existing scene immediately after its primary quality result.
+This experimental path is disabled by default. A link is never sufficient on
+its own: current source, route, predecessor evidence and the PostgreSQL fence
+must be checked again before sending or applying a response.
 """
 import copy
 import json
@@ -86,7 +86,7 @@ def candidate(db,origin,continuation,*,consumed=False,reconstruct=True):
     """Prepare evidence only; this read-only function creates no authority.
 
     Both live configuration and the original complete evidence chain are
-    rechecked. The current implementation does not attach or dispatch anything.
+    rechecked. Calling this function does not attach or dispatch anything.
     """
     from . import (inplace_resume, scene_initial_provenance, scene_pipeline_intent,
                    scene_pipeline_preflight, scene_resume, scene_stage_evidence)

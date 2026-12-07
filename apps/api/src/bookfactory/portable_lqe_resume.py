@@ -1,8 +1,4 @@
-"""Verify historical cross-run LQE links; never authorize execution.
-
-This module is intentionally not wired into import/export until the live resume
-path and its persisted protocol have been jointly reviewed.
-"""
+"""Verify historical cross-run LQE links; never authorize execution."""
 from . import archive_evidence, literature, portable_inplace_resume, portable_scene_pipeline_intent
 from . import portable_scene_preflight, portable_scene_stage, scene_initial_provenance
 from .scene_writer_provenance import provider_receipt
