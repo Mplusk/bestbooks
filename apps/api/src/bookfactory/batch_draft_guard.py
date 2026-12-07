@@ -100,7 +100,7 @@ def _hash(value):
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def validate_routes(run):
+def validate_routes(run, db=None):
     """Reject nonqualified or Google paths before any paid call."""
     from .planning import different_models
 
@@ -108,7 +108,21 @@ def validate_routes(run):
     sequence, bindings = routing.get("sequence"), routing.get("bindings")
     if not isinstance(sequence, list) or not sequence or sequence[0] != "writer" or not isinstance(bindings, dict):
         raise ValueError("Маршрут пакета не подтверждён")
+    pipeline = routing.get('scene_pipeline') is not None
+    if pipeline:
+        from . import scene_pipeline_intent, style_provisional
+        if (db is None or routing.get('scene_pipeline') != scene_pipeline_intent.METHOD
+            or sequence != ['writer', 'scene_local_preflight', 'extractor', 'continuity_reviewer',
+                            'style_reviewer', 'quality', 'quality_verifier']
+            or routing.get('specialists') or not scene_pipeline_intent.valid(db, run)
+            or not style_provisional.eligible(db, run)):
+            raise ValueError('Не подтверждён защищённый маршрут пакетного конвейера')
+        role, critic = style_provisional.verifier_route(routing)
+        if role != 'literary_critic' or bindings.get('quality') != critic:
+            raise ValueError('Не назначен независимый литературный критик')
     for role in sequence:
+        if pipeline and role == 'scene_local_preflight':
+            continue
         binding = bindings.get(role)
         if (not isinstance(binding, dict) or binding.get("provider") not in {"openai", "deepseek", "gigachat", "ollama"}
             or not isinstance(binding.get("model"), str) or not binding["model"] or binding.get("fallbacks")):
@@ -119,7 +133,8 @@ def validate_routes(run):
     names = [(item.get("resolved_model") or item["model"]).casefold().removeprefix("models/") for item in writers]
     identities = [{"provider": item["provider"], "actual_model": item.get("resolved_model") or item["model"]}
                   for item in writers]
-    if len(set(names)) != len(names) or not all(different_models(identities[i], identities[j]) for i in range(3) for j in range(i)):
+    pairs = ((0, 1), (1, 2)) if pipeline else ((0, 1), (0, 2), (1, 2))
+    if any(names[a] == names[b] or not different_models(identities[a], identities[b]) for a, b in pairs):
         raise ValueError("Независимые проверяющие не назначены")
 
 
@@ -395,7 +410,7 @@ def completed_draft_pin(db, campaign, run):
     def reject():
         raise ValueError("Независимая проверка черновика не подтверждена")
 
-    if (uncertain_campaign_run(run) or not provider_steps_verified(run)
+    if (uncertain_campaign_run(run) or not provider_steps_verified(run,db)
         or not independent_review_evidence_current(db,run)
         or not qualifies_for_automatic_acceptance(db, run, chapter(db, campaign.project_id, campaign.chapter_id).book_id)):
         reject()

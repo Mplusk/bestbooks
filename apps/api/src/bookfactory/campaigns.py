@@ -1442,6 +1442,12 @@ def tick_campaigns(db: Session):
                             pins=obj.config_snapshot.get('batch_pins')
                             if not isinstance(pins,list) or len(pins)!=obj.cursor:
                                 raise HTTPException(409,'Доказательства пакетного черновика повреждены')
+                            for pin in pins:
+                                previous=db.get(jobs.Run,pin.get('run_id')) if isinstance(pin,dict) else None
+                                if (not previous or not isinstance(previous.routing,dict)
+                                    or previous.routing.get('scene_pipeline')!='local-preflight-v1'
+                                    or not previous.routing.get('scene_branch_pipeline')):
+                                    raise HTTPException(409,'Нельзя смешивать прежний и новый маршруты пакета')
                             batch_marker={'campaign_id':obj.id,'cursor':obj.cursor,'pins':pins,'initial_revision_id':initial.id}
                     run = jobs.start(
                         db,
@@ -1466,7 +1472,7 @@ def tick_campaigns(db: Session):
                             raise HTTPException(409, "Ревизия или квалификация изменились; вызов не выполнен")
                         from .batch_draft_guard import validate_routes
                         try:
-                            validate_routes(run)
+                            validate_routes(run,db=db) if branch_pipeline else validate_routes(run)
                         except ValueError as exc:
                             raise HTTPException(409, "Маршруты моделей не подтверждены; вызов не выполнен") from exc
                         if not branch_pipeline:
