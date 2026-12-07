@@ -19,7 +19,7 @@ from test_private_workspace import P, site  # noqa:F401
 from test_job_model_trace import trace_job  # noqa:F401
 
 
-@pytest.mark.parametrize('scenario',['ok','paused_origin','unknown_origin','attempt_budget','same_author','fact_changed','same_author_style','same_author_quality','same_author_verifier','same_critic_verifier',
+@pytest.mark.parametrize('scenario',['ok','paused_origin','paused_rollback','campaign_origin','unknown_origin','attempt_budget','same_author','fact_changed','same_author_style','same_author_quality','same_author_verifier','same_critic_verifier',
     pytest.param('validation_race',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')),
     pytest.param('style_validation_race',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')),
     pytest.param('verifier_validation_race',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')),
@@ -98,7 +98,7 @@ def test_continue_after_proven_writer_without_rewriting(trace_job, monkeypatch, 
     with factory.begin() as db:
         origin=db.get(jobs.Run,origin_id)
         assert origin.stage==1 and origin.steps[0]['transport']=='test'
-        origin.status=('paused_user' if scenario in {'paused_origin','paused_concurrent'} else
+        origin.status=('paused_user' if scenario in {'paused_origin','paused_concurrent','paused_rollback','campaign_origin'} else
                        'unknown_remote_outcome' if scenario=='unknown_origin' else
                        'paused_provider' if scenario=='attempt_budget' else 'succeeded')
         origin.error=('unknown_remote_outcome' if scenario=='unknown_origin' else
@@ -110,6 +110,16 @@ def test_continue_after_proven_writer_without_rewriting(trace_job, monkeypatch, 
                      steps=[],instructions=origin.instructions,request_key=key,retry_of=retry_of)
         db.add(run); db.flush(); scene_pipeline_intent.attach(db,run); return run
     monkeypatch.setattr(jobs,'start',fake_start)
+    if scenario=='paused_rollback':
+        from bookfactory import writer_resume
+        def invalid_snapshot(*args,**kwargs): raise ValueError('synthetic rollback')
+        monkeypatch.setattr(writer_resume,'snapshot',invalid_snapshot)
+    if scenario=='campaign_origin':
+        from bookfactory.campaigns import Campaign
+        chapter=client.post(P+f'/projects/{project}/books/{book}/chapters',json={'title':'Глава'}).json()['id']
+        with factory.begin() as db:
+            db.add(Campaign(project_id=project,chapter_id=chapter,request_key='campaign-test',body_hash='b'*64,
+                            scene_ids=[scene['id']],kind='write',job_id=origin_id,status='paused_user'))
     if scenario=='paused_concurrent':
         barrier=Barrier(2,timeout=10)
         def submit():
@@ -123,11 +133,12 @@ def test_continue_after_proven_writer_without_rewriting(trace_job, monkeypatch, 
         assert len({item.json()['id'] for item in responses if item.status_code==202})==1
     else:
         response=client.post(P+f'/jobs/{origin_id}/resume-from/1',headers={'Idempotency-Key':'after-writer'})
-    if scenario in {'unknown_origin','attempt_budget'}:
+    if scenario in {'unknown_origin','attempt_budget','paused_rollback','campaign_origin'}:
         assert response.status_code==409
         with factory() as db:
             assert db.scalar(select(scene_resume.SceneResumeIntent.id).where(scene_resume.SceneResumeIntent.origin_run_id==origin_id)) is None
-            assert db.get(jobs.Run,origin_id).status==('unknown_remote_outcome' if scenario=='unknown_origin' else 'paused_provider')
+            assert db.get(jobs.Run,origin_id).status==('unknown_remote_outcome' if scenario=='unknown_origin' else
+                                                      'paused_provider' if scenario=='attempt_budget' else 'paused_user')
         assert calls==['synthetic']
         return
     assert response.status_code==202,response.text
