@@ -306,6 +306,8 @@ def execute(task_id):
         row=db.get(SemanticPairTask,task_id)
         if not row or row.status!='running' or row.fence!=fence or row.snapshot!=snapshot or row.routes!=routes or row.configuration!=config:
             return False
+        if _fact_reports(snapshot) is not None and not fact_review_barrier_supported(db):
+            return False
         from .semantic_pair_integrity import verify
         try: verify(row)
         except ValueError: return False

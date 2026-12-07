@@ -261,7 +261,8 @@ def test_fact_review_opt_in_is_explicit(value,expected):
     assert result.stdout.strip()==expected
 
 
-def test_fact_job_executes_two_synthetic_calls_without_reuse(site,monkeypatch):
+@pytest.mark.parametrize('guard_removed',[False,True])
+def test_fact_job_executes_two_synthetic_calls_without_reuse(site,monkeypatch,guard_removed):
     import copy
     from contextlib import nullcontext
     from types import SimpleNamespace
@@ -271,7 +272,8 @@ def test_fact_job_executes_two_synthetic_calls_without_reuse(site,monkeypatch):
     permit_test_identities(monkeypatch)
     client,factory,path,body,_routes=ready(site,monkeypatch)
     monkeypatch.setattr(semantic_pair_tasks,'SEMANTIC_FACT_REVIEW_ENABLED',True)
-    monkeypatch.setattr(semantic_pair_tasks,'fact_review_barrier_supported',lambda db:True)
+    guard={'installed':True}
+    monkeypatch.setattr(semantic_pair_tasks,'fact_review_barrier_supported',lambda db:guard['installed'])
     original_source=semantic_pair_tasks._source
     def fake_source(db,project,scene,before_id,after_id,branch_id,fact_reports=None):
         scene_row,before,after,source=original_source(db,project,scene,before_id,after_id,branch_id)
@@ -298,11 +300,16 @@ def test_fact_job_executes_two_synthetic_calls_without_reuse(site,monkeypatch):
     calls=[]
     def fake_call(binding,_conn,role,request,_instructions,_previous,_configuration):
         calls.append(copy.deepcopy(request)); result=output(request['source'],request['prior_assessment'])
+        if guard_removed and len(calls)==1: guard['installed']=False
         return {'role':role,'status':'succeeded','provider':binding['provider'],'model':binding['model'],
                 'actual_model':binding['model'],'transport':'test','output':result,**semantic_pair_runner._fact_manifest(request)}
     monkeypatch.setattr(jobs,'call',fake_call)
     semantic_pair_tasks.execute(task_id); semantic_pair_tasks.execute(task_id)
     result=client.get(path+'/semantic-pair/'+task_id).json()
+    if guard_removed:
+        assert result['status']=='stale' and len(calls)==1
+        assert result['can_reuse_checks'] is False
+        return
     assert result['status']=='succeeded' and len(calls)==2
     assert calls[1]['prior_assessment']==result['attempts'][0]['comparison']
     assert all(item['record']['transport']=='test' for item in result['attempts'])
