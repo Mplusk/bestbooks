@@ -2922,7 +2922,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     or origins[0]['steps'][0].get('status')!='succeeded' or attempts):
                     raise ValueError('Остановленный источник продолжения не подтверждён')
             from .scene_resume import _v2_review_route
-            if _v2_review_route(bundle['routing']) and bundle['target_stage'] in (1,2):
+            if _v2_review_route(bundle['routing']) and bundle['target_stage'] in (1,2,3):
                 preflights=[h.data.get('archived_scene_preflight') for h in data.history
                             if h.kind=='scene_preflight' and isinstance(h.data.get('archived_scene_preflight'),dict)
                             and h.data['archived_scene_preflight'].get('run_id') in {bundle['run_id'],bundle['origin_run_id']}]
@@ -2988,13 +2988,44 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     or finals[0]['validation'].get('status')!=final_steps[0].get('status')):
                     raise ValueError('Не найден результат итоговой проверки продолженного запуска')
                 verify_writer_review_links(bundle,writers[0],new_stages)
-            if bundle['target_stage'] in (2,3) and bundle['intent'].get('version')!='scene-resume-extract-v3':
+            if bundle['intent'].get('version')=='scene-resume-continuity-v1':
+                stages=[h.data.get('archived_scene_stage_evidence') for h in data.history
+                        if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
+                        and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['origin_run_id']]
+                matches=[(stage,entry) for stage in stages for entry in stage.get('entries',[])
+                         if isinstance(entry,dict) and entry.get('id')==bundle['intent']['review_result_id']
+                         and entry.get('kind')=='review_result']
+                if (len(matches)!=1 or matches[0][1].get('data_hash')!=bundle['intent']['review_result_hash']
+                    or matches[0][1].get('data',{}).get('record')!=bundle['intent']['prefix'][2]
+                    or not isinstance(matches[0][0].get('source_fence_history'),dict)
+                    or matches[0][0]['source_fence_history'].get('status')!='completed'):
+                    raise ValueError('Не найдены доказательства перенесённой проверки канона')
+                if bundle['intent']['origin_was_paused']:
+                    origins=[x for x in runs if x.get('origin_ref')==bundle['origin_run_id']]
+                    later=[entry for stage in stages for entry in stage.get('entries',[]) if isinstance(entry,dict)
+                           and entry.get('kind')=='start' and isinstance(entry.get('data'),dict)
+                           and entry['data'].get('stage_index',-1)>=3]
+                    if len(origins)!=1 or origins[0].get('status')!='cancelled' or origins[0].get('stage')!=3 or later:
+                        raise ValueError('Остановленный источник проверки канона не подтверждён')
+                extracts=[entry for stage in stages for entry in stage.get('entries',[]) if isinstance(entry,dict)
+                          and entry.get('kind')=='extract_result']
+                if extracts:
+                    if len(extracts)!=1 or extracts[0].get('data',{}).get('record')!=bundle['intent']['prefix'][1]:
+                        raise ValueError('Не подтверждено исходное извлечение проверки канона')
+                else:
+                    links=[h.data.get('archived_scene_resume_intent') for h in data.history if h.kind=='scene_resume_intent'
+                           and isinstance(h.data.get('archived_scene_resume_intent'),dict)
+                           and h.data['archived_scene_resume_intent'].get('run_id')==bundle['origin_run_id']
+                           and h.data['archived_scene_resume_intent'].get('intent',{}).get('version')=='scene-resume-extract-v3']
+                    if len(links)!=1 or links[0].get('intent',{}).get('prefix')!=bundle['intent']['prefix'][:2]:
+                        raise ValueError('Не найдена цепочка исходного извлечения')
+            if bundle['target_stage'] in (2,3) and bundle['intent'].get('version') not in ('scene-resume-extract-v3','scene-resume-continuity-v1'):
                 prior=[h for h in data.history if h.kind=='review_reuse_intent'
                        and h.data.get('archived_review_reuse_intent',{}).get('run_id')==bundle['run_id']]
                 if (len(prior)!=1 or prior[0].data['archived_review_reuse_intent'].get('origin_run_id')!=bundle['origin_run_id']
                     or (prior[0].data['archived_review_reuse_intent'].get('intent',{}).get('target_stage')==2)!=(bundle['target_stage']==3)):
                     raise ValueError('Не найдены зависимости повторной проверки')
-            if bundle['target_stage']==3:
+            if bundle['target_stage']==3 and bundle['intent'].get('version')!='scene-resume-continuity-v1':
                 chain=[h for h in data.history if h.kind=='review_reuse_chain_intent'
                        and h.data.get('archived_review_reuse_chain_intent',{}).get('run_id')==bundle['run_id']]
                 if len(chain)!=1: raise ValueError('Не найдены зависимости проверки стиля')
