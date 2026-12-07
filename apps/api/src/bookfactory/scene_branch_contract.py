@@ -4,12 +4,14 @@ This verifies ancestry and heads; it never starts a run or grants acceptance.
 Callers must hold the source/configuration advisory fence before using it.
 """
 import copy
+import os
 from sqlalchemy import select
 from . import literature, specialist_source_guard
 from .branches import Branch, BranchHead
 
 METHOD='scene-branch-ancestry-v1'
 WRITER_FENCE_METHOD='scene-branch-writer-source-fence-v1'
+ENABLED=os.getenv('BOOKFACTORY_BRANCH_PIPELINE_ENABLED','false').strip().casefold()=='true'
 MAX_ANCESTRY=2048
 
 
