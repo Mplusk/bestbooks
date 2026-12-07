@@ -13,8 +13,8 @@ from test_job_model_trace import trace_job  # noqa:F401
 from test_restore_original_ids import client_for, post_archive
 
 
-@pytest.mark.parametrize('tamper_in_flight',[False,True])
-def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_path,tamper_in_flight):
+@pytest.mark.parametrize('change_in_flight',['none','report','source'])
+def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_path,change_in_flight):
     client,factory,project,connection_id,old_id,bindings=trace_job
     with factory.begin() as db:
         old=db.get(jobs.Run,old_id); scene=old.scene_id
@@ -40,13 +40,23 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
     class Transport:
         attempt_log=[]
         calls=0
+        change_error=None
         def count_tokens(self,*args): return 1
         def generate(self,model,family,*args,**kwargs):
             Transport.calls+=1
-            if tamper_in_flight and Transport.calls==6:
-                with factory.begin() as db:
-                    run=db.get(jobs.Run,run_id)
-                    db.get(literature.Validation,run.steps[2]['validation_id']).coverage={'tampered':True}
+            if change_in_flight!='none' and Transport.calls==6:
+                try:
+                    with factory() as db:
+                        run=db.get(jobs.Run,run_id)
+                        if change_in_flight=='report':
+                            db.get(literature.Validation,run.steps[2]['validation_id']).coverage={'tampered':True}
+                            db.commit()
+                        else:
+                            literature.update_scene(project,scene,literature.SceneUpdate(text='Другая версия.',
+                                expected_revision_id=run.source['scene_revision_id']),db)
+                except Exception as exc:
+                    Transport.change_error=repr(exc)
+                    raise
             if Transport.calls>5:
                 from bookfactory.lqe_metrics import KEYS
                 output={'coverage':[{'criterion':key,'status':'CHECKED','quote':'Рассвет.','reason':'Тест'} for key in KEYS],
@@ -94,8 +104,8 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
     jobs.execute.run(run_id)
     with factory() as db:
         run=db.get(jobs.Run,run_id)
-        if tamper_in_flight:
-            assert run.status=='paused_stale' and run.stage==6, (run.status,run.error)
+        if change_in_flight!='none':
+            assert run.status=='paused_stale' and run.stage==6, (run.status,run.error,Transport.change_error)
             assert not any(step.get('role')=='quality' and step.get('status')=='succeeded' for step in run.steps)
             return
         assert run.stage==7 and run.status=='queued', (run.status,run.error,run.steps)
