@@ -50,7 +50,8 @@ def _review_checkpoint_scope(run, fence, role, binding):
         from . import specialist_source_guard
         if specialist_source_guard.required(run.routing,role):
             with SessionLocal() as db:
-                if not specialist_source_guard.installed(db):
+                if (run.routing.get('specialist_guard_method')!='specialist-source-fence-v1'
+                    or not specialist_source_guard.installed(db)):
                     raise ProviderError('specialist_source_guard_unavailable')
         callbacks = (lambda payload,prompt,schema: scene_stage_evidence.prepare(run.id,fence,role,binding,payload,prompt,schema),
                      lambda payload,prompt,schema: scene_stage_evidence.dispatch(run.id,fence,payload,prompt,schema))

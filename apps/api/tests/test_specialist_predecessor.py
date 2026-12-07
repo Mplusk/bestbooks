@@ -40,9 +40,18 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
     monkeypatch.setattr(specialist,'ENABLED',True)
     from bookfactory import specialist_source_guard
     guarded_pg=os.getenv('BOOKFACTORY_TEST_SPECIALIST_GUARD')=='true'
+    transport_errors=[]
     if guarded_pg:
         from test_specialist_source_guard_postgres import install
         install(factory,monkeypatch)
+        for name in ('wire','receipt'):
+            original=getattr(proof,name)
+            def observe(*args,_original=original,_name=name,**kwargs):
+                try: return _original(*args,**kwargs)
+                except Exception as exc:
+                    transport_errors.append((_name,type(exc).__name__,str(exc)))
+                    raise
+            monkeypatch.setattr(proof,name,observe)
     else:
         # Legacy fixture does not invoke adapter wire hooks.
         monkeypatch.setattr(specialist_source_guard,'required',lambda *_:False)
@@ -93,7 +102,7 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
     for _ in range(4): jobs.execute.run(run_id)
     with factory() as db:
         run=db.get(jobs.Run,run_id)
-        assert run.stage==4 and run.routing['sequence'][4]=='linguist', (run.status,run.error)
+        assert run.stage==4 and run.routing['sequence'][4]=='linguist', (run.status,run.error,transport_errors)
         assert specialist.valid_predecessors(db,run,run.fence+1,require_current=True)
     # Execute through the ordinary worker with a synthetic transport. A later
     # specialist or quality node must verify the whole persisted receipt.
