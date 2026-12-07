@@ -9,7 +9,8 @@ from . import literature, scene_pipeline_intent, scene_pipeline_preflight, scene
 
 
 def extractor(db, run):
-    from . import scene_resume, scene_writer_provenance, specialist_source_guard
+    from fastapi import HTTPException
+    from . import jobs, scene_resume, scene_writer_provenance, specialist_source_guard
     from .portable_scene_pipeline_intent import capture as capture_intent
     from .portable_scene_stage import capture as capture_stage
     from .portable_story_event import FACT_FIELDS
@@ -17,16 +18,22 @@ def extractor(db, run):
     try:
         if (run.kind != 'review' or not scene_resume._v2_review_route(run.routing)
             or run.routing.get('review_extractor_guard_method') != 'review-extractor-source-fence-v1'
+            or not specialist_source_guard.installed(db)
             or not scene_resume.known_origin_history(run) or not scene_resume._v2_preflight_valid(db,run)
             or not isinstance(run.steps,list) or len(run.steps)<2): return None
         record=run.steps[1]
         if (not isinstance(record,dict) or record.get('role')!='extractor'
             or record.get('stage_index')!=1 or record.get('status')!='succeeded'
             or not scene_writer_provenance.provider_receipt(record)): return None
+        project=db.scalar(select(literature.Project).where(literature.Project.id==run.project_id)
+                          .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        if not project or project.status!='active' or jobs.current_run_source(db,run)!=run.source: return None
         revision=db.get(literature.Revision,run.source.get('scene_revision_id'))
-        scene=db.get(literature.Scene,run.scene_id)
+        scene=db.scalar(select(literature.Scene).where(literature.Scene.id==run.scene_id)
+                        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
         branch=db.scalar(select(Branch).where(Branch.project_id==run.project_id,Branch.is_main.is_(True)))
-        head=db.get(BranchHead,(branch.id,run.scene_id)) if branch else None
+        head=db.scalar(select(BranchHead).where(BranchHead.branch_id==branch.id,BranchHead.scene_id==run.scene_id)
+                       .with_for_update(skip_locked=True).execution_options(populate_existing=True)) if branch else None
         if (not scene or not head or not revision or scene.project_id!=run.project_id
             or scene.revision_id!=revision.id or head.draft_revision_id!=revision.id
             or scene.accepted_revision_id!=head.accepted_revision_id): return None
@@ -61,5 +68,5 @@ def extractor(db, run):
         return {'run_id':run.id,'stage_index':1,'fence':start.fence,'intent_id':intent.id,
                 'extract_result_id':bykind['extract_result'].id,'extract_result_hash':bykind['extract_result'].data_hash,
                 'record':record,'facts':facts}
-    except (ValueError,TypeError,KeyError,AttributeError):
+    except (ValueError,TypeError,KeyError,AttributeError,HTTPException):
         return None
