@@ -12,6 +12,20 @@ const show=()=>render(<MemoryRouter><ReviewStageSelection runId="old"/></MemoryR
 const open=()=>fireEvent.click(screen.getByText('Выбрать этап продолжения'));
 afterEach(()=>{cleanup();sessionStorage.clear();setCsrf('');vi.restoreAllMocks();vi.unstubAllGlobals();});
 
+it('offers a v2 full restart and names the local preflight',async()=>{
+  vi.spyOn(crypto,'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000001');
+  const value={method:'review-resume-v2-options-v1',run_id:'old',executable_graph:false,
+    options:[{stage_index:0,role:'scene_local_preflight',candidate:true,completed_result_recorded:true,
+      reason:'Проверка начнётся заново; прежние результаты не переносятся.'}]};
+  const fetcher=vi.fn(async (url:string)=>Response.json(url.endsWith('/resume-options')?value:{id:'new',retry_of:'old',kind:'review'}));
+  vi.stubGlobal('fetch',fetcher);show();open();
+  expect(await screen.findByText('Локальная проверка текста')).toBeTruthy();
+  expect(screen.getByText('Проверка начнётся заново; прежние результаты не переносятся.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Начать с этого этапа'}));
+  await screen.findByRole('link',{name:'Открыть созданную задачу'});
+  expect(fetcher.mock.calls[1][0]).toBe('/api/v1/jobs/old/resume-from/0');
+});
+
 it('selects only a supported stage and links the resulting task',async()=>{
   vi.spyOn(crypto,'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000001');
   const fetcher=vi.fn(async (url:string)=>Response.json(url.endsWith('/resume-options')?options():{id:'new',retry_of:'old',kind:'review'}));
