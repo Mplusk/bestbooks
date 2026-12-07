@@ -9,7 +9,7 @@ from sqlalchemy import select
 from . import scene_edit_provenance, scene_initial_provenance, scene_pipeline_intent
 
 ENABLED = os.getenv('BOOKFACTORY_EDITOR_PIPELINE_ENABLED','false').strip().casefold()=='true'
-ORIGINAL_AVAILABLE = False
+ORIGINAL_AVAILABLE = os.getenv('BOOKFACTORY_ORIGINAL_REGRESSION_ENABLED','false').strip().casefold()=='true'
 GUARD_METHOD = 'editor-regression-source-fence-v1'
 
 
