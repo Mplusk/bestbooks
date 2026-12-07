@@ -17,7 +17,7 @@ from test_style_confirmation_journal_postgres import install
 
 
 @pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'), reason='PostgreSQL required')
-@pytest.mark.parametrize('scenario', ['complete', 'extra', 'cancel', 'guided', 'semi_auto'])
+@pytest.mark.parametrize('scenario', ['complete', 'extra', 'cancel', 'guided', 'semi_auto', 'writer_resume'])
 def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, monkeypatch, tmp_path, scenario):
     client, factory, project, _, old_id, _ = trace_job
     install(factory, monkeypatch)
@@ -63,6 +63,8 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         roles = {'writer': 'glm-5.3', 'extractor': 'glm-5.3-flash',
                  'continuity_reviewer': 'deepseek-v4-pro', 'style_reviewer': 'glm-5.3',
                  'literary_critic': 'kimi-k3.1-pro'}
+        if scenario == 'writer_resume':
+            roles['style_reviewer'] = 'deepseek-v4-pro'
         if scenario == 'extra':
             roles['plot_expert'] = 'extra-expert'
         db.add(providers.Profile(scope='book:' + book, preset='custom',
@@ -115,7 +117,8 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         assert 'specialists' not in run.routing
         assert scene_pipeline_intent.valid(db, run)
         intent = db.query(scene_pipeline_intent.ScenePipelineIntent).filter_by(run_id=run.id).one()
-        assert intent.intent['self_style_candidate_method'] == 'style-self-candidate-v1'
+        if scenario != 'writer_resume':
+            assert intent.intent['self_style_candidate_method'] == 'style-self-candidate-v1'
         run_id = run.id
 
     # Follow the same frozen profile through the actual dispatcher and workers.
@@ -154,6 +157,42 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             return Result(output, model, 'fixture')
         def close(self): pass
     monkeypatch.setattr(jobs, 'adapter', lambda _: Transport())
+    if scenario == 'writer_resume':
+        from bookfactory import scene_resume
+        monkeypatch.setattr(scene_resume, 'ENABLED', True)
+        jobs.execute.run(run_id)
+        assert calls == ['glm-5.3']
+        assert client.post(P + f'/jobs/{run_id}/pause').status_code == 200
+        response = client.post(P + f'/jobs/{run_id}/resume-from/1',
+                               headers={'Idempotency-Key': 'branch-resume'})
+        assert response.status_code == 202, response.text
+        resumed = response.json()['id']
+        assert client.post(P + f'/jobs/{run_id}/resume-from/1',
+                           headers={'Idempotency-Key': 'branch-resume'}).json()['id'] == resumed
+        with factory() as db:
+            assert db.get(jobs.Run, run_id).status == 'cancelled'
+            new = db.get(jobs.Run, resumed)
+            assert new.source['branch_id'] == branch_id
+            assert new.routing['sequence'][0] == 'scene_local_preflight'
+            assert scene_pipeline_intent.valid(db, new)
+        jobs.execute.run(resumed)
+        assert calls == ['glm-5.3']
+        jobs.execute.run(resumed)
+        assert calls == ['glm-5.3', 'glm-5.3-flash']
+        with factory() as db:
+            state = db.get(jobs.Run, resumed)
+            assert state.stage == 2, (state.status, state.error, state.steps)
+        archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
+        assert archive.status_code == 200, archive.text
+        from test_restore_original_ids import client_for, post_archive
+        restored, engine = client_for(tmp_path / 'branch-writer-resume.db')
+        try:
+            result = post_archive(restored, archive.content)
+            assert result.status_code == 201, result.text
+            assert restored.get(P + f'/projects/{project}/archive-export?include_evidence=true').status_code == 200
+        finally:
+            restored.close(); engine.dispose()
+        return
     scheduled, confirmations = [], []
     monkeypatch.setattr(jobs.execute, 'apply_async', lambda args, retry: scheduled.append(args[0]))
     monkeypatch.setattr(worker.execute, 'apply_async', lambda args, retry: confirmations.append(args[0]))

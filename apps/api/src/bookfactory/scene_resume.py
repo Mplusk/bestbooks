@@ -403,6 +403,7 @@ def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_leng
                 raise HTTPException(409,'Продолжение запуска кампании требует сохранения её состояния')
         from .scene_pipeline_intent import METHOD as PIPELINE_METHOD
         body=jobs.TaskInput(project_id=origin.project_id,scene_id=origin.scene_id,kind='write',
+                            branch_id=origin.source.get('branch_id') if isinstance(origin.source,dict) else None,
                             instructions=origin.instructions,scene_pipeline=PIPELINE_METHOD)
         try:
             current=jobs.start(db,body,key=idempotency_key,retry_of=origin.id,commit=False,

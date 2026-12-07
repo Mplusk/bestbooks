@@ -94,7 +94,8 @@ def snapshot(db, origin, current, key, *, require_current=True, allow_consumed=F
         or not scene_pipeline_intent.non_google_routes(origin.routing)
         or not scene_pipeline_intent.non_google_routes(current.routing)
         or any(origin.routing.get(k) != current.routing.get(k) for k in
-               ('bindings', 'configuration', 'preset', 'sources', 'software_version'))
+               ('bindings', 'configuration', 'preset', 'sources', 'software_version',
+                'scene_branch_pipeline', 'branch_writer_guard_method', 'batch_draft'))
         or (require_current and (not scene_writer_provenance.ENABLED or not scene_stage_evidence.ENABLED))
         or not scene_writer_provenance.valid_single_writer_history(
             db, origin, origin.source, origin.stage, origin.fence, require_current=require_current)

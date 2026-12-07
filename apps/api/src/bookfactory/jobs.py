@@ -1324,16 +1324,18 @@ def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origi
             422, "Укажите сцену для сценовой задачи или выберите планирование серии без сцены"
         )
     source = scene_context(db, data.project_id, data.scene_id, data.branch_id)
-    if data.scene_pipeline and data.branch_id is not None and source.get('text','').strip():
+    if (data.scene_pipeline and data.branch_id is not None and source.get('text','').strip()
+        and writer_resume_origin_id is None):
         raise HTTPException(409,'Конвейер ветки доступен только для пустого черновика')
     verified_resume_author = None
     if writer_resume_origin_id is not None:
-        if (data.kind!='write' or data.branch_id is not None or not data.scene_pipeline
+        if (data.kind!='write' or not data.scene_pipeline
             or retry_of!=writer_resume_origin_id or not key):
             raise HTTPException(409,'Неподходящий источник продолжения')
         origin=db.scalar(select(Run).where(Run.id==writer_resume_origin_id)
             .with_for_update(skip_locked=True).execution_options(populate_existing=True))
-        if not origin or origin.project_id!=data.project_id or origin.scene_id!=data.scene_id:
+        if (not origin or origin.project_id!=data.project_id or origin.scene_id!=data.scene_id
+            or not isinstance(origin.source,dict) or origin.source.get('branch_id')!=data.branch_id):
             raise HTTPException(409,'Не подтверждён исходный запуск')
         from .writer_resume import author_identity, equivalent_source
         try:
