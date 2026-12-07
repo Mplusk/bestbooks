@@ -78,6 +78,11 @@ jobs:
           python3 scripts/provision-db-roles.py --project bestbooks --env-file "$PWD/.env.ci"
           docker compose --env-file .env.ci --profile tools run --rm --no-deps -v "$PWD/scripts/verify-db-migration.py:/tmp/verify.py:ro" --entrypoint python migrate /tmp/verify.py
           docker compose --env-file .env.ci run --rm --no-deps -v "$PWD/scripts/verify-db-runtime.py:/tmp/verify.py:ro" --entrypoint python api /tmp/verify.py
+          # Exercise the actual production runtime image and least-privileged
+          # DB role against the fully migrated database. The semantic guard
+          # loads migration bodies from /app and verifies every trigger and FK;
+          # this remains required even while model dispatch is disabled.
+          docker compose --env-file .env.ci run --rm --no-deps --entrypoint python api -c "from bookfactory.db import SessionLocal; from bookfactory.semantic_source_guard import installed; db=SessionLocal(); assert installed(db), 'Semantic database guard or image migrations are incomplete'; db.close()"
           docker build --target test -f deploy/Dockerfile.api -t bestbooks-test .
           sudo install -d -o 10001 -g 10001 -m 0755 "$RUNNER_TEMP/bookfactory-reports"
           docker run --rm --network bestbooks_private \
