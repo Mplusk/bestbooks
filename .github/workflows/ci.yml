@@ -3,6 +3,7 @@ on:
   push:
     branches-ignore:
       - deploy-ready
+      - codex/pipeline-release-acceptance
   pull_request:
   workflow_dispatch:
 permissions:
