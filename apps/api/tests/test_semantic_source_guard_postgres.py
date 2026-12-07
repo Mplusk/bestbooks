@@ -151,9 +151,33 @@ def test_ordinary_http_archive_restore_branch_and_jobs_with_triggers(postgres,mo
         assert result.status_code==201,result.text
         exported=client.get(base+'/archive-export?include_evidence=true')
         assert exported.status_code==200,exported.text
-        restored=client.post('/api/v1/archives/import',files={'file':('project.zip',exported.content,'application/zip')})
-        assert restored.status_code==201,restored.text
-        assert restored.json()['id']!=project
+        # Evidence-bearing archives require original IDs and an empty target.
+        # Use a second isolated PostgreSQL schema with the same 0073 triggers.
+        import os
+        from sqlalchemy.orm import sessionmaker
+        from bookfactory.db import Base
+        schema='bf_guard_restore_'+uuid4().hex
+        address=os.environ['BOOKFACTORY_TEST_POSTGRES']
+        admin=sa.create_engine(address)
+        with admin.begin() as conn: conn.execute(sa.schema.CreateSchema(schema))
+        target=sa.create_engine(address,connect_args={'options':'-csearch_path='+schema+',public'})
+        try:
+            with target.begin() as conn: Base.metadata.create_all(conn,checkfirst=False)
+            target_factory=sessionmaker(target,expire_on_commit=False)
+            install(target_factory,monkeypatch)
+            target_app=FastAPI(); target_app.include_router(literature.router,prefix='/api/v1')
+            def target_db():
+                with target_factory() as db: yield db
+            target_app.dependency_overrides[get_db]=target_db
+            with TestClient(target_app) as restored_client:
+                restored=restored_client.post('/api/v1/archives/import?preserve_ids=true',
+                    files={'file':('project.zip',exported.content,'application/zip')})
+                assert restored.status_code==201,restored.text
+                assert restored.json()['id']==project and restored.json()['identifiers_preserved'] is True
+        finally:
+            target.dispose()
+            with admin.begin() as conn: conn.execute(sa.schema.DropSchema(schema,cascade=True))
+            admin.dispose()
         with postgres.begin() as db:
             run=jobs.Run(id=str(uuid4()),project_id=project,scene_id=scene['id'],kind='review',
                 body_hash='synthetic',status='queued',source={'project_id':project,'scene_id':scene['id'],

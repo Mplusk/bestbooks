@@ -38,7 +38,7 @@ def test_runtime_guard_rejects_old_schema_before_dispatch(postgres,monkeypatch):
     from alembic.operations import Operations
     from bookfactory import jobs, semantic_pair_tasks
     from test_semantic_pair_postgres import build
-    client,path,scene,task_id=build(postgres,monkeypatch)
+    client,route,scene,task_id=build(postgres,monkeypatch)
     with postgres() as db:
         before=db.get(semantic_pair_tasks.SemanticPairTask,task_id).snapshot['before_revision_id']
     body={'before_revision_id':before,'after_revision_id':scene['revision_id'],
@@ -46,9 +46,9 @@ def test_runtime_guard_rejects_old_schema_before_dispatch(postgres,monkeypatch):
     monkeypatch.setattr(semantic_pair_tasks,'SEMANTIC_FACT_REVIEW_ENABLED',True)
     def forbidden(*_args,**_kwargs): raise AssertionError('The provider must not be called')
     monkeypatch.setattr(jobs,'call',forbidden)
-    assert client.post(path+'/semantic-pair',headers={'Idempotency-Key':'missing-schema'},json=body).status_code==409
-    path=Path(__file__).parents[1]/'alembic'/'versions'/'0073_semantic_source_guard.py'
-    spec=importlib.util.spec_from_file_location('semantic_guard_pg',path)
+    assert client.post(route+'/semantic-pair',headers={'Idempotency-Key':'missing-schema'},json=body).status_code==409
+    migration_path=Path(__file__).parents[1]/'alembic'/'versions'/'0073_semantic_source_guard.py'
+    spec=importlib.util.spec_from_file_location('semantic_guard_pg',migration_path)
     migration=importlib.util.module_from_spec(spec); spec.loader.exec_module(migration)
     with postgres.begin() as db:
         assert guard.installed(db) is False
@@ -82,7 +82,7 @@ def test_runtime_guard_rejects_old_schema_before_dispatch(postgres,monkeypatch):
         assert guard.installed(db) is True
         conn.exec_driver_sql('DROP TRIGGER semantic_source_guard_literature_scenes ON literature_scenes')
         assert guard.installed(db) is False
-    assert client.post(path+'/semantic-pair',headers={'Idempotency-Key':'missing-trigger'},json=body).status_code==409
+    assert client.post(route+'/semantic-pair',headers={'Idempotency-Key':'missing-trigger'},json=body).status_code==409
     client.close()
 
 
