@@ -3,7 +3,9 @@
 No provider request is made; any transport evidence in other tests is marked test.
 """
 import os
+import json
 import pytest
+from sqlalchemy import select
 from bookfactory import jobs, literature, providers, scene_branch_contract
 from bookfactory import scene_stage_evidence, scene_writer_provenance, specialist_source_guard
 from bookfactory import style_confirmation_journal, style_confirmation_runner, scene_pipeline_intent
@@ -71,6 +73,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                 SimpleNamespace(model=model, input_limit=64000, output_limit=32000,
                                 probes={'resolved/chatCompletions': model}), 'chatCompletions')
     monkeypatch.setattr(jobs, 'get_binding', binding)
+    monkeypatch.setattr(providers, 'get_binding', binding)
     response = client.post(P + '/jobs', json={'project_id': project, 'scene_id': scene,
         'kind': 'write', 'branch_id': branch_id, 'scene_pipeline': 'local-preflight-v1'})
     if extra:
@@ -85,3 +88,65 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         assert scene_pipeline_intent.valid(db, run)
         intent = db.query(scene_pipeline_intent.ScenePipelineIntent).filter_by(run_id=run.id).one()
         assert intent.intent['self_style_candidate_method'] == 'style-self-candidate-v1'
+        run_id = run.id
+
+    # Follow the same frozen profile through the actual dispatcher and workers.
+    # The adapter is synthetic, and its receipt must remain marked transport=test.
+    from bookfactory import dispatcher, inplace_resume, style_confirmation_worker as worker
+    from bookfactory.adapters import Result
+    monkeypatch.setattr(dispatcher, 'SessionLocal', factory)
+    monkeypatch.setattr(worker, 'SessionLocal', factory)
+    monkeypatch.setattr(inplace_resume, '_routing_current', lambda *_: True)
+    monkeypatch.setattr(specialist_source_guard, 'current_binding', lambda *_: True)
+    monkeypatch.setattr(scene_writer_provenance, 'provider_receipt',
+                        lambda receipt: isinstance(receipt, dict) and receipt.get('transport') == 'test')
+    monkeypatch.setattr(capabilities, 'observe', lambda *_a, **_kw: None)
+    calls = []
+    class Transport:
+        attempt_log = []
+        def generate(self, model, family, prompt, payload, limit, schema, stream=False):
+            calls.append(model)
+            if hasattr(self, 'on_semantic_wire'):
+                self.on_semantic_wire('chat_completions', prompt, payload, schema, {'test': True})
+            if stream:
+                output = 'Кот у окна.'
+            elif 'input_hash' in json.loads(payload):
+                body = json.loads(payload)
+                output = json.dumps({'method': style_confirmation_runner.contract.PROVISIONAL_METHOD,
+                    'input_hash': body['input_hash'], 'coverage': 'COMPLETE', 'findings': [], 'omissions': []})
+            elif model == 'glm-5.3-flash':
+                output = json.dumps({'facts': []})
+            elif model == 'deepseek-v4-pro':
+                output = json.dumps({'findings': [], 'summary': 'Тест',
+                    'extraction_coverage': {'status': 'PASS', 'reason': 'Тест'},
+                    'plan_compliance': {'status': 'PASS', 'reason': 'Тест', 'quote': 'Кот у окна.'}}, ensure_ascii=False)
+            else:
+                output = json.dumps({'findings': [], 'summary': 'Тест'}, ensure_ascii=False)
+            return Result(output, model, 'fixture')
+        def close(self): pass
+    monkeypatch.setattr(jobs, 'adapter', lambda _: Transport())
+    scheduled, confirmations = [], []
+    monkeypatch.setattr(jobs.execute, 'apply_async', lambda args, retry: scheduled.append(args[0]))
+    monkeypatch.setattr(worker.execute, 'apply_async', lambda args, retry: confirmations.append(args[0]))
+    with factory.begin() as db:
+        db.get(jobs.Run, old_id).status = 'cancelled'
+    for _ in range(5):
+        dispatcher.dispatch()
+        assert scheduled == [run_id]
+        jobs.execute.run(scheduled.pop())
+    with factory() as db:
+        run = db.get(jobs.Run, run_id)
+        assert run.status == 'paused_review' and run.stage == 4, (run.status, run.error, run.stage, calls)
+        assert not db.scalars(select(literature.Validation).where(literature.Validation.scene_id == scene,
+            literature.Validation.coverage['role'].as_string() == 'style_reviewer')).all()
+    dispatcher.dispatch()
+    assert len(confirmations) == 1
+    worker.execute.run(confirmations[0])
+    with factory() as db:
+        task = db.get(style_confirmation_journal.StyleConfirmationTask, confirmations[0])
+        assert task.status == 'succeeded' and task.input['binding']['model'] == 'kimi-k3.1-pro'
+        rows = db.scalars(select(style_confirmation_journal.StyleConfirmationEvidence).where(
+            style_confirmation_journal.StyleConfirmationEvidence.task_id == task.id)).all()
+        assert next(row for row in rows if row.kind == 'raw').data['transport'] == 'test'
+        assert db.get(jobs.Run, run_id).status == 'paused_review'
+    assert calls.count('kimi-k3.1-pro') == 1
