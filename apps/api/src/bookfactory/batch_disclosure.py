@@ -21,6 +21,11 @@ PROVIDERS = {'ollama', 'openai', 'deepseek', 'gigachat'}
 # A worker is not enabled until its actual transport and portable wire history
 # are independently verified; an environment variable cannot bypass this.
 WORKER_AVAILABLE = False
+# Deliberately separate from the worker gate: two checked reviews are not yet
+# permission for the writer to consume previous unaccepted prose. This cannot
+# be enabled by environment configuration and is not connected to dispatch.
+CONTEXT_TRANSFER_AVAILABLE = False
+MAX_CONTEXT_SECTIONS = 2
 
 
 class BatchDisclosureIntent(Base):
@@ -640,3 +645,44 @@ def inspect_live_evidence(db, run):
     verify(capture(task,wires),value,[{'ordinal':r.ordinal,'result':r.result} for r in results])
     return {'status':'checked','intent_id':intent.id,'task_id':task.id,
             'snapshot_sha256':intent.snapshot_sha256,'can_disclose':False}
+
+
+def prepare_limited_context(db, run):
+    """Prepare bounded verbatim sections only behind the separate release gate.
+
+    Caller must hold the same project/run locks used by inspect_live_evidence.
+    No database mutation or model call occurs here. The returned data is not
+    installed into a Run, sent to a provider, or a publication approval.
+    """
+    if not CONTEXT_TRANSFER_AVAILABLE or not WORKER_AVAILABLE:
+        raise ValueError('Передача контекста пакетных черновиков пока недоступна')
+    verified = inspect_live_evidence(db, run)
+    intent = db.scalar(select(BatchDisclosureIntent).where(BatchDisclosureIntent.id == verified['intent_id'])
+                       .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if (not intent or intent.project_id != run.project_id or intent.run_id != run.id
+        or intent.snapshot_sha256 != verified['snapshot_sha256']
+        or intent.snapshot_sha256 != literature.manifest_hash(intent.snapshot)):
+        raise ValueError('Снимок ограниченного контекста изменился')
+    snapshot = intent.snapshot
+    verify_snapshot(snapshot)
+    parts = _limited_sections(snapshot)
+    return {'method':'batch-limited-context-v1','source_scene_id':snapshot['previous_pin']['scene_id'],
+            'source_revision_id':snapshot['previous_pin']['revision_id'],
+            'target_scene_id':run.scene_id,'snapshot_sha256':intent.snapshot_sha256,
+            'task_id':verified['task_id'],'sections':parts,'complete':len(parts)==len(snapshot['sections'])}
+
+
+def _limited_sections(snapshot):
+    """Use at most two complete, hash-verified source sections."""
+    text = snapshot['previous_text']
+    if scene_disclosure.sections(text) != snapshot['sections']:
+        raise ValueError('Фрагменты ограниченного контекста изменились')
+    sections = snapshot['sections'][:MAX_CONTEXT_SECTIONS]
+    if not sections:
+        raise ValueError('Нет проверенных фрагментов')
+    parts = [{'id': section['id'], 'start': section['start'], 'end': section['end'],
+              'sha256': section['sha256'], 'text': text[section['start']:section['end']]}
+             for section in sections]
+    if sum(len(part['text']) for part in parts) > MAX_CONTEXT_SECTIONS * scene_disclosure.SECTION_SIZE:
+        raise ValueError('Превышен размер ограниченного контекста')
+    return parts

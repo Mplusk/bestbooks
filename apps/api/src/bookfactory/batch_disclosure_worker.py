@@ -1,14 +1,16 @@
 """Disabled worker for fenced batch-disclosure reviews.
 
-This module is not registered with Celery. Its release gate must remain off
-until archive replay and the provider path have been verified end to end.
+The task is registered, but never scheduled while the release gate is off.
+The gate stays off until archive replay and provider provenance are verified.
 """
 
 import json
 
 from . import batch_disclosure, literature, scene_disclosure
+from .jobs import celery
 
 
+@celery.task(name='bookfactory.batch_disclosure', acks_late=True)
 def run(task_id):
     if not batch_disclosure.WORKER_AVAILABLE:
         return
