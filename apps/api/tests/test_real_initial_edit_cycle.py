@@ -96,6 +96,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             changed=copy.deepcopy(steps); changed[-1]['candidate']+=' подмена'
             run.steps=changed
             assert not scene_editor_resume.candidate(db,run)
+            assert not scene_edit_provenance.valid_editor_before_regression(db,run)
             run.steps=steps
             run.error='unknown_remote_outcome'
             assert not scene_editor_resume.candidate(db,run)
