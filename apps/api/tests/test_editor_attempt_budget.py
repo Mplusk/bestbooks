@@ -1,6 +1,7 @@
 """Synthetic, persisted history only; never calls an external provider."""
 
 from bookfactory import jobs, literature, lqe_edits
+from bookfactory.scene_editor_resume import NEXT_METHOD
 from test_literature import client, make_scene  # noqa: F401
 
 
@@ -25,6 +26,15 @@ def create_run(db, project, scene, *, steps, status="succeeded", stage=0, sequen
     db.add(run)
     db.flush()
     return run
+
+
+def test_guarded_second_cycle_stops_before_a_third_edit():
+    active = jobs.Run(routing={"editor_next_cycle_method": NEXT_METHOD}, steps=[editor()])
+    assert lqe_edits.repair_limit_reason(active) is None
+    active.steps = [editor(), editor(stage=15)]
+    assert "для сцены: 2" in lqe_edits.repair_limit_reason(active)
+    active.routing = {}
+    assert lqe_edits.repair_limit_reason(active) is None
 
 
 def test_three_attempts_across_runs_are_counted_once_per_stage(client):  # noqa: F811

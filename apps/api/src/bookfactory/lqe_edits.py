@@ -576,9 +576,12 @@ def editor_attempts(run):
 
 
 def repair_limit(run):
+    from .scene_editor_resume import NEXT_METHOD
+
     configured = (run.routing.get("configuration", {}).get("policies", {})
                   .get("values", {}).get("repair_rounds", MAX_AUTOMATIC_EDIT_ATTEMPTS))
-    return min(MAX_AUTOMATIC_EDIT_ATTEMPTS, max(0, configured))
+    available = 2 if run.routing.get("editor_next_cycle_method") == NEXT_METHOD else MAX_AUTOMATIC_EDIT_ATTEMPTS
+    return min(available, max(0, configured))
 
 
 def repair_limit_reason(run):

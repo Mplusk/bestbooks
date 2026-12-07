@@ -27,6 +27,10 @@ GROUPS = {
     "editor-second-resume-final": ("tests/test_second_editor_resume_final_postgres.py",),
     "editor-second-resume-early": ("tests/test_second_editor_resume_early_postgres.py",),
     "editor-second-resume-rechecks": ("tests/test_second_editor_resume_rechecks_postgres.py",),
+    "editor-early-archive": (
+        "tests/test_early_second_archive_postgres.py",
+        "tests/test_stage18_resume_archive_postgres.py",
+    ),
     "editor-archive": (
         "tests/test_second_style_archive_postgres.py",
         "tests/test_second_quality_archive_postgres.py",

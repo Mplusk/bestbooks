@@ -183,6 +183,7 @@ jobs:
           - editor-second-resume-final
           - editor-second-resume-early
           - editor-second-resume-rechecks
+          - editor-early-archive
           - editor-archive
     services:
       postgres:
