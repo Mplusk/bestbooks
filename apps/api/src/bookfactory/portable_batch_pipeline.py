@@ -6,6 +6,10 @@ Only the initial writer pipeline is supported; editing branches fail closed.
 from . import literature, scene_pipeline_intent
 
 
+def _provider_transport(receipt):
+    return isinstance(receipt, dict) and receipt.get('transport') == 'provider'
+
+
 def verify(run, project_id, revisions, history):
     from . import (portable_scene_pipeline_intent, portable_scene_preflight,
                    portable_scene_stage, portable_style_confirmation, scene_branch_contract,
@@ -95,7 +99,7 @@ def verify(run, project_id, revisions, history):
     for role_name in roles:
         matches = [z for z in steps if isinstance(z, dict) and z.get('role') == role_name]
         receipts = entries(selected[role_name], 'receipt')
-        if len(matches) != 1 or len(receipts) != 1 or receipts[0].get('response', {}).get('transport') != 'provider':
+        if len(matches) != 1 or len(receipts) != 1 or not _provider_transport(receipts[0].get('response')):
             raise ValueError('Нет ответа реального транспорта')
         step = matches[0]; by_role[role_name] = step
         if (step.get('status') != 'succeeded' or step.get('stage_index') != sequence.index(role_name)
@@ -133,7 +137,7 @@ def verify(run, project_id, revisions, history):
     raws = [e.get('data') for e in task['entries'] if e.get('kind') == 'raw']
     if (task.get('status') != 'succeeded' or value.get('route_role') != role or value.get('binding') != critic
         or challenge.get('method') != PROVISIONAL_METHOD or len(results) != 1 or len(raws) != 1
-        or raws[0].get('transport') != 'provider' or results[0].get('assessment') != 'CONSISTENT'):
+        or not _provider_transport(raws[0]) or results[0].get('assessment') != 'CONSISTENT'):
         raise ValueError('Независимый критик не подтвердил стиль')
     identities = [scene_step_identity(type('FrozenRun', (), {'routing': routing})(), r, by_role[r])
                   for r in ('continuity_reviewer', 'style_reviewer')]
