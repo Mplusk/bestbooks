@@ -178,6 +178,12 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
     for module,name in ((jobs,'call'),(specialist_source_guard,'complete'),(evidence,'receipt_in_transaction'),
                         (literature,'save_ai_draft'),(evidence,'capture_writer_transition')):
         trace_call(module,name)
+    original_current=scene_branch_contract.current
+    def checked_current(db,run,frozen,*,completing_fence_id=None):
+        if completing_fence_id is not None:
+            assert not original_current(db,run,frozen,completing_fence_id=str(uuid4()))
+        return original_current(db,run,frozen,completing_fence_id=completing_fence_id)
+    monkeypatch.setattr(scene_branch_contract,'current',checked_current)
     class Transport:
         attempt_log=[]
         def generate(self,model,family,prompt,payload,limit,schema,stream=False):
