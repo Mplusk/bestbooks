@@ -70,6 +70,12 @@ def test_second_verifier_and_local_report_archive_roundtrip(trace_job,monkeypatc
         with zipfile.ZipFile(io.BytesIO(repeated.content)) as zipped:
             replay=json.loads(zipped.read('project.json'))
         assert sum(v['id']==report_id for v in replay['validations'])==1
+        def final_checkpoints(data):
+            return [h['data']['archived_scene_final_checkpoint'] for h in data['history']
+                    if h['kind']=='scene_final_checkpoint' and 'archived_scene_final_checkpoint' in h['data']
+                    and h['data']['archived_scene_final_checkpoint'].get('record',{}).get('run_id')==run_id]
+        assert len(final_checkpoints(document))==1
+        assert final_checkpoints(replay)==final_checkpoints(document)
     finally:
         restored.close();engine.dispose()
     for mode in ('missing_result','actual_model','prefix','source','configuration','source_fence','final_report'):
