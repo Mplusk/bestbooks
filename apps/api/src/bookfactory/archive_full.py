@@ -3378,6 +3378,13 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                    and h.data['archived_lqe_resume_link'].get('run_id')==bundle['run_id']]
             if bool(route.get('lqe_resume_guard_method')) != (len(links)==1):
                 raise ValueError('Не найдена история литературного продолжения')
+            branch_contract=bundle.get('intent',{}).get('branch_ancestry')
+            if branch_contract is not None:
+                from .scene_branch_contract import verify_archive as verify_branch_archive
+                verify_branch_archive(branch_contract,revs)
+                branch=branches.get(branch_contract['branch_id']); parent=branches.get(branch_contract['parent_id'])
+                if not branch or not parent or branch.is_main or not parent.is_main or branch.parent_id!=parent.id:
+                    raise ValueError('Не найдена исходная ветка конвейера')
             parents = [h.data for h in data.history if h.kind == 'run' and h.data.get('origin_ref') == bundle['run_id']]
             if len(parents) != 1 or parents[0].get('scene_id') != snapshot.get('scene_id') or parents[0].get('status') != bundle['run_status']:
                 raise ValueError('Не найден запуск конвейера')

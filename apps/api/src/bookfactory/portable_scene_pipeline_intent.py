@@ -37,4 +37,14 @@ def verify(bundle,project_id,revision):
         from . import scene_execution_dag
         if not isinstance(graph,dict) or not scene_execution_dag.valid_frozen_graph(graph,graph.get('kind'),routing):
             raise ValueError('История содержит неизвестный граф конвейера')
+    branch=value.get('branch_ancestry')
+    if source.get('branch_id') is not None:
+        from .scene_branch_contract import METHOD as BRANCH_METHOD
+        if (not isinstance(branch,dict) or branch.get('method')!=BRANCH_METHOD
+            or routing.get('scene_branch_pipeline')!=BRANCH_METHOD or branch.get('project_id')!=project_id
+            or branch.get('scene_id')!=revision.scene_id or branch.get('branch_id')!=source['branch_id']
+            or branch.get('initial_revision_id')!=revision.id):
+            raise ValueError('История конвейера не связана с веткой')
+    elif branch is not None or routing.get('scene_branch_pipeline') is not None:
+        raise ValueError('История основной ветки содержит контракт другой ветки')
     return True
