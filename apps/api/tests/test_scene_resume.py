@@ -181,6 +181,16 @@ def test_v2_resume_after_durable_local_preflight(trace_job,monkeypatch,v2_real_m
     broken.history.remove(points[0])
     with pytest.raises(ValueError): validate_archive(broken,allow_original_canon=True)
     calls=[]
+    diagnostics=[]
+    from bookfactory import specialist_source_guard as guard
+    for module,name in [(scene_resume,'valid'),(scene_stage_evidence,'receipt'),(guard,'complete'),(local,'extraction_allowed')]:
+        original=getattr(module,name)
+        def capture(*args,_f=original,_name=name,**kwargs):
+            try:
+                result=_f(*args,**kwargs);diagnostics.append((_name,str(result)[:200]));return result
+            except Exception as exc:
+                diagnostics.append((_name,type(exc).__name__+': '+str(exc)[:200]));raise
+        monkeypatch.setattr(module,name,capture)
     class Transport:
         attempt_log=[]
         def count_tokens(self,*args): return 1
@@ -192,7 +202,8 @@ def test_v2_resume_after_durable_local_preflight(trace_job,monkeypatch,v2_real_m
     jobs.execute.run(new)
     with factory() as s:
         run=s.get(jobs.Run,new)
-        assert run.stage==2 and run.steps[-1]['role']=='extractor', (run.status,run.error)
+        evidence=s.scalars(select(scene_stage_evidence.SceneStageEvidence).where(scene_stage_evidence.SceneStageEvidence.run_id==new)).all()
+        assert run.stage==2 and run.steps[-1]['role']=='extractor', (run.status,run.error,diagnostics,[(e.kind,e.data.get('response',{}).get('transport')) for e in evidence])
         assert run.steps[-1]['transport']=='test'
     assert calls==['selected']
 
@@ -255,6 +266,17 @@ def test_v2_resume_wire_fences_source_and_configuration(trace_job,monkeypatch,v2
     response=client.post(P+f'/jobs/{origin}/resume-from/1',headers={'Idempotency-Key':'fence-case'})
     assert response.status_code==202,response.text
     new=response.json()['id'];checks=[]
+    original_receipt=scene_stage_evidence.receipt
+    def receipt_then_check(*args):
+        result=original_receipt(*args)
+        with factory.begin() as s:
+            row=s.scalar(select(guard.SpecialistSourceFence).where(guard.SpecialistSourceFence.run_id==new))
+            assert row and row.status=='running'
+            with pytest.raises(sa.exc.DBAPIError):
+                with s.begin_nested(): s.execute(sa.text('UPDATE provider_connections SET generation=generation+1 WHERE id=:id'),{'id':connection})
+            checks.append('after receipt')
+        return result
+    monkeypatch.setattr(scene_stage_evidence,'receipt',receipt_then_check)
     class Transport:
         attempt_log=[]
         def count_tokens(self,*args): return 1
@@ -273,7 +295,7 @@ def test_v2_resume_wire_fences_source_and_configuration(trace_job,monkeypatch,v2
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
     jobs.execute.run(new)
-    assert len(checks)==2
+    assert len(checks)==(2 if crash else 3)
     with factory.begin() as s:
         row=s.scalar(select(guard.SpecialistSourceFence).where(guard.SpecialistSourceFence.run_id==new))
         run=s.get(jobs.Run,new)
