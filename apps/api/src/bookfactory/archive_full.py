@@ -2874,7 +2874,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                         if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
                         and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']
                         and any(isinstance(e,dict) and e.get('kind')=='start' and isinstance(e.get('data'),dict)
-                                and e['data'].get('role')=='extractor'
+                                and e['data'].get('role')=='extractor' and e['data'].get('source')==source
                                 for e in h.data['archived_scene_stage_evidence'].get('entries',[]))]
                     if len(extractors)!=1: raise ValueError('Не найдено извлечение перед проверкой')
                     if start.get('role')=='continuity_reviewer' and transition.get('method')=='scene-editor-transition-candidate-v1':
@@ -2892,7 +2892,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                             if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
                             and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']
                             and any(isinstance(e,dict) and e.get('kind')=='start' and isinstance(e.get('data'),dict)
-                                    and e['data'].get('role')=='continuity_reviewer'
+                                    and e['data'].get('role')=='continuity_reviewer' and e['data'].get('source')==source
                                     for e in h.data['archived_scene_stage_evidence'].get('entries',[]))]
                         if len(continuity)!=1: raise ValueError('Не найдена проверка канона перед стилем')
                         if transition.get('method')=='scene-editor-transition-candidate-v1':
@@ -2907,7 +2907,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                                     if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
                                     and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']
                                     and any(isinstance(e,dict) and e.get('kind')=='start' and isinstance(e.get('data'),dict)
-                                            and e['data'].get('role')=='style_reviewer'
+                                            and e['data'].get('role')=='style_reviewer' and e['data'].get('source')==source
                                             for e in h.data['archived_scene_stage_evidence'].get('entries',[]))]
                                 if len(style_bundles)!=1: raise ValueError('Не найдена проверка стиля перед литературной оценкой')
                                 if start.get('role')=='quality_verifier':
@@ -2915,7 +2915,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                                         if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
                                         and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']
                                         and any(isinstance(e,dict) and e.get('kind')=='start' and isinstance(e.get('data'),dict)
-                                                and e['data'].get('role')=='quality'
+                                                and e['data'].get('role')=='quality' and e['data'].get('source')==source
                                                 for e in h.data['archived_scene_stage_evidence'].get('entries',[]))]
                                     if len(qualities)!=1: raise ValueError('Не найдена первичная литературная оценка')
                                     verify_quality_verifier_after_edit(bundle,intents[0],revision,qualities[0],style_bundles[0],continuity[0],extractors[0],predecessors[0],editor_groups[0],original_revision,accepted_revision)
@@ -2930,7 +2930,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                                         if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
                                         and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']
                                         and any(isinstance(e,dict) and e.get('kind')=='start' and isinstance(e.get('data'),dict)
-                                                and e['data'].get('role')==role
+                                                and e['data'].get('role')==role and e['data'].get('source')==source
                                                 for e in h.data['archived_scene_stage_evidence'].get('entries',[]))]
                                 writer_styles=stage_groups('style_reviewer')
                                 if len(writer_styles)!=1: raise ValueError('Не найдена проверка стиля перед литературной оценкой')
