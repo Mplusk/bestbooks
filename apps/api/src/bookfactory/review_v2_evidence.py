@@ -143,7 +143,7 @@ def valid_continuity_link(db,current,row,origin,*,require_current_config=True,co
             or not scene_pipeline_intent.valid(db,current) or not scene_resume._v2_preflight_valid(db,current)):
             return False
         if value['origin_was_paused'] and not paused_after_continuity(db,origin): return False
-        proof=continuity(db,origin,completing_guard_id=completing_guard_id)
+        proof=continuity(db,origin,require_current_config=require_current_config,completing_guard_id=completing_guard_id)
         if not proof or proof['review_result_id']!=value['review_result_id'] or proof['review_result_hash']!=value['review_result_hash']:
             return False
         if require_current_config:
@@ -214,19 +214,19 @@ def valid_link(db,current,row,origin,*,require_current_config=True,completing_gu
         return False
 
 
-def predecessor(db,run,*,completing_guard_id=None):
+def predecessor(db,run,*,require_current_config=True,completing_guard_id=None):
     """Resolve an extractor only through the current run or its immutable link."""
     from . import scene_resume, jobs
     row=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==run.id))
     if row and isinstance(row.intent,dict) and row.intent.get('version')=='scene-resume-extract-v3':
         origin=db.scalar(select(jobs.Run).where(jobs.Run.id==row.origin_run_id)
                          .with_for_update(skip_locked=True).execution_options(populate_existing=True))
-        if not origin or not valid_link(db,run,row,origin,completing_guard_id=completing_guard_id): return False
+        if not origin or not valid_link(db,run,row,origin,require_current_config=require_current_config,completing_guard_id=completing_guard_id): return False
         return True
     return bool(extractor(db,run))
 
 
-def continuity(db,run,*,completing_guard_id=None):
+def continuity(db,run,*,require_current_config=True,completing_guard_id=None):
     """Verify a continuity result and its possibly cross-run extractor chain.
 
     This is a read-only prerequisite inspection, not authorization to reuse it.
@@ -238,7 +238,7 @@ def continuity(db,run,*,completing_guard_id=None):
     try:
         if (run.kind!='review' or not scene_resume._v2_review_route(run.routing)
             or not scene_resume.known_origin_history(run) or not isinstance(run.steps,list)
-            or len(run.steps)<3 or not predecessor(db,run,completing_guard_id=completing_guard_id)): return None
+            or len(run.steps)<3 or not predecessor(db,run,require_current_config=require_current_config,completing_guard_id=completing_guard_id)): return None
         record=run.steps[2]
         if (not isinstance(record,dict) or record.get('role')!='continuity_reviewer'
             or record.get('stage_index')!=2 or record.get('status')!='succeeded'
