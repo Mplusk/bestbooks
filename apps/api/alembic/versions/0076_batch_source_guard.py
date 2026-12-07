@@ -28,8 +28,8 @@ def source_ddl(q):
     position = source.index("        IF current_setting('transaction_isolation')")
     source = source[:position] + f'''        -- Permit only control-state transitions of the fenced Run. Text,
         -- routing and provenance must stay unchanged, even on cancellation.
-        IF TG_TABLE_NAME='editorial_runs' AND TG_OP='UPDATE'
-           AND NEW.status IN ('running','pause_requested','cancel_requested','unknown_remote_outcome')
+        IF TG_TABLE_NAME='editorial_runs' AND TG_OP='UPDATE' THEN
+          IF NEW.status IN ('running','pause_requested','cancel_requested','unknown_remote_outcome')
            AND (to_jsonb(OLD)-'status'-'error'-'lease'-'due'-'fence') =
                (to_jsonb(NEW)-'status'-'error'-'lease'-'due'-'fence')
            AND (NEW.fence=OLD.fence OR (NEW.status='unknown_remote_outcome' AND NEW.fence=OLD.fence+1))
@@ -39,6 +39,7 @@ def source_ddl(q):
                            JOIN {q}.batch_disclosure_intents i ON i.id=t.intent_id
                            WHERE i.run_id=OLD.id AND t.status IN ('running','unknown_remote_outcome'))) THEN
             RETURN NEW;
+          END IF;
         END IF;
 ''' + source[position:]
     start = source.index('IF EXISTS (SELECT 1 FROM ' + q + '.semantic_pair_tasks task')
