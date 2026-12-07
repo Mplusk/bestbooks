@@ -31,7 +31,7 @@ def test_source_rebaseline_allows_only_verified_ollama_attribution():
 
 
 @pytest.mark.parametrize('variant',['stable','rotated','routing_changed','changed_revision','google','actual_mismatch',
-    'inplace_1','inplace_2','inplace_3','inplace_4','inplace_rotated','inplace_ollama','inplace_ollama_spoof',
+    'inplace_1','inplace_2','inplace_3','inplace_4','inplace_5','inplace_6','inplace_quality_mismatch','inplace_rotated','inplace_ollama','inplace_ollama_spoof',
     pytest.param('inplace_concurrent',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')),
     pytest.param('concurrent',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required'))])
 def test_real_start_writer_continues_to_formal_gate(trace_job,monkeypatch,variant,tmp_path):
@@ -80,6 +80,7 @@ def test_real_start_writer_continues_to_formal_gate(trace_job,monkeypatch,varian
                     'reason':'Тест'} for key in KEYS],'findings':[],'spelling':'CLEAR','punctuation':'CLEAR',
                     'contradictions':'CLEAR'},ensure_ascii=False)
             actual='version-unexpected' if variant=='actual_mismatch' and model=='selected' else 'version-'+model
+            if variant=='inplace_quality_mismatch' and len(calls)==5: actual='version-writer'
             return Result(value,actual,'fixture',{})
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
@@ -91,7 +92,7 @@ def test_real_start_writer_continues_to_formal_gate(trace_job,monkeypatch,varian
         origin=db.get(jobs.Run,origin_id)
         assert origin.stage==1 and origin.status=='queued', (origin.status,origin.error)
     if variant.startswith('inplace_'):
-        target=int(variant[-1]) if variant[-1].isdigit() else 3
+        target=int(variant[-1]) if variant[-1].isdigit() else 5 if variant=='inplace_quality_mismatch' else 3
         for _ in range(target-1): jobs.execute.run(origin_id)
     assert client.post(P+f'/jobs/{origin_id}/pause').status_code==200
     if variant.startswith('inplace_'):
@@ -136,7 +137,18 @@ def test_real_start_writer_continues_to_formal_gate(trace_job,monkeypatch,varian
         jobs.execute.run(origin_id)
         with factory() as db:
             run=db.get(jobs.Run,origin_id)
+            if variant=='inplace_quality_mismatch':
+                assert run.stage==target and run.status in {'paused_review','paused_stale'}
+                assert run.steps[:target]==prefix
+                assert not any(step.get('role')=='final_validate' for step in run.steps)
+                return
             assert run.stage==target+1 and run.steps[:target]==prefix,(run.stage,run.status,run.error)
+            if target==6:
+                assert run.steps[5]['role']=='quality' and run.steps[6]['role']=='quality_verifier'
+                assert run.steps[5]['actual_model']!=run.steps[6]['actual_model']
+                assert run.steps[0]['actual_model'] not in {run.steps[5]['actual_model'],run.steps[6]['actual_model']}
+                assert run.steps[6]['transport']=='test'
+                assert run.steps[-1]['role']=='final_validate' and run.steps[-1]['status']=='INCONCLUSIVE'
         assert calls.count('writer')==1
         if target==1: assert calls==before_calls
         assert client.get(P+f'/projects/{project}/archive-export').status_code==409
@@ -152,6 +164,15 @@ def test_real_start_writer_continues_to_formal_gate(trace_job,monkeypatch,varian
         decision['snapshot_hash']=literature.manifest_hash(decision['snapshot'])
         with pytest.raises(ValueError):
             validate_archive(altered,allow_original_canon=True)
+        if target==6:
+            with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+                altered=Archive.model_validate_json(zipped.read('project.json'))
+            for item in altered.history:
+                stage=item.data.get('archived_scene_stage_evidence',{})
+                if item.kind=='scene_stage_evidence' and stage.get('run_id')==origin_id:
+                    stage['entries']=[entry for entry in stage.get('entries',[]) if entry.get('kind')!='final_result']
+            with pytest.raises(ValueError):
+                validate_archive(altered,allow_original_canon=True)
         from test_restore_original_ids import client_for, post_archive
         restored,engine=client_for(tmp_path/f'inplace-{target}.db')
         try:

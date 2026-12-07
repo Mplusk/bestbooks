@@ -26,7 +26,7 @@ def shape(value,project_id):
         'source_hash','routing_hash','steps_hash','key_hash','source','routing','steps'}
     if (value.get('project_id')!=project_id or not isinstance(s,dict) or set(s)!=expected
         or s.get('method')!=METHOD or s.get('project_id')!=project_id or s.get('run_id')!=value.get('run_id')
-        or type(value.get('stage')) is not int or value['stage'] not in {1,2,3,4}
+        or type(value.get('stage')) is not int or value['stage'] not in {1,2,3,4,5,6}
         or type(value.get('fence')) is not int or value['fence']<1
         or s.get('stage')!=value['stage'] or s.get('fence')!=value['fence'] or s.get('key_hash')!=value.get('key_hash')
         or not isinstance(value.get('id'),str) or not value['id'] or not isinstance(value.get('run_id'),str)
@@ -87,7 +87,7 @@ def verify(value,project_id,revisions,history):
                     and h.data['archived_scene_preflight'].get('run_id')==run_id]
         if sum(item.get('record')==s['steps'][1] for item in preflights)!=1:
             raise ValueError('Не найдена локальная проверка продолжения')
-    for index,kind in ((2,'extract_result'),(3,'review_result')):
+    for index,kind in ((2,'extract_result'),(3,'review_result'),(4,'review_result'),(5,'quality_result')):
         if stage>index:
             matches=[entry.get('data',{}).get('record') for entry in entries(kind)]
             if sum(item==s['steps'][index] for item in matches)!=1:

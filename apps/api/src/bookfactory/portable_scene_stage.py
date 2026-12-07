@@ -312,6 +312,70 @@ def verify_style_after_writer(bundle,intent,revision,continuity,extractor,writer
     return _verify(bundle,intent,revision,accepted_revision=accepted_revision,authorized_source=first[0]['source'])
 
 
+def _writer_quality_predecessor(bundle,previous,writer,role,result_kind):
+    def entries(group,kind):
+        return [e.get('data') for e in group.get('entries',[]) if isinstance(e,dict) and e.get('kind')==kind]
+    prior,first,last=entries(previous,result_kind),entries(previous,'start'),entries(bundle,'start')
+    if (len(prior)!=1 or len(first)!=1 or len(last)!=1
+        or not all(isinstance(x,dict) for x in (prior[0],first[0],last[0]))):
+        raise ValueError('Не найдены зависимости литературной проверки')
+    record=prior[0].get('record'); start=last[0]
+    if (bundle.get('run_id')!=previous.get('run_id') or bundle.get('project_id')!=previous.get('project_id')
+        or type(bundle.get('fence')) is not int or type(previous.get('fence')) is not int
+        or previous['fence']>=bundle['fence'] or start.get('role')!=role
+        or start.get('source')!=first[0].get('source')
+        or type(start.get('stage_index')) is not int or type(first[0].get('stage_index')) is not int
+        or first[0]['stage_index']>=start['stage_index']
+        or start.get('accepted_revision_id')!=first[0].get('accepted_revision_id')
+        or not isinstance(record,dict) or record.get('status')!='succeeded'
+        or not isinstance(start.get('predecessor_snapshot'),list)
+        or sum(step==record for step in start['predecessor_snapshot'])!=1):
+        raise ValueError('Литературная проверка не связана с предыдущим этапом')
+    authors=entries(writer,'receipt'); reviewers=entries(bundle,'receipt')
+    if reviewers:
+        from .jobs import quality_identity_overlap
+        author=authors[0].get('response') if len(authors)==1 else None
+        reviewer=reviewers[0].get('response') if len(reviewers)==1 else None
+        if (not isinstance(author,dict) or not isinstance(reviewer,dict)
+            or not author.get('actual_model') or not reviewer.get('actual_model')
+            or quality_identity_overlap({'model':author['actual_model']},{'model':reviewer['actual_model']})):
+            raise ValueError('Литературную проверку выполнила модель автора')
+    return start['source']
+
+
+def verify_quality_after_writer(bundle,intent,revision,style,continuity,extractor,writer,original_revision,accepted_revision=None):
+    verify_style_after_writer(style,intent,revision,continuity,extractor,writer,original_revision,accepted_revision)
+    source=_writer_quality_predecessor(bundle,style,writer,'quality','review_result')
+    return _verify(bundle,intent,revision,accepted_revision=accepted_revision,authorized_source=source)
+
+
+def verify_quality_verifier_after_writer(bundle,intent,revision,quality,style,continuity,extractor,writer,original_revision,accepted_revision=None):
+    verify_quality_after_writer(quality,intent,revision,style,continuity,extractor,writer,original_revision,accepted_revision)
+    source=_writer_quality_predecessor(bundle,quality,writer,'quality_verifier','quality_result')
+    return _verify(bundle,intent,revision,accepted_revision=accepted_revision,authorized_source=source)
+
+
+def capture_quality_after_writer(rows,intent,revision,style,continuity,extractor,writer,original_revision,accepted_revision=None):
+    bundle=_capture_writer_quality_bundle(rows)
+    verify_quality_after_writer(bundle,intent,revision,style,continuity,extractor,writer,original_revision,accepted_revision)
+    return bundle
+
+
+def capture_quality_verifier_after_writer(rows,intent,revision,quality,style,continuity,extractor,writer,original_revision,accepted_revision=None):
+    bundle=_capture_writer_quality_bundle(rows)
+    verify_quality_verifier_after_writer(bundle,intent,revision,quality,style,continuity,extractor,writer,original_revision,accepted_revision)
+    return bundle
+
+
+def _capture_writer_quality_bundle(rows):
+    entries=[{'id':row.id,'project_id':row.project_id,'run_id':row.run_id,'fence':row.fence,
+              'kind':row.kind,'data':copy.deepcopy(row.data),'data_hash':row.data_hash} for row in rows]
+    start=next((x for x in entries if x['kind']=='start'),None)
+    if not start: raise ValueError('Не найден старт литературной проверки')
+    return {'method':'scene-stage-evidence-history-v1','id':start['id'],'project_id':start['project_id'],
+            'run_id':start['run_id'],'fence':start['fence'],'entries':entries}
+
+
 def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepted_revision=None,*,authorized_source=None,verified_author=None):
     if (not isinstance(bundle,dict) or set(bundle)!={'method','id','project_id','run_id','fence','entries'}
         or bundle['method']!='scene-stage-evidence-history-v1' or not isinstance(bundle['entries'],list)

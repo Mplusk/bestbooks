@@ -56,7 +56,7 @@ def current_evidence(db,run):
             or run.routing.get('scene_pipeline')!=scene_pipeline_intent.METHOD
             or not scene_pipeline_intent.non_google_routes(run.routing)
             or not isinstance(sequence,list) or sequence[:5]!=['writer','scene_local_preflight','extractor','continuity_reviewer','style_reviewer']
-            or type(run.stage) is not int or run.stage not in {1,2,3,4}
+            or type(run.stage) is not int or run.stage not in {1,2,3,4,5,6}
             or not isinstance(run.steps,list) or len(run.steps)!=run.stage
             or run.error is not None or any(not isinstance(s,dict) or s.get('role')!=sequence[i]
                 or s.get('stage_index')!=i or s.get('status')!='succeeded' or s.get('error') is not None
@@ -84,6 +84,12 @@ def current_evidence(db,run):
                 validation=db.scalar(select(literature.Validation).where(literature.Validation.id==validation_id)
                     .with_for_update(skip_locked=True).execution_options(populate_existing=True))
             if not validation or not scene_review_provenance.valid_continuity_predecessor(
+                db,run,run.source,run.stage,run.fence+1,require_current=True): return False
+        if run.stage>=5:
+            if not scene_review_provenance.valid_style_predecessor(
+                db,run,run.source,run.stage,run.fence+1,require_current=True): return False
+        if run.stage>=6:
+            if not scene_review_provenance.valid_quality_predecessor(
                 db,run,run.source,run.stage,run.fence+1,require_current=True): return False
         if not providers.try_lock_model_configuration(db): return False
         # Reconstruct the actual route with the ordinary start path in a
