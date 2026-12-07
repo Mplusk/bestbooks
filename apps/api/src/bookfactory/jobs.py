@@ -2346,6 +2346,12 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     if state_review:
         cls = FactStateContinuityReport if role == 'continuity_reviewer' else FactStateStyleReport
     cls = LQE_MODELS.get(role, cls)
+    fact_review = role in PAIRS and configuration.get('semantic_fact_review_method') is not None
+    if fact_review:
+        from .semantic_fact_review import METHOD as FACT_REVIEW_METHOD, ReviewOutput
+        if configuration.get('semantic_fact_review_method')!=FACT_REVIEW_METHOD:
+            raise ProviderError('semantic_fact_review_contract_invalid')
+        cls=ReviewOutput
     if role == "proposal_reviewer":
         cls = ProposalReview
     if role in SNAPSHOT_ROLES:
@@ -2371,6 +2377,9 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     sys_prompt += "\n" + instructions_snapshot.get("values", {}).get(prompt_role, "")
     from .lqe_profiles import policy_instructions
     sys_prompt += policy_instructions("quality" if role in specialists.ROLES else role, configuration)
+    if fact_review:
+        from .semantic_fact_review import INSTRUCTION as FACT_REVIEW_INSTRUCTION
+        sys_prompt=FACT_REVIEW_INSTRUCTION
     if span_review:
         sys_prompt += "\n" + contract["instruction"]
     if state_review:
@@ -2460,6 +2469,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     schema = None
     if cls:
         schema = configuration.get("output_schemas", {}).get(cls.__name__) or strict_schema(cls)
+        if fact_review:
+            schema=strict_schema(cls)
         if cls is specialists.FocusReview:
             schema = specialist["schema"]
     transport = "provider" if type(api) in {OpenAIAdapter, GeminiAdapter, GigaChatAdapter, DeepSeekAdapter, OllamaAdapter} else "test"

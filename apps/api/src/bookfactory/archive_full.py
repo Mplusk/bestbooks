@@ -3083,6 +3083,22 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                 or hashlib.sha256(new.text.encode()).hexdigest() != snapshot.get("after_raw_sha256")
                 or (old.id != new.id and new.parent_id != old.id)):
                 raise ValueError("История сравнения не соответствует ревизиям")
+            if 'fact_review_source' in snapshot:
+                from .semantic_guard_bundle import FACT_FIELDS, verify as verify_semantic_bundle
+                embedded=snapshot.get('fact_review_bundles')
+                if not isinstance(embedded,list) or len(embedded)!=2:
+                    raise ValueError('Не найдены оба отчёта сравнения фактов')
+                for evidence,revision in zip(embedded,(old,new)):
+                    saved=evidence.get('report',{}) if isinstance(evidence,dict) else {}
+                    report=reports.get(saved.get('id'))
+                    if not report:
+                        raise ValueError('Не найден исходный отчёт сравнения фактов')
+                    verify_semantic_bundle(evidence,data.source_project_id,revision,report)
+                    for proposal in evidence.get('proposals',[]):
+                        fact=facts_by_id.get(proposal.get('id'))
+                        if (not fact or proposal.get('project_id') != data.source_project_id
+                            or any(getattr(fact,key,None)!=proposal.get(key) for key in FACT_FIELDS if key != 'project_id')):
+                            raise ValueError('Не найдено исходное предложение сравнения фактов')
         if history.kind == "stage_attempt":
             from .portable_stage_checkpoint import verify_attempt
             if not allow_original_canon or set(history.data) != {"archived_stage_attempt"}:

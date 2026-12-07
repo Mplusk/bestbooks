@@ -75,7 +75,11 @@ def verify(raw, checksum, plan, record=None):
         raise ValueError('Ответ не соответствует исходному запросу')
     if record is not None:
         try:
-            parsed=lqe_regression.PairReview.model_validate_json(raw['raw_response']).model_dump()
+            if plan.get('method')=='semantic-fact-advisory-v1':
+                from .semantic_fact_review import ReviewOutput
+                parsed=ReviewOutput.model_validate_json(raw['raw_response']).model_dump()
+            else:
+                parsed=lqe_regression.PairReview.model_validate_json(raw['raw_response']).model_dump()
         except (ValueError,TypeError) as exc:
             raise ValueError('Ответ нельзя разобрать') from exc
         if (not isinstance(record,dict) or record.get('output')!=parsed
