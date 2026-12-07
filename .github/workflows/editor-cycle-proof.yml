@@ -9,8 +9,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test_case: [114, 115]
-    timeout-minutes: 12
+        test_case: [109, 110, 116]
+    timeout-minutes: 25
     services:
       postgres:
         image: pgvector/pgvector:0.8.2-pg17@sha256:feb68f4f15446397d8cac7f4fe48fe4586de83160d1fc48b46283312d1a33966
