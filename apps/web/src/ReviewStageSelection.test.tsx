@@ -16,7 +16,8 @@ it('offers a v2 full restart and names the local preflight',async()=>{
   vi.spyOn(crypto,'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000001');
   const value={method:'review-resume-v2-options-v1',run_id:'old',executable_graph:false,
     options:[{stage_index:0,role:'scene_local_preflight',candidate:true,completed_result_recorded:true,
-      reason:'Проверка начнётся заново; прежние результаты не переносятся.'}]};
+      reason:'Проверка начнётся заново; прежние результаты не переносятся.'},
+      {stage_index:1,role:'extractor',candidate:false,completed_result_recorded:false,reason:'Не подтверждена контрольная точка.'}]};
   const fetcher=vi.fn(async (url:string)=>Response.json(url.endsWith('/resume-options')?value:{id:'new',retry_of:'old',kind:'review'}));
   vi.stubGlobal('fetch',fetcher);show();open();
   expect(await screen.findByText('Локальная проверка текста')).toBeTruthy();
@@ -24,6 +25,20 @@ it('offers a v2 full restart and names the local preflight',async()=>{
   fireEvent.click(screen.getByRole('button',{name:'Начать с этого этапа'}));
   await screen.findByRole('link',{name:'Открыть созданную задачу'});
   expect(fetcher.mock.calls[1][0]).toBe('/api/v1/jobs/old/resume-from/0');
+});
+
+it('resumes v2 at extraction only when its preflight checkpoint is confirmed',async()=>{
+  vi.spyOn(crypto,'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000001');
+  const value={method:'review-resume-v2-options-v1',run_id:'old',executable_graph:false,
+    options:[{stage_index:0,role:'scene_local_preflight',candidate:true,completed_result_recorded:true,reason:'С начала'},
+      {stage_index:1,role:'extractor',candidate:true,completed_result_recorded:true,reason:'Точка подтверждена'}]};
+  const fetcher=vi.fn(async (url:string)=>Response.json(url.endsWith('/resume-options')?value:{id:'new',retry_of:'old',kind:'review'}));
+  vi.stubGlobal('fetch',fetcher);show();open();
+  const items=await screen.findAllByRole('listitem');
+  expect(within(items[1]).getByText('Извлечение фактов')).toBeTruthy();
+  fireEvent.click(within(items[1]).getByRole('button',{name:'Начать с этого этапа'}));
+  await screen.findByRole('link',{name:'Открыть созданную задачу'});
+  expect(fetcher.mock.calls[1][0]).toBe('/api/v1/jobs/old/resume-from/1');
 });
 
 it('selects only a supported stage and links the resulting task',async()=>{
