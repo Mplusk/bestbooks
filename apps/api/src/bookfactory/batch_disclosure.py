@@ -17,6 +17,7 @@ from .db import Base
 from . import literature, scene_disclosure
 
 METHOD = 'batch-draft-disclosure-v1'
+METHOD_V2 = 'batch-draft-disclosure-v2'
 PROVIDERS = {'ollama', 'openai', 'deepseek', 'gigachat'}
 # A worker is not enabled until its actual transport and portable wire history
 # are independently verified; an environment variable cannot bypass this.
@@ -285,7 +286,7 @@ def verify_snapshot(snapshot):
     keys = {'method', 'project_id', 'campaign_id', 'branch_id', 'cursor',
             'previous_pin', 'previous_source', 'previous_steps', 'target_source', 'previous_text',
             'sections', 'bindings', 'contract'}
-    if not isinstance(snapshot, dict) or set(snapshot) != keys or snapshot.get('method') != METHOD:
+    if not isinstance(snapshot, dict) or set(snapshot) != keys or snapshot.get('method') not in {METHOD, METHOD_V2}:
         raise ValueError('Повреждён снимок раскрытия пакетного черновика')
     project, branch = snapshot['project_id'], snapshot['branch_id']
     if (any(not isinstance(snapshot.get(k), str) or not snapshot[k] or len(snapshot[k]) > 128
@@ -480,7 +481,17 @@ def prepare_review(db, run):
         raise ValueError('Не найдены исходные данные черновика')
     text=previous.source.get('text')
     if not isinstance(text,str): raise ValueError('Не найден текст черновика')
-    snapshot={'method':METHOD,'project_id':run.project_id,'campaign_id':marker.get('campaign_id'),
+    # Resume an existing intent using the version that was originally frozen.
+    # Do not silently reinterpret previously reviewed or archived evidence.
+    existing=db.scalar(select(BatchDisclosureIntent).where(BatchDisclosureIntent.run_id==run.id))
+    method=METHOD_V2
+    if existing is not None:
+        if (existing.project_id != run.project_id or not isinstance(existing.snapshot,dict)
+            or existing.snapshot_sha256 != literature.manifest_hash(existing.snapshot)):
+            raise ValueError('Сохранённое намерение раскрытия повреждено')
+        verify_snapshot(existing.snapshot)
+        method=existing.snapshot['method']
+    snapshot={'method':method,'project_id':run.project_id,'campaign_id':marker.get('campaign_id'),
               'branch_id':run.source.get('branch_id'),'cursor':marker['cursor'],
               'previous_pin':copy.deepcopy(pin),'previous_source':copy.deepcopy(previous.source),
               'previous_steps':copy.deepcopy(previous.steps),'target_source':copy.deepcopy(run.source),
@@ -728,18 +739,24 @@ def prepare_limited_context(db, run):
     snapshot = intent.snapshot
     verify_snapshot(snapshot)
     parts = _limited_sections(snapshot)
-    return {'method':'batch-limited-context-v1','source_scene_id':snapshot['previous_pin']['scene_id'],
+    context_method = 'batch-limited-context-v2' if snapshot['method'] == METHOD_V2 else 'batch-limited-context-v1'
+    return {'method':context_method,'source_scene_id':snapshot['previous_pin']['scene_id'],
             'source_revision_id':snapshot['previous_pin']['revision_id'],
             'target_scene_id':run.scene_id,'snapshot_sha256':intent.snapshot_sha256,
             'task_id':verified['task_id'],'sections':parts,'complete':len(parts)==len(snapshot['sections'])}
 
 
 def _limited_sections(snapshot):
-    """Use at most two complete, hash-verified source sections."""
+    """V1 preserves its prefix; V2 selects first and last verified sections."""
     text = snapshot['previous_text']
     if scene_disclosure.sections(text) != snapshot['sections']:
         raise ValueError('Фрагменты ограниченного контекста изменились')
+    method = snapshot.get('method', METHOD)
+    if method not in {METHOD, METHOD_V2}:
+        raise ValueError('Неизвестный формат контекста')
     sections = snapshot['sections'][:MAX_CONTEXT_SECTIONS]
+    if method == METHOD_V2 and len(snapshot['sections']) > MAX_CONTEXT_SECTIONS:
+        sections = [snapshot['sections'][0], snapshot['sections'][-1]]
     if not sections:
         raise ValueError('Нет проверенных фрагментов')
     parts = [{'id': section['id'], 'start': section['start'], 'end': section['end'],
@@ -748,3 +765,13 @@ def _limited_sections(snapshot):
     if sum(len(part['text']) for part in parts) > MAX_CONTEXT_SECTIONS * scene_disclosure.SECTION_SIZE:
         raise ValueError('Превышен размер ограниченного контекста')
     return parts
+
+
+def context_text(context):
+    """Render exact approved sections without implying that a gap is prose."""
+    method = context.get('method')
+    if method not in {'batch-limited-context-v1', 'batch-limited-context-v2'}:
+        raise ValueError('Неизвестный формат контекста')
+    separator = ('\n[Между фрагментами пропущен текст предыдущей сцены.]\n'
+                 if method == 'batch-limited-context-v2' and not context.get('complete') else '')
+    return separator.join(part['text'] for part in context['sections'])

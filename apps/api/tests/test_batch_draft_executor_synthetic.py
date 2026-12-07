@@ -314,6 +314,8 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
                 assert run.status=='waiting_disclosure',run.error
                 task=db.scalar(select(batch_disclosure.BatchDisclosureTask))
                 assert task and task.status=='queued'
+                intent=db.get(batch_disclosure.BatchDisclosureIntent,task.intent_id)
+                assert intent.snapshot['method']==batch_disclosure.METHOD_V2
                 task_id=task.id
             batch_disclosure_worker.run(task_id)
             batch_disclosure_worker.run(task_id)
@@ -447,6 +449,7 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
                 assert len(observed)==1
                 assert observed[0]['previous_scene']['text']==text
                 assert observed[0]['previous_scene']['disclosure_proof']['task_id']==task_id
+                assert observed[0]['previous_scene']['disclosure_proof']['method']=='batch-limited-context-v2'
                 fences = db.scalars(select(batch_disclosure.BatchWriterFence).where(
                     batch_disclosure.BatchWriterFence.run_id==run.id)).all()
                 assert len(fences)==1 and fences[0].status=='completed' and fences[0].fence==1
@@ -614,6 +617,7 @@ with Session(create_engine("sqlite:///" + sys.argv[1])) as db:
             data=json.loads(zipped.read('project.json'))
         row=next(h for h in data['history'] if h['kind']=='batch_disclosure')
         bundle=row['data']['archived_batch_disclosure']
+        assert bundle['value']['snapshot']['method']==batch_disclosure.METHOD_V2
         writer=bundle['value']['writer_history']
         assert writer['value']['fences'][0]['status']=='completed'
         broken=copy.deepcopy(data)

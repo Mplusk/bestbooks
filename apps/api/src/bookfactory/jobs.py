@@ -3392,7 +3392,7 @@ def execute(id):
                         context['previous_scene'] = {
                             'scene_id': batch_call_context['source_scene_id'],
                             'revision_id': batch_call_context['source_revision_id'],
-                            'text': ''.join(part['text'] for part in batch_call_context['sections']),
+                            'text': batch_disclosure.context_text(batch_call_context),
                             'disclosure_proof': {key: batch_call_context[key] for key in ('method','task_id','snapshot_sha256')},
                             'complete': batch_call_context['complete'],
                         }
