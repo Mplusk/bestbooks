@@ -3,12 +3,24 @@
 This check is not a permission to call a provider or to apply a candidate.
 It proves only the existing main-scene prefix, source and editor evidence.
 """
+import os
 from types import SimpleNamespace
 from sqlalchemy import select
 from . import scene_edit_provenance, scene_initial_provenance, scene_pipeline_intent
 
-ENABLED = False
+ENABLED = os.getenv('BOOKFACTORY_EDITOR_PIPELINE_ENABLED','false').strip().casefold()=='true'
 GUARD_METHOD = 'editor-regression-source-fence-v1'
+
+
+def unsupported_cursor(run):
+    """Explicitly stop edit branches that lack a durable protected proof."""
+    routing=run.routing if isinstance(run.routing,dict) else {}
+    sequence=routing.get('sequence')
+    if (routing.get('editor_regression_guard_method')!=GUARD_METHOD or not isinstance(sequence,list)
+        or type(run.stage) is not int or not 0<=run.stage<len(sequence)):
+        return False
+    role=sequence[run.stage]
+    return role=='regression_original' or role=='editor' and run.stage!=6
 
 
 def candidate(db, run, *, active_fence=None):

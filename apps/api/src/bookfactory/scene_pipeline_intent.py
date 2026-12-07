@@ -141,7 +141,9 @@ def attach(db: Session, run):
     from . import specialist_source_guard, review_final_stage, scene_editor_resume
     if (scene_editor_resume.ENABLED and run.kind=='write' and run.source.get('branch_id') is None
         and isinstance(run.source.get('text'),str) and run.source['text'].strip()):
-        if not (scene_stage_evidence.ENABLED and specialist_source_guard.installed(db)):
+        from . import scene_edit_provenance, scene_writer_provenance
+        if not (scene_stage_evidence.ENABLED and scene_edit_provenance.ENABLED and scene_writer_provenance.ENABLED
+                and specialist_source_guard.installed(db)):
             raise ValueError('Защита сравнения правки недоступна')
         run.routing={**run.routing,'specialist_guard_method':'specialist-source-fence-v1',
                      'editor_regression_guard_method':scene_editor_resume.GUARD_METHOD}

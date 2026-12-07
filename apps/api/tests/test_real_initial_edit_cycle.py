@@ -17,12 +17,12 @@ from test_scene_resume import v2_real_migrations  # noqa:F401
 from test_lqe_regression import passing_review
 
 
-@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,8,9,10,11,12,13])
+@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,8,9,10,11,12,13])
 def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target,request):
     case=target
-    guarded=70<=target<=93
+    guarded=70<=target<=94
     if guarded:
-        target=7 if case<=79 else 12 if case>=86 else case-72
+        target=7 if case<=79 or case==94 else 12 if case>=86 else case-72
         if trace_job[1].kw['bind'].dialect.name!='postgresql': pytest.skip('requires PostgreSQL triggers')
     if target==7 or guarded:
         request.getfixturevalue('v2_real_migrations')
@@ -57,7 +57,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
     monkeypatch.setattr(scene_resume,'ENABLED',True)
     if guarded:
         from bookfactory import scene_editor_resume
-        monkeypatch.setattr(scene_editor_resume,'ENABLED',True)
+        monkeypatch.setattr(scene_editor_resume,'ENABLED',case!=94)
     if case>=80:
         # Diagnostic names and exception types only; all transport is synthetic.
         from bookfactory import scene_edit_resume, scene_review_provenance, specialist_source_guard
@@ -148,6 +148,18 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
         assert client.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
         return
     assert client.post(P+f'/jobs/{run_id}/pause').status_code==200
+    if case==94:
+        from bookfactory import scene_editor_resume
+        before_calls=list(calls)
+        monkeypatch.setattr(scene_editor_resume,'ENABLED',True)
+        assert client.post(P+f'/jobs/{run_id}/resume').status_code==409
+        with factory.begin() as db: db.get(jobs.Run,run_id).status='queued'
+        jobs.execute.run(run_id)
+        with factory() as db:
+            run=db.get(jobs.Run,run_id)
+            assert run.status=='paused_review' and 'Историческая редактура' in run.error
+        assert calls==before_calls
+        return
     if case in {86,87,92}:
         before_calls=list(calls)
         with factory.begin() as db:

@@ -2210,6 +2210,14 @@ def action(
     elif action == "resume" and status in {"paused_user", "paused_provider"}:
         if pipeline and isinstance(r.routing,dict):
             sequence=r.routing.get('sequence')
+            from . import scene_editor_resume
+            if scene_editor_resume.unsupported_cursor(r):
+                raise HTTPException(409,'Повторный редакторский цикл или сравнение с исходной версией пока не поддерживается')
+            if (scene_editor_resume.ENABLED and r.routing.get('editor_regression_guard_method')!=scene_editor_resume.GUARD_METHOD
+                and (r.routing.get('provisional_base') is not None
+                     or isinstance(sequence,list) and type(r.stage) is int and 0<=r.stage<len(sequence)
+                        and sequence[r.stage] in {'editor','regression_previous','regression_original'})):
+                raise HTTPException(409,'Историческая редактура не имеет защищённого снимка; создайте новый запуск')
             if (r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
                 and r.routing.get('provisional_base') is not None):
                 from . import inplace_resume
@@ -3269,6 +3277,18 @@ def execute(id):
             r.due = now() + 5
             return
         role = r.routing.get("sequence", PIPELINES[r.kind])[r.stage]
+        if pipeline_intent is not None:
+            from . import scene_editor_resume
+            if scene_editor_resume.unsupported_cursor(r):
+                r.status,r.error,r.lease='paused_review','Повторный редакторский цикл или сравнение с исходной версией пока не поддерживается',0
+                log(db,r)
+                return
+            if (scene_editor_resume.ENABLED and r.routing.get('editor_regression_guard_method')!=scene_editor_resume.GUARD_METHOD
+                and (r.routing.get('provisional_base') is not None
+                     or role in {'editor','regression_previous','regression_original'})):
+                r.status,r.error,r.lease='paused_review','Историческая редактура не имеет защищённого снимка; создайте новый запуск',0
+                log(db,r)
+                return
         active_graph=None
         if pipeline_intent is not None:
             from . import scene_execution_dag
