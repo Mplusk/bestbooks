@@ -18,7 +18,10 @@ def configured(monkeypatch):
                    scene_specialist_provenance, scene_writer_provenance, scene_stage_evidence, semantic_auto_compare,
                    specialist_source_guard, style_confirmation_journal, style_confirmation_runner):
         monkeypatch.setattr(module,'ENABLED',True)
+    monkeypatch.setattr(scene_editor_resume,'ENABLED',True)
     monkeypatch.setattr(scene_editor_resume,'ORIGINAL_AVAILABLE',True,raising=False)
+    monkeypatch.setattr(scene_editor_resume,'NEXT_AVAILABLE',True)
+    monkeypatch.setattr(scene_editor_resume,'NEXT_PROJECT_ID','')
     monkeypatch.setattr(semantic_pair_tasks,'SEMANTIC_FACT_REVIEW_ENABLED',True)
     monkeypatch.setattr(literary_carry_record,'ENABLED',True)
     monkeypatch.setattr(literary_carry_record,'REUSE_ENABLED',True)
@@ -42,6 +45,11 @@ def test_api_only_preconditions_are_conservative(monkeypatch):
     assert result['guarded_modes']['guided']['scope']=='child_branch'
     assert result['guarded_modes']['main_guided']['scope']=='main_branch'
     assert result['flags']['original_regression'] is True
+    assert result['guarded_modes']['editor_second_cycle']['scope']=='main_branch_existing_text_distinct_baseline_no_specialists'
+    assert result['guarded_modes']['editor_second_cycle_resume']['state']=='configured'
+    monkeypatch.setattr(scene_editor_resume,'NEXT_PROJECT_ID','invalid')
+    assert diag.inspect(db)['guarded_modes']['editor_second_cycle']['state']=='blocked'
+    monkeypatch.setattr(scene_editor_resume,'NEXT_PROJECT_ID','')
     assert result['semantic']['local_revision_preview']=='available_in_api'
     assert result['semantic']['automatic_carry']['state']=='configured'
     monkeypatch.setattr(scene_branch_specialist_provenance,'ENABLED',False)

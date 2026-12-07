@@ -144,6 +144,7 @@ def attach(db: Session, run):
     if scene_stage_evidence.ENABLED:
         run.routing={**run.routing,'local_checkpoint_method':'scene-local-checkpoint-v1'}
     from . import specialist_source_guard, review_final_stage, scene_editor_resume
+    editor_ancestry_snapshot=None
     if (scene_editor_resume.ENABLED and run.kind=='write' and run.source.get('branch_id') is None
         and isinstance(run.source.get('text'),str) and run.source['text'].strip()):
         from . import scene_edit_provenance, scene_writer_provenance
@@ -152,7 +153,12 @@ def attach(db: Session, run):
             raise ValueError('Защита сравнения правки недоступна')
         run.routing={**run.routing,'specialist_guard_method':'specialist-source-fence-v1',
                      'editor_regression_guard_method':scene_editor_resume.GUARD_METHOD}
-        if scene_editor_resume.NEXT_AVAILABLE:
+        from . import editor_ancestry, jobs
+        if (not specialist_source_guard.lock(db,run.project_id)
+            or jobs.current_run_source(db,run)!=run.source):
+            raise ValueError('Не подтверждён источник редакторской истории')
+        editor_ancestry_snapshot=editor_ancestry.capture(db,run.project_id,run.scene_id,run.source['scene_revision_id'])
+        if scene_editor_resume.next_cycle_eligible(run,editor_ancestry_snapshot):
             run.routing={**run.routing,'editor_next_cycle_method':scene_editor_resume.NEXT_METHOD}
     if run.source.get('branch_id') is not None and run.kind=='write':
         from . import scene_branch_contract
@@ -178,11 +184,7 @@ def attach(db: Session, run):
            'initial_routing':copy.deepcopy(run.routing), 'source_hash':literature.manifest_hash(run.source),
            'routing_hash':literature.manifest_hash(run.routing)}
     if run.routing.get('editor_regression_guard_method')==scene_editor_resume.GUARD_METHOD:
-        from . import editor_ancestry, jobs
-        if (not specialist_source_guard.lock(db,run.project_id)
-            or jobs.current_run_source(db,run)!=run.source):
-            raise ValueError('Не подтверждён источник редакторской истории')
-        value['editor_ancestry']=editor_ancestry.capture(db,run.project_id,run.scene_id,run.source['scene_revision_id'])
+        value['editor_ancestry']=editor_ancestry_snapshot
     if run.source.get('branch_id') is not None:
         from . import scene_branch_contract
         if run.routing.get('scene_branch_pipeline')!=scene_branch_contract.METHOD:

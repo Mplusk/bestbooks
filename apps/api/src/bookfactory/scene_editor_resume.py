@@ -5,15 +5,40 @@ It proves only the existing main-scene prefix, source and editor evidence.
 """
 import os
 from types import SimpleNamespace
+from uuid import UUID
 from sqlalchemy import select
 from . import scene_edit_provenance, scene_initial_provenance, scene_pipeline_intent
 
 ENABLED = os.getenv('BOOKFACTORY_EDITOR_PIPELINE_ENABLED','false').strip().casefold()=='true'
 ORIGINAL_AVAILABLE = os.getenv('BOOKFACTORY_ORIGINAL_REGRESSION_ENABLED','false').strip().casefold()=='true'
 GUARD_METHOD = 'editor-regression-source-fence-v1'
-# Test-only until the full two-cycle archive and final gate are proved.
-NEXT_AVAILABLE = False
+# Opt-in remains disabled by default; a canonical project ID narrows its scope.
+NEXT_AVAILABLE = os.getenv('BOOKFACTORY_EDITOR_NEXT_CYCLE_ENABLED','false').strip().casefold()=='true'
+NEXT_PROJECT_ID = os.getenv('BOOKFACTORY_EDITOR_NEXT_CYCLE_PROJECT_ID','').strip()
 NEXT_METHOD = 'editor-next-cycle-prototype-v1'
+
+
+def next_scope_configured():
+    if not NEXT_PROJECT_ID: return True  # Explicit enable with no ID covers compatible projects.
+    try: return str(UUID(NEXT_PROJECT_ID))==NEXT_PROJECT_ID
+    except (ValueError,TypeError,AttributeError): return False
+
+
+def next_scope_matches(project_id):
+    return bool(next_scope_configured() and (not NEXT_PROJECT_ID or project_id==NEXT_PROJECT_ID))
+
+
+def next_cycle_eligible(run,ancestry):
+    """Only the independently proven main-scene/original-baseline route."""
+    routing=run.routing if isinstance(run.routing,dict) else {}
+    source=run.source if isinstance(run.source,dict) else {}
+    return bool(NEXT_AVAILABLE and ENABLED and ORIGINAL_AVAILABLE and next_scope_matches(run.project_id)
+        and run.kind=='write' and source.get('branch_id') is None
+        and isinstance(source.get('text'),str) and source['text'].strip()
+        and routing.get('sequence')==list(scene_initial_provenance.SEQUENCE)
+        and not routing.get('specialists') and not routing.get('batch_draft')
+        and isinstance(ancestry,dict) and ancestry.get('head_id')==source.get('scene_revision_id')
+        and isinstance(ancestry.get('baseline_id'),str) and ancestry['baseline_id']!=ancestry['head_id'])
 
 
 def unsupported_cursor(run):
