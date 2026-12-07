@@ -781,13 +781,6 @@ def require_no_archived_canonical_export(rows):
         raise HTTPException(409, "Экспорт архивных канонических пропусков пока не поддерживается")
 
 
-def require_no_batch_dispatch_export(tasks, wires, releases):
-    # This gate stays in place until the complete portable replay and database
-    # concurrency tests pass; tests may explicitly exercise the future path.
-    if tasks or wires or releases:
-        raise HTTPException(409, 'Экспорт истории отправки раскрытия ещё не поддерживается')
-
-
 @router.get("/projects/{project_id}/archive-export")
 def export_archive(
     project_id: str, db: Session = Depends(get_db), include_history_payload: bool = False,
@@ -808,13 +801,14 @@ def export_archive(
         AutoFactStateOrigin.commit_id.in_(select(CanonCommit.id).where(CanonCommit.project_id == project_id)),
     ))).all()
     include_evidence = include_evidence or db.get(archive_evidence.RestoredEvidence, project_id) is not None
-    from .batch_disclosure import BatchDisclosureIntent, BatchDisclosureResult, BatchDisclosureTask, BatchDisclosureWire, BatchDisclosureRelease, BatchWriterFence
+    from .batch_disclosure import BatchDisclosureIntent, BatchDisclosureResult, BatchDisclosureTask, BatchDisclosureWire, BatchDisclosureRelease, BatchWriterFence, BatchWriterFenceRelease
     from .jobs import Run
-    if db.scalar(select(BatchWriterFence.id).where(or_(
+    writer_fences=db.scalars(select(BatchWriterFence).where(or_(
         BatchWriterFence.project_id==project_id,
         BatchWriterFence.run_id.in_(select(Run.id).where(Run.project_id==project_id)),
-    )).limit(1)):
-        raise HTTPException(409,'Экспорт истории отправки текста пока не поддерживается')
+    ))).all()
+    if writer_fences and not include_evidence:
+        raise HTTPException(409,'Для истории отправки текста нужен архив с доказательствами')
     disclosure_intents = db.scalars(select(BatchDisclosureIntent).where(or_(
         BatchDisclosureIntent.project_id == project_id,
         BatchDisclosureIntent.run_id.in_(select(Run.id).where(Run.project_id == project_id)),
@@ -830,7 +824,13 @@ def export_archive(
         BatchDisclosureWire.project_id == project_id,BatchDisclosureWire.task_id.in_(task_ids)))).all()
     dispatch_releases = db.scalars(select(BatchDisclosureRelease).where(or_(
         BatchDisclosureRelease.project_id == project_id,BatchDisclosureRelease.task_id.in_(task_ids)))).all()
-    require_no_batch_dispatch_export(dispatch_tasks,dispatch_wires,dispatch_releases)
+    if (dispatch_tasks or dispatch_wires or dispatch_releases) and not include_evidence:
+        raise HTTPException(409,'Для истории отправки раскрытия нужен архив с доказательствами')
+    if any(row.project_id!=project_id for row in writer_fences):
+        raise HTTPException(409,'История отправки текста относится к другому проекту')
+    intent_runs={row.run_id for row in disclosure_intents}
+    if any(row.run_id not in intent_runs for row in writer_fences):
+        raise HTTPException(409,'Не найдено намерение раскрытия для отправки текста')
     if (any(row.project_id != project_id or row.intent_id not in disclosure_ids for row in dispatch_tasks)
         or any(row.project_id != project_id or row.task_id not in task_ids for row in [*dispatch_wires,*dispatch_releases])):
         raise HTTPException(409,'История отправки относится к другому проекту')
@@ -1638,14 +1638,32 @@ def export_archive(
                         raise ValueError('Отправка занята или ещё выполняется')
                     wires = list(db.scalars(select(BatchDisclosureWire).where(BatchDisclosureWire.task_id == task.id)
                         .with_for_update(skip_locked=True).execution_options(populate_existing=True)))
-                    releases = list(db.scalars(select(BatchDisclosureRelease).where(BatchDisclosureRelease.task_id == task.id)
+                    disclosure_release_rows = list(db.scalars(select(BatchDisclosureRelease).where(BatchDisclosureRelease.task_id == task.id)
                         .with_for_update(skip_locked=True).execution_options(populate_existing=True)))
                     if ({row.id for row in wires} != {row.id for row in dispatch_wires if row.task_id == task.id}
-                        or {row.id for row in releases} != {row.id for row in dispatch_releases if row.task_id == task.id}
-                        or len(releases)>1):
+                        or {row.id for row in disclosure_release_rows} != {row.id for row in dispatch_releases if row.task_id == task.id}
+                        or len(disclosure_release_rows)>1):
                         raise ValueError('История отправки занята или изменилась')
-                    release = releases[0] if releases else None
-                bundle = capture_batch_disclosure(intent,results,task,wires,release)
+                    release = disclosure_release_rows[0] if disclosure_release_rows else None
+                original_fences=[row for row in writer_fences if row.run_id==intent.run_id]
+                writer_history=None
+                if original_fences:
+                    from .portable_batch_writer import capture as capture_batch_writer
+                    fence_ids={row.id for row in original_fences}
+                    locked_fences=list(db.scalars(select(BatchWriterFence).where(BatchWriterFence.id.in_(fence_ids))
+                        .with_for_update(skip_locked=True).execution_options(populate_existing=True)))
+                    if {row.id for row in locked_fences}!=fence_ids:
+                        raise ValueError('История отправки писателя занята')
+                    writer_release_rows=list(db.scalars(select(BatchWriterFenceRelease).where(BatchWriterFenceRelease.fence_id.in_(fence_ids))
+                        .with_for_update(skip_locked=True).execution_options(populate_existing=True)))
+                    expected_release_ids=set(db.scalars(select(BatchWriterFenceRelease.id)
+                        .where(BatchWriterFenceRelease.fence_id.in_(fence_ids))))
+                    run=db.scalar(select(Run).where(Run.id==intent.run_id)
+                        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+                    if not run or run.project_id!=project_id or expected_release_ids!={row.id for row in writer_release_rows}:
+                        raise ValueError('История отправки писателя недоступна')
+                    writer_history=capture_batch_writer(run,locked_fences,writer_release_rows)
+                bundle = capture_batch_disclosure(intent,results,task,wires,release,writer_history)
                 history.append({'id':intent.id,'kind':'batch_disclosure','data':{'archived_batch_disclosure':bundle}})
         except (ValueError,TypeError,KeyError,AttributeError) as exc:
             raise HTTPException(409, 'Нельзя перенести историю раскрытия без подтверждённых данных') from exc
@@ -2725,6 +2743,18 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             if (len(targets) != 1 or targets[0].get('scene_id') != snap['target_source']['scene_id']
                 or targets[0].get('branch_id') != snap['branch_id'] or targets[0].get('operation') != 'write'):
                 raise ValueError('Не найдена история целевого запуска')
+            if 'writer_history' in value:
+                from .portable_batch_writer import verify as verify_batch_writer
+                verify_batch_writer(value['writer_history'],data.source_project_id,value['run_id'],targets[0].get('status'))
+                # The same run may be a completed pin or the historical
+                # unfinished run. Never accept contradictory outcome states.
+                candidates=[entry.get('run') for entry in entries if isinstance(entry,dict)
+                            and isinstance(entry.get('run'),dict) and entry['run'].get('id')==value['run_id']]
+                pending=campaign.get('unfinished_run')
+                if isinstance(pending,dict) and pending.get('id')==value['run_id']:
+                    candidates.append(pending)
+                if len(candidates)!=1 or candidates[0].get('status')!=targets[0].get('status'):
+                    raise ValueError('История кампании и исход писателя не совпадают')
         if history.kind == 'batch_warning':
             from .portable_batch_warnings import verify as verify_batch_warnings
             if not allow_original_canon or set(history.data) != {'archived_batch_warning'}:
