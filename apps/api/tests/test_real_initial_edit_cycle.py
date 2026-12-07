@@ -17,10 +17,10 @@ from test_scene_resume import v2_real_migrations  # noqa:F401
 from test_lqe_regression import passing_review
 
 
-@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,8,9,10,11,12,13])
+@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,8,9,10,11,12,13])
 def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target,request):
     case=target
-    guarded=70<=target<=87
+    guarded=70<=target<=93
     if guarded:
         target=7 if case<=79 else 12 if case>=86 else case-72
         if trace_job[1].kw['bind'].dialect.name!='postgresql': pytest.skip('requires PostgreSQL triggers')
@@ -93,17 +93,17 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             calls.append(model)
             if guarded and (model=='regression' or case>=80 and len(calls)>=8):
                 self.on_semantic_wire('openai_responses',instruction,payload,args[1],{})
-                if case==77:
+                if case==77 or case==88 and len(calls)==11:
                     import sqlalchemy as sa
                     with factory.begin() as s:
                         for sql,params in [('UPDATE literature_projects SET title=:v WHERE id=:id',{'v':'blocked','id':project}),
                                            ('UPDATE provider_connections SET generation=generation+1 WHERE id=:id',{'id':connection_id})]:
                             with pytest.raises(sa.exc.DBAPIError):
                                 with s.begin_nested(): s.execute(sa.text(sql),params)
-                if case==79:
+                if case==79 or case==90 and len(calls)==11:
                     from bookfactory import scene_editor_resume
                     monkeypatch.setattr(scene_editor_resume,'ENABLED',False)
-                if case==76:
+                if case==76 or case==91 and len(calls)==11:
                     from bookfactory.adapters import ProviderError
                     raise ProviderError('unknown_remote_outcome')
             if model=='selected': output={'facts':[]}
@@ -148,14 +148,18 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
         assert client.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
         return
     assert client.post(P+f'/jobs/{run_id}/pause').status_code==200
-    if case in {86,87}:
+    if case in {86,87,92}:
         before_calls=list(calls)
         with factory.begin() as db:
             run=db.get(jobs.Run,run_id)
             if case==86:
                 run.routing={**run.routing,'editor_regression_guard_method':'forged'}
-            else:
+            elif case==87:
                 run.source={**run.source,'branch_id':'forged'}
+            else:
+                changed=copy.deepcopy(run.steps)
+                changed[11]['output']['summary']='forged review'
+                run.steps=changed
         assert not client.get(P+f'/jobs/{run_id}/resume-here').json()['available']
         resumed=client.post(P+f'/jobs/{run_id}/resume')
         if resumed.status_code==200:
@@ -309,15 +313,36 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             with factory.begin() as db: db.get(providers.Connection,connection_id).generation-=1
     result=client.post(P+f'/jobs/{run_id}/resume-here/{target}',headers={'Idempotency-Key':'resume-edit'})
     assert result.status_code==202,result.text
+    if case in {89,93}:
+        name='receipt_in_transaction' if case==89 else 'capture_quality_result'
+        original=getattr(proof,name)
+        def fail_after_write(*args,**kwargs):
+            original(*args,**kwargs)
+            raise ValueError('Synthetic post-edit rollback after write')
+        monkeypatch.setattr(proof,name,fail_after_write)
     jobs.execute.run(run_id)
     with factory() as db:
         run=db.get(jobs.Run,run_id)
+        if case in {89,90,91,93}:
+            from bookfactory import specialist_source_guard
+            fence=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
+                specialist_source_guard.SpecialistSourceFence.run_id==run_id,
+                specialist_source_guard.SpecialistSourceFence.fence==run.fence))
+            assert run.status=='unknown_remote_outcome' and fence and fence.status=='unknown_remote_outcome'
+            assert not db.scalar(select(proof.SceneStageEvidence.id).where(
+                proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.fence==run.fence,
+                proof.SceneStageEvidence.kind=='receipt'))
+            scene_row=db.get(literature.Scene,scene)
+            assert scene_row.revision_id==run.routing['provisional_base']
+        else:
+            fence=None
         budgets=[row.data.get('wire',{}) for row in db.scalars(select(proof.SceneStageEvidence).where(
             proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.kind=='wire')).all()]
         if guarded and case>=80:
             print('synthetic post-edit wire budgets:',[(v.get('requested_model'),v.get('input_bound_bytes'),
                   v.get('effective_input_cap'),v.get('reserved_output_tokens')) for v in budgets])
-        assert run.stage==target+1 and run.steps[:target]==prefix,(run.stage,run.status,run.error,calls,budgets)
+        if case not in {89,90,91,93}:
+            assert run.stage==target+1 and run.steps[:target]==prefix,(run.stage,run.status,run.error,calls,budgets)
         if target==13:
             assert run.steps[-1]['role']=='final_validate',(run.status,run.error,run.steps[-1])
             assert run.steps[-1]['status']=='INCONCLUSIVE'
@@ -326,6 +351,12 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             point=db.scalar(select(SceneLocalCheckpoint).where(SceneLocalCheckpoint.run_id==run.id,
                             SceneLocalCheckpoint.stage_index==run.stage))
             assert point and point.record['result']==run.steps[-1]['output']
+    if case in {89,90,91,93}:
+        before_calls=list(calls)
+        assert client.post(P+f'/jobs/{run_id}/resume').status_code==409
+        jobs.execute.run(run_id)
+        assert calls==before_calls
+        return
     assert calls.count('editor')==1 and calls.count('regression')==1
     archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert archive.status_code==200,archive.text
