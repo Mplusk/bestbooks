@@ -5,7 +5,7 @@ import json
 import os
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
 
 import pytest
 from sqlalchemy import select
@@ -32,6 +32,7 @@ def test_source_rebaseline_allows_only_verified_ollama_attribution():
 
 @pytest.mark.parametrize('variant',['stable','rotated','routing_changed','changed_revision','google','actual_mismatch',
     'inplace_1','inplace_2','inplace_3','inplace_4','inplace_5','inplace_6','inplace_quality_mismatch','inplace_rotated','inplace_ollama','inplace_ollama_spoof',
+    pytest.param('inplace_pg_race',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')),
     pytest.param('inplace_concurrent',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')),
     pytest.param('concurrent',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required'))])
 def test_real_start_writer_continues_to_formal_gate(trace_job,monkeypatch,variant,tmp_path):
@@ -61,12 +62,15 @@ def test_real_start_writer_continues_to_formal_gate(trace_job,monkeypatch,varian
     monkeypatch.setattr(scene_writer_provenance,'ENABLED',True)
     monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:isinstance(receipt,dict) and receipt.get('transport')=='test')
     monkeypatch.setattr(scene_resume,'ENABLED',True)
-    calls=[]
+    calls=[]; quality_started=Event(); quality_release=Event()
     class Transport:
         attempt_log=[]
         def count_tokens(self,*args): return 1
         def generate(self,model,family,*args,**kwargs):
             calls.append(model)
+            if variant=='inplace_pg_race' and len(calls)==5:
+                quality_started.set()
+                if not quality_release.wait(20): raise RuntimeError('quality race timed out')
             if model=='writer': value='Тим увидел рассвет.'
             elif model=='selected': value=json.dumps({'facts':[]},ensure_ascii=False)
             elif model in {'reviewer','reviewer2'} and len(calls)<=4:
@@ -92,7 +96,7 @@ def test_real_start_writer_continues_to_formal_gate(trace_job,monkeypatch,varian
         origin=db.get(jobs.Run,origin_id)
         assert origin.stage==1 and origin.status=='queued', (origin.status,origin.error)
     if variant.startswith('inplace_'):
-        target=int(variant[-1]) if variant[-1].isdigit() else 5 if variant=='inplace_quality_mismatch' else 3
+        target=int(variant[-1]) if variant[-1].isdigit() else 5 if variant in {'inplace_quality_mismatch','inplace_pg_race'} else 3
         for _ in range(target-1): jobs.execute.run(origin_id)
     assert client.post(P+f'/jobs/{origin_id}/pause').status_code==200
     if variant.startswith('inplace_'):
@@ -133,6 +137,24 @@ def test_real_start_writer_continues_to_formal_gate(trace_job,monkeypatch,varian
                 run=db.get(jobs.Run,origin_id)
                 assert run.status=='paused_stale' and run.steps==prefix
             assert calls==before_calls
+            return
+        if variant=='inplace_pg_race':
+            with ThreadPoolExecutor(1) as pool:
+                future=pool.submit(jobs.execute.run,origin_id)
+                try:
+                    assert quality_started.wait(15)
+                    with factory.begin() as db:
+                        report=db.get(literature.Validation,prefix[4]['validation_id'])
+                        report.coverage={'concurrent_test_change':True}
+                finally:
+                    quality_release.set()
+                future.result(timeout=25)
+            with factory() as db:
+                run=db.get(jobs.Run,origin_id)
+                assert run.stage==target and run.status in {'paused_review','paused_stale'}
+                assert run.steps[:target]==prefix
+                assert not any(step.get('role')=='final_validate' for step in run.steps)
+            assert len(calls)==len(before_calls)+1
             return
         jobs.execute.run(origin_id)
         with factory() as db:
