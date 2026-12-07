@@ -1,0 +1,23 @@
+name: Focused style confirmation contract
+on:
+  push:
+    branches: [codex/style-confirmation-proof]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      DATABASE_URL: sqlite://
+      BOOKFACTORY_BLOCK_GOOGLE_API: 'true'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install locked dependencies
+        run: |
+          python3 -m venv /tmp/bookfactory-uv
+          /tmp/bookfactory-uv/bin/pip install uv==0.13.12
+          /tmp/bookfactory-uv/bin/uv sync --frozen --extra test --directory apps/api
+      - name: Verify contracts
+        working-directory: apps/api
+        run: timeout -s INT -k 10s 240s .venv/bin/python -m pytest -vv -s tests/test_style_confirmation_contract.py tests/test_style_confirmation_runner.py tests/test_qualification.py
