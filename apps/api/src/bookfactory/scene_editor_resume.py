@@ -140,11 +140,18 @@ def original_candidate(db,run,*,active_fence=None):
         return False
 
 
-def next_candidate(db,run,*,active_fence=None,return_proof=False):
+def next_candidate(db,run,*,active_fence=None,return_proof=False,provisional_scope=False,allow_result=False):
     """Prove the second editor's response; this alone permits no dispatch."""
     from . import scene_stage_evidence, scene_writer_provenance, specialist_source_guard
     from .portable_scene_stage import capture_editor_after_verifier
     try:
+        if (allow_result and active_fence is not None and isinstance(run.steps,list)
+            and type(run.stage) is int and len(run.steps)==run.stage+1):
+            record=run.steps[-1]
+            if (not isinstance(record,dict) or record.get('role')!='regression_previous'
+                or record.get('stage_index')!=run.stage or record.get('status')!='succeeded'): return False
+            names=('id','kind','project_id','scene_id','body_hash','status','error','fence','source','routing','stage')
+            run=SimpleNamespace(**{key:getattr(run,key) for key in names},steps=run.steps[:-1])
         sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
         if (not NEXT_AVAILABLE or not ENABLED or not scene_edit_provenance.ENABLED or not scene_stage_evidence.ENABLED
             or not scene_writer_provenance.ENABLED or run.kind!='write' or run.error is not None
@@ -168,7 +175,7 @@ def next_candidate(db,run,*,active_fence=None,return_proof=False):
         previous=SimpleNamespace(**{key:getattr(run,key) for key in names},status='running',
                                  stage=run.stage-1,fence=previous_fence,steps=run.steps[:-1])
         evidence=scene_edit_provenance.valid_first_verifier_before_next_edit(
-            db,previous,active_fence=previous_fence,return_proof=True)
+            db,previous,active_fence=previous_fence,return_proof=True,provisional_scope=provisional_scope)
         if not isinstance(evidence,dict): return False
         group=[row for row in rows if row.fence==previous_fence]
         receipts=[row for row in group if row.kind=='receipt']

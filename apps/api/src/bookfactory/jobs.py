@@ -3238,13 +3238,15 @@ def execute(id):
             if r.source != pipeline_intent.intent.get('initial_source'):
                 from . import scene_writer_provenance
                 from . import scene_review_provenance
-                from . import scene_edit_provenance
+                from . import scene_edit_provenance, scene_editor_resume
                 from . import scene_branch_specialist_provenance
                 from .scene_pipeline_preflight import ROLE as PREFLIGHT_ROLE
                 sequence=r.routing.get('sequence',[])
                 permitted=(scene_stage_evidence.ENABLED and scene_writer_provenance.ENABLED
                     and isinstance(sequence,list) and type(r.stage) is int and 0<=r.stage<len(sequence)
-                    and ((sequence[r.stage]=='editor' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                    and ((sequence[r.stage]=='regression_previous' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                          and scene_editor_resume.next_candidate(db,r))
+                         or (sequence[r.stage]=='editor' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
                           and scene_edit_provenance.valid_first_verifier_before_next_edit(db,r))
                          or (sequence[r.stage]==PREFLIGHT_ROLE and scene_edit_provenance.ENABLED
                           and scene_edit_provenance.valid_single_edit_transition(db,r))
@@ -3378,13 +3380,17 @@ def execute(id):
             and scene_stage_evidence.ENABLED and r.stage>0
             and r.routing['sequence'][r.stage-1]=='editor'):
             from . import scene_edit_provenance
+            next_round=bool(r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                            and r.routing.get('provisional_base') is not None)
             if r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1':
                 from . import scene_editor_resume, inplace_resume
-                if not scene_editor_resume.ENABLED or not inplace_resume.current_evidence(db,r,reconstruct=False):
+                evidence=(scene_editor_resume.next_candidate(db,r) and inplace_resume._routing_current(db,r)
+                          if next_round else inplace_resume.current_evidence(db,r,reconstruct=False))
+                if not scene_editor_resume.ENABLED or not evidence:
                     r.status,r.error,r.lease='paused_stale','Безопасное продолжение сравнения недоступно или источник изменился',0
                     log(db,r)
                     return
-            if (scene_edit_provenance.ENABLED
+            if (scene_edit_provenance.ENABLED and not next_round
                 and not scene_edit_provenance.valid_editor_before_regression(db,r)):
                 r.status,r.error,r.lease='paused_stale','Не подтверждён предшествующий этап редактора',0
                 log(db,r)
@@ -4064,7 +4070,7 @@ def execute(id):
         postedit_guard=bool(isinstance(r.routing,dict) and r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
                             and r.routing.get('provisional_base') is not None
                             and (role in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
-                                 or role=='editor' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'))
+                                 or role in {'editor','regression_previous'} and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'))
         guarded_review=bool(not error and isinstance(r.routing,dict) and (
             role in {'extractor','continuity_reviewer','style_reviewer'} and r.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'
             or role in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier',*specialists.ROLES} and r.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'
@@ -4090,8 +4096,10 @@ def execute(id):
                         raise ValueError('Previous editorial cycle changed')
                 if role=='regression_previous':
                     from . import scene_editor_resume, inplace_resume
-                    if (not scene_editor_resume.ENABLED or not scene_editor_resume.candidate(db,r,active_fence=fence)
-                        or not inplace_resume._routing_current(db,r)):
+                    candidate=(scene_editor_resume.next_candidate(db,r,active_fence=fence)
+                               if r.routing.get('provisional_base') is not None and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                               else scene_editor_resume.candidate(db,r,active_fence=fence))
+                    if (not scene_editor_resume.ENABLED or not candidate or not inplace_resume._routing_current(db,r)):
                         raise ValueError('Editor predecessor changed')
                 if role=='regression_original' and r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1':
                     from . import scene_editor_resume, inplace_resume
@@ -4099,7 +4107,7 @@ def execute(id):
                         or not scene_editor_resume.original_candidate(db,r,active_fence=fence)
                         or not inplace_resume._routing_current(db,r)):
                         raise ValueError('Previous regression or baseline changed')
-                if postedit_guard and role!='editor':
+                if postedit_guard and role not in {'editor','regression_previous'}:
                     from . import scene_edit_resume
                     if not scene_edit_resume.valid_boundary(db,r,active_fence=fence):
                         raise ValueError('Post-edit predecessor changed')
