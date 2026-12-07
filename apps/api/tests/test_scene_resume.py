@@ -319,7 +319,7 @@ def test_v2_paused_origin_with_prior_attempt_is_not_transferred(trace_job,monkey
         assert not s.scalar(select(scene_resume.SceneResumeIntent.id))
 
 
-@pytest.mark.parametrize('failure',[None,'transport','receipt'])
+@pytest.mark.parametrize('failure',[None,'transport','receipt','apply'])
 def test_v2_resume_wire_fences_source_and_configuration(trace_job,monkeypatch,v2_real_migrations,failure):
     if not os.getenv('BOOKFACTORY_TEST_POSTGRES'): pytest.skip('Требуется PostgreSQL с защитой 0079')
     import json
@@ -367,6 +367,10 @@ def test_v2_resume_wire_fences_source_and_configuration(trace_job,monkeypatch,v2
             return Result(json.dumps({'facts':[]}),'version-'+model,'fixture',{})
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
+    if failure=='apply':
+        from fastapi import HTTPException
+        def fail_apply(*_args,**_kwargs): raise HTTPException(409,'synthetic application failure')
+        monkeypatch.setattr(literature,'save_ai_extractions',fail_apply)
     jobs.execute.run(new)
     assert len(checks)==(2 if failure=='transport' else 3)
     with factory.begin() as s:
