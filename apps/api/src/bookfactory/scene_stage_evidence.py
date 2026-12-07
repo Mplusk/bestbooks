@@ -623,7 +623,15 @@ def verify_continuity_result(plan,raw,record,validation,revision):
     from . import jobs
     try:
         source=plan['source']
-        cls=jobs.SpanContinuityReport if plan['routing'].get('extraction_span_method') else jobs.ContinuityReport
+        routing=plan['routing']
+        if routing.get('fact_state_review_method'):
+            from .fact_state_review import METHOD as STATE_METHOD
+            from .fact_span_coverage import METHOD as SPAN_METHOD
+            if routing['fact_state_review_method']!=STATE_METHOD or routing.get('extraction_span_method')!=SPAN_METHOD:
+                raise ValueError('Unsupported fact-state review contract')
+            cls=jobs.FactStateContinuityReport
+        else:
+            cls=jobs.SpanContinuityReport if routing.get('extraction_span_method') else jobs.ContinuityReport
         output=cls.model_validate_json(raw['raw_response']).model_dump()
         issues=[{**finding,'evidence_status':'verified_quote' if finding.get('quote') and finding['quote'] in revision.text
                  else 'INVALID_EVIDENCE'} for finding in output['findings']]
