@@ -216,12 +216,19 @@ def main():
     configured()
     with ThreadPoolExecutor(max_workers=2) as pool:
         active = {}
+        semantic_cursor = None
         while True:
             try:
                 from .campaigns import tick_campaigns
 
                 with SessionLocal() as db:
                     tick_campaigns(db)
+                # This opt-in creates at most one protected comparison; it
+                # never calls a model or accepts a revision in this process.
+                from . import semantic_auto_compare
+                if semantic_auto_compare.ENABLED:
+                    with SessionLocal() as db:
+                        semantic_cursor=semantic_auto_compare.tick(db,semantic_cursor)
                 dispatch()
                 active = {id: f for id, f in active.items() if not f.done()}
                 with SessionLocal() as db:
