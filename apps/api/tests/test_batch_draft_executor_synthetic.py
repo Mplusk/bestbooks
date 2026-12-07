@@ -362,10 +362,7 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
                         data_sha256=literature.manifest_hash(receipt)))
             assert client.post('/api/v1/campaigns/' + response.json()['id'] + '/cancel').status_code == 200
             with client.factory() as db: campaigns.tick_campaigns(db)
-            assert client.get(base + '/archive-export?include_evidence=true').status_code == 409
-            # Only the synthetic test bypasses the production export gate.
-            from bookfactory import archive_full
-            monkeypatch.setattr(archive_full,'require_no_batch_dispatch_export',lambda *_: None)
+            assert client.get(base + '/archive-export?include_evidence=true').status_code == 200
             with client.factory.begin() as db:
                 db.get(batch_disclosure.BatchDisclosureTask,task.id).status='running'
             assert client.get(base + '/archive-export?include_evidence=true').status_code == 409
@@ -607,9 +604,52 @@ with Session(create_engine("sqlite:///" + sys.argv[1])) as db:
                 assert all(w['quote'] == text and w['message'] == 'Проверить ритм' for w in warnings)
     assert calls
     if scenario == 'continuity':
-        # The writer-fence history has no portable replay yet: never export
-        # an archive that silently omits this network-safety evidence.
-        assert client.get(base + '/archive-export?include_evidence=true').status_code == 409
+        import io, zipfile
+        from test_restore_original_ids import client_for, post_archive
+        from bookfactory.archive_full import Archive, validate_archive
+        archive=client.get(base + '/archive-export?include_evidence=true')
+        assert archive.status_code==200,archive.text
+        with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+            data=json.loads(zipped.read('project.json'))
+        row=next(h for h in data['history'] if h['kind']=='batch_disclosure')
+        bundle=row['data']['archived_batch_disclosure']
+        writer=bundle['value']['writer_history']
+        assert writer['value']['fences'][0]['status']=='completed'
+        broken=copy.deepcopy(data)
+        bad=next(h for h in broken['history'] if h['kind']=='batch_disclosure')['data']['archived_batch_disclosure']
+        bad_writer=bad['value']['writer_history']
+        bad_writer['value']['fences'][0]['run_id']='another-run'
+        bad_writer['sha256']=literature.manifest_hash(bad_writer['value'])
+        bad['sha256']=literature.manifest_hash(bad['value'])
+        with pytest.raises(ValueError):
+            validate_archive(Archive.model_validate(broken),allow_original_canon=True)
+        broken=copy.deepcopy(data)
+        bad=next(h for h in broken['history'] if h['kind']=='batch_disclosure')['data']['archived_batch_disclosure']
+        bad_writer=bad['value']['writer_history']; value=bad_writer['value']
+        value['run_status']='unknown_remote_outcome'; value['fences'][0]['status']='unknown_remote_outcome'
+        value['releases']=[{'id':'synthetic-release','fence_id':value['fences'][0]['id'],
+                            'attestation':'Operator verified the external worker is permanently stopped.'}]
+        bad_writer['sha256']=literature.manifest_hash(value); bad['sha256']=literature.manifest_hash(bad['value'])
+        target=next(h for h in broken['history'] if h['kind']=='run' and h['data'].get('origin_ref')==value['run_id'])
+        target['data']['status']='unknown_remote_outcome'
+        with pytest.raises(ValueError):
+            validate_archive(Archive.model_validate(broken),allow_original_canon=True)
+        restored,engine=client_for(tmp_path/'batch-writer-inert.db')
+        try:
+            response=post_archive(restored,archive.content)
+            assert response.status_code==201,response.text
+            from sqlalchemy.orm import Session
+            with Session(engine) as db:
+                assert db.scalar(select(batch_disclosure.BatchWriterFence.id)) is None
+                assert db.scalar(select(batch_disclosure.BatchDisclosureTask.id)) is None
+            again=restored.get(base+'/archive-export?include_evidence=true')
+            assert again.status_code==200,again.text
+            with zipfile.ZipFile(io.BytesIO(again.content)) as zipped:
+                again_data=json.loads(zipped.read('project.json'))
+            same=next(h for h in again_data['history'] if h['kind']=='batch_disclosure')['data']['archived_batch_disclosure']
+            assert same['value']['writer_history']==writer
+        finally:
+            restored.close(); engine.dispose()
     with client.factory() as db:
         assert db.scalar(select(func.count()).select_from(branches.CanonCommit)) == before_commits
         assert [db.get(branches.BranchHead, (branch['id'], s['id'])).accepted_revision_id for s in scenes] == before_accepted
