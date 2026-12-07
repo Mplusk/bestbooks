@@ -1,0 +1,103 @@
+"""Real HTTP/start/worker path, with synthetic model responses only."""
+import copy
+import io
+import json
+import zipfile
+
+import pytest
+from sqlalchemy import select
+
+from bookfactory import jobs, literature, providers, scene_edit_provenance, scene_resume, scene_writer_provenance
+from bookfactory import scene_stage_evidence as proof
+from bookfactory.adapters import Result
+from bookfactory.lqe_metrics import KEYS
+from test_private_workspace import P, site  # noqa:F401
+from test_job_model_trace import trace_job  # noqa:F401
+from test_lqe_regression import passing_review
+
+
+def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path):
+    client,factory,project,connection_id,old_id,bindings=trace_job
+    with factory.begin() as db:
+        book=db.get(literature.Scene,db.get(jobs.Run,old_id).scene_id).book_id
+        for model in ('writer','editor','regression'):
+            db.add(providers.Catalog(connection_id=connection_id,model=model,name=model,raw={},methods=[],probes={
+                'responses/stream':{'result':'supported','generation':1},
+                'responses/structured':{'result':'supported','generation':1},'resolved/responses':'version-'+model}))
+        chosen=copy.deepcopy(bindings)
+        chosen.update({role:{'connection_id':connection_id,'model':role} for role in ('writer','editor')})
+        chosen['regression_reviewer']={'connection_id':connection_id,'model':'regression'}
+        db.add(providers.Profile(scope=project,preset='custom',bindings=chosen))
+    original=('Тим приветливо помахал лапой. На полке стоял маленький фонарь. '
+              'За окном медленно просыпался сад, и солнечный луч скользнул по старой дорожке. '
+              'Почтальон поправил сумку и прислушался к тихому шороху листьев у ворот.')
+    candidate=original.replace('маленький фонарь','фонарь')
+    scene=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Правка','text':original}).json()['id']
+    for kind in ('style','plan'):
+        doc=client.post(P+f'/projects/{project}/documents',json={'kind':kind,'title':kind,'content':'Для теста'}).json()
+        assert client.post(P+f'/projects/{project}/documents/{doc["id"]}/approve').status_code==200
+    assert client.put(P+f'/projects/{project}/scenes/{scene}/scope',json={'plan_id':doc['id']}).status_code==200
+    monkeypatch.setattr(proof,'ENABLED',True)
+    monkeypatch.setattr(scene_edit_provenance,'ENABLED',True)
+    monkeypatch.setattr(scene_writer_provenance,'ENABLED',True)
+    monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:isinstance(receipt,dict) and receipt.get('transport')=='test')
+    monkeypatch.setattr(scene_resume,'ENABLED',True)
+    calls=[]
+    class Transport:
+        attempt_log=[]
+        def count_tokens(self,*args): return 1
+        def generate(self,model,family,instruction,payload,*args,**kwargs):
+            calls.append(model)
+            if model=='selected': output={'facts':[]}
+            elif model=='editor': output={'edits':[{'original':'маленький фонарь','replacement':'фонарь'}]}
+            elif model=='regression':
+                pair=json.loads(payload); label='A' if pair['versions']['A']==candidate else 'B'
+                output=passing_review(pair,label)
+            elif len(calls) in {2,3,9,10}:
+                findings=([{'severity':'major','category':'STYLE','quote':'маленький фонарь',
+                    'message':'Лишнее определение ослабляет ритм','suggestion':'Убрать определение'}] if len(calls)==3 else [])
+                output={'findings':findings,'summary':'Проверка','extraction_span_assessments':[{'span_id':'S1',
+                    'status':'NO_SIGNIFICANT_FACTS','reason':'Тест','extracted_quotes':[],'omissions':[]}]}
+                if model=='reviewer': output.update(extraction_coverage={'status':'PASS','reason':'Тест'},
+                    plan_compliance={'status':'PASS','reason':'Тест','quote':'Тим приветливо помахал лапой.'})
+            else:
+                output={'coverage':[{'criterion':key,'status':'CHECKED','quote':'Тим приветливо помахал лапой.',
+                    'reason':'Тест'} for key in KEYS],'findings':[],'spelling':'CLEAR','punctuation':'CLEAR','contradictions':'CLEAR'}
+            return Result(json.dumps(output,ensure_ascii=False),'version-'+model,'fixture',{})
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
+    response=client.post(P+'/jobs',json={'project_id':project,'scene_id':scene,'kind':'write',
+        'scene_pipeline':'local-preflight-v1'},headers={'Idempotency-Key':'actual-edit'})
+    assert response.status_code==202,response.text
+    run_id=response.json()['id']
+    for _ in range(13):
+        jobs.execute.run(run_id)
+        with factory() as db:
+            run=db.get(jobs.Run,run_id)
+            if run.status!='queued': break
+    with factory() as db:
+        run=db.get(jobs.Run,run_id)
+        assert run.stage>=12,(run.stage,run.status,run.error,calls)
+        assert sum(step.get('role')=='editor' for step in run.steps)==1
+        assert sum(step.get('role')=='extractor' for step in run.steps)==2
+        assert db.get(literature.Scene,scene).revision_id!=run.source['scene_revision_id']
+    archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+    assert archive.status_code==200,archive.text
+    from bookfactory.archive_full import Archive, validate_archive
+    with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+        altered=Archive.model_validate_json(zipped.read('project.json'))
+    altered.history=[item for item in altered.history if not (item.kind=='scene_stage_evidence'
+        and any(entry.get('kind')=='start' and entry.get('data',{}).get('role')=='continuity_reviewer'
+                and entry.get('data',{}).get('source',{}).get('text')==candidate
+                for entry in item.data.get('archived_scene_stage_evidence',{}).get('entries',[])))]
+    with pytest.raises(ValueError): validate_archive(altered,allow_original_canon=True)
+    from test_restore_original_ids import client_for, post_archive
+    restored,engine=client_for(tmp_path/'real-edit.db')
+    try:
+        result=post_archive(restored,archive.content)
+        assert result.status_code==201,result.text
+        assert restored.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
+        from sqlalchemy.orm import Session
+        with Session(engine) as db: assert db.scalar(select(jobs.Run.id)) is None
+    finally:
+        restored.close(); engine.dispose()

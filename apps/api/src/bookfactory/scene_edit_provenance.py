@@ -138,7 +138,7 @@ def valid_extraction_predecessor(db,run,source,stage_index,fence,*,require_curre
         rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
             scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
         edits=[r for r in rows if r.kind=='edit_candidate']; transitions=[r for r in rows if r.kind=='transition']
-        results=[r for r in rows if r.kind=='extract_result']
+        results=[r for r in rows if r.kind=='extract_result' and len(transitions)==1 and r.fence>transitions[0].fence]
         if len(edits)!=1 or len(transitions)!=1 or len(results)!=1: return False
         edit,transition,result=edits[0],transitions[0],results[0]
         if not edit.fence<transition.fence<result.fence<fence: return False
@@ -183,8 +183,8 @@ def valid_continuity_predecessor(db,run,source,stage_index,fence,*,require_curre
         rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
             scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
         edits=[r for r in rows if r.kind=='edit_candidate']; transitions=[r for r in rows if r.kind=='transition']
-        results=[r for r in rows if r.kind=='extract_result']
-        reviews=[r for r in rows if r.kind=='review_result' and r.data.get('method')=='scene-continuity-result-v1']
+        results=[r for r in rows if r.kind=='extract_result' and len(transitions)==1 and r.fence>transitions[0].fence]
+        reviews=[r for r in rows if r.kind=='review_result' and r.data.get('method')=='scene-continuity-result-v1' and len(transitions)==1 and r.fence>transitions[0].fence]
         if len(edits)!=1 or len(transitions)!=1 or len(results)!=1 or len(reviews)!=1: return False
         edit,transition,result,review=edits[0],transitions[0],results[0],reviews[0]
         if not edit.fence<transition.fence<result.fence<review.fence<fence: return False
@@ -226,9 +226,9 @@ def valid_style_predecessor(db,run,source,stage_index,fence,*,require_current,pr
         rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
             scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
         edits=[r for r in rows if r.kind=='edit_candidate']; transitions=[r for r in rows if r.kind=='transition']
-        extracts=[r for r in rows if r.kind=='extract_result']
-        continuity=[r for r in rows if r.kind=='review_result' and r.data.get('method')=='scene-continuity-result-v1']
-        style=[r for r in rows if r.kind=='review_result' and r.data.get('method')=='scene-style-result-v1']
+        extracts=[r for r in rows if r.kind=='extract_result' and len(transitions)==1 and r.fence>transitions[0].fence]
+        continuity=[r for r in rows if r.kind=='review_result' and r.data.get('method')=='scene-continuity-result-v1' and len(transitions)==1 and r.fence>transitions[0].fence]
+        style=[r for r in rows if r.kind=='review_result' and r.data.get('method')=='scene-style-result-v1' and len(transitions)==1 and r.fence>transitions[0].fence]
         if any(len(x)!=1 for x in (edits,transitions,extracts,continuity,style)): return False
         edit,transition,extract,review,style=edits[0],transitions[0],extracts[0],continuity[0],style[0]
         if not edit.fence<transition.fence<extract.fence<review.fence<style.fence<fence: return False
@@ -270,10 +270,10 @@ def valid_quality_predecessor(db,run,source,stage_index,fence,*,require_current,
         rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
             scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
         edits=[r for r in rows if r.kind=='edit_candidate']; transitions=[r for r in rows if r.kind=='transition']
-        extracts=[r for r in rows if r.kind=='extract_result']
-        continuity=[r for r in rows if r.kind=='review_result' and r.data.get('method')=='scene-continuity-result-v1']
-        styles=[r for r in rows if r.kind=='review_result' and r.data.get('method')=='scene-style-result-v1']
-        qualities=[r for r in rows if r.kind=='quality_result' and r.data.get('method')=='scene-quality-result-v1']
+        extracts=[r for r in rows if r.kind=='extract_result' and len(transitions)==1 and r.fence>transitions[0].fence]
+        continuity=[r for r in rows if r.kind=='review_result' and r.data.get('method')=='scene-continuity-result-v1' and len(transitions)==1 and r.fence>transitions[0].fence]
+        styles=[r for r in rows if r.kind=='review_result' and r.data.get('method')=='scene-style-result-v1' and len(transitions)==1 and r.fence>transitions[0].fence]
+        qualities=[r for r in rows if r.kind=='quality_result' and r.data.get('method')=='scene-quality-result-v1' and len(transitions)==1 and r.fence>transitions[0].fence]
         if any(len(x)!=1 for x in (edits,transitions,extracts,continuity,styles,qualities)): return False
         edit,transition,extract,review,style,quality=(x[0] for x in (edits,transitions,extracts,continuity,styles,qualities))
         if not edit.fence<transition.fence<extract.fence<review.fence<style.fence<quality.fence<fence: return False
