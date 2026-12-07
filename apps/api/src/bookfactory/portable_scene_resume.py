@@ -140,6 +140,35 @@ def verify(value, project_id=None, revision=None):
         raise ValueError('Повреждена история возобновления')
     archive_evidence.check_sensitive(value)
     intent,source,routing=value['intent'],value['source'],value['routing']
+    if isinstance(intent,dict) and intent.get('version')=='scene-resume-final-terminal-v1':
+        from . import scene_pipeline_preflight as local, review_final_stage
+        fields={'version','project_id','scene_id','origin_run_id','run_id','target_stage','source_hash','routing_hash',
+                'origin_steps_hash','body_hash','instructions_hash','key_hash','prefix','style_result_id',
+                'style_result_hash','final_checkpoint_id','final_checkpoint_hash'}
+        prefix=intent.get('prefix')
+        if (set(intent)!=fields or not isinstance(source,dict) or not scene_resume._v2_review_route(routing)
+            or routing.get('review_defer_final_method')!=review_final_stage.METHOD
+            or literature.manifest_hash(intent)!=value['intent_hash'] or value['target_stage']!=4 or intent['target_stage']!=4
+            or intent['project_id']!=value['project_id'] or intent['scene_id']!=source.get('scene_id')
+            or intent['run_id']!=value['run_id'] or intent['origin_run_id']!=value['origin_run_id']
+            or value['origin_run_id']==value['run_id'] or intent['source_hash']!=literature.manifest_hash(source)
+            or intent['routing_hash']!=literature.manifest_hash(routing) or not isinstance(prefix,list) or len(prefix)!=4
+            or prefix[0]!=local.build(source,value['project_id'],source.get('scene_id'),0)
+            or any(not isinstance(prefix[i],dict) or prefix[i].get('stage_index')!=i
+                   or prefix[i].get('status')!='succeeded' or prefix[i].get('role')!=role
+                   for i,role in ((1,'extractor'),(2,'continuity_reviewer'),(3,'style_reviewer')))
+            or any(not isinstance(intent[k],str) or not intent[k] for k in ('style_result_id','final_checkpoint_id'))
+            or (project_id is not None and value['project_id']!=project_id)):
+            raise ValueError('История завершённой проверки повреждена')
+        for key in ('source_hash','routing_hash','origin_steps_hash','body_hash','instructions_hash','key_hash',
+                    'style_result_hash','final_checkpoint_hash'):
+            digest=intent[key]
+            if not isinstance(digest,str) or len(digest)!=64 or any(c not in '0123456789abcdef' for c in digest):
+                raise ValueError('Некорректный хеш завершённой проверки')
+        if revision is not None and (revision.id!=source.get('scene_revision_id') or revision.scene_id!=source.get('scene_id')
+            or revision.text!=source.get('text') or revision.sha256!=literature.digest(revision.text)):
+            raise ValueError('Завершённая проверка не соответствует ревизии')
+        return True
     if isinstance(intent,dict) and intent.get('version')=='scene-resume-final-pending-v1':
         from . import scene_pipeline_preflight as local,review_final_stage
         fields={'version','project_id','scene_id','origin_run_id','run_id','target_stage','source_hash','routing_hash',
