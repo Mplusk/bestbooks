@@ -125,12 +125,17 @@ it('shows a recorded server validation without treating it as a current publicat
 it('shows a pending gate and the edit loop on a frozen writing route', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => json(response('one', {execution_graph:{
     plan_version:'scene-execution-dag-v3', edit_branch:{entry:'quality_verifier'},
-    nodes:[{id:'final:pending', type:'server_validation', state:'queued', result_recorded:false}], edges:[],
+    terminal_transition:'current_independent_quality_result',
+    nodes:[{id:'stage:1', type:'stage', index:1, transition:'quality_verifier_current'},
+      {id:'final:old', type:'server_validation', recorded_status:'FAIL', result_recorded:true, from_previous_cycle:true},
+      {id:'final:pending', type:'server_validation', state:'queued', result_recorded:false}], edges:[],
   }}))));
   show();
   expect(await screen.findByText('Показан сохранённый маршрут задачи до итоговой проверки.')).toBeTruthy();
   expect(screen.getByText(/После успешного сравнения повторяются/)).toBeTruthy();
-  expect(screen.getByText('В очереди')).toBeTruthy();
+  expect(screen.getByText(/В очереди Нужна независимая литературная проверка/)).toBeTruthy();
+  expect(screen.getByText(/Прошлый цикл. В истории записано: не пройдена/)).toBeTruthy();
+  expect(screen.getByText('Нужна независимая оценка замечаний к этой версии.')).toBeTruthy();
   expect(screen.queryByText('Запись проверки неполная.')).toBeNull();
 });
 

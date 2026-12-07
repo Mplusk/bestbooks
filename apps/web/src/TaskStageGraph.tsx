@@ -42,6 +42,21 @@ const states: Record<string, string> = {
   queued: 'В очереди', stopped: 'Остановлен', unknown_outcome: 'Исход неизвестен', unknown: 'Состояние неизвестно',
   waiting: 'Ожидает',
 };
+const requirements = new Map([
+  ['source_current', 'Нужна актуальная версия сцены.'],
+  ['current_local_preflight', 'Нужен сохранённый локальный анализ этой версии.'],
+  ['accepted_extraction_current', 'Нужны результаты извлечения без отклонённых цитат.'],
+  ['continuity_result_current', 'Нужен отчёт о каноне для этой версии.'],
+  ['writer_revision_current', 'Нужна версия, сохранённая после написания сцены.'],
+  ['quality_result_current', 'Нужна литературная оценка этой версии.'],
+  ['quality_verifier_current', 'Нужна независимая оценка замечаний к этой версии.'],
+  ['editor_pending', 'Нужен сохранённый кандидат на редактуру.'],
+  ['regression_pending', 'Нужен результат сравнения с предыдущей версией.'],
+  ['regression_pass_revision_current', 'Правка должна пройти сравнение и сохраниться отдельной версией.'],
+  ['stage_result_current', 'Нужен сохранённый результат предыдущего этапа для этой версии.'],
+  ['current_style_result', 'Нужен отчёт о стиле для этой версии.'],
+  ['current_independent_quality_result', 'Нужна независимая литературная проверка текущей версии.'],
+]);
 
 export function TaskStageGraph({ runId }: { runId: string }) {
   const [showPhases,setShowPhases]=useState(false);
@@ -51,8 +66,11 @@ export function TaskStageGraph({ runId }: { runId: string }) {
   const execution = graph && object(graph.execution_graph) ? graph.execution_graph : null;
   const frozenPlan = execution?.plan_version === 'scene-execution-dag-v3';
   const editBranch = frozenPlan && object(execution?.edit_branch);
-  const finalChecks = execution && Array.isArray(execution.nodes)
-    ? execution.nodes.filter((v: unknown): v is Record<string, unknown> => object(v) && v.type === 'server_validation') : [];
+  const nodes: Record<string, unknown>[] = execution && Array.isArray(execution.nodes)
+    ? execution.nodes.filter(object) : [];
+  const currentStage = nodes.find(node => node.type === 'stage' && node.index === graph?.current_index);
+  const currentRequirement = typeof currentStage?.transition === 'string' ? requirements.get(currentStage.transition) : undefined;
+  const finalChecks = nodes.filter(node => node.type === 'server_validation');
   return <section aria-label="Последовательность этапов задачи" className="task-stage-graph">
     <h2>Последовательность этапов</h2>
     <details onToggle={event=>setShowPhases(event.currentTarget.open)}><summary>Посмотреть семь фаз</summary>
@@ -78,6 +96,7 @@ export function TaskStageGraph({ runId }: { runId: string }) {
           {graph.stages.map(stage => <li key={stage.index}>
             <strong>{stage.role ? roles[stage.role] || 'Нераспознанный этап' : 'Нераспознанный этап'}</strong>
             {' · '}{states[stage.state] || 'Состояние неизвестно'}
+            {stage.index === graph.current_index && currentRequirement && <p>{currentRequirement}</p>}
             {stage.record_count > 0 && <p>Сохранено записей: {stage.record_count}.</p>}
             {stage.result && <>
               <p>{stage.result.source === 'reused' ? 'Использован прежний ответ; это не новый вызов.'
@@ -94,6 +113,7 @@ export function TaskStageGraph({ runId }: { runId: string }) {
         {editBranch && <p>Если подтверждённые замечания требуют правки и лимит не исчерпан, задача переходит к редактору. После успешного сравнения повторяются локальная проверка, извлечение фактов и проверки обновлённого текста.</p>}
         {finalChecks.length > 0 && <div><h3>Итоговая проверка сервера</h3>
           {finalChecks.map((check, index) => <p key={index}>
+            {check.from_previous_cycle === true && 'Прошлый цикл. '}
             {check.id === 'final:pending' ? states[String(check.state)] || states.unknown
               : check.result_recorded !== true ? 'Запись проверки неполная.'
               : check.recorded_status === 'PASS' ? 'В истории записано: пройдена.'
@@ -101,6 +121,8 @@ export function TaskStageGraph({ runId }: { runId: string }) {
               : check.recorded_status === 'INCONCLUSIVE' ? 'В истории записано: недостаточно данных.'
               : 'Результат в истории не распознан.'}
             {check.result_recorded === true && ' Актуальность результата нужно проверять отдельно.'}
+            {check.id === 'final:pending' && typeof execution?.terminal_transition === 'string'
+              && ` ${requirements.get(execution.terminal_transition) ?? ''}`}
           </p>)}
         </div>}
         <p>Идентификаторы моделей и транспорт показаны по сохранённым метаданным и не являются независимым подтверждением вызова.</p>
