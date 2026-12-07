@@ -101,6 +101,25 @@ def test_state_evidence_survives_archive_and_tampering_is_rejected(tmp_path,monk
             gate.require_consensus(db,project,None,audit,[scene['id']],{scene['id']:scene['revision_id']},
                 {scene['id']:report},{scene['id']:[fact]},{scene['id']:[]},lambda f:f.id)
             assert fact.status=='proposal'
+            # A formerly passing marker cannot promote a fact if the stored
+            # second review is changed or its actual model no longer matches
+            # the frozen route. All traces here remain synthetic transport=test.
+            original_steps=copy.deepcopy(run.steps)
+            changed_steps=copy.deepcopy(original_steps)
+            changed_steps[2]['output']['fact_state_assessments'][0]['status']='FAIL'
+            run.steps=changed_steps; db.flush()
+            with pytest.raises(HTTPException):
+                gate.require_consensus(db,project,None,audit,[scene['id']],{scene['id']:scene['revision_id']},
+                    {scene['id']:report},{scene['id']:[fact]},{scene['id']:[]},lambda f:f.id)
+            assert fact.status=='proposal'
+            changed_steps=copy.deepcopy(original_steps)
+            changed_steps[2]['actual_model']=changed_steps[1]['actual_model']
+            run.steps=changed_steps; db.flush()
+            with pytest.raises(HTTPException):
+                gate.require_consensus(db,project,None,audit,[scene['id']],{scene['id']:scene['revision_id']},
+                    {scene['id']:report},{scene['id']:[fact]},{scene['id']:[]},lambda f:f.id)
+            assert fact.status=='proposal'
+            run.steps=original_steps; db.flush()
             db.commit()
         assert source.get(f'/api/v1/projects/{project}/archive-export').status_code==409
         exported=source.get(f'/api/v1/projects/{project}/archive-export?include_evidence=true')
@@ -153,20 +172,42 @@ def test_state_evidence_survives_archive_and_tampering_is_rejected(tmp_path,monk
         # qualification are substituted above. No external API is called.
         import json
         from bookfactory import branches, campaigns, chapter_audits, independent_audits, auto_fact_state_origin
+        from bookfactory import providers, lqe_independent, lqe_chapters, revalidation
+        work_branch=source.post(f'/api/v1/projects/{project}/branches',json={'title':'Рабочая'}).json()['id']
+        # Isolate chapter orchestration/qualification here. Fact extraction,
+        # both fact reviewers, their portable replay and audit ledger are real
+        # code; the model transport remains explicitly synthetic.
+        monkeypatch.setattr(providers,'lock_profile_catalog',lambda *_:None)
+        monkeypatch.setattr(chapter_audits,'verified_branch_audit',lambda *_:True)
+        monkeypatch.setattr(literature,'require_current_scene_review_method',lambda *_:None)
+        monkeypatch.setattr(lqe_independent,'require_latest_for_acceptance',lambda *a,**k:None)
+        monkeypatch.setattr(lqe_chapters,'after_chapter',lambda *_:None)
+        monkeypatch.setattr(revalidation,'enqueue_snapshot_change',lambda *_:None)
         chapter=literature.uid()
         with Session(source_engine,expire_on_commit=False) as db:
             db.add(campaigns.Chapter(id=chapter,project_id=project,book_id=book,title='C',order=0))
             db.add(campaigns.ChapterScene(chapter_id=chapter,scene_id=scene['id'],order=0))
             db.flush()
-            branch=branches.main_branch(db,project)
+            branch=db.get(branches.Branch,work_branch)
             fact=db.get(literature.Fact,fact_id); report=db.get(literature.Validation,report_id); run=db.get(jobs.Run,run_id)
-            coverage={**report.coverage,'kind':'final_validation','canon_fact_ids':[fact_id],
+            context=jobs.scene_context(db,project,scene['id'],work_branch)
+            run.source=context
+            steps=copy.deepcopy(run.steps)
+            for step in steps[:3]: step['source_manifest_hash']=literature.manifest_hash(context)
+            steps[0]['source_hash']=hashlib.sha256(jobs.extractor_payload(context,'',quote_selection=True).encode()).hexdigest()
+            run.steps=steps; db.flush()
+            selected={step['role']:step for step in steps[:3]}
+            world=semantic.world_snapshot(db,project)
+            assert literature.manifest_hash(world)==context['world']['source_hash']
+            run.routing={**run.routing,'story_event_world_snapshot':world}
+            marker=state.assess(fact,context,selected,run,world)
+            coverage={**report.coverage,'fact_states':[marker], 'kind':'final_validation','canon_fact_ids':[fact_id],
                       'independent_review':'PASS','scene_review_method':'two-actual-reviewers-v1',
+                      'branch_id':work_branch, 'source_manifest_hash':literature.manifest_hash(context),
                       'base_canon_head_id':None}
             report.coverage=coverage; steps=copy.deepcopy(run.steps); steps[-1]['output']['coverage']=coverage; run.steps=steps
-            manifest={'project_id':project,'chapter_id':chapter,'branch_id':branch.id,
-                'scenes':[{'scene_id':scene['id'],'revision_id':scene['revision_id'],'text':text,
-                           'sha256':literature.digest(text),'source_hash':coverage['source_manifest_hash']}]}
+            db.flush()
+            manifest=chapter_audits.build_manifest(db,project,chapter,work_branch)
             manifest_hash=literature.manifest_hash(manifest); audit_id=literature.uid()
             bindings=[{'provider':'ollama','model':'audit-a'}, {'provider':'deepseek','model':'audit-b',
                 'independent_review_method':independent_audits.BLIND_AUDIT_METHOD}]
@@ -196,14 +237,24 @@ def test_state_evidence_survives_archive_and_tampering_is_rejected(tmp_path,monk
                 status='PASS',audit_phase='complete',binding=bindings[0],verification_binding=bindings[1],
                 manifest=manifest,manifest_sha256=manifest_hash,report=reviews[0],primary_report=reviews[0],
                 verification_report=reviews[1],primary_status='PASS',verification_status='PASS')
-            fact.status='accepted'; db.get(literature.Scene,scene['id']).accepted_revision_id=scene['revision_id']
-            head=db.get(branches.BranchHead,(branch.id,scene['id'])); head.accepted_revision_id=scene['revision_id']
-            commit=branches.CanonCommit(id=literature.uid(),project_id=project,branch_id=branch.id,
-                scene_id=scene['id'],revision_id=scene['revision_id'],validation_id=report.id,
-                snapshot={scene['id']:{'draft_revision_id':scene['revision_id'],'accepted_revision_id':scene['revision_id']}},
-                fact_ids=[fact_id],auto_state_fact_ids=[fact_id]); branch.canon_head_id=commit.id
-            db.add_all([audit,commit]); db.flush(); db.add_all(pairs)
-            auto_fact_state_origin.create(db,project,fact,commit,report,audit); db.commit()
+            db.add(audit); db.flush(); db.add_all(pairs); db.commit()
+            request=campaigns.ChapterAcceptInput(branch_id=work_branch,expected_canon_head_id=None,
+                expected_revisions={scene['id']:scene['revision_id']},audit_id=audit_id,
+                validation_ids={scene['id']:report_id})
+            with monkeypatch.context() as failure:
+                def fail_origin(*_): raise ValueError('synthetic origin failure')
+                failure.setattr(auto_fact_state_origin,'create',fail_origin)
+                with pytest.raises(ValueError,match='synthetic origin failure'):
+                    campaigns.accept_chapter_atomic(project,chapter,request,db,automatic_consensus=True)
+                db.rollback()
+            assert db.get(literature.Fact,fact_id).status=='proposal'
+            assert db.get(literature.Scene,scene['id']).accepted_revision_id is None
+            assert branches.main_branch(db,project).canon_head_id is None
+            result=campaigns.accept_chapter_atomic(project,chapter,request,db,automatic_consensus=True)
+            assert result['commit_ids']; db.commit()
+            assert db.get(literature.Fact,fact_id).status=='accepted'
+            assert db.scalar(select(auto_fact_state_origin.AutoFactStateOrigin).where(
+                auto_fact_state_origin.AutoFactStateOrigin.fact_id==fact_id)) is not None
         archive=source.get(f'/api/v1/projects/{project}/archive-export?include_evidence=true')
         assert archive.status_code==200,archive.text
         accepted_target,accepted_engine=client_for(tmp_path/'accepted-target.db')
@@ -214,6 +265,18 @@ def test_state_evidence_survives_archive_and_tampering_is_rejected(tmp_path,monk
             without_audit=_edit_zip(archive.content,lambda data:data.update(history=[h for h in data['history']
                 if h['kind']!='chapter_audit_evidence']))
             assert post_archive(accepted_target,without_audit).status_code==422
+            def damage_audit_receipt(data):
+                attempt=next(h['data']['archived_chapter_audit_evidence'] for h in data['history']
+                             if h['kind']=='chapter_audit_evidence' and
+                             h['data']['archived_chapter_audit_evidence']['plan']['phase']=='verification')
+                attempt['receipt']['data']['response_text']='{}'
+            assert post_archive(accepted_target,_edit_zip(archive.content,damage_audit_receipt)).status_code==422
+            def duplicate_fact_review_model(data):
+                bundle=next(v for v in data['validations'] if v['id']==report_id)['coverage']['archived_fact_state_bundle']
+                first=next(s for s in bundle['steps'] if s['role']=='continuity_reviewer')
+                second=next(s for s in bundle['steps'] if s['role']=='style_reviewer')
+                second['actual_model']=first['actual_model']
+            assert post_archive(accepted_target,_edit_zip(archive.content,duplicate_fact_review_model)).status_code==422
             def remove_marker(data):
                 for item in data['canon_commits']:
                     if item.get('auto_state_fact_ids'): item['auto_state_fact_ids']=None
