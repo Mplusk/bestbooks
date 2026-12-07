@@ -3274,6 +3274,9 @@ def execute(id):
                          or (sequence[r.stage]=='style_reviewer' and not r.routing.get('provisional_base')
                              and scene_review_provenance.valid_continuity_predecessor(
                                  db,r,r.source,r.stage,r.fence+1,require_current=True))
+                         or (sequence[r.stage]=='style_reviewer' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                             and sequence[:r.stage].count('editor')==2
+                             and scene_edit_provenance.valid_second_continuity_predecessor(db,r))
                          or (sequence[r.stage]=='style_reviewer' and scene_edit_provenance.ENABLED
                              and scene_edit_provenance.valid_continuity_predecessor(
                                  db,r,r.source,r.stage,r.fence+1,require_current=True))
@@ -3416,8 +3419,11 @@ def execute(id):
                             and r.routing.get('sequence',[])[:r.stage].count('editor')>=2)
             second_continuity=(role=='continuity_reviewer' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
                                and r.routing.get('sequence',[])[:r.stage].count('editor')==2)
+            second_style=(role=='style_reviewer' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                          and r.routing.get('sequence',[])[:r.stage].count('editor')==2)
             boundary=(scene_edit_provenance.valid_second_extractor_boundary(db,r) if second_extract
                       else scene_edit_provenance.valid_second_extraction_predecessor(db,r) if second_continuity
+                      else scene_edit_provenance.valid_second_continuity_predecessor(db,r) if second_style
                       else scene_edit_resume.valid_boundary(db,r) if role in scene_edit_resume.POSTEDIT_ROLES else True)
             if not scene_editor_resume.ENABLED or not boundary:
                 r.status,r.error,r.lease='paused_stale','Не подтверждены источник и зависимости после правки',0
@@ -3566,14 +3572,17 @@ def execute(id):
                                     db,r,r.source,r.stage,r.fence+1,require_current=True))
             second_continuity=(role=='continuity_reviewer' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
                                and r.routing.get('sequence',[])[:r.stage].count('editor')==2)
+            second_style=(role=='style_reviewer' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                          and r.routing.get('sequence',[])[:r.stage].count('editor')==2)
             edit_predecessor=(scene_edit_provenance.ENABLED and (
                 scene_edit_provenance.valid_second_extraction_predecessor(db,r) if second_continuity else
+                scene_edit_provenance.valid_second_continuity_predecessor(db,r) if second_style else
                 scene_edit_provenance.valid_extraction_predecessor(db,r,r.source,r.stage,r.fence+1,require_current=True)
                 if role=='continuity_reviewer' else scene_edit_provenance.valid_continuity_predecessor(
                     db,r,r.source,r.stage,r.fence+1,require_current=True)))
             independent=((writer_predecessor and different_writer_model(db,r,binding)) or
                          (edit_predecessor and (scene_edit_provenance.different_second_cycle_editors(db,r,binding)
-                                                if second_continuity else different_editor_model(db,r,binding))))
+                                                if second_continuity or second_style else different_editor_model(db,r,binding))))
             if not independent:
                 from . import style_provisional
                 provisional=(role=='style_reviewer' and writer_predecessor and pipeline_intent
@@ -4059,21 +4068,24 @@ def execute(id):
                                         and r.routing.get('sequence',[])[:r.stage].count('editor')>=2)
                         second_continuity=(role=='continuity_reviewer' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
                                            and r.routing.get('sequence',[])[:r.stage].count('editor')==2)
+                        second_style=(role=='style_reviewer' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                                      and r.routing.get('sequence',[])[:r.stage].count('editor')==2)
                         check={'extractor':scene_edit_provenance.valid_extractor_after_edit,
                                'continuity_reviewer':scene_edit_provenance.valid_extraction_predecessor,
                                'style_reviewer':scene_edit_provenance.valid_continuity_predecessor}[role]
                         valid=(scene_edit_provenance.valid_second_extractor_boundary(db,r,active_fence=fence)
                                if second_extract else scene_edit_provenance.valid_second_extraction_predecessor(db,r,active_fence=fence)
-                               if second_continuity else check(db,r,r.source,r.stage,fence,require_current=True))
+                               if second_continuity else scene_edit_provenance.valid_second_continuity_predecessor(db,r,active_fence=fence)
+                               if second_style else check(db,r,r.source,r.stage,fence,require_current=True))
                         if not valid:
-                            if second_extract or second_continuity:
+                            if second_extract or second_continuity or second_style:
                                 from . import specialist_source_guard
                                 stuck=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
                                     specialist_source_guard.SpecialistSourceFence.run_id==r.id,
                                     specialist_source_guard.SpecialistSourceFence.fence==fence).with_for_update(skip_locked=True))
                                 if stuck is not None and stuck.status=='running': stuck.status='unknown_remote_outcome'
-                            r.status='unknown_remote_outcome' if second_extract or second_continuity or error=='unknown_remote_outcome' else 'paused_stale'
-                            r.error,r.lease=('unknown_remote_outcome' if second_extract or second_continuity else 'Зависимости этапа изменились до применения ответа'),0
+                            r.status='unknown_remote_outcome' if second_extract or second_continuity or second_style or error=='unknown_remote_outcome' else 'paused_stale'
+                            r.error,r.lease=('unknown_remote_outcome' if second_extract or second_continuity or second_style else 'Зависимости этапа изменились до применения ответа'),0
                             log(db,r)
                             return
         if provisional_accepted is not None and error != 'unknown_remote_outcome':
@@ -4152,9 +4164,12 @@ def execute(id):
                                     and r.routing.get('sequence',[])[:r.stage].count('editor')>=2)
                     second_continuity=(role=='continuity_reviewer' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
                                        and r.routing.get('sequence',[])[:r.stage].count('editor')==2)
+                    second_style=(role=='style_reviewer' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                                  and r.routing.get('sequence',[])[:r.stage].count('editor')==2)
                     valid=(scene_edit_provenance.valid_second_extractor_boundary(db,r,active_fence=fence)
                            if second_extract else scene_edit_provenance.valid_second_extraction_predecessor(db,r,active_fence=fence)
-                           if second_continuity else scene_edit_resume.valid_boundary(db,r,active_fence=fence))
+                           if second_continuity else scene_edit_provenance.valid_second_continuity_predecessor(db,r,active_fence=fence)
+                           if second_style else scene_edit_resume.valid_boundary(db,r,active_fence=fence))
                     if not valid: raise ValueError('Post-edit predecessor changed')
                 if not postedit_guard and role=='extractor' and not scene_pipeline_preflight.extraction_allowed(db,r):
                     raise ValueError('Extractor preflight changed')
