@@ -13,6 +13,56 @@ from . import literature, review_reuse, stage_checkpoints
 from .campaigns import uncertain_campaign_run
 
 
+def _unresolved_delivery(db, runs):
+    """Fail closed if a dispatched call lacks its recorded terminal effect."""
+    from . import scene_stage_evidence
+    by_id={run.id:run for run in runs}
+    if not by_id: return False
+    dispatches=db.scalars(select(stage_checkpoints.StageAttemptDispatch).where(
+        stage_checkpoints.StageAttemptDispatch.run_id.in_(by_id)).limit(2001)).all()
+    if len(dispatches)>2000: return True
+    for dispatch in dispatches:
+        run=by_id[dispatch.run_id]
+        plan=db.get(stage_checkpoints.StageAttemptPlan,dispatch.plan_id)
+        steps=[step for step in run.steps if isinstance(step,dict) and step.get('attempt_fence')==dispatch.fence]
+        if (dispatch.project_id!=run.project_id or not isinstance(dispatch.dispatch,dict)
+            or literature.manifest_hash(dispatch.dispatch)!=dispatch.dispatch_hash
+            or not plan or plan.run_id!=run.id or plan.project_id!=run.project_id or plan.fence!=dispatch.fence
+            or not isinstance(plan.plan,dict) or literature.manifest_hash(plan.plan)!=plan.plan_hash
+            or dispatch.dispatch.get('plan_id')!=plan.id or dispatch.dispatch.get('plan_hash')!=plan.plan_hash
+            or len(steps)!=1 or steps[0].get('status')!='succeeded'
+            or steps[0].get('role')!=plan.plan.get('role')
+            or steps[0].get('source_hash')!=plan.plan.get('request_hash')):
+            return True
+    rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+        scene_stage_evidence.SceneStageEvidence.run_id.in_(by_id),
+        scene_stage_evidence.SceneStageEvidence.kind.in_(('plan','dispatch','wire','receipt','extract_result','review_result')))
+        .limit(4001)).all()
+    if len(rows)>4000: return True
+    groups={}
+    for row in rows:
+        if (row.project_id!=by_id[row.run_id].project_id or not isinstance(row.data,dict)
+            or literature.manifest_hash(row.data)!=row.data_hash):
+            return True
+        group=groups.setdefault((row.run_id,row.fence),{})
+        if row.kind in group: return True
+        group[row.kind]=row
+    for (run_id,_),group in groups.items():
+        if 'wire' not in group: continue
+        plan=group.get('plan'); dispatch=group.get('dispatch'); wire=group['wire']; receipt=group.get('receipt')
+        role=plan.data.get('role') if plan else None
+        result=group.get('extract_result' if role=='extractor' else 'review_result') if role in {'extractor','continuity_reviewer','style_reviewer'} else None
+        if (not plan or not dispatch or not receipt or not result
+            or dispatch.data.get('plan_id')!=plan.id or dispatch.data.get('plan_hash')!=plan.data_hash
+            or wire.data.get('plan_id')!=plan.id or wire.data.get('plan_hash')!=plan.data_hash
+            or receipt.data.get('wire_id')!=wire.id or receipt.data.get('wire_hash')!=wire.data_hash
+            or result.data.get('receipt_id')!=receipt.id or result.data.get('receipt_hash')!=receipt.data_hash
+            or not isinstance(result.data.get('record'),dict)
+            or sum(step==result.data['record'] for step in by_id[run_id].steps)!=1):
+            return True
+    return False
+
+
 def queue_auto_review(db, data, key):
     from . import jobs
     if (data.kind!='review' or not key or not data.scene_id or not data.expected_book_id
@@ -43,7 +93,11 @@ def queue_auto_review(db, data, key):
     relevant=[run for run in history if isinstance(run.source,dict)
               and run.source.get('scene_revision_id')==data.expected_revision_id
               and run.source.get('branch_id') is None]
-    unsafe=any(run.status=='unknown_remote_outcome' or uncertain_campaign_run(run) for run in relevant)
+    try:
+        unsafe=(any(run.status=='unknown_remote_outcome' or uncertain_campaign_run(run) for run in relevant)
+                or _unresolved_delivery(db,relevant))
+    except (ValueError,TypeError,KeyError,AttributeError):
+        unsafe=True
     # Even a reused continuity result eventually proceeds to a style call. A
     # hidden unknown in that review history must not be redelivered indirectly.
     if unsafe:
