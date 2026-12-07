@@ -45,6 +45,7 @@ def test_disabled_dispatch_recovers_unknown_without_requeue(postgres,monkeypatch
             assert task.status=='unknown_remote_outcome' and run.status=='unknown_remote_outcome'
         else:
             assert task.status=='checked' and run.status=='waiting_disclosure'
+            assert 'отключена' in run.error
 
 
 def test_unknown_disclosure_recovery_releases_only_after_attestation(postgres,monkeypatch):

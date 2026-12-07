@@ -46,3 +46,14 @@ def test_disabled_batch_recovery_does_not_dispatch_or_bypass_context(client, mon
             assert task.fence==2
         else:
             assert task.status=='checked' and run.status=='waiting_disclosure'
+            assert 'отключена' in run.error
+    if state=='checked':
+        sent=[]
+        monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',True)
+        monkeypatch.setattr(batch_disclosure,'CONTEXT_TRANSFER_AVAILABLE',True)
+        monkeypatch.setattr(jobs.execute,'apply_async',lambda **kwargs:sent.append(kwargs))
+        dispatcher.dispatch()
+        with client.factory() as db:
+            run=db.get(jobs.Run,'batch-target')
+            assert run.status=='queued' and run.error is None
+        assert len(sent)==1
