@@ -17,7 +17,7 @@ _real_provider_receipt=scene_writer_provenance.provider_receipt
 
 
 @pytest.fixture
-def lqe_prefix(trace_job,monkeypatch):
+def lqe_prefix(trace_job,monkeypatch,request):
     client,factory,project,connection_id,old_id,bindings=trace_job
     pg=bool(os.getenv('BOOKFACTORY_TEST_POSTGRES'))
     if pg:
@@ -53,6 +53,10 @@ def lqe_prefix(trace_job,monkeypatch):
     assert client.put(P+f'/projects/{project}/scenes/{scene}/scope',json={'plan_id':doc['id']}).status_code==200
     monkeypatch.setattr(proof,'ENABLED',True)
     monkeypatch.setattr(scene_writer_provenance,'ENABLED',True)
+    if getattr(request,'param',False):
+        from bookfactory import scene_edit_provenance, scene_editor_resume
+        monkeypatch.setattr(scene_edit_provenance,'ENABLED',True)
+        monkeypatch.setattr(scene_editor_resume,'ENABLED',True)
     # Test-only identity shim: all saved receipts retain transport='test'.
     monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:
                         isinstance(receipt,dict) and receipt.get('transport')=='test')
@@ -111,6 +115,7 @@ def test_synthetic_prefix_is_ineligible_under_production_receipt_policy(lqe_pref
 
 
 @pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='Requires PostgreSQL with actual fencing triggers')
+@pytest.mark.parametrize('lqe_prefix',[False,True],indirect=True)
 def test_synthetic_transport_roundtrip_and_tamper(lqe_prefix,tmp_path):
     client,factory,project,origin,calls=lqe_prefix
     before=list(calls)
@@ -136,6 +141,11 @@ def test_synthetic_transport_roundtrip_and_tamper(lqe_prefix,tmp_path):
     from bookfactory.archive_full import Archive, validate_archive
     with zipfile.ZipFile(io.BytesIO(exported.content)) as zipped:
         archive=Archive.model_validate_json(zipped.read('project.json'))
+    intents=[h.data['archived_scene_pipeline_intent'] for h in archive.history if h.kind=='scene_pipeline_intent'
+             and h.data['archived_scene_pipeline_intent'].get('run_id') in {origin,new}]
+    assert len(intents)==2
+    ancestry_enabled=bool(intents[0]['intent']['initial_routing'].get('editor_regression_guard_method'))
+    assert all(('editor_ancestry' in item['intent'])==ancestry_enabled for item in intents)
     links=[h for h in archive.history if h.kind=='lqe_resume_link']
     assert len(links)==1 and links[0].data['archived_lqe_resume_link']['run_id']==new
     verifier=[h.data['archived_scene_stage_evidence'] for h in archive.history if h.kind=='scene_stage_evidence'
