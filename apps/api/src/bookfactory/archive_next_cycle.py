@@ -42,8 +42,8 @@ def verify(bundle,intent,revision,after_revision,accepted_revision,history,revis
     return verify_original_after_next_regression(bundle,intent,revision,second_regression,second_editor,*args[2:],after_revision=after_revision)
 
 
-def verify_after_second_edit(bundle,intent,revision,accepted_revision,history,revisions):
-    """Rebuild the archived prefix for extraction/continuity after edit two."""
+def verify_after_second_edit(bundle,intent,revision,accepted_revision,history,revisions,reports=None):
+    """Rebuild the archived prefix for a completed stage after edit two."""
     from .portable_scene_stage import verify_extractor_after_second_edit, verify_continuity_after_second_edit
     def attr(h,key): return h.get(key) if isinstance(h,dict) else getattr(h,key,None)
     groups=[attr(h,'data').get('archived_scene_stage_evidence') for h in history
@@ -55,8 +55,8 @@ def verify_after_second_edit(bundle,intent,revision,accepted_revision,history,re
         if len(found)!=1 or not isinstance(found[0],dict): raise ValueError('Не найден старт этапа')
         return found[0]
     current=start(bundle); role=current.get('role'); index=current.get('stage_index')
-    if type(index) is not int or role not in {'extractor','continuity_reviewer'}: raise ValueError('Неизвестный этап второй правки')
-    original_index=index-(2 if role=='extractor' else 3)
+    if type(index) is not int or role not in {'extractor','continuity_reviewer','style_reviewer'}: raise ValueError('Неизвестный этап второй правки')
+    original_index=index-{'extractor':2,'continuity_reviewer':3,'style_reviewer':4}[role]
     def stage(idx,expected):
         found=[g for g in groups if start(g).get('stage_index')==idx and start(g).get('role')==expected]
         if len(found)!=1 or type(found[0].get('fence')) is not int or found[0]['fence']>=bundle['fence']:
@@ -87,5 +87,8 @@ def verify_after_second_edit(bundle,intent,revision,accepted_revision,history,re
     prior={'regression':stage(editor_index+1,'regression_previous'),
            'previous':{'editor':stage(editor_index,'editor'),'previous':first}}
     if role=='extractor': return verify_extractor_after_second_edit(bundle,revision,original,prior)
-    previous=stage(index-1,'extractor')
-    return verify_continuity_after_second_edit(bundle,revision,previous,original,prior)
+    previous=stage(original_index+2,'extractor')
+    if role=='continuity_reviewer': return verify_continuity_after_second_edit(bundle,revision,previous,original,prior)
+    from .portable_second_review import verify as verify_reviews
+    continuity=stage(index-1,'continuity_reviewer')
+    return verify_reviews(continuity,[bundle],revision,previous,original,prior,reports)
