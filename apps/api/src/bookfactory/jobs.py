@@ -3045,14 +3045,24 @@ def execute(id):
                 return
             from . import batch_disclosure
             marker = r.routing['batch_draft']
-            if (r.stage == 0 and isinstance(marker,dict) and marker.get('cursor',0) > 0
-                and not (batch_disclosure.WORKER_AVAILABLE and batch_disclosure.CONTEXT_TRANSFER_AVAILABLE)
-                and db.scalar(select(batch_disclosure.BatchDisclosureIntent.id).where(
-                    batch_disclosure.BatchDisclosureIntent.run_id == r.id))):
-                r.status,r.error,r.lease = 'paused_review','Проверка контекста отключена; продолжение остановлено',0
-                log(db,r)
-                return
-            if (batch_disclosure.WORKER_AVAILABLE and batch_disclosure.CONTEXT_TRANSFER_AVAILABLE
+            enabled = bool(batch_disclosure.WORKER_AVAILABLE and batch_disclosure.CONTEXT_TRANSFER_AVAILABLE)
+            if r.stage == 0 and isinstance(marker,dict) and marker.get('cursor',0) > 0:
+                obj=db.get(Campaign,marker.get('campaign_id'))
+                frozen=(obj.config_snapshot.get('batch_context_required') if obj and isinstance(obj.config_snapshot,dict) else None)
+                if frozen is not None and type(frozen) is not bool:
+                    r.status,r.error,r.lease='paused_review','Повреждены настройки контекста кампании',0
+                    log(db,r)
+                    return
+                prior=db.scalar(select(batch_disclosure.BatchDisclosureIntent.id).where(
+                    batch_disclosure.BatchDisclosureIntent.run_id == r.id))
+                context_required = enabled if frozen is None else frozen
+                if not enabled and (context_required or prior):
+                    r.status,r.error,r.lease = 'paused_review','Проверка контекста отключена; продолжение остановлено',0
+                    log(db,r)
+                    return
+            else:
+                context_required = False
+            if (enabled and context_required
                 and r.stage == 0 and isinstance(marker,dict) and marker.get('cursor',0) > 0):
                 # Claim the same short barriers as the source/config triggers.
                 # The durable writer fence below keeps them effective after

@@ -711,6 +711,10 @@ def create_campaign(
         config["campaign_workflow_mode"] = body.workflow_mode
     if body.workflow_mode == "batch_draft":
         config["batch_pins"] = []
+        # Freeze the context policy for the whole campaign. A restart with a
+        # different environment must never silently downgrade later scenes.
+        from . import batch_disclosure
+        config['batch_context_required'] = bool(batch_disclosure.WORKER_AVAILABLE and batch_disclosure.CONTEXT_TRANSFER_AVAILABLE)
     policy = config["policies"]["values"]
     limits = config["limits"]["values"]
     if len(body.scene_ids) > limits["max_scenes"]:
