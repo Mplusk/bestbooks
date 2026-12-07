@@ -26,7 +26,7 @@ def shape(value,project_id):
         'source_hash','routing_hash','steps_hash','key_hash','source','routing','steps'}
     if (value.get('project_id')!=project_id or not isinstance(s,dict) or set(s)!=expected
         or s.get('method')!=METHOD or s.get('project_id')!=project_id or s.get('run_id')!=value.get('run_id')
-        or type(value.get('stage')) is not int or value['stage'] not in range(1,15)
+        or type(value.get('stage')) is not int or (value['stage'] not in range(1,15) and value['stage']!=21)
         or type(value.get('fence')) is not int or value['fence']<0
         or s.get('stage')!=value['stage'] or s.get('fence')!=value['fence'] or s.get('key_hash')!=value.get('key_hash')
         or not isinstance(value.get('id'),str) or not value['id'] or not isinstance(value.get('run_id'),str)
@@ -45,11 +45,13 @@ def shape(value,project_id):
     expert_sequence=specialist_sequence(s['routing'])
     expert_writer=bool(s['source'].get('branch_id') and expert_sequence and value['stage']<len(expert_sequence))
     initial=sequence==['scene_local_preflight','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'] and value['stage']<=5
-    from .scene_edit_resume import SEQUENCE as EDIT_SEQUENCE, ORIGINAL_SEQUENCE
+    from .scene_edit_resume import SEQUENCE as EDIT_SEQUENCE, ORIGINAL_SEQUENCE, NEXT_SEQUENCE
     edited=(sequence==EDIT_SEQUENCE and value['stage']>=8 or sequence==ORIGINAL_SEQUENCE and value['stage']>=9)
+    second_style=(sequence==NEXT_SEQUENCE and value['stage']==21 and s['routing'].get('provisional_base') is not None
+                  and s['routing'].get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1')
     pending_editor=sequence==EDIT_SEQUENCE[:8] and value['stage']==7
     pending_original=sequence==ORIGINAL_SEQUENCE[:9] and value['stage']==8
-    if (not isinstance(sequence,list) or not (writer or expert_writer or initial or edited or pending_editor or pending_original)
+    if (not isinstance(sequence,list) or not (writer or expert_writer or initial or edited or pending_editor or pending_original or second_style)
         or len(s['steps'])!=value['stage'] or any(not isinstance(step,dict) or step.get('role')!=sequence[i]
             or step.get('stage_index')!=i or step.get('status')!='succeeded' or step.get('error') is not None
             for i,step in enumerate(s['steps']))):
@@ -82,6 +84,49 @@ def verify(value,project_id,revisions,history):
     def entries(kind):
         return [entry for group in groups for entry in group.get('entries',[])
                 if isinstance(entry,dict) and entry.get('kind')==kind]
+    from .scene_edit_resume import NEXT_SEQUENCE
+    if s['routing'].get('sequence')==NEXT_SEQUENCE and stage==21:
+        from .archive_next_cycle import verify_after_second_edit
+        from .portable_scene_preflight import verify as verify_preflight
+        from .specialist_source_guard import verify_archive as verify_fence
+        initial_source=intents[0].get('intent',{}).get('initial_source')
+        if (not isinstance(initial_source,dict)
+            or s['routing'].get('provisional_base')!=initial_source.get('scene_revision_id')):
+            raise ValueError('Не найдена исходная рабочая ревизия')
+        preflights=[h.data.get('archived_scene_preflight') for h in history if h.kind=='scene_preflight'
+                    and isinstance(h.data.get('archived_scene_preflight'),dict)
+                    and h.data['archived_scene_preflight'].get('run_id')==run_id]
+        for index in (0,9,18):
+            found=[item for item in preflights if item.get('record')==s['steps'][index]]
+            local_revision=revisions.get(s['steps'][index].get('revision_id'))
+            if len(found)!=1 or not local_revision: raise ValueError('Не найдена локальная проверка второй правки')
+            verify_preflight(found[0],project_id,local_revision)
+        matches=[group for group in groups if any(isinstance(entry,dict) and entry.get('kind')=='review_result'
+            and isinstance(entry.get('data'),dict) and entry['data'].get('record')==s['steps'][20]
+            for entry in group.get('entries',[]))]
+        if len(matches)!=1: raise ValueError('Не найдена проверка канона второй правки')
+        prior=matches[0]; starts=[entry.get('data') for entry in prior.get('entries',[]) if entry.get('kind')=='start']
+        if (len(starts)!=1 or starts[0].get('stage_index')!=20 or starts[0].get('role')!='continuity_reviewer'
+            or starts[0].get('predecessor_snapshot')!=s['steps'][:20] or starts[0].get('source')!=s['source']
+            or type(prior.get('fence')) is not int or prior['fence']>value['fence']):
+            raise ValueError('Проверка канона не совпадает с решением продолжения')
+        accepted_id=starts[0].get('accepted_revision_id')
+        accepted=revisions.get(accepted_id) if accepted_id else None
+        if accepted_id and not accepted: raise ValueError('Не найдена принятая ревизия')
+        verify_after_second_edit(prior,intents[0],revision,accepted,history,revisions)
+        verify_fence(prior)
+        if prior.get('source_fence_history',{}).get('status')!='completed': raise ValueError('Исход проверки не подтверждён')
+        for group in groups:
+            later=[entry.get('data') for entry in group.get('entries',[]) if isinstance(entry,dict)
+                   and entry.get('kind')=='start' and isinstance(entry.get('data'),dict)
+                   and entry['data'].get('stage_index')==21]
+            if later and (type(group.get('fence')) is not int or group['fence']<=value['fence']):
+                raise ValueError('Проверка стиля началась до решения продолжения')
+        runs=[h.data for h in history if h.kind=='run' and h.data.get('origin_ref')==run_id]
+        brief=[{key:step.get(key) for key in ('role','status','target_revision_id')} for step in s['steps']]
+        if len(runs)!=1 or not isinstance(runs[0].get('steps'),list) or runs[0]['steps'][:stage]!=brief:
+            raise ValueError('История запуска не совпадает с решением продолжения')
+        return True
     if pending_editor or pending_original:
         if edited or intents[0].get('intent',{}).get('initial_source')!=s['source']:
             raise ValueError('Исходная сцена правки не подтверждена')
