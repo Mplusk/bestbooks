@@ -3074,10 +3074,15 @@ def execute(id):
         if (scene_stage_evidence.ENABLED and role in {'quality','quality_verifier'} and pipeline_intent is not None and resume_intent is None
             and r.source==pipeline_intent.intent.get('initial_source') and not r.routing.get('provisional_base')):
             from . import scene_initial_provenance, lqe_independent
+            from . import scene_specialist_provenance
             primary_quality=[s for s in r.steps if s.get('role')=='quality' and s.get('status')=='succeeded'] if role=='quality_verifier' else []
-            if (not scene_initial_provenance.valid(db,r,r.stage,r.fence+1,require_current=True)
+            previous=(scene_specialist_provenance.valid_predecessors(db,r,r.fence+1,require_current=True)
+                      if r.routing.get('specialists') else scene_initial_provenance.valid(db,r,r.stage,r.fence+1,require_current=True))
+            prior_specialists=[s for s in r.steps if s.get('role') in specialists.ROLES and s.get('status')=='succeeded']
+            if (not previous
                 or not lqe_independent.independent_source_author(r.source,binding,actual=False)
-                or (role=='quality_verifier' and (len(primary_quality)!=1 or quality_identity_overlap({'model':primary_quality[0].get('actual_model')},binding)))):
+                or (role=='quality_verifier' and (len(primary_quality)!=1 or quality_identity_overlap({'model':primary_quality[0].get('actual_model')},binding)
+                    or any(quality_identity_overlap({'model':s.get('actual_model')},binding) for s in prior_specialists)))):
                 r.status,r.error,r.lease='paused_review','Не подтверждены предыдущие проверки и независимость модели',0
                 log(db,r)
                 return
@@ -3437,6 +3442,15 @@ def execute(id):
                 if (not scene_specialist_provenance.valid_predecessors(db,r,fence,require_current=True)
                     or not independent_source_author(r.source,record)):
                     r.status,r.error,r.lease='paused_stale','Зависимости специалиста изменились во время вызова',0
+                    log(db,r)
+                    return
+            if (not error and role in {'quality','quality_verifier'} and r.routing.get('specialists')
+                and r.source==pipeline_intent.intent.get('initial_source')):
+                from . import scene_specialist_provenance
+                from .lqe_independent import independent_source_author
+                if (not scene_specialist_provenance.valid_predecessors(db,r,fence,require_current=True)
+                    or not independent_source_author(r.source,record)):
+                    r.status,r.error,r.lease='paused_stale','Зависимости литературной проверки изменились во время вызова',0
                     log(db,r)
                     return
             resume_row=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))

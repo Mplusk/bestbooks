@@ -654,8 +654,10 @@ def capture_quality_result(db,run,fence,record,*,writer_origin=None):
             raise ValueError('Literary predecessor or independent author changed')
     elif plan.data.get('source')==db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
         scene_pipeline_intent.ScenePipelineIntent.run_id==run.id)).intent.get('initial_source'):
-        from . import scene_initial_provenance, lqe_independent
-        if (not scene_initial_provenance.valid(db,run,run.stage,fence,require_current=True)
+        from . import scene_initial_provenance, scene_specialist_provenance, lqe_independent
+        previous=(scene_specialist_provenance.valid_predecessors(db,run,fence,require_current=True)
+                  if run.routing.get('specialists') else scene_initial_provenance.valid(db,run,run.stage,fence,require_current=True))
+        if (not previous
             or not lqe_independent.independent_source_author(run.source,record)):
             raise ValueError('Literary predecessor or independent source author is not confirmed')
     else:
@@ -690,8 +692,10 @@ def capture_quality_verifier_result(db,run,fence,record,*,writer_origin=None):
             raise ValueError('Literary primary predecessor or author changed')
     elif plan.data.get('source')==db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
         scene_pipeline_intent.ScenePipelineIntent.run_id==run.id)).intent.get('initial_source'):
-        from . import scene_initial_provenance, lqe_independent
-        if (not scene_initial_provenance.valid(db,run,run.stage,fence,require_current=True)
+        from . import scene_initial_provenance, scene_specialist_provenance, lqe_independent
+        previous=(scene_specialist_provenance.valid_predecessors(db,run,fence,require_current=True)
+                  if run.routing.get('specialists') else scene_initial_provenance.valid(db,run,run.stage,fence,require_current=True))
+        if (not previous
             or not lqe_independent.independent_source_author(run.source,record)):
             raise ValueError('Independent predecessor or source author is not confirmed')
     else:

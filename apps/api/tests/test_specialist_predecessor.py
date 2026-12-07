@@ -13,7 +13,8 @@ from test_job_model_trace import trace_job  # noqa:F401
 from test_restore_original_ids import client_for, post_archive
 
 
-def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_path):
+@pytest.mark.parametrize('tamper_in_flight',[False,True])
+def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_path,tamper_in_flight):
     client,factory,project,connection_id,old_id,bindings=trace_job
     with factory.begin() as db:
         old=db.get(jobs.Run,old_id); scene=old.scene_id
@@ -38,9 +39,19 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
     monkeypatch.setattr(specialist,'ENABLED',True)
     class Transport:
         attempt_log=[]
+        calls=0
         def count_tokens(self,*args): return 1
         def generate(self,model,family,*args,**kwargs):
-            if model=='selected': output={'facts':[]}
+            Transport.calls+=1
+            if tamper_in_flight and Transport.calls==6:
+                with factory.begin() as db:
+                    run=db.get(jobs.Run,run_id)
+                    db.get(literature.Validation,run.steps[2]['validation_id']).coverage={'tampered':True}
+            if Transport.calls>5:
+                from bookfactory.lqe_metrics import KEYS
+                output={'coverage':[{'criterion':key,'status':'CHECKED','quote':'Рассвет.','reason':'Тест'} for key in KEYS],
+                        'findings':[],'spelling':'CLEAR','punctuation':'CLEAR','contradictions':'CLEAR'}
+            elif model=='selected': output={'facts':[]}
             elif model=='ling': output={'coverage':{'criterion':'vocabulary','status':'CHECKED','quote':'Рассвет.','reason':'Тест'},
                 'checks':[{'name':'spelling','status':'CLEAR'},{'name':'punctuation','status':'CLEAR'}], 'findings':[]}
             elif model=='aud': output={'coverage':{'criterion':'audience','status':'CHECKED','quote':'Рассвет.','reason':'Тест'},
@@ -80,11 +91,28 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
                         proof.SceneStageEvidence.kind=='special_result')).all()
         assert len(rows)==2 and all(row.data['record']['transport']=='test' for row in rows)
         assert specialist.valid_predecessors(db,run,run.fence+1,require_current=True)
+    jobs.execute.run(run_id)
+    with factory() as db:
+        run=db.get(jobs.Run,run_id)
+        if tamper_in_flight:
+            assert run.status=='paused_stale' and run.stage==6, (run.status,run.error)
+            assert not any(step.get('role')=='quality' and step.get('status')=='succeeded' for step in run.steps)
+            return
+        assert run.stage==7 and run.status=='queued', (run.status,run.error,run.steps)
+        assert specialist.valid_predecessors(db,run,run.fence+1,require_current=True)
+    jobs.execute.run(run_id)
+    with factory() as db:
+        run=db.get(jobs.Run,run_id)
+        assert any(step.get('role')=='quality_verifier' and step.get('status')=='succeeded' for step in run.steps), (run.status,run.error,run.steps)
     exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert exported.status_code==200,exported.text
     from bookfactory.archive_full import Archive, validate_archive
     with zipfile.ZipFile(io.BytesIO(exported.content)) as zipped:
         altered=Archive.model_validate_json(zipped.read('project.json'))
+    without_specialist=altered.model_copy(deep=True)
+    without_specialist.history=[h for h in without_specialist.history if not (h.kind=='scene_stage_evidence'
+        and any(e['kind']=='special_result' for e in h.data['archived_scene_stage_evidence']['entries']))]
+    with pytest.raises(ValueError): validate_archive(without_specialist,allow_original_canon=True)
     bundle=next(h.data['archived_scene_stage_evidence'] for h in altered.history if h.kind=='scene_stage_evidence'
                 and any(e['kind']=='special_result' for e in h.data['archived_scene_stage_evidence']['entries']))
     bundle['entries']=[entry for entry in bundle['entries'] if entry['kind']!='special_result']

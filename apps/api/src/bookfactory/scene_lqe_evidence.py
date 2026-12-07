@@ -45,13 +45,19 @@ def verify_specialist(plan,raw,record,revision):
 
 
 def verify_primary(plan,raw,record,revision):
-    """Check a single non-specialist literary result against its exact input."""
+    """Recompute a literary result and any frozen specialist combination."""
     try:
         source=plan['source']; routing=plan['routing']
-        if routing.get('specialists'):
-            raise ValueError('Specialist reports require their own provenance')
         output=lqe_quality.QualityReview.model_validate_json(raw['raw_response']).model_dump()
         values=routing.get('configuration',{}).get('policies',{}).get('values',{})
+        if routing.get('specialists'):
+            from types import SimpleNamespace
+            from . import lqe_specialists
+            prior=lqe_specialists.previous(SimpleNamespace(source=source,routing=routing,steps=plan['predecessor_snapshot']))
+            if (record.get('reviewer_output')!=output or record.get('reviewer_role')!=lqe_specialists.terminal(routing['bindings'])
+                or record.get('specialist_hashes')!=[literature.manifest_hash(step) for step in prior]):
+                raise ValueError('Specialist combination is not tied to its inputs')
+            output=lqe_specialists.combine(source['text'],output,prior,values)
         assessed=lqe_quality.assess(source['text'],output,values)
         if (plan['role']!='quality' or not scene_stage_evidence.matching_actual_model(plan,raw)
             or record.get('role')!='quality' or record.get('status')!='succeeded'
@@ -75,8 +81,8 @@ def verify_independent(plan,raw,record,revision,*,verified_author=None):
     from . import lqe_independent
     try:
         source=plan['source']; routing=plan['routing']; previous=plan['predecessor_snapshot']
-        if routing.get('specialists') or not isinstance(previous,list):
-            raise ValueError('Specialist reports require their own provenance')
+        if not isinstance(previous,list):
+            raise ValueError('Literary predecessor history is missing')
         output=lqe_quality.QualityReview.model_validate_json(raw['raw_response']).model_dump()
         if (plan['role']!='quality_verifier' or not scene_stage_evidence.matching_actual_model(plan,raw)
             or record.get('role')!='quality_verifier' or record.get('status')!='succeeded'
