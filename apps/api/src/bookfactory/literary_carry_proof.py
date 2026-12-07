@@ -24,6 +24,47 @@ def manifest_delta(before, after, changed_scene_id):
         raise ValueError('Changed scene belongs to the audited chapter')
 
 
+def _verify_scene_journal(db, run, revision):
+    """Require original provider receipts for all three reviewed scene stages."""
+    from . import (portable_scene_pipeline_intent, portable_scene_stage,
+                   scene_pipeline_intent, scene_stage_evidence, semantic_diff_guard)
+    # This first implementation supports ordinary review runs whose immutable
+    # initial source is the reviewed revision. Writer/edit transitions require
+    # their own complete predecessor graph and remain ineligible here.
+    intent = db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+        scene_pipeline_intent.ScenePipelineIntent.run_id == run.id))
+    if (run.kind != 'review' or not intent or not isinstance(intent.intent, dict)
+        or intent.intent.get('initial_source') != run.source):
+        raise ValueError('Original scene pipeline intent is unavailable')
+    portable_intent = portable_scene_pipeline_intent.capture(db, intent, run, revision)
+    selected = semantic_diff_guard._selected(run, revision.id)
+    all_rows = db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+        scene_stage_evidence.SceneStageEvidence.run_id == run.id)).all()
+    fences = []
+    for role in ('extractor', 'continuity_reviewer', 'style_reviewer'):
+        kind = 'extract_result' if role == 'extractor' else 'review_result'
+        matches = [row for row in all_rows if row.kind == kind and isinstance(row.data, dict)
+                   and row.data.get('record') == selected[role]]
+        if len(matches) != 1:
+            raise ValueError('Original scene result receipt is missing or ambiguous')
+        fence = matches[0].fence
+        group = [row for row in all_rows if row.fence == fence]
+        starts = [row for row in group if row.kind == 'start']
+        receipts = [row for row in group if row.kind == 'receipt']
+        if (len(starts) != 1 or len(receipts) != 1 or not isinstance(starts[0].data, dict)
+            or not isinstance(receipts[0].data, dict)
+            or not isinstance(receipts[0].data.get('response'), dict)
+            or receipts[0].data.get('response', {}).get('transport') != 'provider'):
+            raise ValueError('Original scene provider receipt is unavailable')
+        accepted_id = starts[0].data.get('accepted_revision_id')
+        accepted = db.get(literature.Revision, accepted_id) if accepted_id else None
+        portable_scene_stage.capture(group, portable_intent, revision, accepted_revision=accepted)
+        fences.append(fence)
+    if len(set(fences)) != 3 or fences != sorted(fences):
+        raise ValueError('Scene review attempts are not ordered')
+    return fences
+
+
 def inspect_live(db, audit):
     """Reconstruct all evidence without writing or granting a publication pass.
 
@@ -97,6 +138,7 @@ def inspect_live(db, audit):
         if (not revalidation._routing_is_current(db, audit.project_id, changed, run, run.source)
             or semantic_guard_bundle.capture(db, run, report) != link.evidence.get(key)):
             raise ValueError('Scene review route or captured evidence changed')
+        _verify_scene_journal(db, run, rev)
     return {'version': 'live-neighbor-literary-proof-v1', 'project_id': audit.project_id,
             'audit_id': audit.id, 'chapter_id': audit.chapter_id, 'changed_scene_id': changed.id,
             'old_canon_head_id': old.id, 'new_canon_head_id': new.id, 'source_commit_id': source.id,
