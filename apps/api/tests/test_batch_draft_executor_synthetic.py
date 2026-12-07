@@ -265,6 +265,8 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
     from bookfactory import scene_disclosure
     real_scene_validate=scene_disclosure.validate_result
     for index in range(scene_count):
+        if scenario == 'continuity_many':
+            text=f'Кот нашёл письмо номер {index}.'
         if scenario == 'continuity_disabled_between' and index == 1:
             monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',False)
             monkeypatch.setattr(batch_disclosure,'CONTEXT_TRANSFER_AVAILABLE',False)
@@ -479,7 +481,8 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
             assert all(s.get('transport') in (None, 'test') for s in run.steps)
             if scenario in {'continuity','continuity_many','continuity_soft'} and index>0:
                 assert len(observed)==1
-                assert observed[0]['previous_scene']['text']==text
+                expected_previous = f'Кот нашёл письмо номер {index-1}.' if scenario=='continuity_many' else text
+                assert observed[0]['previous_scene']['text']==expected_previous
                 assert observed[0]['previous_scene']['disclosure_proof']['task_id']==task_id
                 assert observed[0]['previous_scene']['disclosure_proof']['method']=='batch-limited-context-v2'
                 fences = db.scalars(select(batch_disclosure.BatchWriterFence).where(
