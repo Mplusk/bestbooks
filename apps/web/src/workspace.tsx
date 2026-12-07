@@ -18,6 +18,7 @@ import { TaskModelTrace } from './TaskModelTrace';
 import { TaskStageGraph } from './TaskStageGraph';
 import { InplaceContinuation } from './InplaceContinuation';
 import { BatchWriterRecovery } from './BatchWriterRecovery';
+import { BatchDisclosureRecovery } from './BatchDisclosureRecovery';
 import { TaskUsageSummary } from './TaskUsageSummary';
 import { CorrectionIssueHistory } from './CorrectionIssueHistory';
 import { ProjectDescription } from './ProjectDescription';
@@ -1138,6 +1139,7 @@ export function RunsPage() {
               <TaskUsageSummary job={details.data} />
               <TaskStageGraph key={selected} runId={selected} />
               {details.data.status === 'unknown_remote_outcome' && <BatchWriterRecovery key={selected} runId={selected} />}
+              {(details.data.status === 'unknown_remote_outcome' || details.data.status === 'waiting_disclosure') && <BatchDisclosureRecovery key={selected} runId={selected} />}
               {details.data.kind === 'write' && details.data.status === 'paused_user' && <InplaceContinuation key={selected} runId={selected}
                 onQueued={() => { void client.invalidateQueries({queryKey: ['job', selected]}); void client.invalidateQueries({queryKey: ['jobs']}); }} />}
               {details.data.kind === 'correction_review' && <CorrectionIssueHistory key={selected} jobId={selected} />}

@@ -19,12 +19,16 @@
 | GET | `/api/v1/jobs` | Jobs |
 | POST | `/api/v1/jobs` | Queue |
 | GET | `/api/v1/jobs/{id}` | Job |
+| GET | `/api/v1/jobs/{id}/batch-disclosure-recovery` | Batch Disclosure Recovery |
+| POST | `/api/v1/jobs/{id}/batch-disclosure-recovery` | Batch Disclosure Attestation |
 | GET | `/api/v1/jobs/{id}/batch-writer-recovery` | Batch Writer Recovery |
 | POST | `/api/v1/jobs/{id}/batch-writer-recovery` | Batch Writer Attestation |
 | GET | `/api/v1/jobs/{id}/events` | Events |
 | GET | `/api/v1/jobs/{id}/issues` | Job Issues |
 | POST | `/api/v1/jobs/{id}/{action}` | Action |
 | POST | `/api/v1/jobs/{run_id}/resume-from/{stage_index}` | Resume |
+| GET | `/api/v1/jobs/{run_id}/resume-here` | Resume Availability |
+| POST | `/api/v1/jobs/{run_id}/resume-here/{stage_index}` | Resume Here |
 | POST | `/api/v1/jobs/{run_id}/resume-review-from/{stage_index}` | Resume Review |
 | GET | `/api/v1/jobs/{run_id}/shadow-dag` | Get Shadow Dag |
 | GET | `/api/v1/jobs/{run_id}/stage-checkpoints` | List Checkpoints |

@@ -193,6 +193,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/{id}/batch-disclosure-recovery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Batch Disclosure Recovery */
+        get: operations["batch_disclosure_recovery_api_v1_jobs__id__batch_disclosure_recovery_get"];
+        put?: never;
+        /** Batch Disclosure Attestation */
+        post: operations["batch_disclosure_attestation_api_v1_jobs__id__batch_disclosure_recovery_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs/{id}/batch-writer-recovery": {
         parameters: {
             query?: never;
@@ -276,6 +294,43 @@ export interface paths {
          * @description Resume review at indices 0..3; unsupported stages fail closed.
          */
         post: operations["resume_api_v1_jobs__run_id__resume_from__stage_index__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{run_id}/resume-here": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Resume Availability
+         * @description Never creates a Run or sends a model request; POST rechecks atomically.
+         */
+        get: operations["resume_availability_api_v1_jobs__run_id__resume_here_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{run_id}/resume-here/{stage_index}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resume Here */
+        post: operations["resume_here_api_v1_jobs__run_id__resume_here__stage_index__post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2738,6 +2793,15 @@ export interface components {
             /** Snapshot */
             snapshot: string;
         };
+        /** BatchDisclosureAttestation */
+        BatchDisclosureAttestation: {
+            /** Attestation */
+            attestation: string;
+            /** Confirmed Stopped */
+            confirmed_stopped: boolean;
+            /** Task Id */
+            task_id: string;
+        };
         /** BatchWriterAttestation */
         BatchWriterAttestation: {
             /** Attestation */
@@ -4670,6 +4734,72 @@ export interface operations {
             };
         };
     };
+    batch_disclosure_recovery_api_v1_jobs__id__batch_disclosure_recovery_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    batch_disclosure_attestation_api_v1_jobs__id__batch_disclosure_recovery_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchDisclosureAttestation"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     batch_writer_recovery_api_v1_jobs__id__batch_writer_recovery_get: {
         parameters: {
             query?: never;
@@ -4833,6 +4963,71 @@ export interface operations {
         };
     };
     resume_api_v1_jobs__run_id__resume_from__stage_index__post: {
+        parameters: {
+            query?: never;
+            header: {
+                "idempotency-key": string;
+            };
+            path: {
+                run_id: string;
+                stage_index: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resume_availability_api_v1_jobs__run_id__resume_here_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resume_here_api_v1_jobs__run_id__resume_here__stage_index__post: {
         parameters: {
             query?: never;
             header: {

@@ -1950,6 +1950,57 @@ class BatchWriterAttestation(BaseModel):
     attestation: str = Field(min_length=30,max_length=2000)
 
 
+class BatchDisclosureAttestation(BaseModel):
+    task_id: str = Field(min_length=1,max_length=36)
+    confirmed_stopped: StrictBool
+    attestation: str = Field(min_length=30,max_length=2000)
+
+
+def _unknown_batch_disclosure(db, run):
+    """Find one unknown disclosure of this exact project/run; never retry."""
+    from .batch_disclosure import BatchDisclosureIntent, BatchDisclosureTask
+    if run.status not in {'waiting_disclosure','unknown_remote_outcome'}:
+        return None
+    rows = db.execute(select(BatchDisclosureIntent, BatchDisclosureTask)
+        .join(BatchDisclosureTask, BatchDisclosureTask.intent_id == BatchDisclosureIntent.id)
+        .where(BatchDisclosureIntent.run_id == run.id, BatchDisclosureIntent.project_id == run.project_id,
+               BatchDisclosureTask.project_id == run.project_id,
+               BatchDisclosureTask.status == 'unknown_remote_outcome')).all()
+    return rows[0][1] if len(rows) == 1 else None
+
+
+@router.get('/jobs/{id}/batch-disclosure-recovery')
+def batch_disclosure_recovery(id: str, db: Session = Depends(get_db)):
+    from .batch_disclosure import BatchDisclosureRelease
+    run = find(db,id)
+    literature.project(db,run.project_id)
+    task = _unknown_batch_disclosure(db,run)
+    if task is None:
+        return {'available':False}
+    release = db.scalar(select(BatchDisclosureRelease).where(
+        BatchDisclosureRelease.task_id == task.id, BatchDisclosureRelease.project_id == run.project_id,
+        BatchDisclosureRelease.fence == task.fence))
+    return {'available':True,'task_id':task.id,'attested':bool(release)}
+
+
+@router.post('/jobs/{id}/batch-disclosure-recovery')
+def batch_disclosure_attestation(id: str, body: BatchDisclosureAttestation, db: Session = Depends(get_db)):
+    from .batch_disclosure import attest_stopped_worker
+    run = find(db,id)
+    literature.project(db,run.project_id,writable=True)
+    task = _unknown_batch_disclosure(db,run)
+    if task is None or task.id != body.task_id:
+        raise HTTPException(404,'Подтверждение для этой проверки не найдено')
+    try:
+        release = attest_stopped_worker(db,task.id,body.attestation,body.confirmed_stopped,
+                                        expected_run_id=run.id,expected_project_id=run.project_id)
+        db.commit()
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(409,str(exc)) from exc
+    return {'task_id':task.id,'release_id':release.id,'status':'unknown_remote_outcome','retried':False}
+
+
 @router.get('/jobs/{id}/batch-writer-recovery')
 def batch_writer_recovery(id: str, db: Session = Depends(get_db)):
     from .batch_disclosure import BatchWriterFence, BatchWriterFenceRelease

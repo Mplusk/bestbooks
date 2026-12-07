@@ -402,6 +402,33 @@
         "title": "Batch",
         "type": "object"
       },
+      "BatchDisclosureAttestation": {
+        "properties": {
+          "attestation": {
+            "maxLength": 2000,
+            "minLength": 30,
+            "title": "Attestation",
+            "type": "string"
+          },
+          "confirmed_stopped": {
+            "title": "Confirmed Stopped",
+            "type": "boolean"
+          },
+          "task_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "confirmed_stopped",
+          "attestation"
+        ],
+        "title": "BatchDisclosureAttestation",
+        "type": "object"
+      },
       "BatchWriterAttestation": {
         "properties": {
           "attestation": {
@@ -5423,6 +5450,94 @@
         ]
       }
     },
+    "/api/v1/jobs/{id}/batch-disclosure-recovery": {
+      "get": {
+        "operationId": "batch_disclosure_recovery_api_v1_jobs__id__batch_disclosure_recovery_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Batch Disclosure Recovery",
+        "tags": [
+          "Редакционные задания"
+        ]
+      },
+      "post": {
+        "operationId": "batch_disclosure_attestation_api_v1_jobs__id__batch_disclosure_recovery_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchDisclosureAttestation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Batch Disclosure Attestation",
+        "tags": [
+          "Редакционные задания"
+        ]
+      }
+    },
     "/api/v1/jobs/{id}/batch-writer-recovery": {
       "get": {
         "operationId": "batch_writer_recovery_api_v1_jobs__id__batch_writer_recovery_get",
@@ -5712,6 +5827,107 @@
           }
         },
         "summary": "Resume",
+        "tags": [
+          "scene resume"
+        ]
+      }
+    },
+    "/api/v1/jobs/{run_id}/resume-here": {
+      "get": {
+        "description": "Never creates a Run or sends a model request; POST rechecks atomically.",
+        "operationId": "resume_availability_api_v1_jobs__run_id__resume_here_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Resume Availability",
+        "tags": [
+          "scene resume"
+        ]
+      }
+    },
+    "/api/v1/jobs/{run_id}/resume-here/{stage_index}": {
+      "post": {
+        "operationId": "resume_here_api_v1_jobs__run_id__resume_here__stage_index__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stage_index",
+            "required": true,
+            "schema": {
+              "title": "Stage Index",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "idempotency-key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Resume Here",
         "tags": [
           "scene resume"
         ]
