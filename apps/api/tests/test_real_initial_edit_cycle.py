@@ -17,12 +17,12 @@ from test_scene_resume import v2_real_migrations  # noqa:F401
 from test_lqe_regression import passing_review
 
 
-@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,8,9,10,11,12,13])
+@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,8,9,10,11,12,13])
 def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target,request):
     case=target
-    guarded=70<=target<=85
+    guarded=70<=target<=87
     if guarded:
-        target=7 if case<=79 else case-72
+        target=7 if case<=79 else 12 if case>=86 else case-72
         if trace_job[1].kw['bind'].dialect.name!='postgresql': pytest.skip('requires PostgreSQL triggers')
     if target==7 or guarded:
         request.getfixturevalue('v2_real_migrations')
@@ -60,7 +60,14 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
         monkeypatch.setattr(scene_editor_resume,'ENABLED',True)
     if case>=80:
         # Diagnostic names and exception types only; all transport is synthetic.
-        from bookfactory import scene_edit_resume, specialist_source_guard
+        from bookfactory import scene_edit_resume, scene_review_provenance, specialist_source_guard
+        for name in ('valid_style_predecessor','valid_quality_predecessor'):
+            original_check=getattr(scene_review_provenance,name)
+            def no_wrong_chain(db,run,*args,_f=original_check,**kwargs):
+                if isinstance(run.routing,dict) and run.routing.get('provisional_base'):
+                    raise AssertionError('writer provenance used on an editor revision')
+                return _f(db,run,*args,**kwargs)
+            monkeypatch.setattr(scene_review_provenance,name,no_wrong_chain)
         for module,name in ((scene_edit_resume,'valid_boundary'),(specialist_source_guard,'complete'),
                             (jobs,'call'),
                             (proof,'receipt_in_transaction'),(proof,'capture_extractor_result'),
@@ -141,6 +148,23 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
         assert client.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
         return
     assert client.post(P+f'/jobs/{run_id}/pause').status_code==200
+    if case in {86,87}:
+        before_calls=list(calls)
+        with factory.begin() as db:
+            run=db.get(jobs.Run,run_id)
+            if case==86:
+                run.routing={**run.routing,'editor_regression_guard_method':'forged'}
+            else:
+                run.source={**run.source,'branch_id':'forged'}
+        assert not client.get(P+f'/jobs/{run_id}/resume-here').json()['available']
+        resumed=client.post(P+f'/jobs/{run_id}/resume')
+        if resumed.status_code==200:
+            jobs.execute.run(run_id)
+        with factory() as db:
+            run=db.get(jobs.Run,run_id)
+            assert run.status in {'paused_stale','paused_user','paused_review'}
+        assert calls==before_calls
+        return
     if target==7:
         from bookfactory import scene_editor_resume
         with factory.begin() as db:

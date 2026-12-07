@@ -4009,7 +4009,7 @@ def execute(id):
                             else review_v2_evidence.continuity(db,r,completing_guard_id=guard.id))
                     if not predecessor:
                         raise ValueError('Continuity predecessor changed')
-                if role in {'quality','quality_verifier'}:
+                if not postedit_guard and role in {'quality','quality_verifier'}:
                     from . import scene_review_provenance
                     check=(scene_review_provenance.valid_style_predecessor if role=='quality'
                            else scene_review_provenance.valid_quality_predecessor)
