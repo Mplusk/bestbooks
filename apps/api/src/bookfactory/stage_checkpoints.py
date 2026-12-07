@@ -386,11 +386,48 @@ class ReviewInputMatches(BaseModel):
     limitations: list[str]
 
 
+def _local_input(db, run, intent, point):
+    from . import portable_scene_final_checkpoint, scene_final_checkpoint, scene_pipeline_preflight
+
+    record = point.record
+    index = point.stage_index
+    if (not isinstance(record, dict) or not isinstance(record.get('revision_id'), str)
+        or point.project_id != run.project_id or point.run_id != run.id):
+        raise ValueError('Локальный результат не связан с задачей')
+    revision = db.get(literature.Revision, record.get('revision_id'))
+    if record.get('role') == scene_pipeline_preflight.ROLE:
+        if (record.get('stage_index') != index or point.record_hash != literature.manifest_hash(record)
+            or sum(step == record for step in run.steps) != 1
+            or not scene_pipeline_preflight.verify(record, record.get('source_snapshot'),
+                                                   run.project_id, run.scene_id, index, revision)):
+            raise ValueError('Локальная контрольная точка повреждена')
+        return scene_pipeline_preflight.ROLE, record['input_hash']
+    if record.get('method') != scene_final_checkpoint.METHOD:
+        raise ValueError('Локальный этап не распознан')
+    report = record.get('result')
+    if not isinstance(report, dict) or not isinstance(report.get('id'), str):
+        raise ValueError('Не найден итоговый отчёт')
+    validation = db.get(literature.Validation, report['id'])
+    portable_scene_final_checkpoint.capture(point, run, intent, revision, validation)
+    prior = []
+    for step in run.steps:
+        if step.get('role') == 'final_validate' and step.get('output') == report:
+            break
+        prior.append(literature.manifest_hash(step))
+    return 'final_validate', literature.manifest_hash({
+        'method': 'scene-final-input-v1', 'project_id': run.project_id, 'scene_id': run.scene_id,
+        'source_hash': record['source_hash'], 'stage_index': index,
+        'routing': {**intent.intent['initial_routing'], 'sequence': run.routing['sequence'][:index]},
+        'predecessor_hashes': prior,
+    })
+
+
 @router.get('/jobs/{run_id}/scene-checkpoint-inputs',response_model=SceneInputIndex)
 def scene_checkpoint_inputs(run_id: str, db: Session = Depends(get_db)):
     """List verifiable attempt inputs; this read-only index cannot authorize reuse."""
     from .jobs import Run
     from . import scene_stage_evidence as evidence, scene_pipeline_intent
+    from .scene_pipeline_preflight import SceneLocalCheckpoint
     from .scene_checkpoint_key import scene_input_hash
     run=db.get(Run,run_id)
     if not run: raise HTTPException(404,'Задание не найдено')
@@ -401,8 +438,11 @@ def scene_checkpoint_inputs(run_id: str, db: Session = Depends(get_db)):
         evidence.SceneStageEvidence.project_id==run.project_id,
         evidence.SceneStageEvidence.run_id==run.id,evidence.SceneStageEvidence.kind=='plan')
         .order_by(evidence.SceneStageEvidence.fence).limit(201)).all()
-    if len(plans)>200: raise HTTPException(409,'Слишком много попыток для просмотра')
-    if plans and (not intent or not scene_pipeline_intent.valid(db,run,intent)):
+    local = db.scalars(select(SceneLocalCheckpoint).where(SceneLocalCheckpoint.run_id == run.id)
+                       .order_by(SceneLocalCheckpoint.stage_index).limit(201)).all()
+    if len(plans) > 200 or len(local) > 200:
+        raise HTTPException(409,'Слишком много попыток для просмотра')
+    if (plans or local) and (not intent or not scene_pipeline_intent.valid(db,run,intent)):
         raise HTTPException(409,'История исходной ветки повреждена')
     result=[]
     for row in plans:
@@ -420,6 +460,13 @@ def scene_checkpoint_inputs(run_id: str, db: Session = Depends(get_db)):
             raise HTTPException(409,'История входа этапа повреждена') from exc
         result.append({'stage_index':row.data['stage_index'],'role':row.data['role'],
                        'input_hash':digest,'reusable':False})
+    for point in local:
+        try:
+            role, digest = _local_input(db, run, intent, point)
+        except (ValueError,TypeError,KeyError,AttributeError) as exc:
+            raise HTTPException(409,'История локального этапа повреждена') from exc
+        result.append({'stage_index': point.stage_index, 'role': role, 'input_hash': digest, 'reusable': False})
+    result.sort(key=lambda entry: entry['stage_index'])
     return {'method':'scene-input-index-v1','run_id':run.id,'inputs':result,
             'limitations':['Отпечаток не является подтверждением результата или разрешением повторного использования.']}
 
