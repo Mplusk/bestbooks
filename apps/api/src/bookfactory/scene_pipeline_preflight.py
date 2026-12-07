@@ -73,8 +73,8 @@ def checkpoint(db,run,record,resume_decision=None):
     if resume_decision is not None:
         from .inplace_resume import InplaceResumeDecision
         persisted=db.get(InplaceResumeDecision,resume_decision.id)
-        if persisted is not resume_decision:
-            raise ValueError('Local continuation decision is not persisted')
+        if persisted is not resume_decision or persisted.fence != run.fence:
+            raise ValueError('Local continuation decision is not current')
         ref=resume_reference(persisted,run,record)
         stored={'method':RESUME_ENVELOPE,'record':copy.deepcopy(record),'resume_ref':ref}
     check_sensitive(stored)
