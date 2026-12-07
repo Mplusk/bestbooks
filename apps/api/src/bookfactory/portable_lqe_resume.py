@@ -4,6 +4,19 @@ from . import portable_scene_preflight, portable_scene_stage, scene_initial_prov
 from .scene_writer_provenance import provider_receipt
 
 
+def unique_links(history):
+    """One origin can transfer its prefix once; one target has one origin."""
+    sources=set(); targets=set(); ids=set()
+    for row in history:
+        if row.kind!='lqe_resume_link': continue
+        data=row.data.get('archived_lqe_resume_link') if isinstance(row.data,dict) else None
+        if (not isinstance(data,dict) or not isinstance(data.get('id'),str)
+            or not isinstance(data.get('origin_run_id'),str) or not isinstance(data.get('run_id'),str)
+            or data['id'] in ids or data['origin_run_id'] in sources or data['run_id'] in targets):
+            raise ValueError('Повторная или повреждённая связь литературного продолжения')
+        ids.add(data['id']); sources.add(data['origin_run_id']); targets.add(data['run_id'])
+
+
 def verify(value, project_id, revisions, history):
     """Validate complete origin and continuation evidence, with original IDs."""
     if not isinstance(value, dict) or set(value) != {'id','project_id','scene_id','origin_run_id','run_id','target_stage','snapshot','snapshot_hash'}:
@@ -18,6 +31,7 @@ def verify(value, project_id, revisions, history):
         or literature.manifest_hash(s)!=value['snapshot_hash']):
         raise ValueError('Повреждён снимок литературного продолжения')
     archive_evidence.check_sensitive(value)
+    unique_links(history)
     source=s['source']; route=s['routing']; prefix=s['prefix']
     if not isinstance(source,dict) or not isinstance(route,dict) or not isinstance(prefix,list):
         raise ValueError('Повреждены исходные данные')
@@ -89,10 +103,15 @@ def verify(value, project_id, revisions, history):
     brief=[{k:step.get(k) for k in ('role','status','target_revision_id')} for step in prefix]
     if len(runs)!=1 or not isinstance(runs[0].get('steps'),list) or runs[0]['steps'][:5]!=brief:
         raise ValueError('Не найдена история нового запуска')
+    origins=[h.data for h in history if h.kind=='run' and h.data.get('origin_ref')==value['origin_run_id']]
+    if (len(origins)!=1 or origins[0].get('status')!='cancelled'
+        or runs[0].get('status') in {'running','queued','waiting_retry','pause_requested',
+                                      'cancel_requested','unknown_remote_outcome'}):
+        raise ValueError('Исход литературного продолжения не установлен')
     next_groups=items('scene_stage_evidence','archived_scene_stage_evidence',value['run_id'])
     matched=[g for g in next_groups if any(e.get('kind')=='start' and e.get('data',{}).get('role')=='quality_verifier'
                                             for e in g.get('entries',[]))]
-    if len(matched)!=1: raise ValueError('Не найдена независимая литературная проверка')
+    if len(matched)!=1 or len(next_groups)!=1: raise ValueError('Не найдена независимая литературная проверка')
     group=matched[0]; starts=[e['data'] for e in group['entries'] if e.get('kind')=='start']
     if len(starts)!=1 or starts[0].get('predecessor_snapshot')!=prefix:
         raise ValueError('Проверка не связана с исходными этапами')

@@ -126,10 +126,18 @@ def test_synthetic_transport_roundtrip_and_tamper(lqe_prefix,tmp_path):
         and h.data['archived_scene_stage_evidence'].get('run_id')==new]
     assert len(verifier)==1
     assert any(e.get('kind')=='receipt' and e['data']['response']['transport']=='test' for e in verifier[0]['entries'])
-    for tamper in ('remove_link','remove_origin_bundle','change_source','alter_predecessor','remove_fence'):
+    for tamper in ('remove_link','duplicate_link','unknown_status','remove_origin_bundle','change_source','alter_predecessor','remove_fence'):
         broken=archive.model_copy(deep=True)
         link=next(h.data['archived_lqe_resume_link'] for h in broken.history if h.kind=='lqe_resume_link')
         if tamper=='remove_link': broken.history=[h for h in broken.history if h.kind!='lqe_resume_link']
+        if tamper=='duplicate_link':
+            repeated=next(h.model_copy(deep=True) for h in broken.history if h.kind=='lqe_resume_link')
+            repeated.id='other-link'; repeated.data['archived_lqe_resume_link']['id']='other-link'
+            broken.history.append(repeated)
+        if tamper=='unknown_status':
+            next(h.data for h in broken.history if h.kind=='run' and h.data.get('origin_ref')==new)['status']='unknown_remote_outcome'
+            next(h.data['archived_scene_pipeline_intent'] for h in broken.history if h.kind=='scene_pipeline_intent'
+                 and h.data['archived_scene_pipeline_intent'].get('run_id')==new)['run_status']='unknown_remote_outcome'
         if tamper=='remove_origin_bundle':
             i=next(i for i,h in enumerate(broken.history) if h.kind=='scene_stage_evidence'
                    and h.data['archived_scene_stage_evidence'].get('run_id')==origin)

@@ -54,3 +54,15 @@ def test_export_refuses_incomplete_cross_run_evidence(site):
             target_stage=5,snapshot=snapshot,snapshot_hash=literature.manifest_hash(snapshot)))
     for query in ('','?include_evidence=true'):
         assert client.get(P+f'/projects/{project}/archive-export'+query).status_code==409
+
+
+@pytest.mark.parametrize('collision',['id','origin_run_id','run_id'])
+def test_archived_link_ownership_is_unique(collision):
+    first=link(); second=copy.deepcopy(first)
+    second.update(id='another-link',origin_run_id='another-origin',run_id='another-target')
+    second[collision]=first[collision]
+    def row(value):
+        return SimpleNamespace(kind='lqe_resume_link',data={'archived_lqe_resume_link':value})
+    portable_lqe_resume.unique_links([row(first)])
+    with pytest.raises(ValueError,match='Повторная'):
+        portable_lqe_resume.unique_links([row(first),row(second)])
