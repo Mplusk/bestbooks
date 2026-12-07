@@ -101,7 +101,7 @@ from celery import Celery
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 from sqlalchemy import (
     JSON,
     ForeignKey,
@@ -156,7 +156,7 @@ class IncompatibleExtraction(HTTPException):
 
 celery = Celery(
     "bookfactory",
-    include=["bookfactory.main", "bookfactory.audit_worker", "bookfactory.chapter_audits", "bookfactory.anchor_disclosure_worker"],
+    include=["bookfactory.main", "bookfactory.audit_worker", "bookfactory.chapter_audits", "bookfactory.anchor_disclosure_worker", "bookfactory.batch_disclosure_worker"],
     broker=os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
 )
 celery.conf.update(
@@ -1944,6 +1944,43 @@ def job_issues(id: str, db: Session = Depends(get_db)):
         raise HTTPException(409, "История замечаний повреждена или не подтверждена") from exc
 
 
+class BatchWriterAttestation(BaseModel):
+    fence_id: str = Field(min_length=1,max_length=36)
+    confirmed_stopped: StrictBool
+    attestation: str = Field(min_length=30,max_length=2000)
+
+
+@router.get('/jobs/{id}/batch-writer-recovery')
+def batch_writer_recovery(id: str, db: Session = Depends(get_db)):
+    from .batch_disclosure import BatchWriterFence, BatchWriterFenceRelease
+    run=find(db,id)
+    literature.project(db,run.project_id)
+    rows=db.scalars(select(BatchWriterFence).where(BatchWriterFence.run_id==id,
+        BatchWriterFence.project_id==run.project_id,
+        BatchWriterFence.status.in_(('running','unknown_remote_outcome')))).all()
+    if run.status!='unknown_remote_outcome' or len(rows)!=1 or run.fence not in (rows[0].fence,rows[0].fence+1):
+        return {'available':False}
+    release=db.scalar(select(BatchWriterFenceRelease).where(BatchWriterFenceRelease.fence_id==rows[0].id))
+    return {'available':True,'fence_id':rows[0].id,'attested':bool(release)}
+
+
+@router.post('/jobs/{id}/batch-writer-recovery')
+def batch_writer_attestation(id: str, body: BatchWriterAttestation, db: Session = Depends(get_db)):
+    from .batch_disclosure import BatchWriterFence, attest_stopped_writer
+    run=find(db,id)
+    literature.project(db,run.project_id,writable=True)
+    fence=db.get(BatchWriterFence,body.fence_id)
+    if not fence or fence.run_id!=run.id or fence.project_id!=run.project_id:
+        raise HTTPException(404,'Подтверждение для этого задания не найдено')
+    try:
+        release=attest_stopped_writer(db,fence.id,body.attestation,body.confirmed_stopped)
+        db.commit()
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(409,str(exc)) from exc
+    return {'fence_id':fence.id,'release_id':release.id,'status':'unknown_remote_outcome','retried':False}
+
+
 @router.post("/jobs/{id}/{action}")
 def action(
     id: str, action: Literal["pause", "resume", "cancel", "retry"], db: Session = Depends(get_db)
@@ -2032,7 +2069,7 @@ def action(
             ),
             True,
         )
-    if action == "pause" and status in {"queued", "running", "waiting_retry"}:
+    if action == "pause" and status in {"queued", "running", "waiting_retry", "waiting_disclosure"}:
         r.status = "pause_requested" if status == "running" else "paused_user"
     elif action == "resume" and reuse and status == "paused_review":
         from .review_reuse import safe_initial_resume
@@ -2827,6 +2864,7 @@ def execute(id):
     from . import scene_edit_provenance
     provisional_accepted = None
     campaign_call_snapshot = None
+    batch_call_context = None
     with SessionLocal.begin() as db, ExitStack() as scope:
         if db.get_bind().dialect.name == "postgresql":
             db.execute(sql_text("SELECT pg_advisory_xact_lock(681654112)"))
@@ -2894,6 +2932,37 @@ def execute(id):
                 r.status,r.error,r.lease = 'paused_review','История выполненных этапов не подтверждена',0
                 log(db,r)
                 return
+            from . import batch_disclosure
+            marker = r.routing['batch_draft']
+            if (batch_disclosure.WORKER_AVAILABLE and batch_disclosure.CONTEXT_TRANSFER_AVAILABLE
+                and r.stage == 0 and isinstance(marker,dict) and marker.get('cursor',0) > 0):
+                # Claim the same short barriers as the source/config triggers.
+                # The durable writer fence below keeps them effective after
+                # this transaction commits and until the provider returns.
+                from . import batch_source_guard
+                if not batch_source_guard.lock(db,r.project_id):
+                    return
+                try:
+                    intent = db.scalar(select(batch_disclosure.BatchDisclosureIntent).where(
+                        batch_disclosure.BatchDisclosureIntent.run_id == r.id))
+                    task = (db.scalar(select(batch_disclosure.BatchDisclosureTask).where(
+                        batch_disclosure.BatchDisclosureTask.intent_id == intent.id)) if intent else None)
+                    if intent is None:
+                        intent, task = batch_disclosure.prepare_review(db,r)
+                    if not task:
+                        raise ValueError('Не найдена проверка предыдущего черновика')
+                    if task.status in ('queued','running'):
+                        r.status,r.error,r.lease = 'waiting_disclosure','Проверяется контекст предыдущей сцены',0
+                        log(db,r)
+                        return
+                    if task.status != 'checked':
+                        raise ValueError('Проверка предыдущего черновика не подтверждена')
+                    batch_call_context = batch_disclosure.prepare_limited_context(db,r)
+                    r.routing = {**r.routing,'batch_limited_context':copy.deepcopy(batch_call_context)}
+                except (ValueError,TypeError,KeyError,AttributeError,HTTPException):
+                    r.status,r.error,r.lease = 'paused_stale','Не подтверждён контекст предыдущего черновика',0
+                    log(db,r)
+                    return
         from . import scene_resume
         resume_intent=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
         if resume_intent is not None:
@@ -2918,7 +2987,8 @@ def execute(id):
                 log(db,r)
                 return
             if (not scene_pipeline_intent.valid(db,r,pipeline_intent)
-                or not scene_pipeline_intent.valid_stage_cursor(r)):
+                or not scene_pipeline_intent.valid_stage_cursor(r,pipeline_intent.intent.get('initial_routing'))
+                or (r.routing.get('local_checkpoint_method') is not None and not scene_stage_evidence.ENABLED)):
                 r.status,r.error,r.lease = 'paused_stale','Не подтверждён снимок сценового конвейера',0
                 log(db,r)
                 return
@@ -3265,6 +3335,14 @@ def execute(id):
                 log(db,r)
                 return
         log(db, r)
+        if batch_call_context is not None:
+            from . import batch_disclosure
+            # Flush all prior guarded source writes before creating a marker;
+            # both changes commit atomically while the barriers are held.
+            db.flush()
+            db.add(batch_disclosure.BatchWriterFence(id=literature.uid(),project_id=r.project_id,
+                run_id=r.id,fence=fence,status='running'))
+            db.flush()
     retry_delay_seconds = None
     private_reuse = None
     try:
@@ -3286,9 +3364,22 @@ def execute(id):
             )
             with permit(maximum):
                 preview = PreviewBuffer(id, fence)
+                if batch_call_context is not None:
+                    # Incremental prose must not mutate the frozen source row.
+                    preview.add = lambda _text: None
                 call_source = pair_source if role in PAIRS else r.source
                 if role == "writer" and "writer_context" in r.routing:
                     call_source = {**r.source, "writer_context": r.routing["writer_context"]}
+                    if batch_call_context is not None:
+                        context = copy.deepcopy(call_source['writer_context'])
+                        context['previous_scene'] = {
+                            'scene_id': batch_call_context['source_scene_id'],
+                            'revision_id': batch_call_context['source_revision_id'],
+                            'text': ''.join(part['text'] for part in batch_call_context['sections']),
+                            'disclosure_proof': {key: batch_call_context[key] for key in ('method','task_id','snapshot_sha256')},
+                            'complete': batch_call_context['complete'],
+                        }
+                        call_source = {**call_source, 'writer_context': context}
                 if role == "quality_verifier":
                     from .lqe_independent import BLIND_REVIEW_METHOD
 
@@ -3359,6 +3450,35 @@ def execute(id):
         r = locked(db, id)
         if r.fence != fence or r.status not in {"running", "pause_requested", "cancel_requested"}:
             return
+        if batch_call_context is not None:
+            from . import batch_disclosure, batch_source_guard
+            if not batch_source_guard.lock(db,r.project_id):
+                return
+            writer_fence=db.scalar(select(batch_disclosure.BatchWriterFence).where(
+                batch_disclosure.BatchWriterFence.run_id==r.id,
+                batch_disclosure.BatchWriterFence.fence==fence).with_for_update(skip_locked=True))
+            if not writer_fence or writer_fence.project_id!=r.project_id or writer_fence.status!='running':
+                return
+            if error is not None:
+                writer_fence.status='unknown_remote_outcome'
+                r.status,r.error,r.lease='unknown_remote_outcome','unknown_remote_outcome',0
+                log(db,r)
+                return
+            # Once the response is known, clear the in-flight fence under the
+            # same transaction before applying any guarded source mutation.
+            writer_fence.status='completed'
+            db.flush()
+            try:
+                fresh = batch_disclosure.prepare_limited_context(db,r)
+                if fresh != batch_call_context or r.routing.get('batch_limited_context') != batch_call_context:
+                    raise ValueError('Контекст изменился во время вызова')
+            except (ValueError,TypeError,KeyError,AttributeError,HTTPException):
+                if error == 'unknown_remote_outcome':
+                    r.status,r.error,r.lease='unknown_remote_outcome','unknown_remote_outcome',0
+                else:
+                    r.status,r.error,r.lease='paused_stale','Контекст предыдущей сцены изменился; ответ не применён',0
+                log(db,r)
+                return
         if campaign_call_snapshot is not None:
             from .campaigns import Campaign, _require_campaign_route, _require_campaign_run_route
             campaign_id, original_config = campaign_call_snapshot
@@ -3418,7 +3538,9 @@ def execute(id):
                                 .with_for_update(skip_locked=True).execution_options(populate_existing=True))
             if project is None:
                 return
-            if project.status != 'active' or not scene_pipeline_intent.valid(db,r,pipeline_intent):
+            if (project.status != 'active' or not scene_pipeline_intent.valid(db,r,pipeline_intent)
+                or not scene_pipeline_intent.valid_stage_cursor(r,pipeline_intent.intent.get('initial_routing'))
+                or (r.routing.get('local_checkpoint_method') is not None and not scene_stage_evidence.ENABLED)):
                 r.status = 'unknown_remote_outcome' if error == 'unknown_remote_outcome' else 'paused_stale'
                 r.error = 'Проект архивирован или снимок запуска изменился до применения ответа'
                 r.lease = 0

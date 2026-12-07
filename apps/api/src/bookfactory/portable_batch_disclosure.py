@@ -7,7 +7,7 @@ from . import archive_evidence, batch_disclosure, literature, scene_disclosure
 METHOD = 'batch-disclosure-history-v1'
 
 
-def capture(intent, results, task=None, wires=None, release=None):
+def capture(intent, results, task=None, wires=None, release=None, writer_history=None):
     value = {'method':METHOD,'id':intent.id,'project_id':intent.project_id,'run_id':intent.run_id,
              'source_run_id':intent.source_run_id,'snapshot':copy.deepcopy(intent.snapshot),
              'snapshot_sha256':intent.snapshot_sha256,
@@ -16,6 +16,8 @@ def capture(intent, results, task=None, wires=None, release=None):
     if task is not None:
         from .portable_batch_dispatch import capture as capture_dispatch
         value['dispatch_history'] = capture_dispatch(task,wires or [],release)
+    if writer_history is not None:
+        value['writer_history']=copy.deepcopy(writer_history)
     return {'value':value,'sha256':literature.manifest_hash(value)}
 
 
@@ -23,8 +25,8 @@ def verify(bundle, project_id, revisions):
     if not isinstance(bundle,dict) or set(bundle) != {'value','sha256'} or not isinstance(bundle['value'],dict):
         raise ValueError('Повреждена история раскрытия пакетного черновика')
     value = bundle['value']
-    if (set(value) not in ({'method','id','project_id','run_id','source_run_id','snapshot','snapshot_sha256','results'},
-                          {'method','id','project_id','run_id','source_run_id','snapshot','snapshot_sha256','results','dispatch_history'})
+    required={'method','id','project_id','run_id','source_run_id','snapshot','snapshot_sha256','results'}
+    if (not required<=set(value) or set(value)-required-{'dispatch_history','writer_history'}
         or value['method'] != METHOD or value['project_id'] != project_id
         or any(not isinstance(value[k],str) or not value[k] for k in ('id','run_id','source_run_id'))
         or literature.manifest_hash(value) != bundle['sha256']
@@ -68,4 +70,11 @@ def verify(bundle, project_id, revisions):
     if 'dispatch_history' in value:
         from .portable_batch_dispatch import verify as verify_dispatch
         verify_dispatch(value['dispatch_history'],value,ordered)
+    if 'writer_history' in value:
+        from .portable_batch_writer import verify as verify_writer
+        history=value['writer_history']
+        status=history.get('value',{}).get('run_status') if isinstance(history,dict) and isinstance(history.get('value'),dict) else None
+        if 'dispatch_history' not in value or len(ordered)!=2:
+            raise ValueError('Нет двух проверок перед отправкой писателю')
+        verify_writer(history,project_id,value['run_id'],status)
     return {'status':'historical_unverified','can_disclose':False}

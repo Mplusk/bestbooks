@@ -71,3 +71,20 @@ def test_cursor_rejects_missing_duplicate_and_future_results_but_allows_retry():
     assert not scene_pipeline_intent.valid_stage_cursor(run)
     run.steps=original+[{'stage_index':2,'role':'style_reviewer','status':'succeeded'}]
     assert not scene_pipeline_intent.valid_stage_cursor(run)
+
+
+def test_dynamic_edge_requires_completed_editor_with_pending_result():
+    initial={'sequence':['editor']}
+    run=SimpleNamespace(routing={'sequence':['editor','regression_previous']},stage=1,
+                        steps=[{'stage_index':0,'role':'editor','status':'succeeded','regression':{'status':'PENDING'}}])
+    assert scene_pipeline_intent.valid_stage_cursor(run,initial)
+    run.steps[0]['regression']={'status':'REJECT'}
+    assert not scene_pipeline_intent.valid_stage_cursor(run,initial)
+    run.steps[0]['regression']=None
+    assert not scene_pipeline_intent.valid_stage_cursor(run,initial)
+
+
+def test_worker_rejects_cursor_past_last_node():
+    run=SimpleNamespace(routing={'sequence':['writer']},stage=1,
+                        steps=[{'stage_index':0,'role':'writer','status':'succeeded'}])
+    assert not scene_pipeline_intent.valid_stage_cursor(run)

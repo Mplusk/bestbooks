@@ -447,7 +447,7 @@ def values(obj, names):
 def remap_refs(value, ids, field=""):
     # Text can itself look like a UUID; only fields that actually carry
     # references and snapshot dictionary keys are eligible for remapping.
-    if field in {"archived_scene_inplace_resume", "archived_scene_resume_intent", "archived_story_event_bundle", "archived_fact_state_bundle", "archived_auto_fact_state_origin", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_batch_disclosure", "archived_scene_preflight", "archived_scene_pipeline_intent", "archived_scene_stage_evidence", "archived_chapter_audit_evidence", "archived_review_reuse_chain_intent"}:
+    if field in {"archived_literary_carry", "archived_scene_inplace_resume", "archived_scene_resume_intent", "archived_story_event_bundle", "archived_fact_state_bundle", "archived_auto_fact_state_origin", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_batch_disclosure", "archived_scene_preflight", "archived_scene_pipeline_intent", "archived_scene_stage_evidence", "archived_chapter_audit_evidence", "archived_review_reuse_chain_intent"}:
         # Original run IDs and hashes are evidence, not local references.
         return value
     if isinstance(value, str):
@@ -781,13 +781,6 @@ def require_no_archived_canonical_export(rows):
         raise HTTPException(409, "Экспорт архивных канонических пропусков пока не поддерживается")
 
 
-def require_no_batch_dispatch_export(tasks, wires, releases):
-    # This gate stays in place until the complete portable replay and database
-    # concurrency tests pass; tests may explicitly exercise the future path.
-    if tasks or wires or releases:
-        raise HTTPException(409, 'Экспорт истории отправки раскрытия ещё не поддерживается')
-
-
 @router.get("/projects/{project_id}/archive-export")
 def export_archive(
     project_id: str, db: Session = Depends(get_db), include_history_payload: bool = False,
@@ -808,8 +801,14 @@ def export_archive(
         AutoFactStateOrigin.commit_id.in_(select(CanonCommit.id).where(CanonCommit.project_id == project_id)),
     ))).all()
     include_evidence = include_evidence or db.get(archive_evidence.RestoredEvidence, project_id) is not None
-    from .batch_disclosure import BatchDisclosureIntent, BatchDisclosureResult, BatchDisclosureTask, BatchDisclosureWire, BatchDisclosureRelease
+    from .batch_disclosure import BatchDisclosureIntent, BatchDisclosureResult, BatchDisclosureTask, BatchDisclosureWire, BatchDisclosureRelease, BatchWriterFence, BatchWriterFenceRelease
     from .jobs import Run
+    writer_fences=db.scalars(select(BatchWriterFence).where(or_(
+        BatchWriterFence.project_id==project_id,
+        BatchWriterFence.run_id.in_(select(Run.id).where(Run.project_id==project_id)),
+    ))).all()
+    if writer_fences and not include_evidence:
+        raise HTTPException(409,'Для истории отправки текста нужен архив с доказательствами')
     disclosure_intents = db.scalars(select(BatchDisclosureIntent).where(or_(
         BatchDisclosureIntent.project_id == project_id,
         BatchDisclosureIntent.run_id.in_(select(Run.id).where(Run.project_id == project_id)),
@@ -825,7 +824,13 @@ def export_archive(
         BatchDisclosureWire.project_id == project_id,BatchDisclosureWire.task_id.in_(task_ids)))).all()
     dispatch_releases = db.scalars(select(BatchDisclosureRelease).where(or_(
         BatchDisclosureRelease.project_id == project_id,BatchDisclosureRelease.task_id.in_(task_ids)))).all()
-    require_no_batch_dispatch_export(dispatch_tasks,dispatch_wires,dispatch_releases)
+    if (dispatch_tasks or dispatch_wires or dispatch_releases) and not include_evidence:
+        raise HTTPException(409,'Для истории отправки раскрытия нужен архив с доказательствами')
+    if any(row.project_id!=project_id for row in writer_fences):
+        raise HTTPException(409,'История отправки текста относится к другому проекту')
+    intent_runs={row.run_id for row in disclosure_intents}
+    if any(row.run_id not in intent_runs for row in writer_fences):
+        raise HTTPException(409,'Не найдено намерение раскрытия для отправки текста')
     if (any(row.project_id != project_id or row.intent_id not in disclosure_ids for row in dispatch_tasks)
         or any(row.project_id != project_id or row.task_id not in task_ids for row in [*dispatch_wires,*dispatch_releases])):
         raise HTTPException(409,'История отправки относится к другому проекту')
@@ -1229,7 +1234,7 @@ def export_archive(
     try:
         history = [
             {"id": x.id, "kind": x.kind, "data": safe_data(x.kind, x.data,
-                include_history_payload or (include_evidence and x.kind in {"scene_inplace_resume", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "chapter_audit_evidence", "semantic_guard", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"}))}
+                include_history_payload or (include_evidence and x.kind in {"literary_carry", "scene_inplace_resume", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "chapter_audit_evidence", "semantic_guard", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"}))}
             for x in db.scalars(
                 select(ArchiveHistory).where(ArchiveHistory.project_id == project_id)
             ).all()
@@ -1262,6 +1267,21 @@ def export_archive(
     from .chapter_audits import ChapterAudit
     from .portable_chapter_audit import build as build_audit_evidence
     audit_ids = set(db.scalars(select(ChapterAudit.id).where(ChapterAudit.project_id == project_id)).all())
+    from .literary_carry_record import LiteraryCarryRecord
+    from .portable_literary_carry import capture as capture_literary_carry
+    carry_rows=db.scalars(select(LiteraryCarryRecord).where(or_(
+        LiteraryCarryRecord.project_id==project_id, LiteraryCarryRecord.audit_id.in_(audit_ids),
+        LiteraryCarryRecord.new_canon_head_id.in_([item.id for item in commits])))).all()
+    if (carry_rows or any(h['kind']=='literary_carry' for h in history)) and not include_evidence:
+        raise HTTPException(409,'Для истории литературного переноса нужен архив с доказательствами')
+    try:
+        for row in carry_rows:
+            if row.project_id!=project_id or row.audit_id not in audit_ids:
+                raise ValueError('Несогласованный проект литературного переноса')
+            history.append({'id':row.id,'kind':'literary_carry',
+                            'data':{'archived_literary_carry':capture_literary_carry(row)}})
+    except (ValueError,TypeError,KeyError,AttributeError) as exc:
+        raise HTTPException(409,'Нельзя перенести историю литературного доказательства') from exc
     audit_evidence = db.scalars(select(ChapterAuditEvidence).where(or_(
         ChapterAuditEvidence.project_id == project_id, ChapterAuditEvidence.audit_id.in_(audit_ids)
     )).order_by(ChapterAuditEvidence.id)).all()
@@ -1448,6 +1468,11 @@ def export_archive(
     potential = db.scalars(select(Run).where(Run.project_id == project_id)).all()
     from .scene_pipeline_intent import ScenePipelineIntent
     all_project_run_ids = {run.id for run in potential}
+    from .scene_pipeline_preflight import SceneLocalCheckpoint
+    local_checkpoints=db.scalars(select(SceneLocalCheckpoint).where(or_(SceneLocalCheckpoint.project_id==project_id,
+        SceneLocalCheckpoint.run_id.in_(all_project_run_ids)))).all()
+    if any(point.project_id!=project_id or point.run_id not in all_project_run_ids for point in local_checkpoints):
+        raise HTTPException(409,'Контрольная точка локального этапа не связана с проектом')
     # Never silently discard an experimental plan, dispatch, wire event or
     # response receipt while the portable proof package is unfinished.
     from .scene_stage_evidence import SceneStageEvidence, archive_receipt_lock
@@ -1459,13 +1484,15 @@ def export_archive(
     pipeline_intents = db.scalars(select(ScenePipelineIntent).where(or_(ScenePipelineIntent.project_id == project_id,
         ScenePipelineIntent.run_id.in_(all_project_run_ids))).order_by(ScenePipelineIntent.id)).all()
     local_ids = {row.run_id for row in pipeline_intents}
+    if any(point.run_id not in local_ids for point in local_checkpoints):
+        raise HTTPException(409,'Контрольная точка не связана с конвейером')
     # A missing immutable intent must never silently discard a recorded local node.
     marked_ids = {run.id for run in potential if isinstance(run.routing,dict)
                   and (run.routing.get('scene_pipeline') == 'local-preflight-v1'
                        or any(isinstance(step,dict) and step.get('role') == PREFLIGHT_ROLE for step in (run.steps or [])))}
     if marked_ids != local_ids:
         raise HTTPException(409,'Неполная история сценового конвейера')
-    if (stage_evidence or local_ids or any(h['kind'] in {'scene_preflight','scene_pipeline_intent','scene_stage_evidence'} for h in history)) and not include_evidence:
+    if (stage_evidence or local_checkpoints or local_ids or any(h['kind'] in {'scene_preflight','scene_pipeline_intent','scene_stage_evidence'} for h in history)) and not include_evidence:
         raise HTTPException(409, 'Для истории локальных проверок необходим архив с доказательствами')
     if local_ids:
         from .portable_scene_preflight import capture as capture_preflight
@@ -1575,8 +1602,18 @@ def export_archive(
                     for step in run.steps:
                         if isinstance(step,dict) and step.get('role') == PREFLIGHT_ROLE:
                             revision = db.get(Revision,step.get('revision_id'))
+                            points=[point for point in local_checkpoints if point.run_id==run.id
+                                    and point.stage_index==step.get('stage_index')]
+                            if len(points)>1: raise ValueError('Повторная контрольная точка локального этапа')
+                            initial=intent.intent.get('initial_routing',{}) if isinstance(intent.intent,dict) else {}
+                            if initial.get('local_checkpoint_method')=='scene-local-checkpoint-v1' and len(points)!=1:
+                                raise ValueError('Не найдена контрольная точка локального этапа')
                             history.append({'id':uid(),'kind':'scene_preflight',
-                                            'data':{'archived_scene_preflight':capture_preflight(run,step,revision,intent)}})
+                                            'data':{'archived_scene_preflight':capture_preflight(run,step,revision,intent,
+                                                                                               points[0] if points else None)}})
+                    if any(point.run_id==run.id and not any(isinstance(step,dict) and step.get('role')==PREFLIGHT_ROLE
+                            and step.get('stage_index')==point.stage_index for step in run.steps) for point in local_checkpoints):
+                        raise ValueError('Контрольная точка потеряла исходный локальный этап')
         except (OperationalError,ValueError,TypeError,KeyError,AttributeError) as exc:
             raise HTTPException(409, 'Нельзя перенести историю локальных проверок без потерь') from exc
     if any(row.project_id!=project_id or row.run_id not in local_ids for row in stage_evidence):
@@ -1633,14 +1670,32 @@ def export_archive(
                         raise ValueError('Отправка занята или ещё выполняется')
                     wires = list(db.scalars(select(BatchDisclosureWire).where(BatchDisclosureWire.task_id == task.id)
                         .with_for_update(skip_locked=True).execution_options(populate_existing=True)))
-                    releases = list(db.scalars(select(BatchDisclosureRelease).where(BatchDisclosureRelease.task_id == task.id)
+                    disclosure_release_rows = list(db.scalars(select(BatchDisclosureRelease).where(BatchDisclosureRelease.task_id == task.id)
                         .with_for_update(skip_locked=True).execution_options(populate_existing=True)))
                     if ({row.id for row in wires} != {row.id for row in dispatch_wires if row.task_id == task.id}
-                        or {row.id for row in releases} != {row.id for row in dispatch_releases if row.task_id == task.id}
-                        or len(releases)>1):
+                        or {row.id for row in disclosure_release_rows} != {row.id for row in dispatch_releases if row.task_id == task.id}
+                        or len(disclosure_release_rows)>1):
                         raise ValueError('История отправки занята или изменилась')
-                    release = releases[0] if releases else None
-                bundle = capture_batch_disclosure(intent,results,task,wires,release)
+                    release = disclosure_release_rows[0] if disclosure_release_rows else None
+                original_fences=[row for row in writer_fences if row.run_id==intent.run_id]
+                writer_history=None
+                if original_fences:
+                    from .portable_batch_writer import capture as capture_batch_writer
+                    fence_ids={row.id for row in original_fences}
+                    locked_fences=list(db.scalars(select(BatchWriterFence).where(BatchWriterFence.id.in_(fence_ids))
+                        .with_for_update(skip_locked=True).execution_options(populate_existing=True)))
+                    if {row.id for row in locked_fences}!=fence_ids:
+                        raise ValueError('История отправки писателя занята')
+                    writer_release_rows=list(db.scalars(select(BatchWriterFenceRelease).where(BatchWriterFenceRelease.fence_id.in_(fence_ids))
+                        .with_for_update(skip_locked=True).execution_options(populate_existing=True)))
+                    expected_release_ids=set(db.scalars(select(BatchWriterFenceRelease.id)
+                        .where(BatchWriterFenceRelease.fence_id.in_(fence_ids))))
+                    run=db.scalar(select(Run).where(Run.id==intent.run_id)
+                        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+                    if not run or run.project_id!=project_id or expected_release_ids!={row.id for row in writer_release_rows}:
+                        raise ValueError('История отправки писателя недоступна')
+                    writer_history=capture_batch_writer(run,locked_fences,writer_release_rows)
+                bundle = capture_batch_disclosure(intent,results,task,wires,release,writer_history)
                 history.append({'id':intent.id,'kind':'batch_disclosure','data':{'archived_batch_disclosure':bundle}})
         except (ValueError,TypeError,KeyError,AttributeError) as exc:
             raise HTTPException(409, 'Нельзя перенести историю раскрытия без подтверждённых данных') from exc
@@ -1986,7 +2041,7 @@ def export_archive(
             for x in historical_books
         ],
     )
-    if data.canon_fact_revision_links or data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"scene_inplace_resume", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "chapter_audit_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("fact_states") or r.coverage.get("approved_decision_ids") for r in data.validations):
+    if data.canon_fact_revision_links or data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"literary_carry", "scene_inplace_resume", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "chapter_audit_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("fact_states") or r.coverage.get("approved_decision_ids") for r in data.validations):
         try:
             validate_archive(data, allow_original_canon=include_evidence)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -2623,6 +2678,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
         "scene_pipeline_intent": {"archived_scene_pipeline_intent"},
         "scene_stage_evidence": {"archived_scene_stage_evidence"},
         "chapter_audit_evidence": {"archived_chapter_audit_evidence"},
+        "literary_carry": {"archived_literary_carry"},
         "auto_fact_state_origin": {"archived_auto_fact_state_origin"},
     }
     scene_stage_ids=set()
@@ -2720,6 +2776,18 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             if (len(targets) != 1 or targets[0].get('scene_id') != snap['target_source']['scene_id']
                 or targets[0].get('branch_id') != snap['branch_id'] or targets[0].get('operation') != 'write'):
                 raise ValueError('Не найдена история целевого запуска')
+            if 'writer_history' in value:
+                from .portable_batch_writer import verify as verify_batch_writer
+                verify_batch_writer(value['writer_history'],data.source_project_id,value['run_id'],targets[0].get('status'))
+                # The same run may be a completed pin or the historical
+                # unfinished run. Never accept contradictory outcome states.
+                candidates=[entry.get('run') for entry in entries if isinstance(entry,dict)
+                            and isinstance(entry.get('run'),dict) and entry['run'].get('id')==value['run_id']]
+                pending=campaign.get('unfinished_run')
+                if isinstance(pending,dict) and pending.get('id')==value['run_id']:
+                    candidates.append(pending)
+                if len(candidates)!=1 or candidates[0].get('status')!=targets[0].get('status'):
+                    raise ValueError('История кампании и исход писателя не совпадают')
         if history.kind == 'batch_warning':
             from .portable_batch_warnings import verify as verify_batch_warnings
             if not allow_original_canon or set(history.data) != {'archived_batch_warning'}:
@@ -3032,6 +3100,17 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                        if h.kind == 'scene_pipeline_intent' and h.id == bundle['intent_id']]
             if len(intents) != 1 or intents[0].get('run_id') != bundle['run_id']:
                 raise ValueError('Не найдено намерение локальной проверки')
+            initial_route=intents[0].get('intent',{}).get('initial_routing',{})
+            marker=initial_route.get('local_checkpoint_method') if isinstance(initial_route,dict) else None
+            if marker is not None and (marker!='scene-local-checkpoint-v1' or 'checkpoint' not in bundle):
+                raise ValueError('Не найдена контрольная точка локальной проверки')
+            if 'checkpoint' in bundle:
+                checkpoint_id=bundle['checkpoint']['id']
+                owners=[h for h in data.history if h.kind=='scene_preflight' and isinstance(h.data,dict)
+                        and isinstance(h.data.get('archived_scene_preflight'),dict)
+                        and isinstance(h.data['archived_scene_preflight'].get('checkpoint'),dict)
+                        and h.data['archived_scene_preflight']['checkpoint'].get('id')==checkpoint_id]
+                if len(owners)!=1: raise ValueError('Повторная контрольная точка локального этапа')
             initial=intents[0].get('intent',{}).get('initial_source')
             if record.get('source_snapshot') != initial:
                 # A preflight for a generated revision must be tied to the
@@ -3066,6 +3145,39 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
         if history.kind == 'chapter_audit':
             from .history import validate_audit_call_metadata
             validate_audit_call_metadata(history.data)
+        if history.kind == 'literary_carry':
+            from .portable_literary_carry import verify as verify_literary_carry
+            bundle=history.data.get('archived_literary_carry')
+            if not allow_original_canon or not isinstance(bundle,dict) or bundle.get('id')!=history.id:
+                raise ValueError('История литературного переноса требует исходных ID')
+            verify_literary_carry(bundle,data.source_project_id)
+            proof=bundle['proof']; old=commits.get(proof.get('old_canon_head_id'))
+            new=commits.get(proof.get('new_canon_head_id'))
+            source=commits.get(proof.get('source_commit_id'))
+            links=[link for link in data.canon_fact_revision_links if link.id==proof.get('fact_link_id')]
+            audits=[h.data for h in data.history if h.kind=='chapter_audit'
+                    and h.data.get('origin_ref')==bundle['audit_id']]
+            pair_ref=proof['semantic_pair']
+            pairs=[h.data.get('archived_semantic_pair') for h in data.history if h.kind=='semantic_pair'
+                   and h.id==pair_ref['task_id'] and isinstance(h.data.get('archived_semantic_pair'),dict)]
+            pair_snapshot=pairs[0].get('snapshot',{}) if len(pairs)==1 else {}
+            pair_source=pair_snapshot.get('fact_review_source',{}) if isinstance(pair_snapshot,dict) else {}
+            if (not old or not new or not source or new.parent_id!=old.id
+                or len(links)!=1 or len(audits)!=1 or len(pairs)!=1
+                or pairs[0].get('snapshot_hash')!=pair_ref['snapshot_hash']
+                or manifest_hash(pairs[0].get('result'))!=pair_ref['result_hash']
+                or not isinstance(pair_source,dict) or pair_source.get('method')!='semantic-fact-no-difference-v1'
+                or pair_source.get('before_revision_id')!=proof.get('before_revision_id')
+                or pair_source.get('after_revision_id')!=proof.get('after_revision_id')
+                or pair_source.get('before_report_id')!=links[0].before_report_id
+                or pair_source.get('after_report_id')!=links[0].after_report_id
+                or audits[0].get('chapter_id')!=proof.get('chapter_id')
+                or new.scene_id!=proof.get('changed_scene_id') or new.revision_id!=proof.get('after_revision_id')
+                or source.revision_id!=proof.get('before_revision_id')
+                or links[0].scene_id!=new.scene_id or links[0].before_revision_id!=source.revision_id
+                or links[0].after_revision_id!=new.revision_id
+                or pairs[0].get('scene_id')!=new.scene_id):
+                raise ValueError('Литературное доказательство не связано с историей проекта')
         if history.kind == 'chapter_audit_evidence':
             from .portable_chapter_audit import verify as verify_audit_evidence
             if not allow_original_canon or set(history.data) != {'archived_chapter_audit_evidence'}:

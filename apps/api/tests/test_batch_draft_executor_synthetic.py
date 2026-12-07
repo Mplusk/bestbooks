@@ -17,8 +17,8 @@ from test_campaigns import client  # noqa: F401
                                      'quality_unsafe', 'resume_review', 'resume_user', 'resume_process', 'resume_provider',
                                      'archive_cancel', 'archive_cancel_pending', 'archive_stale',
                                      'archive_cancel_inflight', 'archive_cancel_unknown', 'archive_cancel_lease',
-                                     'archive_disclosure'])
-def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkeypatch, tmp_path, scenario):
+                                         'archive_disclosure', 'continuity', 'continuity_soft', 'continuity_hard'])
+def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkeypatch, tmp_path, scenario, real_pg_guard=False):
     monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', True)
     monkeypatch.setattr(jobs, 'SessionLocal', client.factory)
     monkeypatch.setattr(jobs, 'heartbeat', lambda *_: nullcontext())
@@ -78,10 +78,15 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
                 result = json.dumps({'spelling': 'CLEAR', 'punctuation': 'CLEAR', 'contradictions': 'CLEAR',
                     'coverage': [{'criterion': k, 'status': 'CHECKED', 'quote': text, 'reason': 'Тест'} for k in KEYS],
                     'findings': findings}, ensure_ascii=False)
+            elif 'sections' in schema['properties']:
+                sections=json.loads(payload)['sections']
+                result=json.dumps({'status':'PASS','sections':[{'id':item['id'],'status':'PASS','reason':'Тест'}
+                                                              for item in sections]},ensure_ascii=False)
             else:
                 value = {'findings': [], 'summary': 'Тест'}
-                if model == 'synthetic-style_reviewer' and scenario in {'soft', 'hard', 'stale', 'tampered'}:
-                    value['findings'] = [{'severity': 'minor', 'category': 'CONTINUITY' if scenario == 'hard' else 'STYLE',
+                if model == 'synthetic-style_reviewer' and (scenario in {'soft', 'hard', 'stale', 'tampered','continuity_soft'}
+                    or (scenario=='continuity_hard' and index==1)):
+                    value['findings'] = [{'severity': 'minor', 'category': 'CONTINUITY' if scenario in {'hard','continuity_hard'} else 'STYLE',
                                           'quote': text, 'message': 'Проверить ритм', 'suggestion': 'Рассмотреть формулировку'}]
                 if 'plan_compliance' in schema['properties']:
                     value.update(plan_compliance={'status': 'PASS', 'reason': 'Тест', 'quote': text},
@@ -115,7 +120,7 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
         db.add(providers.Profile(scope='workspace', preset='custom', bindings={
             role: {k: v for k, v in binding.items() if k != 'provider'} for role, binding in bindings.items()}))
         pov = None
-        if scenario == 'archive_disclosure':
+        if scenario in {'archive_disclosure','continuity','continuity_soft','continuity_hard'}:
             pov = semantic.Entity(id=literature.uid(),project_id=project['id'],kind='character',name='Кот',aliases=[])
             db.add(pov); db.flush()
         for i, scene in enumerate(scenes):
@@ -256,6 +261,67 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
             campaigns.tick_campaigns(db)
         campaign = client.get('/api/v1/campaigns/' + response.json()['id']).json()
         assert campaign['status'] == 'running', campaign
+        if scenario in {'continuity','continuity_soft','continuity_hard'} and index == 1:
+            from bookfactory import batch_disclosure, batch_disclosure_worker, scene_disclosure, dispatcher, db as db_module
+            from bookfactory import batch_source_guard
+            monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',True)
+            monkeypatch.setattr(batch_disclosure,'CONTEXT_TRANSFER_AVAILABLE',True)
+            # SQLite has no database triggers; positive test only, never provider evidence.
+            if not real_pg_guard:
+                monkeypatch.setattr(batch_source_guard,'lock',lambda *_,**__: True)
+            route=[{'connection_id':bindings[role]['connection_id'],'provider':bindings[role]['provider'],
+                    'model':bindings[role]['model'],'family':'test','credential_generation':1}
+                   for role in ('continuity_reviewer','style_reviewer')]
+            monkeypatch.setattr(scene_disclosure,'freeze_routes',lambda *_: route)
+            monkeypatch.setattr(providers,'lock_model_catalogs',lambda *_: None)
+            monkeypatch.setattr(providers,'get_binding',lambda _db,b: (
+                SimpleNamespace(id=b['connection_id'],provider=b['provider'],generation=1,managed=False),
+                SimpleNamespace(model=b['model']), 'test'))
+            monkeypatch.setattr(providers,'adapter',lambda _connection: Transport())
+            monkeypatch.setattr(capabilities,'generation_limits',lambda *args,**kwargs:(64000,8000))
+            real_validate=scene_disclosure.validate_result
+            def validate_test_transport(s,b,r):
+                assert r['transport']=='test'
+                return real_validate(s,b,{**r,'transport':'provider'})
+            monkeypatch.setattr(scene_disclosure,'validate_result',validate_test_transport)
+            monkeypatch.setattr(dispatcher,'SessionLocal',client.factory)
+            monkeypatch.setattr(db_module,'SessionLocal',client.factory)
+            monkeypatch.setattr(jobs.execute,'apply_async',lambda **_kwargs: None)
+            monkeypatch.setattr(batch_disclosure_worker.run,'apply_async',lambda **_kwargs: None)
+            observed=[]; actual_call=jobs.call
+            def observe(binding,connection,role,source,*args,**kwargs):
+                if role=='writer':
+                    observed.append(copy.deepcopy(source.get('writer_context')))
+                    if real_pg_guard:
+                        from sqlalchemy import text as sql_text
+                        from sqlalchemy.exc import DBAPIError
+                        with client.factory.begin() as probe:
+                            # The marker is committed before the fake network
+                            # call. Both competing writes must be rejected.
+                            with pytest.raises(DBAPIError):
+                                with probe.begin_nested():
+                                    probe.execute(sql_text('UPDATE literature_projects SET title=:x WHERE id=:id'),
+                                                  {'x':'forbidden-in-flight','id':project['id']})
+                            with pytest.raises(DBAPIError):
+                                with probe.begin_nested():
+                                    probe.execute(sql_text('UPDATE provider_connections SET generation=generation+1 WHERE id=:id'),
+                                                  {'id':binding['connection_id']})
+                return actual_call(binding,connection,role,source,*args,**kwargs)
+            monkeypatch.setattr(jobs,'call',observe)
+            jobs.execute.run(campaign['job_id'])
+            with client.factory() as db:
+                run=db.get(jobs.Run,campaign['job_id'])
+                assert run.status=='waiting_disclosure',run.error
+                task=db.scalar(select(batch_disclosure.BatchDisclosureTask))
+                assert task and task.status=='queued'
+                task_id=task.id
+            batch_disclosure_worker.run(task_id)
+            batch_disclosure_worker.run(task_id)
+            with client.factory() as db:
+                assert db.get(batch_disclosure.BatchDisclosureTask,task_id).status=='checked'
+                assert len(db.scalars(select(batch_disclosure.BatchDisclosureWire)).all())==4
+            dispatcher.dispatch()
+            with client.factory() as db: assert db.get(jobs.Run,campaign['job_id']).status=='queued'
         if scenario == 'archive_disclosure' and index == 1:
             from bookfactory import batch_disclosure, scene_disclosure
             with client.factory.begin() as db:
@@ -297,10 +363,7 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
                         data_sha256=literature.manifest_hash(receipt)))
             assert client.post('/api/v1/campaigns/' + response.json()['id'] + '/cancel').status_code == 200
             with client.factory() as db: campaigns.tick_campaigns(db)
-            assert client.get(base + '/archive-export?include_evidence=true').status_code == 409
-            # Only the synthetic test bypasses the production export gate.
-            from bookfactory import archive_full
-            monkeypatch.setattr(archive_full,'require_no_batch_dispatch_export',lambda *_: None)
+            assert client.get(base + '/archive-export?include_evidence=true').status_code == 200
             with client.factory.begin() as db:
                 db.get(batch_disclosure.BatchDisclosureTask,task.id).status='running'
             assert client.get(base + '/archive-export?include_evidence=true').status_code == 409
@@ -374,12 +437,19 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
                     break
         with client.factory() as db:
             run = db.get(jobs.Run, campaign['job_id'])
-            if scenario == 'hard':
+            if scenario == 'hard' or (scenario=='continuity_hard' and index==1):
                 assert run.status == 'paused_review', (run.status, run.error)
                 assert all(s.get('transport') in (None, 'test') for s in run.steps)
                 break
             assert run.status == 'succeeded', (run.status, run.error, [(s.get('role'), s.get('status')) for s in run.steps])
             assert all(s.get('transport') in (None, 'test') for s in run.steps)
+            if scenario in {'continuity','continuity_soft'} and index==1:
+                assert len(observed)==1
+                assert observed[0]['previous_scene']['text']==text
+                assert observed[0]['previous_scene']['disclosure_proof']['task_id']==task_id
+                fences = db.scalars(select(batch_disclosure.BatchWriterFence).where(
+                    batch_disclosure.BatchWriterFence.run_id==run.id)).all()
+                assert len(fences)==1 and fences[0].status=='completed' and fences[0].fence==1
             from bookfactory.batch_draft_guard import completed_draft_pin
             with monkeypatch.context() as original_gate:
                 original_gate.setattr(literature, 'scene_step_identity', actual_identity)
@@ -512,11 +582,11 @@ with Session(create_engine("sqlite:///" + sys.argv[1])) as db:
                 assert db.scalar(select(func.count()).select_from(branches.CanonCommit)) == before_commits
                 assert [db.get(branches.BranchHead, (branch['id'], s['id'])).accepted_revision_id for s in scenes] == before_accepted
             return
-    if scenario == 'hard':
+    if scenario in {'hard','continuity_hard'}:
         with client.factory() as db:
             campaigns.tick_campaigns(db)
         campaign = client.get('/api/v1/campaigns/' + response.json()['id']).json()
-        assert campaign['status'] == 'paused_review' and campaign['cursor'] == 0
+        assert campaign['status'] == 'paused_review' and campaign['cursor'] == (1 if scenario=='continuity_hard' else 0)
         assert not campaign['soft_warnings']
         before_calls = len(calls)
         assert client.post('/api/v1/campaigns/' + response.json()['id'] + '/resume').status_code == 409
@@ -524,7 +594,7 @@ with Session(create_engine("sqlite:///" + sys.argv[1])) as db:
     else:
         assert campaign['status'] == 'needs_audit'
         warnings = campaign['soft_warnings']
-        assert len(warnings) == (2 if scenario == 'soft' else 4 if scenario == 'quality_soft' else 0)
+        assert len(warnings) == (2 if scenario in {'soft','continuity_soft'} else 4 if scenario == 'quality_soft' else 0)
         if warnings:
             if scenario == 'quality_soft':
                 assert [w['scene_id'] for w in warnings] == [s['id'] for s in scenes for _ in range(2)]
@@ -534,6 +604,53 @@ with Session(create_engine("sqlite:///" + sys.argv[1])) as db:
                 assert [w['scene_id'] for w in warnings] == [s['id'] for s in scenes]
                 assert all(w['quote'] == text and w['message'] == 'Проверить ритм' for w in warnings)
     assert calls
+    if scenario == 'continuity':
+        import io, zipfile
+        from test_restore_original_ids import client_for, post_archive
+        from bookfactory.archive_full import Archive, validate_archive
+        archive=client.get(base + '/archive-export?include_evidence=true')
+        assert archive.status_code==200,archive.text
+        with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+            data=json.loads(zipped.read('project.json'))
+        row=next(h for h in data['history'] if h['kind']=='batch_disclosure')
+        bundle=row['data']['archived_batch_disclosure']
+        writer=bundle['value']['writer_history']
+        assert writer['value']['fences'][0]['status']=='completed'
+        broken=copy.deepcopy(data)
+        bad=next(h for h in broken['history'] if h['kind']=='batch_disclosure')['data']['archived_batch_disclosure']
+        bad_writer=bad['value']['writer_history']
+        bad_writer['value']['fences'][0]['run_id']='another-run'
+        bad_writer['sha256']=literature.manifest_hash(bad_writer['value'])
+        bad['sha256']=literature.manifest_hash(bad['value'])
+        with pytest.raises(ValueError):
+            validate_archive(Archive.model_validate(broken),allow_original_canon=True)
+        broken=copy.deepcopy(data)
+        bad=next(h for h in broken['history'] if h['kind']=='batch_disclosure')['data']['archived_batch_disclosure']
+        bad_writer=bad['value']['writer_history']; value=bad_writer['value']
+        value['run_status']='unknown_remote_outcome'; value['fences'][0]['status']='unknown_remote_outcome'
+        value['releases']=[{'id':'synthetic-release','fence_id':value['fences'][0]['id'],
+                            'attestation':'Operator verified the external worker is permanently stopped.'}]
+        bad_writer['sha256']=literature.manifest_hash(value); bad['sha256']=literature.manifest_hash(bad['value'])
+        target=next(h for h in broken['history'] if h['kind']=='run' and h['data'].get('origin_ref')==value['run_id'])
+        target['data']['status']='unknown_remote_outcome'
+        with pytest.raises(ValueError):
+            validate_archive(Archive.model_validate(broken),allow_original_canon=True)
+        restored,engine=client_for(tmp_path/'batch-writer-inert.db')
+        try:
+            response=post_archive(restored,archive.content)
+            assert response.status_code==201,response.text
+            from sqlalchemy.orm import Session
+            with Session(engine) as db:
+                assert db.scalar(select(batch_disclosure.BatchWriterFence.id)) is None
+                assert db.scalar(select(batch_disclosure.BatchDisclosureTask.id)) is None
+            again=restored.get(base+'/archive-export?include_evidence=true')
+            assert again.status_code==200,again.text
+            with zipfile.ZipFile(io.BytesIO(again.content)) as zipped:
+                again_data=json.loads(zipped.read('project.json'))
+            same=next(h for h in again_data['history'] if h['kind']=='batch_disclosure')['data']['archived_batch_disclosure']
+            assert same['value']['writer_history']==writer
+        finally:
+            restored.close(); engine.dispose()
     with client.factory() as db:
         assert db.scalar(select(func.count()).select_from(branches.CanonCommit)) == before_commits
         assert [db.get(branches.BranchHead, (branch['id'], s['id'])).accepted_revision_id for s in scenes] == before_accepted

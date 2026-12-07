@@ -315,6 +315,46 @@ def test_link_preserves_fact_and_archive_restores_inert_evidence(site, monkeypat
         assert db.get(branches.CanonCommit,state_extra['commit_id']).auto_state_fact_ids==[state_fact.id]
     checkpoint_run=add_checkpoint(factory,project,following['id'],monkeypatch)
     reused=add_reused_extractor(client,factory,project,book,monkeypatch)
+    carry_id=None
+    if not automatic:
+        # Structural archive test only: these are synthetic summaries, not
+        # real model receipts and never an authorization to reuse a check.
+        from bookfactory import campaigns
+        from bookfactory.chapter_audits import ChapterAudit
+        from bookfactory.literary_carry_record import LiteraryCarryRecord
+        from bookfactory.history import ArchiveHistory
+        from bookfactory import semantic_pair_archive
+        monkeypatch.setattr(semantic_pair_archive,'verify_package',lambda *_:True)
+        chapter=client.post(P+f'/projects/{project}/books/{book}/chapters',json={'title':'Соседняя глава'}).json()
+        with factory.begin() as db:
+            audit=ChapterAudit(id=literature.uid(),project_id=project,chapter_id=chapter['id'],branch_id=branch.id,
+                status='PASS',binding={'provider':'ollama','model':'synthetic'},manifest={},manifest_sha256='0'*64)
+            db.add(audit); db.flush()
+            pair_id=literature.uid()
+            old_revision=db.get(literature.Revision,scene['revision_id']); new_revision=db.get(literature.Revision,updated['revision_id'])
+            import hashlib
+            pair_result={'status':'synthetic','transport':'test'}
+            pair_source={'method':'semantic-fact-no-difference-v1','before_revision_id':old_revision.id,
+                'after_revision_id':new_revision.id,'before_report_id':old_report_id,'after_report_id':new_report_id}
+            pair_bundles=[{'report':{'id':rid},'proposals':[{key:deepcopy(getattr(db.get(literature.Fact,fid),key))
+                for key in semantic_guard_bundle.FACT_FIELDS}]} for rid,fid in ((old_report_id,old_ids[0]),(new_report_id,new_ids[0]))]
+            pair={'id':pair_id,'project_id':project,'scene_id':scene['id'],'snapshot_hash':'synthetic-hash',
+                'result':pair_result,'snapshot':{'branch_id':None,'before_revision_id':old_revision.id,
+                    'after_revision_id':new_revision.id,'before_text':old_revision.text,'after_text':new_revision.text,
+                    'before_sha256':old_revision.sha256,'after_sha256':new_revision.sha256,
+                    'before_raw_sha256':hashlib.sha256(old_revision.text.encode()).hexdigest(),
+                    'after_raw_sha256':hashlib.sha256(new_revision.text.encode()).hexdigest(),
+                    'fact_review_source':pair_source,'fact_review_bundles':pair_bundles}}
+            db.add(ArchiveHistory(id=pair_id,project_id=project,kind='semantic_pair',data={'archived_semantic_pair':pair}))
+            proof={'version':'live-neighbor-literary-proof-v1','project_id':project,'audit_id':audit.id,
+                'chapter_id':chapter['id'],'changed_scene_id':scene['id'],'old_canon_head_id':commit_id,
+                'new_canon_head_id':latest_head,'source_commit_id':commit_id,
+                'before_revision_id':scene['revision_id'],'after_revision_id':updated['revision_id'],
+                'fact_link_id':saved_id,'live_audit':{'transport':'test'},'can_reuse_checks':False,
+                'semantic_pair':{'task_id':pair_id,'snapshot_hash':'synthetic-hash','result_hash':literature.manifest_hash(pair_result)}}
+            carry=LiteraryCarryRecord(id=literature.uid(),project_id=project,audit_id=audit.id,
+                new_canon_head_id=latest_head,proof=proof,proof_hash=literature.manifest_hash(proof))
+            db.add(carry); carry_id=carry.id
     export = P+f'/projects/{project}/archive-export'
     assert client.get(export).status_code == 409
     archive = client.get(export+'?include_evidence=true')
@@ -323,6 +363,23 @@ def test_link_preserves_fact_and_archive_restores_inert_evidence(site, monkeypat
         imported = archive_full.Archive.model_validate_json(zipped.read('project.json'))
     assert any(h.kind=='auto_fact_state_origin' for h in imported.history)
     assert any(h.kind=='stage_attempt' for h in imported.history)
+    if carry_id:
+        carry=next(h.data['archived_literary_carry'] for h in imported.history if h.kind=='literary_carry')
+        assert carry['id']==carry_id and carry['proof']['can_reuse_checks'] is False
+        altered=imported.model_copy(deep=True)
+        evidence=next(h.data['archived_literary_carry'] for h in altered.history if h.kind=='literary_carry')
+        evidence['proof']['new_canon_head_id']='forged'
+        evidence['proof_hash']=literature.manifest_hash(evidence['proof'])
+        with pytest.raises(ValueError): archive_full.validate_archive(altered,allow_original_canon=True)
+        altered=imported.model_copy(deep=True)
+        evidence=next(h.data['archived_literary_carry'] for h in altered.history if h.kind=='literary_carry')
+        evidence['project_id']=evidence['proof']['project_id']='other-project'
+        evidence['proof_hash']=literature.manifest_hash(evidence['proof'])
+        with pytest.raises(ValueError): archive_full.validate_archive(altered,allow_original_canon=True)
+        altered=imported.model_copy(deep=True)
+        altered.history=[entry for entry in altered.history if entry.kind!='semantic_pair']
+        with pytest.raises(ValueError,match='Литературное доказательство не связано'):
+            archive_full.validate_archive(altered,allow_original_canon=True)
     reused_report=next(r for r in imported.validations if r.id==reused['report_id'])
     reused_bundle=reused_report.coverage['archived_story_event_bundle']
     assert reused_bundle['format']=='story-event-reused-extractor-v2'
@@ -335,7 +392,7 @@ def test_link_preserves_fact_and_archive_restores_inert_evidence(site, monkeypat
         archive_full.validate_archive(forged, allow_original_canon=True)
     removed = imported.model_copy(deep=True)
     removed.canon_fact_revision_links = []
-    with pytest.raises(ValueError,match='нет подтверждённой связи'):
+    with pytest.raises(ValueError,match='нет подтверждённой связи|Литературное доказательство не связано'):
         archive_full.validate_archive(removed, allow_original_canon=True)
     missing_state=imported.model_copy(deep=True)
     missing_state.history=[h for h in missing_state.history if h.kind!='auto_fact_state_origin']
@@ -352,7 +409,7 @@ def test_link_preserves_fact_and_archive_restores_inert_evidence(site, monkeypat
     without_predecessor = imported.model_copy(deep=True)
     without_predecessor.canon_fact_revision_links = [link for link in without_predecessor.canon_fact_revision_links
         if link.evidence.get('version') == 'canon-fact-correspondence-v2']
-    with pytest.raises(ValueError,match='предшествующая связь'):
+    with pytest.raises(ValueError,match='предшествующая связь|Литературное доказательство не связано'):
         archive_full.validate_archive(without_predecessor,allow_original_canon=True)
     cycled = imported.model_copy(deep=True)
     v2 = next(link for link in cycled.canon_fact_revision_links
@@ -377,6 +434,11 @@ def test_link_preserves_fact_and_archive_restores_inert_evidence(site, monkeypat
             assert db.scalars(select(AutoFactStateOrigin.id)).all() == []
             from bookfactory.stage_checkpoints import StageCheckpoint
             assert db.scalars(select(StageCheckpoint.id)).all() == []
+            if carry_id:
+                from bookfactory.literary_carry_record import LiteraryCarryRecord
+                from bookfactory.history import ArchiveHistory
+                assert db.get(LiteraryCarryRecord,carry_id) is None
+                assert db.get(ArchiveHistory,carry_id).kind=='literary_carry'
             assert db.get(literature.Scene,scene['id']).accepted_revision_id == repeat['revision_id']
         with Session(engine) as db, db.begin():
             db.get(literature.Project,project).restored_unverified = False

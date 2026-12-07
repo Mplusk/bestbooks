@@ -87,7 +87,7 @@ def valid_stage_extensions(initial, routing, kind):
     return True
 
 
-def valid_stage_cursor(run):
+def valid_stage_cursor(run, initial_routing=None):
     """Reject skipped, duplicated and out-of-order completed executable nodes.
 
     This verifies the structural prefix only; provenance of every response is
@@ -95,8 +95,9 @@ def valid_stage_cursor(run):
     """
     if not isinstance(run.routing,dict) or not isinstance(run.steps,list): return False
     seq=run.routing.get('sequence')
-    if not isinstance(seq,list) or type(run.stage) is not int or not 0<=run.stage<=len(seq): return False
+    if not isinstance(seq,list) or type(run.stage) is not int or not 0<=run.stage<len(seq): return False
     successes=[0]*len(seq)
+    completed={}
     last=-1
     for record in run.steps:
         if not isinstance(record,dict): return False
@@ -109,12 +110,34 @@ def valid_stage_cursor(run):
         if record.get('status') in {'succeeded','reused'}:
             if index>=run.stage: return False
             successes[index]+=1
-    return all(value==1 for value in successes[:run.stage])
+            completed[index]=record
+    if not all(value==1 for value in successes[:run.stage]): return False
+    if initial_routing is not None:
+        original=initial_routing.get('sequence') if isinstance(initial_routing,dict) else None
+        if not isinstance(original,list): return False
+        for index in range(len(original),len(seq)):
+            role=seq[index]
+            if role not in {'editor','regression_previous','regression_original',ROLE}: continue
+            previous=completed.get(index-1)
+            if not previous: return False
+            regression=previous.get('regression')
+            if role=='editor' and previous.get('role')!='quality_verifier': return False
+            if role in {'regression_previous','regression_original'}:
+                expected='editor' if role=='regression_previous' else 'regression_previous'
+                if previous.get('role')!=expected or not isinstance(regression,dict) or regression.get('status')!='PENDING': return False
+            if role==ROLE:
+                if (previous.get('role') not in {'regression_previous','regression_original'}
+                    or not isinstance(regression,dict) or regression.get('status')!='PASS'
+                    or not previous.get('result_revision_id')): return False
+    return True
 
 
 def attach(db: Session, run):
     if run.routing.get('scene_pipeline') != METHOD or not non_google_routes(run.routing):
         raise ValueError('Некорректный конвейер')
+    from . import scene_stage_evidence
+    if scene_stage_evidence.ENABLED:
+        run.routing={**run.routing,'local_checkpoint_method':'scene-local-checkpoint-v1'}
     value={'method':METHOD,'project_id':run.project_id,'scene_id':run.scene_id,'run_id':run.id,
            'body_hash':run.body_hash,'initial_source':copy.deepcopy(run.source),
            'initial_routing':copy.deepcopy(run.routing), 'source_hash':literature.manifest_hash(run.source),
@@ -139,7 +162,7 @@ def valid(db: Session, run, intent=None):
             or initial.get('scene_pipeline') != METHOD or run.routing.get('scene_pipeline') != METHOD
             or not isinstance(initial.get('sequence'),list) or not isinstance(run.routing.get('sequence'),list)
             or not valid_stage_extensions(initial,run.routing,run.kind)
-            or any(initial.get(key) != run.routing.get(key) for key in ('bindings','configuration','preset','sources','software_version'))
+            or any(initial.get(key) != run.routing.get(key) for key in ('bindings','configuration','preset','sources','software_version','local_checkpoint_method'))
             or not non_google_routes(run.routing)):
             return False
         return True

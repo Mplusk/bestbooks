@@ -25,6 +25,8 @@ erDiagram
     batch_disclosure_results
     batch_disclosure_tasks
     batch_disclosure_wires
+    batch_writer_fence_releases
+    batch_writer_fences
     canon_change_requests
     canon_fact_revision_links
     canon_revalidations
@@ -42,6 +44,7 @@ erDiagram
     issue_records
     issue_runs
     issue_source_links
+    literary_carry_records
     literary_decisions
     literary_diagnostics
     literature_book_audits
@@ -78,6 +81,7 @@ erDiagram
     routing_revisions
     scene_disclosure_tasks
     scene_inplace_resume_decisions
+    scene_local_checkpoints
     scene_pipeline_intents
     scene_resume_intents
     scene_stage_evidence
@@ -165,6 +169,9 @@ erDiagram
     literature_projects ||--o{ batch_disclosure_tasks : "project_id"
     literature_projects ||--o{ batch_disclosure_wires : "project_id"
     batch_disclosure_tasks ||--o{ batch_disclosure_wires : "task_id"
+    batch_writer_fences ||--o{ batch_writer_fence_releases : "fence_id"
+    literature_projects ||--o{ batch_writer_fences : "project_id"
+    editorial_runs ||--o{ batch_writer_fences : "run_id"
     literature_facts |o--o{ canon_change_requests : "old_id"
     literature_projects ||--o{ canon_change_requests : "project_id"
     literature_facts |o--o{ canon_change_requests : "proposed_id"
@@ -221,6 +228,9 @@ erDiagram
     editorial_runs ||--o{ issue_runs : "run_id"
     issue_records ||--o{ issue_source_links : "issue_id"
     literature_revisions ||--o{ issue_source_links : "revision_id"
+    literature_chapter_audits ||--o{ literary_carry_records : "audit_id"
+    literature_canon_commits ||--o{ literary_carry_records : "new_canon_head_id"
+    literature_projects ||--o{ literary_carry_records : "project_id"
     literature_revisions |o--o{ literary_decisions : "result_id"
     literature_revisions ||--o{ literary_decisions : "revision_id"
     editorial_runs ||--o{ literary_decisions : "run_id"
@@ -290,6 +300,8 @@ erDiagram
     literature_scenes ||--o{ scene_disclosure_tasks : "target_scene_id"
     literature_projects ||--o{ scene_inplace_resume_decisions : "project_id"
     editorial_runs ||--o{ scene_inplace_resume_decisions : "run_id"
+    literature_projects ||--o{ scene_local_checkpoints : "project_id"
+    editorial_runs ||--o{ scene_local_checkpoints : "run_id"
     literature_projects ||--o{ scene_pipeline_intents : "project_id"
     editorial_runs ||--o{ scene_pipeline_intents : "run_id"
     editorial_runs ||--o{ scene_resume_intents : "origin_run_id"
@@ -574,6 +586,24 @@ erDiagram
 | `data` | JSON | нет | — |
 | `data_sha256` | VARCHAR(64) | нет | — |
 
+## batch_writer_fence_releases
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `fence_id` | VARCHAR(36) | нет | batch_writer_fences.id |
+| `attestation` | VARCHAR(2000) | нет | — |
+
+## batch_writer_fences
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `fence` | INTEGER | нет | — |
+| `status` | VARCHAR(32) | нет | — |
+
 ## canon_change_requests
 
 | Столбец | Тип | NULL | Ключ или ссылка |
@@ -826,6 +856,17 @@ erDiagram
 | `position` | INTEGER | нет | — |
 | `link` | JSON | нет | — |
 
+## literary_carry_records
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `audit_id` | VARCHAR(36) | нет | literature_chapter_audits.id |
+| `new_canon_head_id` | VARCHAR(36) | нет | literature_canon_commits.id |
+| `proof` | JSON | нет | — |
+| `proof_hash` | VARCHAR(64) | нет | — |
+
 ## literary_decisions
 
 | Столбец | Тип | NULL | Ключ или ссылка |
@@ -951,6 +992,7 @@ erDiagram
 | `snapshot` | JSON | нет | — |
 | `fact_ids` | JSON | нет | — |
 | `auto_state_fact_ids` | JSON | да | — |
+| `literary_provenance_v` | INTEGER | да | — |
 | `created_at` | TIMESTAMP WITH TIME ZONE | нет | — |
 
 ## literature_chapter_audits
@@ -1312,6 +1354,17 @@ erDiagram
 | `fence` | INTEGER | нет | — |
 | `snapshot` | JSON | нет | — |
 | `snapshot_hash` | VARCHAR(64) | нет | — |
+
+## scene_local_checkpoints
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `stage_index` | INTEGER | нет | — |
+| `record` | JSON | нет | — |
+| `record_hash` | VARCHAR(64) | нет | — |
 
 ## scene_pipeline_intents
 

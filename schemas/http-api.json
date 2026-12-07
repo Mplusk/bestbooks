@@ -402,6 +402,33 @@
         "title": "Batch",
         "type": "object"
       },
+      "BatchWriterAttestation": {
+        "properties": {
+          "attestation": {
+            "maxLength": 2000,
+            "minLength": 30,
+            "title": "Attestation",
+            "type": "string"
+          },
+          "confirmed_stopped": {
+            "title": "Confirmed Stopped",
+            "type": "boolean"
+          },
+          "fence_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Fence Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fence_id",
+          "confirmed_stopped",
+          "attestation"
+        ],
+        "title": "BatchWriterAttestation",
+        "type": "object"
+      },
       "Binding": {
         "additionalProperties": false,
         "properties": {
@@ -5391,6 +5418,94 @@
           }
         },
         "summary": "Job",
+        "tags": [
+          "Редакционные задания"
+        ]
+      }
+    },
+    "/api/v1/jobs/{id}/batch-writer-recovery": {
+      "get": {
+        "operationId": "batch_writer_recovery_api_v1_jobs__id__batch_writer_recovery_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Batch Writer Recovery",
+        "tags": [
+          "Редакционные задания"
+        ]
+      },
+      "post": {
+        "operationId": "batch_writer_attestation_api_v1_jobs__id__batch_writer_recovery_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchWriterAttestation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Batch Writer Attestation",
         "tags": [
           "Редакционные задания"
         ]

@@ -3,7 +3,7 @@
 A valid historical bundle does not prove that the branch or target is still
 current, nor that the hidden-state snapshot is complete. A worker must hold
 the project and branch locks and independently rebuild those inputs before it
-can disclose prose. No batch worker is connected to this contract yet.
+can disclose prose. The registered worker and context release remain disabled.
 """
 
 import copy
@@ -21,6 +21,11 @@ PROVIDERS = {'ollama', 'openai', 'deepseek', 'gigachat'}
 # A worker is not enabled until its actual transport and portable wire history
 # are independently verified; an environment variable cannot bypass this.
 WORKER_AVAILABLE = False
+# Deliberately separate from the worker gate: two checked reviews are not yet
+# permission for the writer to consume previous unaccepted prose. This cannot
+# be enabled by environment configuration and is not connected to dispatch.
+CONTEXT_TRANSFER_AVAILABLE = False
+MAX_CONTEXT_SECTIONS = 2
 
 
 class BatchDisclosureIntent(Base):
@@ -89,6 +94,30 @@ class BatchDisclosureRelease(Base):
     created_at: Mapped[int] = mapped_column(Integer)
 
 
+class BatchWriterFence(Base):
+    """Persistent network fence; an unknown outcome is never auto-released."""
+    __tablename__ = 'batch_writer_fences'
+    __table_args__ = (UniqueConstraint('run_id','fence',name='uq_batch_writer_run_fence'),)
+    id: Mapped[str] = mapped_column(String(36),primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey('literature_projects.id'))
+    run_id: Mapped[str] = mapped_column(ForeignKey('editorial_runs.id'))
+    fence: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(32))
+
+
+class BatchWriterFenceRelease(Base):
+    __tablename__ = 'batch_writer_fence_releases'
+    id: Mapped[str] = mapped_column(String(36),primary_key=True)
+    fence_id: Mapped[str] = mapped_column(ForeignKey('batch_writer_fences.id'),unique=True)
+    attestation: Mapped[str] = mapped_column(String(2000))
+
+
+@event.listens_for(BatchWriterFenceRelease,'before_update')
+@event.listens_for(BatchWriterFenceRelease,'before_delete')
+def _immutable_writer_release(*_args):
+    raise ValueError('Batch writer release is immutable')
+
+
 @event.listens_for(BatchDisclosureIntent, 'before_update')
 @event.listens_for(BatchDisclosureIntent, 'before_delete')
 @event.listens_for(BatchDisclosureResult, 'before_update')
@@ -129,6 +158,33 @@ def attest_stopped_worker(db, task_id, attestation, confirmed_stopped):
         return existing
     row=BatchDisclosureRelease(id=literature.uid(),project_id=task.project_id,task_id=task.id,
                                fence=task.fence,attestation=attestation.strip(),created_at=providers.now())
+    db.add(row); db.flush()
+    return row
+
+
+def attest_stopped_writer(db, fence_id, attestation, confirmed_stopped):
+    """Record an operator's verification of a stopped unknown writer, never retry it."""
+    from . import archive_evidence, batch_source_guard, jobs
+    if confirmed_stopped is not True or not isinstance(attestation,str) or not 30 <= len(attestation.strip()) <= 2000:
+        raise ValueError('Требуется подтверждение остановки всех исполнителей и описание проверки')
+    attestation=attestation.strip()
+    archive_evidence.check_sensitive({'attestation':attestation})
+    project_id=db.scalar(select(BatchWriterFence.project_id).where(BatchWriterFence.id==fence_id))
+    if not project_id or not batch_source_guard.lock(db,project_id):
+        raise ValueError('Не удалось заблокировать исходные данные')
+    fence=db.scalar(select(BatchWriterFence).where(BatchWriterFence.id==fence_id)
+                    .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    run=(db.scalar(select(jobs.Run).where(jobs.Run.id==fence.run_id)
+                   .with_for_update(skip_locked=True).execution_options(populate_existing=True)) if fence else None)
+    if (not fence or not run or run.project_id!=project_id or fence.project_id!=project_id
+        or run.status!='unknown_remote_outcome' or run.fence not in (fence.fence,fence.fence+1)
+        or fence.status not in ('running','unknown_remote_outcome')):
+        raise ValueError('Не найдено задание с неизвестным исходом')
+    prior=db.scalar(select(BatchWriterFenceRelease).where(BatchWriterFenceRelease.fence_id==fence.id))
+    if prior:
+        if prior.attestation!=attestation: raise ValueError('Подтверждение уже записано')
+        return prior
+    row=BatchWriterFenceRelease(id=literature.uid(),fence_id=fence.id,attestation=attestation)
     db.add(row); db.flush()
     return row
 
@@ -321,7 +377,8 @@ def assert_current(db, run, intent):
     verify_snapshot(snapshot)
     if (intent.snapshot_sha256 != literature.manifest_hash(snapshot)
         or intent.project_id != run.project_id or intent.run_id != run.id
-        or snapshot['target_source'] != run.source or run.stage != 0):
+        or snapshot['target_source'] != run.source or run.stage != 0
+        or run.status not in {'queued','waiting_disclosure','running','pause_requested'}):
         raise ValueError('Исходные данные раскрытия изменились')
     batch_draft_guard.validate_campaign_pins(db, run)
     marker = run.routing.get('batch_draft') or {}
@@ -464,6 +521,11 @@ def claim(db, task_id, now):
         project_id = db.scalar(select(BatchDisclosureTask.project_id).where(BatchDisclosureTask.id == task_id))
     if not project_id:
         return None
+    # Commit a running marker while exclusively fencing concurrent source
+    # writes; triggers enforce it after this short transaction ends.
+    from . import batch_source_guard
+    if not batch_source_guard.lock(db, project_id):
+        return None
     project = db.scalar(select(literature.Project).where(literature.Project.id == project_id)
                         .with_for_update(skip_locked=True).execution_options(populate_existing=True))
     task = db.scalar(select(BatchDisclosureTask).where(BatchDisclosureTask.id == task_id)
@@ -531,6 +593,10 @@ def finish(db, task_id, fence, *, result=None, raw_response=None, error=False):
     with db.no_autoflush:
         project_id = db.scalar(select(BatchDisclosureTask.project_id).where(BatchDisclosureTask.id == task_id))
     if not project_id: return None
+    # Keep both barriers until the receipt and task state commit together.
+    # If either lock is busy, leave the attempt fenced for lease recovery.
+    from . import batch_source_guard
+    if not batch_source_guard.lock(db, project_id, completing_task_id=task_id): return None
     project = db.scalar(select(literature.Project).where(literature.Project.id == project_id)
                         .with_for_update(skip_locked=True).execution_options(populate_existing=True))
     task = db.scalar(select(BatchDisclosureTask).where(BatchDisclosureTask.id == task_id)
@@ -640,3 +706,44 @@ def inspect_live_evidence(db, run):
     verify(capture(task,wires),value,[{'ordinal':r.ordinal,'result':r.result} for r in results])
     return {'status':'checked','intent_id':intent.id,'task_id':task.id,
             'snapshot_sha256':intent.snapshot_sha256,'can_disclose':False}
+
+
+def prepare_limited_context(db, run):
+    """Prepare bounded verbatim sections only behind the separate release gate.
+
+    Caller must hold the same project/run locks used by inspect_live_evidence.
+    No database mutation or model call occurs here. The returned data is not
+    installed into a Run, sent to a provider, or a publication approval.
+    """
+    if not CONTEXT_TRANSFER_AVAILABLE or not WORKER_AVAILABLE:
+        raise ValueError('Передача контекста пакетных черновиков пока недоступна')
+    verified = inspect_live_evidence(db, run)
+    intent = db.scalar(select(BatchDisclosureIntent).where(BatchDisclosureIntent.id == verified['intent_id'])
+                       .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if (not intent or intent.project_id != run.project_id or intent.run_id != run.id
+        or intent.snapshot_sha256 != verified['snapshot_sha256']
+        or intent.snapshot_sha256 != literature.manifest_hash(intent.snapshot)):
+        raise ValueError('Снимок ограниченного контекста изменился')
+    snapshot = intent.snapshot
+    verify_snapshot(snapshot)
+    parts = _limited_sections(snapshot)
+    return {'method':'batch-limited-context-v1','source_scene_id':snapshot['previous_pin']['scene_id'],
+            'source_revision_id':snapshot['previous_pin']['revision_id'],
+            'target_scene_id':run.scene_id,'snapshot_sha256':intent.snapshot_sha256,
+            'task_id':verified['task_id'],'sections':parts,'complete':len(parts)==len(snapshot['sections'])}
+
+
+def _limited_sections(snapshot):
+    """Use at most two complete, hash-verified source sections."""
+    text = snapshot['previous_text']
+    if scene_disclosure.sections(text) != snapshot['sections']:
+        raise ValueError('Фрагменты ограниченного контекста изменились')
+    sections = snapshot['sections'][:MAX_CONTEXT_SECTIONS]
+    if not sections:
+        raise ValueError('Нет проверенных фрагментов')
+    parts = [{'id': section['id'], 'start': section['start'], 'end': section['end'],
+              'sha256': section['sha256'], 'text': text[section['start']:section['end']]}
+             for section in sections]
+    if sum(len(part['text']) for part in parts) > MAX_CONTEXT_SECTIONS * scene_disclosure.SECTION_SIZE:
+        raise ValueError('Превышен размер ограниченного контекста')
+    return parts
