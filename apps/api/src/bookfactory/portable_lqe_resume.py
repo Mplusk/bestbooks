@@ -17,6 +17,22 @@ def unique_links(history):
         ids.add(data['id']); sources.add(data['origin_run_id']); targets.add(data['run_id'])
 
 
+def same_accepted_revision(starts):
+    """All five independently verified calls must pin the same accepted head."""
+    if not isinstance(starts,list) or len(starts)!=5:
+        raise ValueError('Не найдены все привязки принятой версии')
+    values=[]
+    for start in starts:
+        if not isinstance(start,dict) or 'accepted_revision_id' not in start:
+            raise ValueError('Не найдена привязка принятой версии')
+        value=start['accepted_revision_id']
+        if value is not None and (not isinstance(value,str) or not value):
+            raise ValueError('Повреждена привязка принятой версии')
+        values.append(value)
+    if any(value!=values[0] for value in values[1:]):
+        raise ValueError('Принятая версия изменилась между проверками')
+
+
 def verify(value, project_id, revisions, history):
     """Validate complete origin and continuation evidence, with original IDs."""
     if not isinstance(value, dict) or set(value) != {'id','project_id','scene_id','origin_run_id','run_id','target_stage','snapshot','snapshot_hash'}:
@@ -76,7 +92,7 @@ def verify(value, project_id, revisions, history):
         or not isinstance(e.get('kind'),str) for e in records)
         or sorted(records,key=lambda e:(e['fence'],e['kind']))!=s['evidence']):
         raise ValueError('История исходных вызовов неполна')
-    previous=-1
+    previous=-1; prefix_starts=[]
     for index, role in enumerate(scene_initial_provenance.SEQUENCE[1:5],1):
         matched=[g for g in groups if any(e.get('kind')=='start' and e.get('data',{}).get('role')==role
                                               for e in g.get('entries',[]))]
@@ -90,6 +106,7 @@ def verify(value, project_id, revisions, history):
         accepted=revisions.get(starts[0].get('accepted_revision_id'))
         if starts[0].get('accepted_revision_id') and not accepted: raise ValueError('Не найдена принятая версия')
         portable_scene_stage.verify(group,old,revision,accepted_revision=accepted)
+        prefix_starts.append(starts[0])
         previous=group['fence']
     checkpoints=items('scene_preflight','archived_scene_preflight',value['origin_run_id'])
     point=s['local_checkpoint']
@@ -115,6 +132,7 @@ def verify(value, project_id, revisions, history):
     group=matched[0]; starts=[e['data'] for e in group['entries'] if e.get('kind')=='start']
     if len(starts)!=1 or starts[0].get('predecessor_snapshot')!=prefix:
         raise ValueError('Проверка не связана с исходными этапами')
+    same_accepted_revision([*prefix_starts,starts[0]])
     receipts=[e.get('data',{}).get('response') for e in group['entries'] if e.get('kind')=='receipt']
     wires=[e.get('data',{}) for e in group['entries'] if e.get('kind')=='wire']
     results=[e for e in group['entries'] if e.get('kind')=='quality_result']

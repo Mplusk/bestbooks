@@ -66,3 +66,19 @@ def test_archived_link_ownership_is_unique(collision):
     portable_lqe_resume.unique_links([row(first)])
     with pytest.raises(ValueError,match='Повторная'):
         portable_lqe_resume.unique_links([row(first),row(second)])
+
+
+@pytest.mark.parametrize('position',range(5))
+@pytest.mark.parametrize('original,replacement',[(None,'accepted'),('accepted',None),('first','second')])
+def test_accepted_head_must_match_every_origin_and_continuation(position,original,replacement):
+    starts=[{'accepted_revision_id':original} for _ in range(5)]
+    portable_lqe_resume.same_accepted_revision(starts)
+    starts[position]['accepted_revision_id']=replacement
+    with pytest.raises(ValueError,match='изменилась'):
+        portable_lqe_resume.same_accepted_revision(starts)
+
+
+@pytest.mark.parametrize('bad',[[],[{}]*5,[{'accepted_revision_id':''}]*5,[{'accepted_revision_id':1}]*5])
+def test_accepted_head_requires_complete_well_typed_evidence(bad):
+    with pytest.raises(ValueError):
+        portable_lqe_resume.same_accepted_revision(bad)
