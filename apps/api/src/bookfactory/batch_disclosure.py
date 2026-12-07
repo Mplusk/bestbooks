@@ -745,6 +745,20 @@ def prepare_limited_context(db, run):
     if not CONTEXT_TRANSFER_AVAILABLE or not WORKER_AVAILABLE:
         raise ValueError('Передача контекста пакетных черновиков пока недоступна')
     verified = inspect_live_evidence(db, run)
+    from .campaigns import Campaign
+    marker=run.routing.get('batch_draft') if isinstance(run.routing,dict) else None
+    campaign=db.get(Campaign,marker.get('campaign_id')) if isinstance(marker,dict) else None
+    # validate_campaign_pins() already holds this campaign's row lock.
+    if not campaign:
+        raise ValueError('Кампания приостановлена или отменена')
+    if campaign.status!='running':
+        # A writer whose dispatch was already committed may finish and
+        # preserve its response, but no new writer may start after cancel.
+        completed=(db.scalar(select(BatchWriterFence.id).where(
+            BatchWriterFence.project_id==run.project_id,BatchWriterFence.run_id==run.id,
+            BatchWriterFence.fence==run.fence,BatchWriterFence.status=='completed')
+            .with_for_update(skip_locked=True)) if run.status in {'running','pause_requested','cancel_requested'} else None)
+        if not completed: raise ValueError('Кампания приостановлена или отменена')
     intent = db.scalar(select(BatchDisclosureIntent).where(BatchDisclosureIntent.id == verified['intent_id'])
                        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
     if (not intent or intent.project_id != run.project_id or intent.run_id != run.id
