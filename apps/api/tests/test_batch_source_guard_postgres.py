@@ -83,6 +83,28 @@ def test_batch_writer_fence_blocks_source_and_config_until_known(postgres, monke
         future.result(timeout=20)
     with postgres.begin() as db:
         assert batch_source_guard.installed(db)
+        schema=db.connection().exec_driver_sql('SELECT current_schema()').scalar_one()
+        q=db.get_bind().dialect.identifier_preparer.quote_schema(schema)
+        for trigger,table in (
+            ('batch_disclosure_intent_immutable','batch_disclosure_intents'),
+            ('batch_disclosure_result_immutable','batch_disclosure_results'),
+            ('batch_disclosure_wire_immutable','batch_disclosure_wires'),
+            ('batch_disclosure_release_immutable','batch_disclosure_releases'),
+            ('batch_writer_fences_immutable','batch_writer_fences'),
+            ('batch_writer_fence_releases_immutable','batch_writer_fence_releases'),
+        ):
+            nested=db.begin_nested()
+            db.connection().exec_driver_sql(f'DROP TRIGGER {trigger} ON {q}.{table}')
+            assert not batch_source_guard.installed(db)
+            nested.rollback()
+        for function in ('batch_source_write_guard','batch_config_write_guard','batch_writer_evidence_guard',
+                         'protect_batch_disclosure_intent','protect_batch_disclosure_result',
+                         'protect_batch_disclosure_wire','protect_batch_disclosure_release'):
+            nested=db.begin_nested()
+            db.connection().exec_driver_sql(f'CREATE OR REPLACE FUNCTION {q}.{function}() RETURNS trigger AS $$ BEGIN RETURN NEW; END $$ LANGUAGE plpgsql')
+            assert not batch_source_guard.installed(db)
+            nested.rollback()
+        assert batch_source_guard.installed(db)
         assert batch_source_guard.lock(db, ids[0][0])
         row=batch_disclosure.BatchWriterFence(id=str(uuid4()),project_id=ids[0][0],
                                              run_id=run_id,fence=1,status='running')
