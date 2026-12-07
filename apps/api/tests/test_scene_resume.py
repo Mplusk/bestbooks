@@ -1,5 +1,6 @@
 """Synthetic transport; these tests never establish a live provider response."""
 import copy
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -10,12 +11,219 @@ from test_private_workspace import P, site, login  # noqa:F401
 from test_job_model_trace import trace_job  # noqa:F401
 
 
+@pytest.fixture
+def v2_real_migrations(trace_job,monkeypatch):
+    """Use actual immutable journals on a disposable PostgreSQL schema."""
+    if not os.getenv('BOOKFACTORY_TEST_POSTGRES'):
+        return
+    import importlib.util
+    from pathlib import Path
+    from alembic.operations import Operations
+    from alembic.migration import MigrationContext
+    factory=trace_job[1]
+    for name,table in [('0061_scene_pipeline_intent','scene_pipeline_intents'),
+                       ('0068_scene_resume_intents','scene_resume_intents')]:
+        path=Path(__file__).parents[1]/'alembic'/'versions'/(name+'.py')
+        spec=importlib.util.spec_from_file_location(name,path); module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+        with factory.begin() as s:
+            s.connection().exec_driver_sql('DROP TABLE '+table)
+            monkeypatch.setattr(module,'op',Operations(MigrationContext.configure(s.connection())))
+            module.upgrade()
+
+
 def test_resume_route_is_disabled_by_default_and_requires_auth(site):
     client,mailbox,_=site
     path=P+'/jobs/missing/resume-from/1'
     assert client.post(path,headers={'Idempotency-Key':'key'}).status_code==401
     login(client,mailbox)
     assert client.post(path,headers={'Idempotency-Key':'key'}).status_code==404
+
+
+def test_v2_restart_rechecks_source_and_executes_new_preflight(trace_job,monkeypatch,v2_real_migrations):
+    from bookfactory import scene_resume, scene_pipeline_preflight as local
+    from test_scene_pipeline_preflight import start_local
+    client,factory,project,_,old_id,_=trace_job
+    monkeypatch.setattr(scene_resume,'ENABLED',True)
+    origin,_=start_local(client,factory,old_id,project)
+    jobs.execute.run(origin)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,origin); assert run.stage==1
+        run.status='succeeded'
+    options=client.get(P+f'/jobs/{origin}/resume-options').json()
+    assert options['method']=='review-resume-v2-options-v1' and options['options'][0]['candidate']
+    response=client.post(P+f'/jobs/{origin}/resume-from/0',headers={'Idempotency-Key':'v2-restart'})
+    assert response.status_code==202,response.text
+    new=response.json()['id']
+    assert client.post(P+f'/jobs/{origin}/resume-from/0',headers={'Idempotency-Key':'v2-restart'}).json()['id']==new
+    with factory() as s:
+        run=s.get(jobs.Run,new)
+        assert run.stage==0 and run.steps==[] and run.routing['sequence'][0]==local.ROLE
+    calls=[]
+    monkeypatch.setattr(jobs,'call',lambda *a,**k:calls.append(True))
+    jobs.execute.run(new)
+    with factory() as s:
+        run=s.get(jobs.Run,new); assert run.stage==1 and run.steps[0]['role']==local.ROLE
+        assert local.verify(run.steps[0],run.source,run.project_id,run.scene_id,0,s.get(literature.Revision,run.source['scene_revision_id']))
+    assert not calls
+    assert client.post(P+f'/jobs/{origin}/resume-from/1',headers={'Idempotency-Key':'unsupported'}).status_code==409
+
+
+def test_v2_restart_refuses_damaged_local_preflight(trace_job,monkeypatch,v2_real_migrations):
+    from bookfactory import scene_resume
+    from test_scene_pipeline_preflight import start_local
+    client,factory,project,_,old_id,_=trace_job
+    monkeypatch.setattr(scene_resume,'ENABLED',True)
+    origin,_=start_local(client,factory,old_id,project)
+    jobs.execute.run(origin)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,origin); run.status='succeeded'
+        changed=copy.deepcopy(run.steps); changed[0]['source_manifest_hash']='tampered'; run.steps=changed
+    assert not client.get(P+f'/jobs/{origin}/resume-options').json()['options'][0]['candidate']
+    assert client.post(P+f'/jobs/{origin}/resume-from/0',headers={'Idempotency-Key':'bad'}).status_code==409
+    with factory() as s:
+        assert not s.scalar(select(scene_resume.SceneResumeIntent.id))
+
+
+def test_v2_restart_refuses_new_revision(trace_job,monkeypatch,v2_real_migrations):
+    from bookfactory import scene_resume
+    from test_scene_pipeline_preflight import start_local
+    client,factory,project,_,old_id,_=trace_job
+    monkeypatch.setattr(scene_resume,'ENABLED',True)
+    origin,scene=start_local(client,factory,old_id,project)
+    jobs.execute.run(origin)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,origin); run.status='succeeded'
+        revision=run.source['scene_revision_id']
+    result=client.put(P+f'/projects/{project}/scenes/{scene}',json={'expected_revision_id':revision,'text':'Изменённый текст.'})
+    assert result.status_code==200,result.text
+    response=client.post(P+f'/jobs/{origin}/resume-from/0',headers={'Idempotency-Key':'new-revision'})
+    assert response.status_code==409,response.text
+    with factory() as s:
+        assert not s.scalar(select(scene_resume.SceneResumeIntent.id))
+
+
+def test_v2_restart_checks_source_again_when_worker_runs(trace_job,monkeypatch,v2_real_migrations):
+    from bookfactory import scene_resume
+    from test_scene_pipeline_preflight import start_local
+    client,factory,project,_,old_id,_=trace_job
+    monkeypatch.setattr(scene_resume,'ENABLED',True)
+    origin,scene=start_local(client,factory,old_id,project)
+    jobs.execute.run(origin)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,origin); run.status='succeeded'
+        revision=run.source['scene_revision_id']
+    result=client.post(P+f'/jobs/{origin}/resume-from/0',headers={'Idempotency-Key':'before-edit'})
+    assert result.status_code==202,result.text
+    new=result.json()['id']
+    result=client.put(P+f'/projects/{project}/scenes/{scene}',json={'expected_revision_id':revision,'text':'Изменённый текст.'})
+    assert result.status_code==200,result.text
+    calls=[]; monkeypatch.setattr(jobs,'call',lambda *a,**k:calls.append(True))
+    jobs.execute.run(new)
+    with factory() as s:
+        run=s.get(jobs.Run,new)
+        assert run.status=='paused_stale' and run.stage==0 and not run.steps
+    assert not calls
+
+
+def test_v2_restart_rejects_changed_model_assignment(trace_job,monkeypatch,v2_real_migrations):
+    from bookfactory import scene_resume,providers
+    from test_scene_pipeline_preflight import start_local
+    client,factory,project,_,old_id,_=trace_job
+    monkeypatch.setattr(scene_resume,'ENABLED',True)
+    origin,_=start_local(client,factory,old_id,project)
+    jobs.execute.run(origin)
+    with factory.begin() as s:
+        s.get(jobs.Run,origin).status='succeeded'
+        profile=s.scalar(select(providers.Profile).where(providers.Profile.scope==project))
+        changed=copy.deepcopy(profile.bindings);changed['extractor']['model']='new-setting';profile.bindings=changed
+    response=client.post(P+f'/jobs/{origin}/resume-from/0',headers={'Idempotency-Key':'new-model'})
+    assert response.status_code==409,response.text
+    with factory() as s:
+        assert not s.scalar(select(scene_resume.SceneResumeIntent.id))
+
+
+def test_v2_restart_race_with_scene_edit_postgres(trace_job,monkeypatch,v2_real_migrations):
+    if not os.getenv('BOOKFACTORY_TEST_POSTGRES'):
+        pytest.skip('Требуется отдельная PostgreSQL')
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from sqlalchemy import event
+    from fastapi import HTTPException
+    from bookfactory import scene_resume
+    from test_scene_pipeline_preflight import start_local
+    client,factory,project,_,old_id,_=trace_job
+    monkeypatch.setattr(scene_resume,'ENABLED',True)
+    origin,scene=start_local(client,factory,old_id,project)
+    jobs.execute.run(origin)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,origin); run.status='succeeded'; revision=run.source['scene_revision_id']
+    entered=Event()
+    engine=factory.kw['bind']
+    def observe(conn,cursor,statement,parameters,context,executemany):
+        if 'FOR UPDATE' in statement.upper() and 'literature_projects' in statement and context.execution_options.get('race_probe'):
+            entered.set()
+    # Mark only the worker connection: signal as its lock request is issued.
+    event.listen(engine,'before_cursor_execute',observe)
+    def restart():
+        with factory() as s:
+            s.connection(execution_options={'race_probe':True})
+            try: return scene_resume.resume(origin,0,'race-key',s)
+            except HTTPException as error: return error.status_code
+    try:
+        with ThreadPoolExecutor(1) as pool, factory() as holder:
+            literature.project(holder,project,writable=True)
+            future=pool.submit(restart)
+            assert entered.wait(10)
+            literature.update_scene(project,scene,literature.SceneUpdate(text='Изменено в гонке.',expected_revision_id=revision),holder)
+            assert future.result(timeout=15)==409
+    finally:
+        event.remove(engine,'before_cursor_execute',observe)
+    with factory() as s:
+        assert not s.scalar(select(scene_resume.SceneResumeIntent.id))
+
+
+def test_v2_restart_archive_roundtrip(trace_job,monkeypatch,tmp_path,v2_real_migrations):
+    from bookfactory import scene_resume
+    from test_scene_pipeline_preflight import start_local
+    from test_restore_original_ids import client_for,post_archive
+    client,factory,project,_,old_id,_=trace_job
+    monkeypatch.setattr(scene_resume,'ENABLED',True)
+    origin,_=start_local(client,factory,old_id,project)
+    jobs.execute.run(origin)
+    with factory.begin() as s:
+        s.get(jobs.Run,origin).status='succeeded'
+    response=client.post(P+f'/jobs/{origin}/resume-from/0',headers={'Idempotency-Key':'archive-restart'})
+    assert response.status_code==202,response.text
+    archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+    assert archive.status_code==200,archive.text
+    admin=None; schema=None
+    if os.getenv('BOOKFACTORY_TEST_POSTGRES'):
+        import sqlalchemy as sa
+        from uuid import uuid4
+        from sqlalchemy.orm import sessionmaker
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from bookfactory.db import Base,get_db
+        admin=sa.create_engine(os.environ['BOOKFACTORY_TEST_POSTGRES']);schema='bf_restore_'+uuid4().hex
+        with admin.begin() as conn: conn.execute(sa.schema.CreateSchema(schema))
+        engine=sa.create_engine(os.environ['BOOKFACTORY_TEST_POSTGRES'],connect_args={'options':'-csearch_path='+schema+',public'})
+        Base.metadata.create_all(engine,checkfirst=False)
+        target=sessionmaker(engine,expire_on_commit=False)
+        app=FastAPI();app.include_router(literature.router,prefix='/api/v1')
+        def db_override():
+            with target() as db: yield db
+        app.dependency_overrides[get_db]=db_override
+        restored=TestClient(app)
+    else:
+        restored,engine=client_for(tmp_path/'review-v2.db')
+    try:
+        result=post_archive(restored,archive.content)
+        assert result.status_code==201,result.text
+    finally:
+        restored.close();engine.dispose()
+        if admin:
+            with admin.begin() as conn: conn.execute(sa.schema.DropSchema(schema,cascade=True))
+            admin.dispose()
 
 
 def test_intent_binds_source_route_prefix_and_origin(site,monkeypatch):

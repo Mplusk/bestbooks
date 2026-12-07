@@ -176,7 +176,7 @@ def verify(value, project_id=None, revision=None):
         or intent.get('routing_hash')!=literature.manifest_hash(routing)
         or not isinstance(intent.get('prefix'),list)
         or len(intent['prefix'])!=(0 if value['target_stage']==0 else 1)
-        or not scene_resume.review_reuse.non_google_routes(routing)
+        or not scene_resume._supported_route(routing,value['target_stage'])
         or (project_id is not None and value['project_id']!=project_id)):
         raise ValueError('История возобновления не соответствует снимку')
     for key in ('source_hash','routing_hash','origin_steps_hash','body_hash','instructions_hash','key_hash'):
