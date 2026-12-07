@@ -144,6 +144,37 @@ def test_frozen_run_accepts_runtime_metadata_and_derived_alias(client):
         campaigns._require_campaign_run_route(obj, jobs.Run(routing=route))
 
 
+@pytest.mark.parametrize('before, after, local_pipeline', [
+    (True, True, 'local-preflight-v1'),
+    (False, True, None),
+    (True, False, 'blocked'),
+])
+def test_guided_campaign_pins_pipeline_across_configuration_changes(client, monkeypatch, before, after, local_pipeline):
+    from fastapi import HTTPException
+    from bookfactory import scene_resume, scene_stage_evidence, specialist_source_guard
+
+    monkeypatch.setattr(scene_resume, 'ENABLED', True)
+    monkeypatch.setattr(specialist_source_guard, 'ENABLED', True)
+    monkeypatch.setattr(scene_stage_evidence, 'ENABLED', before)
+    _, _, _, _, campaign_id = create(client)
+    monkeypatch.setattr(scene_stage_evidence, 'ENABLED', after)
+    requests = []
+
+    def observe_prepare(_db, body, **_kwargs):
+        requests.append(body.scene_pipeline)
+        raise HTTPException(409, 'Synthetic fixture has no provider')
+
+    monkeypatch.setattr(jobs, 'start', observe_prepare)
+    with client.factory() as db:
+        campaigns.tick_campaigns(db)
+    with client.factory() as db:
+        campaign = db.get(campaigns.Campaign, campaign_id)
+        assert campaign.config_snapshot['scene_pipeline_policy'] == ('guarded_main' if before else 'legacy')
+        if local_pipeline == 'blocked':
+            assert 'Настройка конвейера кампании изменилась' in campaign.reason
+    assert requests == ([] if local_pipeline == 'blocked' else [local_pipeline])
+
+
 def test_succeeded_run_with_tampered_route_does_not_advance_campaign(client):
     project,_,scene,_,campaign_id=create(client)
     run_id=literature.uid()

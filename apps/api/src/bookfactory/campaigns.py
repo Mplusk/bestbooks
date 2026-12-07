@@ -162,11 +162,40 @@ def _require_campaign_route(db, obj):
         raise HTTPException(409,'Маршрут книги или подключение модели изменились; создайте новую кампанию')
 
 
+def _scene_pipeline_policy(mode, kind, branch_id):
+    from . import scene_branch_contract, scene_resume, scene_stage_evidence, specialist_source_guard
+
+    if branch_id and kind == 'write' and mode in {'guided', 'semi_auto', 'batch_draft'}:
+        return 'guarded_branch' if scene_branch_contract.ENABLED else 'legacy'
+    if not branch_id and mode == 'guided' and kind in {'review', 'write'}:
+        if scene_stage_evidence.ENABLED and specialist_source_guard.ENABLED and scene_resume.ENABLED:
+            return 'guarded_main'
+    return 'legacy'
+
+
+def _selected_scene_pipeline(obj):
+    snapshot = obj.config_snapshot
+    mode = snapshot.get('campaign_workflow_mode')
+    policy = snapshot.get('scene_pipeline_policy', 'legacy')
+    if policy == 'legacy':
+        return None
+    if policy not in {'guarded_main', 'guarded_branch'} or policy != _scene_pipeline_policy(mode, obj.kind, obj.branch_id):
+        raise HTTPException(409, 'Настройка конвейера кампании изменилась. Возобновление остановлено до проверки настроек.')
+    return policy
+
+
 def _require_campaign_run_route(obj, run):
     """Match stored Run routing to the frozen book route, including fallbacks."""
     frozen = obj.config_snapshot.get('book_routing', {})
     expected, connections = frozen.get('route', {}), frozen.get('connections', {})
     actual = run.routing if isinstance(run.routing, dict) else {}
+    snapshot = obj.config_snapshot
+    if 'scene_pipeline_policy' in snapshot:
+        from .scene_pipeline_intent import METHOD
+        policy = _selected_scene_pipeline(obj)
+        if (actual.get('scene_pipeline') != (METHOD if policy else None)
+            or bool(actual.get('scene_branch_pipeline')) != (policy == 'guarded_branch')):
+            raise HTTPException(409, 'Конвейер задачи не совпадает с режимом кампании')
     expected_bindings, actual_bindings = expected.get('bindings'), actual.get('bindings')
     error = 'Маршрут запуска не совпадает со снимком кампании'
     if (not isinstance(expected_bindings, dict) or not isinstance(actual_bindings, dict)
@@ -711,6 +740,7 @@ def create_campaign(
     config['book_routing'] = _campaign_route_snapshot(db,body.project_id,book_id)
     if body.workflow_mode is not None:
         config["campaign_workflow_mode"] = body.workflow_mode
+        config['scene_pipeline_policy'] = _scene_pipeline_policy(body.workflow_mode, body.kind, body.branch_id)
     if body.workflow_mode == "batch_draft":
         config["batch_pins"] = []
         # Freeze the context policy for the whole campaign. A restart with a
@@ -1413,9 +1443,9 @@ def tick_campaigns(db: Session):
                 continue
             try:
                 with db.begin_nested():
-                    from . import scene_branch_contract
-                    branch_pipeline=bool(scene_branch_contract.ENABLED and obj.branch_id and obj.kind=='write'
-                        and obj.config_snapshot.get('campaign_workflow_mode') in ('guided','semi_auto','batch_draft'))
+                    from .scene_pipeline_intent import METHOD as SCENE_PIPELINE_METHOD
+                    pipeline_policy = _selected_scene_pipeline(obj)
+                    branch_pipeline = pipeline_policy == 'guarded_branch'
                     batch_marker=None
                     if obj.config_snapshot.get("campaign_workflow_mode") == "batch_draft":
                         from .literature import Project, Revision
@@ -1451,7 +1481,7 @@ def tick_campaigns(db: Session):
                             kind=obj.kind,
                             instructions=obj.instructions,
                             branch_id=obj.branch_id,
-                            scene_pipeline='local-preflight-v1' if branch_pipeline else None,
+                            scene_pipeline=SCENE_PIPELINE_METHOD if pipeline_policy else None,
                         ),
                         key=f"campaign:{obj.id}:{obj.cursor}",
                         commit=False,
