@@ -3823,8 +3823,9 @@ def execute(id):
             r.due, r.lease = now() + 5, 0
             log(db, r)
             return
-        if (not error and role=='extractor' and isinstance(r.routing,dict)
-            and r.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'):
+        guarded_extractor=bool(not error and role=='extractor' and isinstance(r.routing,dict)
+            and r.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1')
+        if guarded_extractor:
             from . import specialist_source_guard, scene_pipeline_preflight
             from sqlalchemy.exc import SQLAlchemyError as ExtractorFenceDBError
             guard=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
@@ -3841,16 +3842,13 @@ def execute(id):
                 resume=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
                 if resume is not None and not scene_resume.valid(db,r,resume,completing_guard_id=guard.id):
                     raise ValueError('Extractor continuation changed')
-                with db.begin_nested():
-                    specialist_source_guard.complete(db,plan,wire)
-                    scene_stage_evidence.receipt_in_transaction(db,r.id,fence,deferred_raw[0],wait=False)
             except (ValueError,TypeError,KeyError,AttributeError,HTTPException,ExtractorFenceDBError):
                 guard.status='unknown_remote_outcome'
                 r.status,r.error,r.lease='unknown_remote_outcome','unknown_remote_outcome',0
                 log(db,r)
                 return
         observed_model = True
-        if not error and private_reuse is None:
+        if not error and private_reuse is None and not guarded_extractor:
             from .capabilities import observe
 
             observed_model = observe(db, c.id, binding["model"], binding["family"], record.get("actual_model")) is not False
@@ -3877,8 +3875,14 @@ def execute(id):
         # A savepoint may flush this first record before the stage creates a
         # document or evidence. Keep it independent of the working dict so
         # SQLAlchemy detects subsequent JSON replacements.
-        r.steps = [*r.steps, dict(record)]
+        if not guarded_extractor:
+            r.steps = [*r.steps, dict(record)]
         if changed_model or not observed_model:
+            if guarded_extractor:
+                guard.status='unknown_remote_outcome'
+                r.status,r.error,r.lease='unknown_remote_outcome','unknown_remote_outcome',0
+                log(db,r)
+                return
             r.status = "cancelled" if pending == "cancel_requested" else "paused_stale"
             r.error, r.lease, r.due = record["reason"], 0, 0
             log(db, r)
@@ -3910,13 +3914,27 @@ def execute(id):
                         r.status, r.error = "queued", None
                         break
         elif pending == "cancel_requested":
-            r.status = "cancelled"
+            if guarded_extractor:
+                guard.status='unknown_remote_outcome'
+                r.status,r.error='unknown_remote_outcome','unknown_remote_outcome'
+            else:
+                r.status = "cancelled"
         else:
             rev = r.source["scene_revision_id"]
             try:
                 if r.routing.get("provisional_base") or (role in PAIRS and r.kind != "compare"):
                     scope.enter_context(lqe_edits.provisional(db, r))
                 with db.begin_nested():
+                    if guarded_extractor:
+                        try:
+                            specialist_source_guard.complete(db,plan,wire)
+                            scene_stage_evidence.receipt_in_transaction(db,r.id,fence,deferred_raw[0],wait=False)
+                            from .capabilities import observe
+                            if observe(db,c.id,binding['model'],binding['family'],record.get('actual_model')) is False:
+                                raise ValueError('Extractor model observation changed')
+                            r.steps=[*r.steps,dict(record)]
+                        except (ValueError,TypeError,KeyError,AttributeError,HTTPException,ExtractorFenceDBError) as exc:
+                            raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
                     if private_reuse is not None:
                         # The Run is already locked. Never wait for a project
                         # lock held by a path that may need this Run; keep the
@@ -4369,6 +4387,11 @@ def execute(id):
                 else:
                     r.status = "paused_user" if pending == "pause_requested" else "queued"
             except HTTPException as exc:
+                if guarded_extractor:
+                    guard.status='unknown_remote_outcome'
+                    r.status,r.error,r.lease='unknown_remote_outcome','unknown_remote_outcome',0
+                    log(db,r)
+                    return
                 if exc.detail == "CHECKPOINT_INTEGRITY":
                     r.status, r.error = "paused_review", "Не подтверждён снимок запроса; повтор остановлен"
                     record.pop("validation_id", None)
