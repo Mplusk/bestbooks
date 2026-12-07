@@ -9,6 +9,8 @@ jobs:
     timeout-minutes: 5
     env:
       DATABASE_URL: postgresql://test:test@localhost/test
+      MIGRATION_DATABASE_URL: postgresql://test:test@localhost/test
+      PUBLIC_URL: https://example.invalid
       REDIS_URL: redis://localhost
       APP_SECRET: local-test-only
       POSTGRES_DB: test
