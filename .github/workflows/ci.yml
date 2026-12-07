@@ -83,6 +83,7 @@ jobs:
         run: docker compose --env-file .env.ci build api web
       - name: Run backend tests
         run: |
+          set -euo pipefail
           docker compose --env-file .env.ci up -d --wait postgres redis
           python3 scripts/tests/test_backup_integrity.py
           python3 scripts/tests/test_backup_integrity.py --postgres-ci "$(docker compose --env-file .env.ci ps -q postgres)"
@@ -105,11 +106,14 @@ jobs:
           docker compose --env-file .env.ci run --rm --no-deps --entrypoint python api -c "from bookfactory.db import SessionLocal; from bookfactory.semantic_source_guard import installed; db=SessionLocal(); assert installed(db), 'Semantic database guard or image migrations are incomplete'; db.close()"
           docker build --target test -f deploy/Dockerfile.api -t bestbooks-test .
           sudo install -d -o 10001 -g 10001 -m 0755 "$RUNNER_TEMP/bookfactory-reports"
+          partition_args="$(python3 scripts/ci-test-partition.py remaining)"
+          test -n "$partition_args"
+          mapfile -t pytest_args <<< "$partition_args"
           docker run --rm --network bestbooks_private \
             -v "$RUNNER_TEMP/bookfactory-reports:/reports" \
             -e BOOKFACTORY_TEST_POSTGRES=postgresql+psycopg://bestbooks:ci-test-only-not-for-production@postgres:5432/bestbooks \
             -e BOOKFACTORY_TEST_REDIS=redis://redis:6379/0 \
-            bestbooks-test python -m pytest -q -o faulthandler_timeout=90 --junitxml=/reports/backend.xml $(python3 scripts/ci-test-partition.py remaining)
+            bestbooks-test python -m pytest -q -o faulthandler_timeout=90 --junitxml=/reports/backend.xml "${pytest_args[@]}"
       - name: Save backend test report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -191,8 +195,13 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/tests/test_ci_test_partition.py
+          docker exec "${{ job.services.postgres.id }}" psql -v ON_ERROR_STOP=1 -U bestbooks -d bestbooks -c 'CREATE EXTENSION IF NOT EXISTS vector' -c 'CREATE EXTENSION IF NOT EXISTS pg_trgm'
+          partition_args="$(python3 scripts/ci-test-partition.py "$TEST_GROUP")"
+          test -n "$partition_args"
+          mapfile -t pytest_args <<< "$partition_args"
           if [ "$TEST_GROUP" = writer-branch ]; then
             docker run --rm --network host -v "$PWD/scripts:/ci-scripts:ro" \
+              -e DATABASE_URL=sqlite:// \
               -e BOOKFACTORY_TEST_POSTGRES=postgresql+psycopg://bestbooks:ci-test-only-not-for-production@127.0.0.1:5432/bestbooks \
               -e BOOKFACTORY_TEST_REDIS=redis://127.0.0.1:6379/0 \
               -e BOOKFACTORY_BLOCK_GOOGLE_API=true \
@@ -201,10 +210,11 @@ jobs:
           sudo install -d -o 10001 -g 10001 -m 0755 "$RUNNER_TEMP/bookfactory-reports"
           docker run --rm --network host \
             -v "$RUNNER_TEMP/bookfactory-reports:/reports" \
+            -e DATABASE_URL=sqlite:// \
             -e BOOKFACTORY_TEST_POSTGRES=postgresql+psycopg://bestbooks:ci-test-only-not-for-production@127.0.0.1:5432/bestbooks \
             -e BOOKFACTORY_TEST_REDIS=redis://127.0.0.1:6379/0 \
             -e BOOKFACTORY_BLOCK_GOOGLE_API=true \
-            bestbooks-test python -m pytest -q -o faulthandler_timeout=90 --junitxml="/reports/$TEST_GROUP.xml" $(python3 scripts/ci-test-partition.py "$TEST_GROUP")
+            bestbooks-test python -m pytest -q -o faulthandler_timeout=90 --junitxml="/reports/$TEST_GROUP.xml" "${pytest_args[@]}"
       - name: Save backend partition report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
