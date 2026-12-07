@@ -206,6 +206,16 @@ def test_v2_resume_after_durable_local_preflight(trace_job,monkeypatch,v2_real_m
         assert run.stage==2 and run.steps[-1]['role']=='extractor', (run.status,run.error,diagnostics,[(e.kind,e.data.get('response',{}).get('transport')) for e in evidence])
         assert run.steps[-1]['transport']=='test'
     assert calls==['selected']
+    from bookfactory import review_v2_evidence,scene_writer_provenance
+    with factory() as s:
+        run=s.get(jobs.Run,new)
+        assert review_v2_evidence.extractor(s,run) is None  # Test transport is never a real provider receipt.
+    monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda value:isinstance(value,dict) and value.get('transport')=='test')
+    with factory() as s:
+        run=s.get(jobs.Run,new); proof=review_v2_evidence.extractor(s,run)
+        assert proof and proof['record']['transport']=='test' and proof['stage_index']==1
+        run.steps=[run.steps[0],{**run.steps[1],'output':{'facts':[{'quote':'tampered'}]}}]
+        assert review_v2_evidence.extractor(s,run) is None
 
 
 def test_v2_resume_never_dispatches_after_new_revision(trace_job,monkeypatch,v2_real_migrations):
