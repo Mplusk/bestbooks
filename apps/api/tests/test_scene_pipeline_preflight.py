@@ -44,7 +44,7 @@ def test_local_stage_runs_before_extraction_without_network(trace_job,monkeypatc
         assert local.verify(step,run.source,run.project_id,run.scene_id,0,s.get(literature.Revision,step['revision_id']))
         intent=s.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run_id))
         graph=intent.intent['execution_graph']
-        assert graph['version']=='scene-execution-dag-v1'
+        assert graph['version']=='scene-execution-dag-v2'
         assert graph['nodes'][1]=={'id':'1:extractor','role':'extractor',
                                    'requires':['0:scene_local_preflight'],'transition':'current_local_preflight'}
     jobs.execute.run(run_id)
@@ -66,6 +66,33 @@ def test_graph_rejects_unknown_decision_before_model_call(trace_job,monkeypatch)
         run=s.get(jobs.Run,run_id)
         assert run.status=='paused_stale' and run.stage==1
     assert calls==[]
+
+
+def test_v2_worker_stops_when_extractor_has_no_confirmed_result(trace_job,monkeypatch):
+    client,factory,project,_,old_id,_=trace_job
+    run_id,_=start_local(client,factory,old_id,project)
+    calls=[]
+    class Transport:
+        attempt_log=[]
+        def count_tokens(self,*a): return 1
+        def generate(self,model,family,*a,**k):
+            calls.append(model)
+            return Result(json.dumps({'facts':[]}), 'version-'+model,'fixture',{})
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _c:Transport())
+    jobs.execute.run(run_id)
+    jobs.execute.run(run_id)
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.stage==2 and run.steps[-1]['extraction']['rejected']==[]
+        changed=copy.deepcopy(run.steps)
+        del changed[-1]['extraction']
+        run.steps=changed
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status=='paused_stale' and run.stage==2
+    assert len(calls)==1
 
 
 def test_frozen_graph_rejects_unknown_version_and_changed_dependency(trace_job):

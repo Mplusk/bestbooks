@@ -5,11 +5,35 @@ nodes remain under their existing stage-specific guards until migrated.
 """
 from . import lqe_specialists
 
-VERSION = 'scene-execution-dag-v1'
+VERSION = 'scene-execution-dag-v2'
+V1 = 'scene-execution-dag-v1'
 LOCAL = 'scene_local_preflight'
 
 
-def compile_graph(kind, routing):
+def nodes_for(sequence,version):
+    nodes=[]
+    for index, role in enumerate(sequence):
+        transition = ('current_local_preflight' if role == 'extractor' else 'legacy_guard')
+        if version == VERSION:
+            previous=sequence[index-1] if index else None
+            transition = ('source_current' if index == 0 else
+                          'current_local_preflight' if role == 'extractor' else
+                          'regression_pass_revision_current' if role == LOCAL and previous in {'regression_previous','regression_original'} else
+                          'writer_revision_current' if role == LOCAL and previous == 'writer' else
+                          'editor_pending' if role == 'regression_previous' else
+                          'regression_pending' if role == 'regression_original' else
+                          'accepted_extraction_current' if role == 'continuity_reviewer' else
+                          'continuity_result_current' if role == 'style_reviewer' else
+                          'quality_verifier_current' if role == 'editor' else
+                          'quality_result_current' if role == 'quality_verifier' else
+                          'stage_result_current')
+        nodes.append({'id':f'{index}:{role}', 'role':role,
+                      'requires':[] if index == 0 else [f'{index-1}:{sequence[index-1]}'],
+                      'transition':transition})
+    return nodes
+
+
+def compile_graph(kind, routing, version=VERSION):
     if kind not in {'review', 'write'} or not isinstance(routing,dict):
         raise ValueError('Unsupported graph kind')
     sequence = routing.get('sequence')
@@ -26,17 +50,13 @@ def compile_graph(kind, routing):
         expected += ['quality','quality_verifier']
     if sequence != expected:
         raise ValueError('Unsupported graph sequence')
-    nodes=[]
-    for index, role in enumerate(sequence):
-        nodes.append({'id':f'{index}:{role}', 'role':role,
-                      'requires':[] if index == 0 else [f'{index-1}:{sequence[index-1]}'],
-                      'transition':'current_local_preflight' if role == 'extractor' else 'legacy_guard'})
-    return {'version':VERSION, 'kind':kind, 'nodes':nodes}
+    if version not in {V1,VERSION}: raise ValueError('Unknown graph version')
+    return {'version':version, 'kind':kind, 'nodes':nodes_for(sequence,version)}
 
 
 def valid_frozen_graph(graph, kind, routing):
     try:
-        return graph == compile_graph(kind,routing)
+        return graph == compile_graph(kind,routing,graph.get('version'))
     except (ValueError,TypeError,KeyError,AttributeError):
         return False
 
@@ -47,7 +67,7 @@ def extraction_transition(db, run, graph):
         index=run.stage
         sequence=run.routing['sequence']
         nodes=graph['nodes']
-        if (graph.get('version') != VERSION or type(index) is not int or index < 1
+        if (graph.get('version') not in {V1,VERSION} or type(index) is not int or index < 1
             or index >= len(nodes) or index >= len(sequence)
             or nodes[index] != {'id':f'{index}:extractor','role':'extractor',
                 'requires':[f'{index-1}:{LOCAL}'],'transition':'current_local_preflight'}
@@ -58,5 +78,59 @@ def extraction_transition(db, run, graph):
         if result is True: return 'allow'
         if result is None: return 'wait'
         return 'stop'
+    except (ValueError,TypeError,KeyError,IndexError,AttributeError):
+        return 'stop'
+
+
+def active_graph(graph,kind,initial,routing):
+    """Expand an allowed edit branch into unique per-iteration DAG nodes."""
+    from .scene_pipeline_intent import valid_stage_extensions
+    if (not valid_frozen_graph(graph,kind,initial) or graph.get('version') != VERSION
+        or not valid_stage_extensions(initial,routing,kind)):
+        raise ValueError('Unsupported graph expansion')
+    return {'version':VERSION,'kind':kind,'nodes':nodes_for(routing['sequence'],VERSION)}
+
+
+def transition(db,run,graph):
+    """Check a graph edge; additional provider/provenance guards still apply."""
+    from . import literature
+    try:
+        index=run.stage
+        nodes=graph['nodes']; sequence=run.routing['sequence']
+        if (graph.get('version') != VERSION or type(index) is not int
+            or not 0 <= index < len(nodes) or len(nodes) != len(sequence)
+            or nodes != nodes_for(sequence,VERSION)):
+            return 'stop'
+        if index == 0:
+            return 'allow' if nodes[0]['transition']=='source_current' else 'stop'
+        previous=[s for s in run.steps if isinstance(s,dict)
+                  and s.get('stage_index')==index-1 and s.get('status') in {'succeeded','reused'}]
+        if len(previous)!=1 or previous[0].get('role')!=sequence[index-1]: return 'stop'
+        record=previous[0]; condition=nodes[index]['transition']
+        if condition=='current_local_preflight':
+            return extraction_transition(db,run,graph)
+        if condition in {'writer_revision_current','regression_pass_revision_current'}:
+            if record.get('result_revision_id') != run.source.get('scene_revision_id'): return 'stop'
+            if condition=='regression_pass_revision_current':
+                result=record.get('regression')
+                if not isinstance(result,dict) or result.get('status')!='PASS': return 'stop'
+            return 'allow'
+        if (record.get('source_manifest_hash') != literature.manifest_hash(run.source)
+            or record.get('revision_id') != run.source.get('scene_revision_id')): return 'stop'
+        if (record.get('role') in {'continuity_reviewer','style_reviewer'}
+            and (not isinstance(record.get('validation_id'),str) or not record['validation_id'])): return 'stop'
+        if condition in {'editor_pending','regression_pending'}:
+            result=record.get('regression')
+            if not isinstance(result,dict) or result.get('status')!='PENDING': return 'stop'
+        elif condition == 'accepted_extraction_current':
+            result=record.get('extraction')
+            if not isinstance(result,dict) or not isinstance(result.get('rejected'),list) or result['rejected']: return 'stop'
+        elif condition == 'continuity_result_current':
+            if not isinstance(record.get('validation_id'),str) or not record['validation_id']: return 'stop'
+        elif condition == 'quality_result_current':
+            if not isinstance(record.get('quality'),dict): return 'stop'
+        elif condition == 'quality_verifier_current':
+            if not isinstance(record.get('verification_quality'),dict): return 'stop'
+        return 'allow'
     except (ValueError,TypeError,KeyError,IndexError,AttributeError):
         return 'stop'
