@@ -12,7 +12,7 @@ def capture(point,run,intent,revision,validation):
     historic=SimpleNamespace(project_id=run.project_id,scene_id=run.scene_id,id=run.id,
         stage=point.stage_index,routing={'sequence':sequence[:point.stage_index]},
         source=point.record.get('source_snapshot') if isinstance(point.record,dict) else None)
-    expected=scene_final_checkpoint.build(historic,report,revision,validation)
+    expected=scene_final_checkpoint.build(historic,report,revision,validation,point.record.get('resume_ref'))
     if (point.project_id!=run.project_id or point.run_id!=run.id
         or point.record!=expected or point.record_hash!=literature.manifest_hash(expected)
         or not intent or intent.project_id!=run.project_id or intent.run_id!=run.id
@@ -33,6 +33,14 @@ def verify(bundle,project_id,revision,validation):
         raise ValueError('Invalid final checkpoint history')
     r=bundle['record']; source=r.get('source_snapshot'); result=r.get('result')
     fields={'method','stage_index','project_id','scene_id','run_id','revision_id','source_snapshot','source_hash','result','transport'}
+    if 'resume_ref' in r:
+        fields.add('resume_ref')
+        ref=r['resume_ref']
+        if (not isinstance(ref,dict) or set(ref)!={'method','id','snapshot_hash','fence'}
+            or ref.get('method')!='review-final-inplace-v1' or not isinstance(ref.get('id'),str) or not ref['id']
+            or not isinstance(ref.get('snapshot_hash'),str) or len(ref['snapshot_hash'])!=64
+            or type(ref.get('fence')) is not int or ref['fence']<0):
+            raise ValueError('Invalid final continuation reference')
     if (set(r)!=fields or r.get('method')!=scene_final_checkpoint.METHOD or r.get('transport')!='local'
         or r.get('project_id')!=project_id or not isinstance(r.get('run_id'),str) or not r['run_id']
         or type(r.get('stage_index')) is not int or r['stage_index']<1

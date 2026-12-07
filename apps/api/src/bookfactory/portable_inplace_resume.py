@@ -51,7 +51,8 @@ def shape(value,project_id):
     expert_writer=bool(s['source'].get('branch_id') and expert_sequence and value['stage']<len(expert_sequence))
     initial=sequence==['scene_local_preflight','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'] and value['stage']<=5
     review=(sequence==['scene_local_preflight','extractor','continuity_reviewer','style_reviewer']
-            and value['stage'] in (1,2,3) and s['source'].get('branch_id') is None)
+            and value['stage'] in (1,2,3,4) and s['source'].get('branch_id') is None
+            and (value['stage']!=4 or s['routing'].get('review_defer_final_method')=='review-final-local-v1'))
     from .scene_edit_resume import SEQUENCE as EDIT_SEQUENCE, ORIGINAL_SEQUENCE
     edited=(sequence==EDIT_SEQUENCE and value['stage']>=8 or sequence==ORIGINAL_SEQUENCE and value['stage']>=9)
     pending_editor=sequence==EDIT_SEQUENCE[:8] and value['stage']==7
@@ -175,7 +176,7 @@ def verify(value,project_id,revisions,history):
                     raise ValueError('Этап не связан с предыдущими результатами')
         if s['routing']['sequence']==['scene_local_preflight','extractor','continuity_reviewer','style_reviewer']:
             from .specialist_source_guard import verify_archive as verify_fence
-            for index,kind in ((1,'extract_result'),(2,'review_result')):
+            for index,kind in ((1,'extract_result'),(2,'review_result'),(3,'review_result')):
                 if stage<=index: continue
                 matches=[group for group in groups if any(isinstance(entry,dict) and entry.get('kind')==kind
                          and entry.get('data',{}).get('record')==s['steps'][index] for entry in group.get('entries',[]))]
@@ -186,6 +187,14 @@ def verify(value,project_id,revisions,history):
                     or matches[0]['source_fence_history'].get('release') is not None
                     or type(matches[0].get('fence')) is not int or matches[0]['fence']>value['fence']):
                     raise ValueError('Исход этапа не подтверждён')
+            if stage==4:
+                points=[h.data.get('archived_scene_final_checkpoint') for h in history
+                        if h.kind=='scene_final_checkpoint' and isinstance(h.data.get('archived_scene_final_checkpoint'),dict)
+                        and h.data['archived_scene_final_checkpoint'].get('record',{}).get('run_id')==run_id]
+                expected_ref={'method':'review-final-inplace-v1','id':value['id'],
+                              'snapshot_hash':value['snapshot_hash'],'fence':value['fence']}
+                if len(points)>1 or any(point.get('record',{}).get('resume_ref')!=expected_ref for point in points):
+                    raise ValueError('Итог не связан с решением о продолжении')
             for group in groups:
                 starts=[entry.get('data') for entry in group.get('entries',[]) if isinstance(entry,dict)
                         and entry.get('kind')=='start' and isinstance(entry.get('data'),dict)]

@@ -150,11 +150,12 @@ def test_review_resume_after_extraction(trace_job,monkeypatch,v2_real_migrations
         if case in {'storage','late_storage'}:
             with factory.begin() as s: s.execute(sa.text('ALTER TABLE scene_inplace_resume_decisions ENABLE TRIGGER inplace_resume_immutable'))
 
-@pytest.mark.parametrize('stage',[1,3])
-@pytest.mark.parametrize('case',['success','prior_attempt','unknown','late_stale','late_unknown'])
+@pytest.mark.parametrize('stage',[1,3,4])
+@pytest.mark.parametrize('case',['success','prior_attempt','unknown','late_stale','late_unknown','checkpoint_exists'])
 def test_review_other_inplace_boundaries(trace_job,monkeypatch,v2_real_migrations,tmp_path,stage,case):
     if not os.getenv('BOOKFACTORY_TEST_POSTGRES'): pytest.skip('Требуется PostgreSQL')
     from bookfactory import inplace_resume,review_final_stage
+    if case=='checkpoint_exists' and stage!=4: pytest.skip('Только локальный итог')
     from bookfactory.archive_full import Archive,validate_archive
     from test_scene_pipeline_preflight import start_local
     client,factory,project,connection,old_id,_=trace_job
@@ -184,6 +185,15 @@ def test_review_other_inplace_boundaries(trace_job,monkeypatch,v2_real_migration
             return Result(json.dumps(output,ensure_ascii=False),'version-'+model,'fixture',{})
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
+    if stage==4:
+        # Test-only local result, model receipts remain explicitly transport=test.
+        def synthetic_final(db,project_id,scene_id,revision_id,source,steps,run):
+            coverage={'kind':'final_validation','not_run':[],'branch_id':source.get('branch_id'),
+                      'source_manifest_hash':literature.manifest_hash(source)}
+            report=literature.Validation(id=literature.uid(),project_id=project_id,scene_id=scene_id,
+                revision_id=revision_id,status='PASS',coverage=coverage,issues=[])
+            db.add(report);db.flush();return literature.validation_json(report)
+        monkeypatch.setattr(literature,'final_validate',synthetic_final)
     run_id,scene_id=start_local(client,factory,old_id,project)
     for _ in range(stage): jobs.execute.run(run_id)
     with factory() as s:
@@ -198,10 +208,14 @@ def test_review_other_inplace_boundaries(trace_job,monkeypatch,v2_real_migration
         with factory.begin() as s:
             run=s.get(jobs.Run,run_id)
             scene_stage_evidence._append(s,project,run_id,run.fence+1,'start',{'role':'unknown','stage_index':stage})
+    elif case=='checkpoint_exists':
+        from bookfactory.scene_pipeline_preflight import SceneLocalCheckpoint
+        with factory.begin() as s:
+            s.add(SceneLocalCheckpoint(project_id=project,run_id=run_id,stage_index=4,record={},record_hash='f'*64))
     before=list(calls)
     preview=client.get(P+f'/jobs/{run_id}/resume-here')
     assert preview.status_code==200,preview.text
-    if case in {'prior_attempt','unknown'}:
+    if case in {'prior_attempt','unknown','checkpoint_exists'}:
         assert not preview.json()['available']
         assert client.post(P+f'/jobs/{run_id}/resume-here/{stage}',headers={'Idempotency-Key':'review-other'}).status_code==409
         assert calls==before
@@ -224,15 +238,26 @@ def test_review_other_inplace_boundaries(trace_job,monkeypatch,v2_real_migration
             assert run.status=='paused_stale' and run.stage==stage and run.steps==prefix,(run.status,run.error)
             assert calls==before
             return
-        assert run.stage==stage+1 and run.status=='queued',(run.status,run.error,calls)
-        assert run.steps[:stage]==prefix and run.steps[-1]['transport']=='test'
+        if stage==4:
+            assert run.stage==4 and run.status=='succeeded',(run.status,run.error,calls)
+            assert run.steps[:stage]==prefix and run.steps[-1]['role']=='final_validate'
+        else:
+            assert run.stage==stage+1 and run.status=='queued',(run.status,run.error,calls)
+            assert run.steps[:stage]==prefix and run.steps[-1]['transport']=='test'
         decision=s.scalar(select(inplace_resume.InplaceResumeDecision).where(inplace_resume.InplaceResumeDecision.run_id==run_id))
         assert decision and decision.stage==stage and decision.snapshot['steps']==prefix
-    assert len(calls)==len(before)+1
+    assert len(calls)==len(before)+(0 if stage==4 else 1)
     archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert archive.status_code==200,archive.text
     with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped: saved=Archive.model_validate_json(zipped.read('project.json'))
     validate_archive(saved,allow_original_canon=True)
+    if stage==4:
+        broken=saved.model_copy(deep=True)
+        point=next(h.data['archived_scene_final_checkpoint'] for h in broken.history if h.kind=='scene_final_checkpoint')
+        assert point['record']['resume_ref']['method']=='review-final-inplace-v1'
+        point['record']['resume_ref']['id']='forged'
+        point['record_hash']=literature.manifest_hash(point['record'])
+        with pytest.raises(ValueError): validate_archive(broken,allow_original_canon=True)
     forged=saved.model_copy(deep=True)
     entry=next(h.data['archived_scene_inplace_resume'] for h in forged.history if h.kind=='scene_inplace_resume')
     entry['snapshot']['steps'][0]['output']['word_count']+=1
