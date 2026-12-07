@@ -4,7 +4,7 @@ import os
 import pytest
 from bookfactory import (adapters, jobs, batch_disclosure, batch_source_guard, campaigns, literary_carry_record,
     pipeline_diagnostics as diag, scene_branch_contract, scene_branch_specialist_provenance, scene_resume,
-    scene_specialist_provenance, scene_writer_provenance, semantic_auto_carry, semantic_auto_compare,
+    scene_specialist_provenance, scene_writer_provenance, scene_stage_evidence, scene_editor_resume, semantic_auto_carry, semantic_auto_compare,
     semantic_pair_tasks, semantic_source_guard, specialist_source_guard, style_confirmation_journal,
     style_confirmation_runner)
 from test_private_workspace import P, login, site  # noqa:F401
@@ -15,9 +15,10 @@ from test_style_confirmation_journal_postgres import install
 def configured(monkeypatch):
     monkeypatch.setenv('BOOKFACTORY_BLOCK_GOOGLE_API','true')
     for module in (scene_branch_contract, scene_branch_specialist_provenance, scene_resume,
-                   scene_specialist_provenance, scene_writer_provenance, semantic_auto_compare,
+                   scene_specialist_provenance, scene_writer_provenance, scene_stage_evidence, semantic_auto_compare,
                    specialist_source_guard, style_confirmation_journal, style_confirmation_runner):
         monkeypatch.setattr(module,'ENABLED',True)
+    monkeypatch.setattr(scene_editor_resume,'ORIGINAL_AVAILABLE',True,raising=False)
     monkeypatch.setattr(semantic_pair_tasks,'SEMANTIC_FACT_REVIEW_ENABLED',True)
     monkeypatch.setattr(literary_carry_record,'ENABLED',True)
     monkeypatch.setattr(literary_carry_record,'REUSE_ENABLED',True)
@@ -38,6 +39,9 @@ def test_api_only_preconditions_are_conservative(monkeypatch):
     assert result['providers']==result['project_and_book']=='not_checked'
     assert all(value['state']=='configured' for value in result['guarded_modes'].values())
     assert result['guarded_modes']['batch_draft']['qualification']=='not_checked'
+    assert result['guarded_modes']['guided']['scope']=='child_branch'
+    assert result['guarded_modes']['main_guided']['scope']=='main_branch'
+    assert result['flags']['original_regression'] is True
     assert result['semantic']['local_revision_preview']=='available_in_api'
     assert result['semantic']['automatic_carry']['state']=='configured'
     monkeypatch.setattr(scene_branch_specialist_provenance,'ENABLED',False)
