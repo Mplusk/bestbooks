@@ -267,7 +267,7 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
             monkeypatch.setattr(batch_disclosure,'CONTEXT_TRANSFER_AVAILABLE',True)
             # SQLite has no database triggers; positive test only, never provider evidence.
             if not real_pg_guard:
-                monkeypatch.setattr(batch_source_guard,'lock',lambda *_: True)
+                monkeypatch.setattr(batch_source_guard,'lock',lambda *_,**__: True)
             route=[{'connection_id':bindings[role]['connection_id'],'provider':bindings[role]['provider'],
                     'model':bindings[role]['model'],'family':'test','credential_generation':1}
                    for role in ('continuity_reviewer','style_reviewer')]

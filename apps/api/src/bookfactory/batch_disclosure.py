@@ -596,7 +596,7 @@ def finish(db, task_id, fence, *, result=None, raw_response=None, error=False):
     # Keep both barriers until the receipt and task state commit together.
     # If either lock is busy, leave the attempt fenced for lease recovery.
     from . import batch_source_guard
-    if not batch_source_guard.lock(db, project_id): return None
+    if not batch_source_guard.lock(db, project_id, completing_task_id=task_id): return None
     project = db.scalar(select(literature.Project).where(literature.Project.id == project_id)
                         .with_for_update(skip_locked=True).execution_options(populate_existing=True))
     task = db.scalar(select(BatchDisclosureTask).where(BatchDisclosureTask.id == task_id)

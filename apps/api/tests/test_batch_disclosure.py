@@ -9,6 +9,29 @@ from bookfactory import batch_disclosure, literature, scene_disclosure
 from test_private_workspace import P, login, site  # noqa:F401
 
 
+def test_finish_configuration_lock_ignores_only_its_own_task():
+    import sqlalchemy as sa
+    from sqlalchemy.orm import Session
+    from fastapi import HTTPException
+    from bookfactory import providers
+    engine=sa.create_engine('sqlite://')
+    batch_disclosure.BatchDisclosureTask.__table__.create(engine)
+    batch_disclosure.BatchDisclosureRelease.__table__.create(engine)
+    try:
+        with Session(engine) as db:
+            for task_id in ('own','other'):
+                db.add(batch_disclosure.BatchDisclosureTask(id=task_id,project_id='p',intent_id=task_id,
+                    status='running',ordinal=1,fence=1,lease=100))
+            db.flush()
+            with pytest.raises(HTTPException):
+                providers.ensure_configuration_idle(db, completing_batch_task='own')
+            db.get(batch_disclosure.BatchDisclosureTask,'other').status='checked'; db.flush()
+            providers.ensure_configuration_idle(db, completing_batch_task='own')
+            with pytest.raises(HTTPException): providers.ensure_configuration_idle(db)
+    finally:
+        engine.dispose()
+
+
 def sample():
     text = 'Письмо лежало у окна.'
     previous = {'project_id':'p','branch_id':'b','scene_id':'s1','scene_revision_id':'r1','text':text,
@@ -184,7 +207,7 @@ def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypa
     from bookfactory import batch_draft_guard, batch_source_guard, jobs, providers
     # This fixture is SQLite and tests only the synthetic protocol. The real
     # PostgreSQL lock and triggers are verified separately, never implied here.
-    monkeypatch.setattr(batch_source_guard, 'lock', lambda *_: True)
+    monkeypatch.setattr(batch_source_guard, 'lock', lambda *_,**__: True)
     client, mailbox, factory = site
     login(client, mailbox)
     project = client.post(P+'/projects', json={'title':'Тест'}).json()['id']
