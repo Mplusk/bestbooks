@@ -207,6 +207,11 @@ def valid(db: Session, run, intent=None):
                 or frozen.get('branch_id')!=source['branch_id']
                 or frozen.get('initial_revision_id')!=source.get('scene_revision_id')): return False
             revision_ids=[x.get('id') for x in frozen.get('initial_ancestry',[]) if isinstance(x,dict)]
+            parent_snapshot=frozen.get('parent_snapshot')
+            if not isinstance(parent_snapshot,dict): return False
+            for head in parent_snapshot.values():
+                if not isinstance(head,dict): return False
+                revision_ids.extend(value for value in head.values() if value is not None)
             revisions={r.id:r for r in db.scalars(select(literature.Revision).where(literature.Revision.id.in_(revision_ids)))}
             scene_branch_contract.verify_archive(frozen,revisions)
         elif value.get('branch_ancestry') is not None or initial.get('scene_branch_pipeline') is not None:
