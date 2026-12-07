@@ -38,7 +38,9 @@ def test_runtime_guard_rejects_old_schema_before_dispatch(postgres,monkeypatch):
     from alembic.operations import Operations
     from bookfactory import jobs, semantic_pair_tasks
     from test_semantic_pair_postgres import build
+    original_barrier=semantic_pair_tasks.fact_review_barrier_supported
     client,route,scene,task_id=build(postgres,monkeypatch)
+    monkeypatch.setattr(semantic_pair_tasks,'fact_review_barrier_supported',original_barrier)
     with postgres() as db:
         before=db.get(semantic_pair_tasks.SemanticPairTask,task_id).snapshot['before_revision_id']
     body={'before_revision_id':before,'after_revision_id':scene['revision_id'],

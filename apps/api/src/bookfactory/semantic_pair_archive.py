@@ -44,6 +44,9 @@ def verify_package(data):
         label=source.get('blind_label','B')
         if label not in {'A','B'}: reject()
         if 'blind_label' in source: rebuilt['blind_label']=label
+        if 'source_guard_version' in source:
+            if source['source_guard_version']!='semantic-source-guard-v1': reject()
+            rebuilt['source_guard_version']=source['source_guard_version']
         fact_source=source.get('fact_review_source')
         if fact_source is not None:
             from .semantic_guard_bundle import verify as verify_bundle

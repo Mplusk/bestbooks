@@ -112,7 +112,8 @@ def upgrade():
                     RAISE EXCEPTION 'Semantic source guard busy' USING ERRCODE='40001';
                 END IF;
                 IF EXISTS (SELECT 1 FROM {q}.semantic_pair_tasks task
-                    WHERE task.project_id=project_ref AND task.snapshot->>'fact_review_source' IS NOT NULL
+                    WHERE task.project_id=project_ref AND (task.snapshot->>'fact_review_source' IS NOT NULL
+                        OR task.snapshot->>'source_guard_version'='semantic-source-guard-v1')
                     AND (task.status='running' OR (task.status='unknown_remote_outcome' AND NOT EXISTS
                         (SELECT 1 FROM {q}.semantic_pair_releases release
                          WHERE release.task_id=task.id AND release.fence=task.fence)))) THEN

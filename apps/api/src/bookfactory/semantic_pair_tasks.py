@@ -14,6 +14,7 @@ from .providers import effective, get_binding, require_operation
 router = APIRouter(tags=['semantic-pair'])
 # Disabled until PostgreSQL contention and portable evidence are verified.
 SEMANTIC_FACT_REVIEW_ENABLED = os.getenv('BOOKFACTORY_SEMANTIC_FACT_REVIEW_ENABLED','false').strip().casefold() == 'true'
+SOURCE_GUARD_VERSION = 'semantic-source-guard-v1'
 
 
 def fact_review_barrier_supported(db):
@@ -75,7 +76,8 @@ def attest_stopped_worker(db, task_id, attestation, confirmed_stopped):
     providers.lock_configuration_barrier(db)
     task=db.scalar(select(SemanticPairTask).where(SemanticPairTask.id==task_id)
                    .with_for_update().execution_options(populate_existing=True))
-    if not task or task.status!='unknown_remote_outcome' or _fact_reports(task.snapshot) is None:
+    if (not task or task.status!='unknown_remote_outcome'
+        or (task.snapshot.get('source_guard_version')!=SOURCE_GUARD_VERSION and _fact_reports(task.snapshot) is None)):
         raise ValueError('Не найдена проверка фактов с неизвестным исходом')
     existing=db.scalar(select(SemanticPairRelease).where(SemanticPairRelease.task_id==task.id))
     if existing:
@@ -193,6 +195,8 @@ def _current_view(db, row):
         scene, _, _, source = _source(db,row.project_id,row.scene_id,row.snapshot['before_revision_id'],
                                       row.snapshot['after_revision_id'],row.snapshot['branch_id'],_fact_reports(row.snapshot))
         if 'blind_label' in row.snapshot: source['blind_label']=row.snapshot['blind_label']
+        if row.snapshot.get('source_guard_version')==SOURCE_GUARD_VERSION:
+            source['source_guard_version']=SOURCE_GUARD_VERSION
         config=settings.snapshot(db)
         config['limits']['values']['network_attempts']=1
         current=source==row.snapshot and _routes(db,row.project_id,scene.book_id)==row.routes and config==row.configuration
@@ -231,6 +235,14 @@ def start(project_id:str, scene_id:str, body:Start, idempotency_key:str=Header(m
         from .semantic_pair_integrity import verify
         try: verify(existing)
         except ValueError as exc: raise HTTPException(409, 'Исходный снимок сравнения повреждён') from exc
+        # A pre-upgrade queued task was stopped before claim or delivery. It
+        # may be explicitly submitted as a new protected task, but never if
+        # there is any evidence of a prior attempt or worker fence.
+        legacy_not_sent=(existing.status=='stale' and existing.error=='Исторический запуск не имеет защиты источника; создайте новый'
+                         and isinstance(existing.snapshot,dict) and 'source_guard_version' not in existing.snapshot
+                         and existing.attempts==[] and existing.fence==0)
+        if legacy_not_sent:
+            continue
         not_sent=(existing.status=='failed' and isinstance(existing.attempts,list) and len(existing.attempts)==1
                   and isinstance(existing.attempts[0],dict) and existing.attempts[0].get('state')=='not_sent')
         if not_sent:
@@ -246,9 +258,12 @@ def start(project_id:str, scene_id:str, body:Start, idempotency_key:str=Header(m
     completed=next((item for item in previous if item.status=='succeeded'),None)
     if completed:
         return _current_view(db,completed)
+    if not fact_review_barrier_supported(db):
+        raise HTTPException(409,'Сравнение требует PostgreSQL и полной защиты источника')
     fact_reports=(body.before_report_id,body.after_report_id) if body.before_report_id else None
     scene, _, _, source = _source(db, project_id, scene_id, body.before_revision_id, body.after_revision_id, body.branch_id,fact_reports)
     source['blind_label']=secrets.choice(('A','B'))
+    source['source_guard_version']=SOURCE_GUARD_VERSION
     routes = _routes(db, project_id, scene.book_id)
     config = settings.snapshot(db)
     # A reservation represents exactly one delivery, never an adapter retry.
@@ -285,10 +300,13 @@ def execute(task_id):
         if _fact_reports(row.snapshot) is not None and not SEMANTIC_FACT_REVIEW_ENABLED:
             row.status='stale'; row.error='Независимая проверка различий пока недоступна'; row.lease=0
             return
-        if _fact_reports(row.snapshot) is not None and not fact_review_barrier_supported(db):
-            row.status='stale'; row.error='Проверка различий требует PostgreSQL'; row.lease=0
+        if row.snapshot.get('source_guard_version')!=SOURCE_GUARD_VERSION:
+            row.status='stale'; row.error='Исторический запуск не имеет защиты источника; создайте новый'; row.lease=0
             return
-        if _fact_reports(row.snapshot) is not None and db.get_bind().dialect.name=='postgresql':
+        if not fact_review_barrier_supported(db):
+            row.status='stale'; row.error='Сравнение требует PostgreSQL и полной защиты источника'; row.lease=0
+            return
+        if db.get_bind().dialect.name=='postgresql':
             # Source writers use the shared form of this project-specific
             # lock. Never wait while holding configuration/task locks.
             if db.scalar(text('SHOW transaction_isolation')) != 'read committed':
@@ -306,7 +324,7 @@ def execute(task_id):
         row=db.get(SemanticPairTask,task_id)
         if not row or row.status!='running' or row.fence!=fence or row.snapshot!=snapshot or row.routes!=routes or row.configuration!=config:
             return False
-        if _fact_reports(snapshot) is not None and not fact_review_barrier_supported(db):
+        if snapshot.get('source_guard_version')!=SOURCE_GUARD_VERSION or not fact_review_barrier_supported(db):
             return False
         from .semantic_pair_integrity import verify
         try: verify(row)
@@ -314,6 +332,7 @@ def execute(task_id):
         try:
             scene, _, _, current=_source(db,project_id,scene_id,snapshot['before_revision_id'],snapshot['after_revision_id'],snapshot['branch_id'],_fact_reports(snapshot))
             if 'blind_label' in snapshot: current['blind_label']=snapshot['blind_label']
+            current['source_guard_version']=SOURCE_GUARD_VERSION
             latest = settings.snapshot(db)
             latest['limits']['values']['network_attempts'] = 1
             return current==snapshot and _routes(db,project_id,scene.book_id)==routes and latest==config
@@ -440,7 +459,7 @@ def execute(task_id):
                 c, model, family = get_binding(db,binding)
                 if (c.provider != binding['provider'] or c.generation != binding['credential_generation'] or family != binding['family']):
                     raise ValueError('route stale')
-                if 'fact_review_source' in snapshot and getattr(c,'managed',None) is not False:
+                if getattr(c,'managed',None) is not False:
                     raise ValueError('managed environment credentials are not protected by the configuration barrier')
                 require_operation(c,model,family,'regression_reviewer',operation='structured')
                 connections.append((binding,c))
@@ -452,7 +471,7 @@ def execute(task_id):
                 result=semantic_pair_runner.run(old,new,{'project_id':project_id,'scene_id':scene_id,
                     'branch_id':snapshot['branch_id'],'head_revision_id':snapshot['after_revision_id']},snapshot['context'],connections,
                     current=current,prepare=prepare,capture=capture,capture_raw=capture_raw,capture_wire=capture_wire,finish=finish,config=config,
-                    blind_label=snapshot.get('blind_label'))
+                    blind_label=snapshot.get('blind_label'),source_guard_version=snapshot.get('source_guard_version'))
         with SessionLocal.begin() as db:
             row=db.scalar(select(SemanticPairTask).where(SemanticPairTask.id==task_id).with_for_update(skip_locked=True))
             if row and valid(db) and len(row.attempts)==2 and all(x.get('state')=='completed' for x in row.attempts):

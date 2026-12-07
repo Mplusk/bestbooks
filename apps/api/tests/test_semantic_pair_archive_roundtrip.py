@@ -20,7 +20,8 @@ def project_json(raw):
     with zipfile.ZipFile(io.BytesIO(raw)) as z: return json.loads(z.read('project.json'))
 
 
-def test_completed_semantic_pair_survives_two_archives_inertly(tmp_path,monkeypatch):
+@pytest.mark.parametrize('guarded',[False,True])
+def test_completed_semantic_pair_survives_two_archives_inertly(tmp_path,monkeypatch,guarded):
     permit_test_identities(monkeypatch)
     source,source_engine=client_for(tmp_path/'pair-source.db'); target,target_engine=client_for(tmp_path/'pair-target.db')
     source_factory=sessionmaker(source_engine,expire_on_commit=False); target_factory=sessionmaker(target_engine,expire_on_commit=False)
@@ -34,6 +35,7 @@ def test_completed_semantic_pair_survives_two_archives_inertly(tmp_path,monkeypa
             old=db.get(literature.Revision,scene['revision_id']); new=db.get(literature.Revision,updated['revision_id'])
             context={'project_id':project,'scene_id':scene['id'],'scene_revision_id':new.id,'branch_id':None,'text':new.text}
             snapshot=build_source(project,scene['id'],None,old,new,new.id,context)
+            if guarded: snapshot['source_guard_version']='semantic-source-guard-v1'
             pair=lqe_regression.blind_pair(old.text,new.text,[],{},'B')
             output=passing_review(pair,'B')
             comparison=lqe_regression.evaluate_pair(old.text,new.text,[],'B',output,require_fix=False)
