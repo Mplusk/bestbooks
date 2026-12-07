@@ -163,7 +163,16 @@ def verify(value,project_id,revisions,history):
         raise ValueError('Не найден переход автора')
     transition=transitions[0]['data']; writer_group=next((group for group in groups
         if any(isinstance(entry,dict) and entry.get('id')==transitions[0]['id'] for entry in group.get('entries',[]))),None)
-    if not writer_group or transition.get('method')!='scene-writer-transition-candidate-v1' or transition.get('after_source')!=s['source']:
+    branch=s['source'].get('branch_id')
+    if branch:
+        from . import scene_branch_contract
+        ancestry=intents[0].get('intent',{}).get('branch_ancestry')
+        if (not isinstance(ancestry,dict) or ancestry.get('branch_id')!=branch
+            or s['routing'].get('scene_branch_pipeline')!=scene_branch_contract.METHOD
+            or s['routing'].get('branch_writer_guard_method')!=scene_branch_contract.WRITER_FENCE_METHOD):
+            raise ValueError('История ветки продолжения повреждена')
+    expected_method='scene-branch-writer-transition-candidate-v1' if branch else 'scene-writer-transition-candidate-v1'
+    if not writer_group or transition.get('method')!=expected_method or transition.get('after_source')!=s['source']:
         raise ValueError('Переход автора не соответствует источнику')
     receipts=[entry.get('data',{}).get('response') for entry in writer_group['entries'] if entry.get('kind')=='receipt']
     plans=[entry.get('data') for entry in writer_group['entries'] if entry.get('kind')=='plan']
