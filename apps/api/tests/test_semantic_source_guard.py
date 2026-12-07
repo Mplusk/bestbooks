@@ -55,6 +55,20 @@ def test_runtime_guard_rejects_old_schema_before_dispatch(postgres,monkeypatch):
         monkeypatch.setattr(migration,'op',Operations(MigrationContext.configure(conn)))
         migration.upgrade()
         assert guard.installed(db) is True
+        # A non-owner runtime role needs only schema usage and table reads;
+        # verification must not depend on migration-owner privileges.
+        from uuid import uuid4
+        role='bf_guard_reader_'+uuid4().hex
+        schema=conn.exec_driver_sql('SELECT current_schema()').scalar_one()
+        quoted=conn.dialect.identifier_preparer.quote_schema(schema)
+        conn.exec_driver_sql(f'CREATE ROLE {role} NOLOGIN')
+        conn.exec_driver_sql(f'GRANT USAGE ON SCHEMA {quoted} TO {role}')
+        conn.exec_driver_sql(f'GRANT SELECT ON ALL TABLES IN SCHEMA {quoted} TO {role}')
+        conn.exec_driver_sql(f'SET LOCAL ROLE {role}')
+        assert guard.installed(db) is True
+        conn.exec_driver_sql('RESET ROLE')
+        conn.exec_driver_sql(f'DROP OWNED BY {role}')
+        conn.exec_driver_sql(f'DROP ROLE {role}')
         conn.exec_driver_sql('DROP TRIGGER semantic_source_guard_literature_scenes ON literature_scenes')
         assert guard.installed(db) is False
     assert client.post(path+'/semantic-pair',headers={'Idempotency-Key':'missing-trigger'},json=body).status_code==409
