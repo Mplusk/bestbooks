@@ -854,6 +854,18 @@ def current_run_source(db, run):
         from .event_effect_source import build
         return build(db, run.project_id, run.scene_id, run.source.get("effect_review_context"))[0]
     current = scene_context(db, run.project_id, run.scene_id, run.source.get("branch_id"))
+    # A writer's own receipt may become discoverable only after its transition
+    # was recorded. Preserve the frozen source when the sole later difference
+    # is the exact Ollama identity proven by that immutable receipt.
+    if (run.kind == 'write' and isinstance(run.source, dict)
+        and run.source.get('provider') == 'ollama' and current != run.source):
+        from .writer_resume import author_identity, equivalent_source
+        try:
+            author = author_identity(db, run)
+            if equivalent_source(run.source, current, author):
+                current = copy.deepcopy(run.source)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            pass
     if run.kind == "correction_review":
         current = {**current, "correction_snapshot": run.source.get("correction_snapshot")}
         if "corrected_span_method" in run.source:

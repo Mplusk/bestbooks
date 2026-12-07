@@ -99,7 +99,8 @@ def current_evidence(db,run):
             savepoint.rollback()
         fields=('bindings','configuration','preset','sources','software_version','version',
                 'triage_method','extraction_span_method','fact_state_review_method')
-        return bool(source==run.source and rebuilt.get('sequence')==sequence[1:]
+        from .writer_resume import author_identity, equivalent_source
+        return bool(equivalent_source(run.source,source,author_identity(db,run)) and rebuilt.get('sequence')==sequence[1:]
                     and all(rebuilt.get(key)==run.routing.get(key) for key in fields))
     except (HTTPException,ValueError,TypeError,KeyError,AttributeError):
         return False
