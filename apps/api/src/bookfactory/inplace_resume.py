@@ -53,6 +53,8 @@ def current_evidence(db,run,*,reconstruct=True):
     """Rebuild route and verify completed nodes; never issues provider calls."""
     from . import jobs, providers, scene_pipeline_preflight, scene_review_provenance, scene_stage_evidence, scene_writer_provenance
     try:
+        from .scene_resume import known_origin_history
+        if not known_origin_history(run): return False
         sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
         if run.routing.get('local_checkpoint_method') is not None:
             if (run.routing.get('local_checkpoint_method')!='scene-local-checkpoint-v1'
