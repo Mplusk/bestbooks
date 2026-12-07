@@ -71,6 +71,19 @@ def ensure_configuration_idle(db):
                 BatchDisclosureRelease.fence == BatchDisclosureTask.fence).exists())
     ).limit(1)):
         raise HTTPException(409, 'Настройки заняты проверкой пакетного черновика; исход вызова должен быть установлен')
+    # Only fact-review tasks participate: legacy blind comparisons do not
+    # have a durable configuration guard and must not block existing setups.
+    # The feature is PostgreSQL-only; SQLite is used for synthetic tests.
+    if db.get_bind().dialect.name == 'postgresql':
+        from .semantic_pair_tasks import SemanticPairTask, SemanticPairRelease
+        if db.scalar(select(SemanticPairTask.id).where(
+            SemanticPairTask.snapshot['fact_review_source'].as_string().is_not(None),
+            (SemanticPairTask.status == 'running') | (
+                (SemanticPairTask.status == 'unknown_remote_outcome') & ~select(SemanticPairRelease.id).where(
+                    SemanticPairRelease.task_id == SemanticPairTask.id,
+                    SemanticPairRelease.fence == SemanticPairTask.fence).exists())
+        ).limit(1)):
+            raise HTTPException(409, 'Настройки заняты сравнением фактов; исход вызова должен быть установлен')
 
 
 def lock_model_catalogs(db, targets):

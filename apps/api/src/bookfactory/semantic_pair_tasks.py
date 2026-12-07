@@ -37,6 +37,47 @@ class SemanticPairTask(Base):
     fence: Mapped[int] = mapped_column(Integer)
 
 
+class SemanticPairRelease(Base):
+    """An operator attestation, never evidence of a provider response."""
+    __tablename__ = 'semantic_pair_releases'
+    __table_args__ = (UniqueConstraint('task_id', name='uq_semantic_pair_release_task'),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey('literature_projects.id'), index=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey('semantic_pair_tasks.id'))
+    fence: Mapped[int] = mapped_column(Integer)
+    attestation: Mapped[str] = mapped_column(String(2000))
+    created_at: Mapped[int] = mapped_column(Integer)
+
+
+@event.listens_for(SemanticPairRelease, 'before_update')
+@event.listens_for(SemanticPairRelease, 'before_delete')
+def _immutable_release(*_args):
+    raise ValueError('Semantic pair release is immutable')
+
+
+def attest_stopped_worker(db, task_id, attestation, confirmed_stopped):
+    """Record an operator assertion; it is not independently verifiable."""
+    from . import archive_evidence, providers
+    if confirmed_stopped is not True or not isinstance(attestation,str) or not 30 <= len(attestation.strip()) <= 2000:
+        raise ValueError('Требуется подтверждение остановки всех исполнителей и описание проверки')
+    attestation=attestation.strip()
+    archive_evidence.check_sensitive({'attestation':attestation})
+    providers.lock_configuration_barrier(db)
+    task=db.scalar(select(SemanticPairTask).where(SemanticPairTask.id==task_id)
+                   .with_for_update().execution_options(populate_existing=True))
+    if not task or task.status!='unknown_remote_outcome' or _fact_reports(task.snapshot) is None:
+        raise ValueError('Не найдена проверка фактов с неизвестным исходом')
+    existing=db.scalar(select(SemanticPairRelease).where(SemanticPairRelease.task_id==task.id))
+    if existing:
+        if existing.fence!=task.fence or existing.attestation!=attestation:
+            raise ValueError('Подтверждение уже записано')
+        return existing
+    row=SemanticPairRelease(id=literature.uid(),project_id=task.project_id,task_id=task.id,
+                            fence=task.fence,attestation=attestation,created_at=jobs.now())
+    db.add(row); db.flush()
+    return row
+
+
 @event.listens_for(SemanticPairTask, 'before_insert')
 def _freeze_comparison_before_insert(_mapper, _connection, row):
     from .semantic_pair_integrity import fingerprint
@@ -218,6 +259,10 @@ def get_task(project_id:str, scene_id:str, task_id:str, db:Session=Depends(get_d
 @jobs.celery.task(name='bookfactory.semantic_pair', acks_late=True)
 def execute(task_id):
     with SessionLocal.begin() as db:
+        # Claim and configuration changes share the same short-lived lock.
+        # The committed running status protects the subsequent network call.
+        from . import providers
+        providers.lock_configuration_barrier(db)
         row=db.scalar(select(SemanticPairTask).where(SemanticPairTask.id==task_id).with_for_update(skip_locked=True))
         if not row or row.status!='queued': return
         from .semantic_pair_integrity import verify
@@ -368,6 +413,8 @@ def execute(task_id):
                 c, model, family = get_binding(db,binding)
                 if (c.provider != binding['provider'] or c.generation != binding['credential_generation'] or family != binding['family']):
                     raise ValueError('route stale')
+                if 'fact_review_source' in snapshot and getattr(c,'managed',None) is not False:
+                    raise ValueError('managed environment credentials are not protected by the configuration barrier')
                 require_operation(c,model,family,'regression_reviewer',operation='structured')
                 connections.append((binding,c))
         with jobs.heartbeat(task_id,fence,model=SemanticPairTask):

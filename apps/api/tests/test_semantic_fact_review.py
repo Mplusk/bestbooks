@@ -240,7 +240,7 @@ def test_fact_job_executes_two_synthetic_calls_without_reuse(site,monkeypatch):
     response=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'fact-on'},json=body)
     assert response.status_code==202,response.text
     task_id=response.json()['id']
-    monkeypatch.setattr(semantic_pair_tasks,'get_binding',lambda _db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(semantic_pair_tasks,'get_binding',lambda _db,b:(SimpleNamespace(provider=b['provider'],generation=1,managed=False),SimpleNamespace(),b['family']))
     monkeypatch.setattr(semantic_pair_tasks,'require_operation',lambda *_a,**_k:None)
     monkeypatch.setattr(jobs,'heartbeat',lambda *_a,**_k:nullcontext())
     calls=[]
@@ -283,6 +283,30 @@ def test_fact_review_duplicate_worker_sqlite(site,monkeypatch,edit_during_call):
     from test_semantic_pair_postgres import test_fact_review_duplicate_worker_does_not_repeat_delivery
     _,_,factory=site
     test_fact_review_duplicate_worker_does_not_repeat_delivery(factory,monkeypatch,edit_during_call)
+
+
+def test_unknown_semantic_release_requires_explicit_attestation(site):
+    from bookfactory import semantic_pair_tasks
+    from test_private_workspace import login
+    client,mailbox,factory=site
+    login(client,mailbox)
+    project=client.post('/api/v1/projects',json={'title':'Тест'}).json()['id']
+    book=client.post(f'/api/v1/projects/{project}/books',json={'title':'Книга'}).json()['id']
+    scene=client.post(f'/api/v1/projects/{project}/books/{book}/scenes',json={'title':'Сцена','text':'Текст'}).json()['id']
+    task=semantic_pair_tasks.SemanticPairTask(id=literature.uid(),project_id=project,scene_id=scene,
+        request_key='key',body_hash='hash',status='unknown_remote_outcome',
+        snapshot={'project_id':project,'scene_id':scene,'fact_review_source':{}},routes={},configuration={},
+        attempts=[],result=None,error='unknown_remote_outcome',created_at=1,due=0,lease=0,fence=4)
+    with factory.begin() as db: db.add(task)
+    with factory.begin() as db:
+        with pytest.raises(ValueError):
+            semantic_pair_tasks.attest_stopped_worker(db,task.id,'Проверены и остановлены все старые процессы воркеров',False)
+        row=semantic_pair_tasks.attest_stopped_worker(db,task.id,'Проверены и остановлены все старые процессы воркеров',True)
+        assert row.fence==4 and db.get(semantic_pair_tasks.SemanticPairTask,task.id).status=='unknown_remote_outcome'
+    with factory.begin() as db:
+        row=db.get(semantic_pair_tasks.SemanticPairRelease,row.id)
+        with pytest.raises(ValueError):
+            db.delete(row); db.flush()
 
 
 def test_synthetic_fact_job_survives_two_archives_inertly(tmp_path,monkeypatch):

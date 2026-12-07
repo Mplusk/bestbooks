@@ -1289,7 +1289,7 @@ def export_archive(
                     raise ValueError('Неполная история аудита')
         except (OperationalError, ValueError, TypeError, KeyError, AttributeError) as exc:
             raise HTTPException(409, 'Нельзя перенести историю аудита главы без потерь') from exc
-    from .semantic_pair_tasks import SemanticPairTask
+    from .semantic_pair_tasks import SemanticPairTask, SemanticPairRelease
     try:
         with db.begin_nested():
             project_scene_ids = set(db.scalars(select(Scene.id).where(Scene.project_id == project_id)).all())
@@ -1298,6 +1298,9 @@ def export_archive(
             )).order_by(SemanticPairTask.id).with_for_update(nowait=True)).all()
             if any(task.project_id != project_id or task.scene_id not in project_scene_ids for task in semantic_tasks):
                 raise ValueError("Сравнение ссылается на другой проект")
+            if db.scalar(select(SemanticPairRelease.id).where(or_(SemanticPairRelease.project_id==project_id,
+                SemanticPairRelease.task_id.in_([task.id for task in semantic_tasks]))).limit(1)):
+                raise ValueError('Перенос операторского подтверждения сравнения пока недоступен')
             if (semantic_tasks or any(h["kind"] == "semantic_pair" for h in history)) and not include_evidence:
                 raise HTTPException(409, "Для истории семантических сравнений необходим архив с доказательствами")
             if semantic_tasks:

@@ -193,6 +193,7 @@ def run():
             "evals",
             "rewrap-provider-secrets",
             "attest-batch-worker-stopped",
+            "attest-semantic-worker-stopped",
         ],
     )
     parser.add_argument("--provider", choices=["openai", "gemini", "mixed"], default="mixed")
@@ -205,6 +206,15 @@ def run():
         default="formal",
     )
     args = parser.parse_args()
+    if args.command == 'attest-semantic-worker-stopped':
+        from .semantic_pair_tasks import attest_stopped_worker
+        if not args.task_id or not args.attestation or not args.confirm_all_workers_terminated:
+            parser.error('Укажите --task-id, --attestation и --confirm-all-workers-terminated')
+        with SessionLocal.begin() as db:
+            row=attest_stopped_worker(db,args.task_id,args.attestation,True)
+            result={'task_id':row.task_id,'release_id':row.id,'outcome':'unknown_remote_outcome'}
+        print(json.dumps(result,ensure_ascii=False))
+        return 0
     if args.command == 'attest-batch-worker-stopped':
         from .batch_disclosure import attest_stopped_worker
         if not args.task_id or not args.attestation or not args.confirm_all_workers_terminated:
