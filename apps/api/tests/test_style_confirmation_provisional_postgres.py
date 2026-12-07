@@ -111,6 +111,22 @@ def test_self_review_is_inert_until_independent_confirmation_and_archive(trace_j
             style_confirmation_apply.apply(db,task_id)
         assert len(db.scalars(select(literature.Validation).where(literature.Validation.scene_id==scene)).all())==before
         assert db.get(jobs.Run,run_id).status=='paused_review'
+    # Test-only bypass of the provider gate reaches the atomic write. The
+    # receipt remains explicitly transport=test and is never authorization.
+    from bookfactory.portable_style_confirmation import capture as capture_confirmation
+    def synthetic_bundle(db,task,revision):
+        rows=db.scalars(select(journal.StyleConfirmationEvidence).where(journal.StyleConfirmationEvidence.task_id==task.id)).all()
+        return capture_confirmation(task,rows,None,revision)
+    def injected_failure(*_args,**_kwargs):
+        raise ValueError('injected after validation')
+    with monkeypatch.context() as patch:
+        patch.setattr(style_confirmation_apply,'_bundle',synthetic_bundle)
+        patch.setattr(proof,'_append',injected_failure)
+        with pytest.raises(ValueError,match='injected after validation'):
+            with factory.begin() as db: style_confirmation_apply.apply(db,task_id)
+    with factory() as db:
+        assert len(db.scalars(select(literature.Validation).where(literature.Validation.scene_id==scene)).all())==before
+        assert db.get(jobs.Run,run_id).status=='paused_review'
     archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert archive.status_code==200,archive.text
     with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
