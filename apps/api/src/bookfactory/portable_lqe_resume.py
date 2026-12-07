@@ -60,8 +60,8 @@ def verify(value, project_id, revisions, history):
     next_intents=items('scene_pipeline_intent','archived_scene_pipeline_intent',value['run_id'])
     if len(intents)!=1 or len(next_intents)!=1: raise ValueError('Не найдены оба намерения')
     old,new=intents[0],next_intents[0]
-    portable_scene_pipeline_intent.verify(old,project_id,revision)
-    portable_scene_pipeline_intent.verify(new,project_id,revision)
+    portable_scene_pipeline_intent.verify(old,project_id,revision,revisions=revisions)
+    portable_scene_pipeline_intent.verify(new,project_id,revision,revisions=revisions)
     expected=s['origin_intent']
     if (not isinstance(expected,dict) or set(expected)!={'id','data','hash'} or old['id']!=expected['id']
         or old['intent']!=expected['data'] or old['intent_hash']!=expected['hash']
