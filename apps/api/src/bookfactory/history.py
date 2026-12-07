@@ -121,6 +121,10 @@ def safe_data(kind, data, include_payload):
         return {'archived_chapter_audit_evidence': data['archived_chapter_audit_evidence']} if (
             include_payload and isinstance(data, dict) and set(data) == {'archived_chapter_audit_evidence'}
         ) else {}
+    if kind == 'literary_carry':
+        return {'archived_literary_carry': data['archived_literary_carry']} if (
+            include_payload and isinstance(data, dict) and set(data) == {'archived_literary_carry'}
+        ) else {}
     if kind == "stage_attempt":
         return {"archived_stage_attempt": data["archived_stage_attempt"]} if (
             include_payload and isinstance(data, dict) and set(data) == {"archived_stage_attempt"}

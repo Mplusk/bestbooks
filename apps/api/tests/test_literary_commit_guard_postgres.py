@@ -173,3 +173,43 @@ def test_locked_literary_preview_fences_source_writes_and_never_grants_reuse(pos
     with postgres.begin() as db:
         with pytest.raises(ValueError, match='project is unavailable'):
             literary_carry_proof.inspect_locked(db, project, audit_id)
+
+
+def test_literary_carry_migration_prevents_direct_mutation_and_downgrade(postgres, monkeypatch):
+    """The actual 0077 SQL enforces immutability independently of the ORM."""
+    from bookfactory import campaigns
+    from bookfactory.chapter_audits import ChapterAudit
+    from bookfactory.literary_carry_record import LiteraryCarryRecord
+    with postgres() as db:
+        project=literature.create_project(literature.ProjectCreate(title='Мир'),db)['id']
+        book=literature.create_book(project,literature.BookCreate(title='Книга'),db)['id']
+        scene=literature.create_scene(project,book,literature.SceneCreate(title='Сцена',text='Текст'),db)
+        chapter=campaigns.create_chapter(project,book,campaigns.ChapterInput(title='Глава'),db)['id']
+        branch=branches.main_branch(db,project)
+        report=literature.Validation(id=str(uuid4()),project_id=project,scene_id=scene['id'],
+            revision_id=scene['revision_id'],status='PASS',coverage={},issues=[])
+        db.add(report); db.flush()
+        commit=branches.CanonCommit(id=str(uuid4()),project_id=project,branch_id=branch.id,scene_id=scene['id'],
+            revision_id=scene['revision_id'],validation_id=report.id,snapshot={},fact_ids=[])
+        audit=ChapterAudit(id=str(uuid4()),project_id=project,chapter_id=chapter,branch_id=branch.id,
+            status='PASS',binding={},manifest={},manifest_sha256='0'*64)
+        db.add_all([commit,audit]); db.commit(); commit_id=commit.id; audit_id=audit.id
+    path=Path(__file__).parents[1]/'alembic'/'versions'/'0077_semantic_carry.py'
+    spec=importlib.util.spec_from_file_location('literary_carry_migration_test',path)
+    migration=importlib.util.module_from_spec(spec); spec.loader.exec_module(migration)
+    with postgres.begin() as db:
+        conn=db.connection()
+        LiteraryCarryRecord.__table__.drop(conn)
+        monkeypatch.setattr(migration,'op',Operations(MigrationContext.configure(conn)))
+        migration.upgrade()
+        row_id=str(uuid4())
+        db.add(LiteraryCarryRecord(id=row_id,project_id=project,audit_id=audit_id,
+            new_canon_head_id=commit_id,proof={'can_reuse_checks':False},proof_hash='0'*64))
+        db.flush()
+        with pytest.raises(sa.exc.DBAPIError,match='immutable'):
+            with db.begin_nested():
+                db.execute(sa.text('UPDATE literary_carry_records SET proof_hash=:v WHERE id=:id'),{'v':'1'*64,'id':row_id})
+        with pytest.raises(sa.exc.DBAPIError,match='immutable'):
+            with db.begin_nested(): db.execute(sa.text('DELETE FROM literary_carry_records WHERE id=:id'),{'id':row_id})
+        with pytest.raises(RuntimeError,match='Cannot discard'):
+            migration.downgrade()

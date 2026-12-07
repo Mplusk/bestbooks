@@ -447,7 +447,7 @@ def values(obj, names):
 def remap_refs(value, ids, field=""):
     # Text can itself look like a UUID; only fields that actually carry
     # references and snapshot dictionary keys are eligible for remapping.
-    if field in {"archived_scene_inplace_resume", "archived_scene_resume_intent", "archived_story_event_bundle", "archived_fact_state_bundle", "archived_auto_fact_state_origin", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_batch_disclosure", "archived_scene_preflight", "archived_scene_pipeline_intent", "archived_scene_stage_evidence", "archived_chapter_audit_evidence", "archived_review_reuse_chain_intent"}:
+    if field in {"archived_literary_carry", "archived_scene_inplace_resume", "archived_scene_resume_intent", "archived_story_event_bundle", "archived_fact_state_bundle", "archived_auto_fact_state_origin", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_batch_disclosure", "archived_scene_preflight", "archived_scene_pipeline_intent", "archived_scene_stage_evidence", "archived_chapter_audit_evidence", "archived_review_reuse_chain_intent"}:
         # Original run IDs and hashes are evidence, not local references.
         return value
     if isinstance(value, str):
@@ -1234,7 +1234,7 @@ def export_archive(
     try:
         history = [
             {"id": x.id, "kind": x.kind, "data": safe_data(x.kind, x.data,
-                include_history_payload or (include_evidence and x.kind in {"scene_inplace_resume", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "chapter_audit_evidence", "semantic_guard", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"}))}
+                include_history_payload or (include_evidence and x.kind in {"literary_carry", "scene_inplace_resume", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "chapter_audit_evidence", "semantic_guard", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"}))}
             for x in db.scalars(
                 select(ArchiveHistory).where(ArchiveHistory.project_id == project_id)
             ).all()
@@ -1267,6 +1267,21 @@ def export_archive(
     from .chapter_audits import ChapterAudit
     from .portable_chapter_audit import build as build_audit_evidence
     audit_ids = set(db.scalars(select(ChapterAudit.id).where(ChapterAudit.project_id == project_id)).all())
+    from .literary_carry_record import LiteraryCarryRecord
+    from .portable_literary_carry import capture as capture_literary_carry
+    carry_rows=db.scalars(select(LiteraryCarryRecord).where(or_(
+        LiteraryCarryRecord.project_id==project_id, LiteraryCarryRecord.audit_id.in_(audit_ids),
+        LiteraryCarryRecord.new_canon_head_id.in_([item.id for item in commits])))).all()
+    if (carry_rows or any(h['kind']=='literary_carry' for h in history)) and not include_evidence:
+        raise HTTPException(409,'Для истории литературного переноса нужен архив с доказательствами')
+    try:
+        for row in carry_rows:
+            if row.project_id!=project_id or row.audit_id not in audit_ids:
+                raise ValueError('Несогласованный проект литературного переноса')
+            history.append({'id':row.id,'kind':'literary_carry',
+                            'data':{'archived_literary_carry':capture_literary_carry(row)}})
+    except (ValueError,TypeError,KeyError,AttributeError) as exc:
+        raise HTTPException(409,'Нельзя перенести историю литературного доказательства') from exc
     audit_evidence = db.scalars(select(ChapterAuditEvidence).where(or_(
         ChapterAuditEvidence.project_id == project_id, ChapterAuditEvidence.audit_id.in_(audit_ids)
     )).order_by(ChapterAuditEvidence.id)).all()
@@ -1991,7 +2006,7 @@ def export_archive(
             for x in historical_books
         ],
     )
-    if data.canon_fact_revision_links or data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"scene_inplace_resume", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "chapter_audit_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("fact_states") or r.coverage.get("approved_decision_ids") for r in data.validations):
+    if data.canon_fact_revision_links or data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"literary_carry", "scene_inplace_resume", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "chapter_audit_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("fact_states") or r.coverage.get("approved_decision_ids") for r in data.validations):
         try:
             validate_archive(data, allow_original_canon=include_evidence)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -2628,6 +2643,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
         "scene_pipeline_intent": {"archived_scene_pipeline_intent"},
         "scene_stage_evidence": {"archived_scene_stage_evidence"},
         "chapter_audit_evidence": {"archived_chapter_audit_evidence"},
+        "literary_carry": {"archived_literary_carry"},
         "auto_fact_state_origin": {"archived_auto_fact_state_origin"},
     }
     scene_stage_ids=set()
@@ -3071,6 +3087,25 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
         if history.kind == 'chapter_audit':
             from .history import validate_audit_call_metadata
             validate_audit_call_metadata(history.data)
+        if history.kind == 'literary_carry':
+            from .portable_literary_carry import verify as verify_literary_carry
+            bundle=history.data.get('archived_literary_carry')
+            if not allow_original_canon or not isinstance(bundle,dict) or bundle.get('id')!=history.id:
+                raise ValueError('История литературного переноса требует исходных ID')
+            verify_literary_carry(bundle,data.source_project_id)
+            proof=bundle['proof']; old=commits.get(proof.get('old_canon_head_id'))
+            new=commits.get(proof.get('new_canon_head_id'))
+            source=commits.get(proof.get('source_commit_id'))
+            links=[link for link in data.canon_fact_revision_links if link.id==proof.get('fact_link_id')]
+            audits=[h.data for h in data.history if h.kind=='chapter_audit'
+                    and h.data.get('origin_ref')==bundle['audit_id']]
+            if (not old or not new or not source or new.parent_id!=old.id
+                or len(links)!=1 or len(audits)!=1 or audits[0].get('chapter_id')!=proof.get('chapter_id')
+                or new.scene_id!=proof.get('changed_scene_id') or new.revision_id!=proof.get('after_revision_id')
+                or source.revision_id!=proof.get('before_revision_id')
+                or links[0].scene_id!=new.scene_id or links[0].before_revision_id!=source.revision_id
+                or links[0].after_revision_id!=new.revision_id):
+                raise ValueError('Литературное доказательство не связано с историей проекта')
         if history.kind == 'chapter_audit_evidence':
             from .portable_chapter_audit import verify as verify_audit_evidence
             if not allow_original_canon or set(history.data) != {'archived_chapter_audit_evidence'}:
