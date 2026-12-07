@@ -19,7 +19,8 @@ from test_restore_original_ids import client_for, post_archive
 
 
 @pytest.mark.skipif(not __import__('os').getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')
-def test_branch_self_review_requires_independent_confirmation_and_archives(trace_job,monkeypatch,tmp_path):
+@pytest.mark.parametrize('critic_outcome',['consistent','incomplete','unknown'])
+def test_branch_self_review_requires_independent_confirmation_and_archives(trace_job,monkeypatch,tmp_path,critic_outcome):
     client,factory,project,_,old_id,_=trace_job
     install(factory,monkeypatch)
     monkeypatch.setattr(journal,'ENABLED',True); monkeypatch.setattr(runner,'ENABLED',True)
@@ -66,6 +67,13 @@ def test_branch_self_review_requires_independent_confirmation_and_archives(trace
         source=jobs.scene_context(db,project,scene,branch.id)
         run=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene,kind='write',body_hash='a'*64,
             status='queued',fence=0,stage=0,source=source,routing=routing,steps=[])
+        from bookfactory import style_provisional
+        for bad in ('missing','same'):
+            altered=copy.deepcopy(routing)
+            if bad=='missing': altered['bindings'].pop('literary_critic')
+            else: altered['bindings']['literary_critic']=copy.deepcopy(altered['bindings']['writer'])
+            candidate=SimpleNamespace(kind='write',project_id=project,scene_id=scene,source=source,routing=altered)
+            assert not style_provisional.eligible(db,candidate)
         db.add(run); db.flush(); scene_pipeline_intent.attach(db,run); run_id=run.id
         intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run_id))
         assert intent.intent.get('self_style_candidate_method')=='style-self-candidate-v1'
@@ -79,8 +87,11 @@ def test_branch_self_review_requires_independent_confirmation_and_archives(trace
             if stream: output='Кот у окна.'
             elif 'input_hash' in json.loads(payload):
                 body=json.loads(payload); challenge=body['snapshot']
+                if critic_outcome=='unknown':
+                    from bookfactory.adapters import ProviderError
+                    raise ProviderError('unknown_remote_outcome')
                 output=json.dumps({'method':runner.contract.PROVISIONAL_METHOD,'input_hash':body['input_hash'],
-                    'coverage':'COMPLETE','findings':[],'omissions':[]},ensure_ascii=False)
+                    'coverage':'INCOMPLETE' if critic_outcome=='incomplete' else 'COMPLETE','findings':[],'omissions':[]},ensure_ascii=False)
                 assert challenge['style_output']['findings']==[]
             elif model=='glm-5.3-flash': output=json.dumps({'facts':[]})
             elif model=='deepseek-v4-pro': output=json.dumps({'findings':[],'summary':'Тест',
@@ -110,12 +121,19 @@ def test_branch_self_review_requires_independent_confirmation_and_archives(trace
     worker.execute.run(task_id); worker.execute.run(task_id)
     with factory() as db:
         task=db.get(journal.StyleConfirmationTask,task_id); run=db.get(jobs.Run,run_id)
+        if critic_outcome=='unknown':
+            assert task.status=='unknown_remote_outcome' and run.status=='paused_review' and run.stage==4
+            assert calls.count('kimi-k3.1-pro')==1
+            assert not db.scalars(select(literature.Validation).where(literature.Validation.scene_id==scene,
+                literature.Validation.coverage['role'].as_string()=='style_reviewer')).all()
+            return
         assert task.status=='succeeded' and run.status=='paused_review' and run.stage==4
         assert task.input['route_role']=='literary_critic' and task.input['binding']['model']=='kimi-k3.1-pro'
         assert db.get(literature.Scene,scene).accepted_revision_id is None
         rows=db.scalars(select(journal.StyleConfirmationEvidence).where(journal.StyleConfirmationEvidence.task_id==task_id)).all()
         assert {row.kind for row in rows}=={'plan','dispatch','wire','raw','result'}
         assert next(row for row in rows if row.kind=='raw').data['transport']=='test'
+        assert next(row for row in rows if row.kind=='result').data['assessment']==('INCONCLUSIVE' if critic_outcome=='incomplete' else 'CONSISTENT')
     assert calls.count('deepseek-v4-pro')==1 and calls.count('kimi-k3.1-pro')==1
     from bookfactory import style_confirmation_apply
     with factory.begin() as db:

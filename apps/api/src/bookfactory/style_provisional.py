@@ -13,6 +13,8 @@ def verifier_route(routing):
     bindings=routing.get('bindings',{})
     if not isinstance(bindings,dict):
         raise StyleRouteError('Не найдены назначения моделей')
+    if routing.get('scene_branch_pipeline') and 'literary_critic' not in bindings:
+        raise StyleRouteError('Для ветки не назначен независимый литературный критик')
     if 'literary_critic' in bindings:
         role='literary_critic'
     else:
