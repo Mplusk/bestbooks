@@ -13,7 +13,7 @@ def _provider_transport(receipt):
 def verify(run, project_id, revisions, history):
     from . import (portable_scene_pipeline_intent, portable_scene_preflight,
                    portable_scene_stage, portable_style_confirmation, scene_branch_contract,
-                   specialist_source_guard, style_provisional)
+                   specialist_source_guard, style_provisional, branch_observations)
     from .qualification import _independent_review_evidence
     from .style_confirmation_contract import PROVISIONAL_METHOD
     from .scene_pipeline_preflight import ROLE
@@ -49,7 +49,8 @@ def verify(run, project_id, revisions, history):
     immutable = ('bindings', 'configuration', 'preset', 'sources', 'software_version', 'local_checkpoint_method',
                  'specialist_guard_method', 'lqe_resume_guard_method', 'review_extractor_guard_method',
                  'review_defer_final_method', 'editor_regression_guard_method',
-                 'scene_branch_pipeline', 'branch_writer_guard_method', 'batch_draft', 'specialists')
+                 'scene_branch_pipeline', 'branch_writer_guard_method', 'batch_draft', 'specialists',
+                 'branch_observations_method')
     if (frozen.get('scene_id') != run.get('scene_id') or frozen.get('self_style_candidate_method') != style_provisional.METHOD
         or any(initial_route.get(k) != routing.get(k) for k in immutable)
         or initial_route.get('sequence') != sequence or intent.get('run_status') != 'succeeded'
@@ -60,7 +61,7 @@ def verify(run, project_id, revisions, history):
         raise ValueError('Замороженный маршрут не соответствует запуску')
     scene_branch_contract.verify_archive(frozen.get('branch_ancestry'), revisions)
     role, critic = style_provisional.verifier_route(routing)
-    if role != 'literary_critic' or routing.get('bindings', {}).get('quality') != critic:
+    if role != 'literary_critic' or (routing.get('bindings', {}).get('quality') != critic and not branch_observations.valid(routing)):
         raise ValueError('Не назначен конечный независимый критик')
     locals_ = [s for s in steps if isinstance(s, dict) and s.get('role') == ROLE]
     preflights = bundles('scene_preflight', 'archived_scene_preflight')

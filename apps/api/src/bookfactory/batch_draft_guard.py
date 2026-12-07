@@ -110,7 +110,7 @@ def validate_routes(run, db=None):
         raise ValueError("Маршрут пакета не подтверждён")
     pipeline = routing.get('scene_pipeline') is not None
     if pipeline:
-        from . import scene_pipeline_intent, style_provisional, lqe_specialists, scene_branch_specialist_provenance
+        from . import scene_pipeline_intent, style_provisional, lqe_specialists, scene_branch_specialist_provenance, branch_observations
         passes=lqe_specialists.passes(bindings)
         if (db is None or routing.get('scene_pipeline') != scene_pipeline_intent.METHOD
             or sequence != ['writer', 'scene_local_preflight', 'extractor', 'continuity_reviewer',
@@ -120,7 +120,7 @@ def validate_routes(run, db=None):
             or not scene_pipeline_intent.valid(db, run) or not style_provisional.eligible(db, run)):
             raise ValueError('Не подтверждён защищённый маршрут пакетного конвейера')
         role, critic = style_provisional.verifier_route(routing)
-        if role != 'literary_critic' or bindings.get('quality') != critic:
+        if role != 'literary_critic' or (bindings.get('quality') != critic and not branch_observations.valid(routing)):
             raise ValueError('Не назначен независимый литературный критик')
     for role in sequence:
         if pipeline and role == 'scene_local_preflight':
