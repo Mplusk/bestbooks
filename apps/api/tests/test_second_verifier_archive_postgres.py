@@ -36,6 +36,11 @@ def test_second_verifier_and_local_report_archive_roundtrip(trace_job,monkeypatc
                                    else run.routing['provisional_base'])
         print(f'Synthetic final report: {report_status}; run: {run.status}; '
               f'draft promoted: {scene.revision_id==revision}; accepted: False; transport: test')
+        import re
+        not_run=finals[0]['output']['coverage'].get('not_run',[])
+        assert isinstance(not_run,list) and all(isinstance(code,str) and re.fullmatch(r'[a-z][a-z0-9_]{0,100}',code)
+                                               for code in not_run)
+        print('Synthetic final not_run codes:',','.join(not_run) or '(none)')
     archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert archive.status_code==200,archive.text
     with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
