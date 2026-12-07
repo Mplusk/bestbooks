@@ -14,7 +14,8 @@ def verify(bundle, project_id):
     if (bundle['project_id']!=project_id or type(bundle['attempts']) is not int
         or not 1<=bundle['attempts']<=3 or type(bundle['lease']) is not int or bundle['lease']<0
         or bundle['status'] not in {'checking','waiting','verified','blocked'}
-        or bundle['reason'] not in {None,'proof_unconfirmed','attempt_limit'}
+        or bundle['reason'] not in {None,'proof_unconfirmed','attempt_limit','source_busy','route_changed',
+                                    'semantic_unconfirmed','review_stale','source_changed','facts_unconfirmed'}
         or (bundle['status']=='verified') != isinstance(bundle['carry_id'],str)
         or bundle['carry_id']=='' or (bundle['status']=='blocked' and bundle['attempts']!=3)):
         raise ValueError('Некорректное состояние журнала')

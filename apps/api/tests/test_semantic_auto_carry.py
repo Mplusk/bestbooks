@@ -99,6 +99,24 @@ def test_export_requires_evidence_instead_of_losing_attempt_history(site):
     assert 'архив с доказательствами' in error.value.detail
 
 
+def test_history_http_is_private_and_never_grants_reuse(site):
+    from test_private_workspace import login
+    client,mailbox,factory=site
+    ids=seed_candidate(factory)
+    with factory.begin() as db:
+        _,reserved=carry._next(db,None)
+        row=db.get(carry.SemanticAutoCarryAttempt,reserved['id'])
+        row.status='blocked';row.attempts=3;row.reason='route_changed';row.lease=0
+    url=f"/api/v1/projects/{ids['project']}/semantic-auto-carry-attempts"
+    assert client.get(url).status_code==401
+    login(client,mailbox)
+    response=client.get(url);assert response.status_code==200
+    data=response.json()
+    assert data['current_proof_checked'] is False and data['can_reuse_checks'] is False
+    assert [(x['attempts'],x['status'],x['reason'],x['chapter_title'],x['scene_title']) for x in data['items']]==[
+        (3,'blocked','route_changed','Neighbor','Synthetic scene')]
+
+
 def test_restored_history_suspends_auto_carry_even_after_attestation(site):
     from bookfactory.history import ArchiveHistory
     _,_,factory=site
@@ -143,6 +161,31 @@ def test_inert_journal_roundtrip_and_reexport(tmp_path):
         with sessionmaker(eb)() as db:
             assert db.scalar(select(ArchiveHistory).where(ArchiveHistory.kind=='semantic_auto_carry'))
         again=b.get(route);assert again.status_code==200,again.text
+        # Add a new synthetic candidate to the *restored and attested* project.
+        # This verifies the actual scheduler path sees the imported marker.
+        from bookfactory.campaigns import Chapter
+        from bookfactory.lqe_chapters import KIND
+        factory=sessionmaker(eb,expire_on_commit=False)
+        with factory.begin() as db:
+            branch=db.scalar(select(Branch).where(Branch.project_id==project,Branch.is_main.is_(True)))
+            book=literature.Book(id=str(uuid4()),project_id=project,title='book');db.add(book);db.flush()
+            scene=literature.Scene(id=str(uuid4()),project_id=project,book_id=book.id,title='scene');db.add(scene);db.flush()
+            before=literature.Revision(id=str(uuid4()),scene_id=scene.id,text='A'*100,sha256=literature.digest('A'*100))
+            after=literature.Revision(id=str(uuid4()),scene_id=scene.id,parent_id=before.id,text='A'*99+'B',sha256=literature.digest('A'*99+'B'))
+            db.add_all([before,after]);db.flush();scene.revision_id=scene.accepted_revision_id=after.id
+            old_report=literature.Validation(id=str(uuid4()),project_id=project,scene_id=scene.id,revision_id=before.id,status='PASS',coverage={},issues=[])
+            new_report=literature.Validation(id=str(uuid4()),project_id=project,scene_id=scene.id,revision_id=after.id,status='PASS',coverage={},issues=[])
+            db.add_all([old_report,new_report]);db.flush()
+            old=CanonCommit(id=str(uuid4()),project_id=project,branch_id=branch.id,scene_id=scene.id,revision_id=before.id,validation_id=old_report.id,snapshot={},fact_ids=[],literary_provenance_v=1)
+            db.add(old);db.flush()
+            head=CanonCommit(id=str(uuid4()),project_id=project,branch_id=branch.id,parent_id=old.id,scene_id=scene.id,revision_id=after.id,validation_id=new_report.id,snapshot={},fact_ids=[],literary_provenance_v=1)
+            db.add(head);db.flush();branch.canon_head_id=head.id
+            chapter=Chapter(id=str(uuid4()),project_id=project,book_id=book.id,title='neighbor');db.add(chapter);db.flush()
+            db.add(ChapterAudit(id=str(uuid4()),project_id=project,chapter_id=chapter.id,branch_id=branch.id,status='PASS',binding={},manifest={'kind':KIND,'canon_head_id':old.id,'scenes':[{'scene_id':'other'}]},manifest_sha256='synthetic',report={}))
+            db.add(pairs.SemanticPairTask(id=str(uuid4()),project_id=project,scene_id=scene.id,request_key=auto.KEY_PREFIX+'restored',body_hash='synthetic',snapshot={'project_id':project,'scene_id':scene.id,'after_revision_id':after.id},routes={},configuration={},attempts=[],result={},status='succeeded',created_at=1,due=0,lease=0,fence=1))
+        with factory.begin() as db:
+            assert carry._next(db,None)[1] is None
+            assert not db.scalars(select(carry.SemanticAutoCarryAttempt)).all()
     finally:
         a.close();b.close();ea.dispose();eb.dispose()
 

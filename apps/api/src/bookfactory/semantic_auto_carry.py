@@ -16,6 +16,22 @@ router=APIRouter(tags=['semantic-auto-carry'])
 MAX_ATTEMPTS=3
 LEASE_SECONDS=120
 LOCK_KEY=18695673560544073
+REASONS={
+    'Model configuration is busy':'source_busy', 'Literary source is busy':'source_busy',
+    'Semantic model route changed':'route_changed', 'Scene review route or captured evidence changed':'route_changed',
+    'Semantic comparison is unavailable':'semantic_unconfirmed',
+    'A unique independent semantic comparison is required':'semantic_unconfirmed',
+    'Semantic comparison lacks provider evidence':'semantic_unconfirmed',
+    'Semantic reviewers did not confirm unchanged facts':'semantic_unconfirmed',
+    'Scene reviews are no longer current':'review_stale',
+    'Changed scene is not the current accepted revision':'source_changed',
+    'Changed scene is not a direct revision':'source_changed',
+    'Canon transition is not the immediate main-branch successor':'source_changed',
+    'Literary input changed':'source_changed',
+    'No unique reviewed fact correspondence':'facts_unconfirmed',
+    'Accepted canonical facts changed':'facts_unconfirmed',
+    'Accepted fact evidence changed':'facts_unconfirmed',
+}
 
 
 class SemanticAutoCarryAttempt(Base):
@@ -160,6 +176,7 @@ def tick(factory=SessionLocal,cursor=None):
         cursor,reserved=_next(db,cursor)
     if not reserved:return cursor
     carry_id=None
+    failure='proof_unconfirmed'
     try:
         from .chapter_audits import ChapterAudit
         with factory.begin() as db:
@@ -170,8 +187,10 @@ def tick(factory=SessionLocal,cursor=None):
                 record.proof.get('semantic_pair',{}).get('task_id')!=reserved['task_id']):
                 raise ValueError('Literary carry proof was not confirmed')
             carry_id=record.id
-    except (HTTPException,ValueError,TypeError,KeyError,AttributeError,DBAPIError):
-        pass
+    except (HTTPException,ValueError,TypeError,KeyError,AttributeError,DBAPIError) as exc:
+        # Only known, non-sensitive reason codes are retained; an unexpected
+        # exception is explicitly unspecified, never fabricated as a diagnosis.
+        failure='source_busy' if isinstance(exc,DBAPIError) else REASONS.get(str(exc),'proof_unconfirmed')
     # Stale/late workers cannot overwrite a later reservation.
     with factory.begin() as db:
         row=db.scalar(select(SemanticAutoCarryAttempt).where(SemanticAutoCarryAttempt.id==reserved['id'])
@@ -182,7 +201,7 @@ def tick(factory=SessionLocal,cursor=None):
                 row.status='verified';row.reason=None;row.carry_id=carry_id
             else:
                 row.status='blocked' if row.attempts>=MAX_ATTEMPTS else 'waiting'
-                row.reason='proof_unconfirmed'
+                row.reason=failure
     return cursor
 
 
@@ -192,6 +211,19 @@ def list_attempts(project_id:str,db=Depends(get_db)):
     literature.project(db,project_id)
     rows=db.scalars(select(SemanticAutoCarryAttempt).where(SemanticAutoCarryAttempt.project_id==project_id)
         .order_by(SemanticAutoCarryAttempt.id).limit(101)).all()
+    from .chapter_audits import ChapterAudit
+    from .campaigns import Chapter
+    titles={}
+    for row in rows[:100]:
+        audit=db.get(ChapterAudit,row.audit_id)
+        chapter=db.get(Chapter,audit.chapter_id) if audit and audit.project_id==project_id else None
+        task=db.get(semantic_pair_tasks.SemanticPairTask,row.task_id)
+        scene=db.get(literature.Scene,task.scene_id) if task and task.project_id==project_id else None
+        titles[row.id]=(chapter if chapter and chapter.project_id==project_id else None,
+                        scene if scene and scene.project_id==project_id else None)
     return {'items':[{'id':r.id,'audit_id':r.audit_id,'task_id':r.task_id,'canon_head_id':r.canon_head_id,
-        'attempts':r.attempts,'status':r.status,'reason':r.reason,'carry_id':r.carry_id} for r in rows[:100]],
+        'attempts':r.attempts,'status':r.status,'reason':r.reason,'carry_id':r.carry_id,
+        'chapter_title':titles[r.id][0].title if titles[r.id][0] else None,
+        'book_id':titles[r.id][0].book_id if titles[r.id][0] else None,
+        'scene_title':titles[r.id][1].title if titles[r.id][1] else None} for r in rows[:100]],
         'truncated':len(rows)>100,'current_proof_checked':False,'can_reuse_checks':False}
