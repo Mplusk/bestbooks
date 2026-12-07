@@ -137,6 +137,10 @@ def valid(db, current, row, *, require_enabled=True, require_current_config=True
             from . import writer_resume
             return bool((not require_enabled or ENABLED) and origin and writer_resume.valid(
                 db,origin,current,row,require_current=require_current_config))
+        if isinstance(value,dict) and value.get('version')=='scene-resume-extract-v3':
+            from . import review_v2_evidence
+            return bool((not require_enabled or ENABLED) and review_v2_evidence.valid_link(
+                db,current,row,origin,require_current_config=require_current_config,completing_guard_id=completing_guard_id))
         paused=isinstance(value,dict) and value.get('version')=='scene-resume-paused-v2'
         if ((require_enabled and not ENABLED) or not origin or not isinstance(value,dict)
             or set(value)!={'version','project_id','scene_id','origin_run_id','run_id','target_stage',
@@ -250,12 +254,15 @@ def resume_options(run_id: str, db=Depends(get_db)):
                    and known_origin_history(origin) and scene_pipeline_intent.valid(db,origin)
                    and _v2_preflight_valid(db,origin))
         paused=origin.status=='paused_user'
-        if paused and not _v2_unstarted_extractor(db,origin): basic=False
         from . import scene_stage_evidence, specialist_source_guard
-        reuse=bool(basic and scene_stage_evidence.ENABLED
+        reuse=bool(basic and (not paused or _v2_unstarted_extractor(db,origin)) and scene_stage_evidence.ENABLED
                    and origin.routing.get('local_checkpoint_method')=='scene-local-checkpoint-v1'
                    and origin.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'
                    and specialist_source_guard.installed(db))
+        from . import review_v2_evidence
+        extract_ready=bool(basic and specialist_source_guard.installed(db)
+                           and (not paused or review_v2_evidence.paused_after_extractor(db,origin))
+                           and review_v2_evidence.extractor(db,origin))
         return {'method':'review-resume-v2-options-v1','run_id':run_id,
                 'options':[{'stage_index':0,'role':'scene_local_preflight','candidate':bool(basic and not paused),
                     'completed_result_recorded':any(isinstance(s,dict) and s.get('role')=='scene_local_preflight'
@@ -264,8 +271,11 @@ def resume_options(run_id: str, db=Depends(get_db)):
                               else 'Не подтверждены условия повторного запуска.')},
                     {'stage_index':1,'role':'extractor','candidate':reuse,'completed_result_recorded':bool(reuse),
                      'reason':('Подтверждённый локальный результат переносится; извлечение и последующие проверки выполняются заново.' if reuse
-                               else 'Не подтверждена неизменяемая локальная контрольная точка.')}],
-                'executable_graph':False,'limitations':['Доступны только два первых этапа.',
+                               else 'Не подтверждена неизменяемая локальная контрольная точка.')},
+                    {'stage_index':2,'role':'continuity_reviewer','candidate':extract_ready,'completed_result_recorded':extract_ready,
+                     'reason':('Подтверждённое извлечение переносится, проверка канона выполняется заново.' if extract_ready
+                               else 'Не подтверждены ответ провайдера и актуальные факты извлечения.')}],
+                'executable_graph':False,'limitations':['Доступны только первые три этапа.',
                     'Актуальность источника и назначений проверяется при создании задания.']}
     names=('extractor','continuity_reviewer','style_reviewer','final_validate')
     options=[]
@@ -389,6 +399,34 @@ def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_leng
         except (ValueError,TypeError,KeyError,AttributeError,HTTPException) as exc:
             db.rollback()
             raise HTTPException(409,'Не подтверждён переход после написания') from exc
+        db.commit()
+        return jobs.show(current,True)
+    if _v2_review_route(origin.routing) and stage_index==2:
+        from . import review_v2_evidence, specialist_source_guard, scene_stage_evidence, scene_pipeline_preflight as local
+        paused=origin.status=='paused_user'
+        if (origin.status not in {'succeeded','paused_user'} or origin.error is not None
+            or not scene_stage_evidence.ENABLED or not specialist_source_guard.installed(db)
+            or paused and not review_v2_evidence.paused_after_extractor(db,origin)):
+            raise HTTPException(409,'Продолжение после извлечения недоступно')
+        body=jobs.TaskInput(project_id=origin.project_id,scene_id=origin.scene_id,kind='review',
+                            instructions=origin.instructions,scene_pipeline='local-preflight-v1')
+        try:
+            current=jobs.start(db,body,key=idempotency_key,retry_of=origin.id,commit=False)
+            current.routing=json.loads(json.dumps(current.routing,ensure_ascii=False,allow_nan=False))
+            if not _v2_preflight_valid(db,origin) or current.source!=origin.source:
+                raise ValueError('Не подтверждён preflight')
+            local.checkpoint(db,current,origin.steps[0])
+            current.steps=copy.deepcopy(origin.steps[:2]);current.stage=2
+            intent=review_v2_evidence.extractor_link(db,origin,current,idempotency_key,was_paused=paused)
+            db.add(SceneResumeIntent(project_id=current.project_id,run_id=current.id,origin_run_id=origin.id,
+                target_stage=2,intent=intent,intent_hash=literature.manifest_hash(intent)))
+            if paused:
+                origin.status,origin.error,origin.due,origin.lease='cancelled',None,0,0
+                jobs.log(db,origin)
+            db.flush()
+        except (ValueError,TypeError,KeyError,AttributeError,HTTPException) as exc:
+            db.rollback()
+            raise HTTPException(409,'Не подтверждён источник извлечения') from exc
         db.commit()
         return jobs.show(current,True)
     if _v2_review_route(origin.routing) and stage_index not in (0,1):
