@@ -175,7 +175,7 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
             phases.append((name,'ok'))
             return result
         monkeypatch.setattr(module,name,traced)
-    for module,name in ((specialist_source_guard,'complete'),(evidence,'receipt_in_transaction'),
+    for module,name in ((jobs,'call'),(specialist_source_guard,'complete'),(evidence,'receipt_in_transaction'),
                         (literature,'save_ai_draft'),(evidence,'capture_writer_transition')):
         trace_call(module,name)
     class Transport:
