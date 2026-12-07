@@ -37,6 +37,10 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
     monkeypatch.setattr(scene_writer_provenance,'ENABLED',True)
     monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:isinstance(receipt,dict) and receipt.get('transport')=='test')
     monkeypatch.setattr(specialist,'ENABLED',True)
+    # This legacy synthetic transport does not invoke adapter wire hooks; the
+    # actual source fence is exercised separately against migrated PostgreSQL.
+    from bookfactory import specialist_source_guard
+    monkeypatch.setattr(specialist_source_guard,'required',lambda *_:False)
     class Transport:
         attempt_log=[]
         calls=0

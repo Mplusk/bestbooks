@@ -47,6 +47,11 @@ def _review_checkpoint_scope(run, fence, role, binding):
          and role in {'continuity_reviewer','style_reviewer'})):
         raise ProviderError('checkpoint_protocol_conflict')
     if pipeline_proof:
+        from . import specialist_source_guard
+        if specialist_source_guard.required(run.routing,role):
+            with SessionLocal() as db:
+                if not specialist_source_guard.installed(db):
+                    raise ProviderError('specialist_source_guard_unavailable')
         callbacks = (lambda payload,prompt,schema: scene_stage_evidence.prepare(run.id,fence,role,binding,payload,prompt,schema),
                      lambda payload,prompt,schema: scene_stage_evidence.dispatch(run.id,fence,payload,prompt,schema))
         def capture_raw(raw):
@@ -1950,6 +1955,32 @@ class BatchWriterAttestation(BaseModel):
     attestation: str = Field(min_length=30,max_length=2000)
 
 
+@router.get('/jobs/{id}/specialist-source-recovery')
+def specialist_source_recovery(id: str, db: Session = Depends(get_db)):
+    from .specialist_source_guard import SpecialistSourceFence, SpecialistSourceFenceRelease
+    run=find(db,id); literature.project(db,run.project_id)
+    rows=db.scalars(select(SpecialistSourceFence).where(SpecialistSourceFence.run_id==id,
+        SpecialistSourceFence.project_id==run.project_id,SpecialistSourceFence.status.in_(('running','unknown_remote_outcome')))).all()
+    if run.status!='unknown_remote_outcome' or len(rows)!=1 or run.fence not in (rows[0].fence,rows[0].fence+1):
+        return {'available':False}
+    release=db.scalar(select(SpecialistSourceFenceRelease).where(SpecialistSourceFenceRelease.fence_id==rows[0].id))
+    return {'available':True,'fence_id':rows[0].id,'attested':bool(release)}
+
+
+@router.post('/jobs/{id}/specialist-source-recovery')
+def specialist_source_attestation(id: str, body: BatchWriterAttestation, db: Session = Depends(get_db)):
+    from .specialist_source_guard import SpecialistSourceFence, attest_stopped
+    run=find(db,id); literature.project(db,run.project_id,writable=True)
+    fence=db.get(SpecialistSourceFence,body.fence_id)
+    if not fence or fence.run_id!=run.id or fence.project_id!=run.project_id:
+        raise HTTPException(404,'Подтверждение для этого задания не найдено')
+    try:
+        release=attest_stopped(db,fence.id,body.attestation,body.confirmed_stopped); db.commit()
+    except ValueError as exc:
+        db.rollback(); raise HTTPException(409,str(exc)) from exc
+    return {'fence_id':fence.id,'release_id':release.id,'status':'unknown_remote_outcome','retried':False}
+
+
 @router.get('/jobs/{id}/batch-writer-recovery')
 def batch_writer_recovery(id: str, db: Session = Depends(get_db)):
     from .batch_disclosure import BatchWriterFence, BatchWriterFenceRelease
@@ -3467,6 +3498,17 @@ def execute(id):
         r = locked(db, id)
         if r.fence != fence or r.status not in {"running", "pause_requested", "cancel_requested"}:
             return
+        if error is not None:
+            from . import specialist_source_guard
+            if specialist_source_guard.required(r.routing,role):
+                guard=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
+                    specialist_source_guard.SpecialistSourceFence.run_id==r.id,
+                    specialist_source_guard.SpecialistSourceFence.fence==fence).with_for_update(skip_locked=True))
+                if guard and guard.status=='running':
+                    guard.status='unknown_remote_outcome'
+                    r.status,r.error,r.lease='unknown_remote_outcome','unknown_remote_outcome',0
+                    log(db,r)
+                    return
         if batch_call_context is not None:
             from . import batch_disclosure, batch_source_guard
             if not batch_source_guard.lock(db,r.project_id):

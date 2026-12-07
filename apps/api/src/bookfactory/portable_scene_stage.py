@@ -377,7 +377,8 @@ def _capture_writer_quality_bundle(rows):
 
 
 def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepted_revision=None,*,authorized_source=None,verified_author=None):
-    if (not isinstance(bundle,dict) or set(bundle)!={'method','id','project_id','run_id','fence','entries'}
+    if (not isinstance(bundle,dict) or set(bundle) not in ({'method','id','project_id','run_id','fence','entries'},
+           {'method','id','project_id','run_id','fence','entries','source_fence_history'})
         or bundle['method']!='scene-stage-evidence-history-v1' or not isinstance(bundle['entries'],list)
         or type(bundle['fence']) is not int or bundle['fence']<1 or not isinstance(intent,dict)):
         raise ValueError('Повреждена история вызова')
@@ -474,11 +475,18 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
     wire=kinds.get('wire')
     if wire:
         w=wire['data']
-        if (set(w)!={'method','plan_id','plan_hash','dispatch_id','dispatch_hash','verification','wire'}
+        if (set(w) not in ({'method','plan_id','plan_hash','dispatch_id','dispatch_hash','verification','wire'},
+                           {'method','plan_id','plan_hash','dispatch_id','dispatch_hash','verification','wire','source_fence'})
             or w['method']!='scene-stage-wire-v1' or w['plan_id']!=plan['id'] or w['plan_hash']!=plan['data_hash']
             or w['dispatch_id']!=dispatch['id'] or w['dispatch_hash']!=dispatch['data_hash']
             or w['verification']!='unverified_adapter_metadata'):
             raise ValueError('Повреждена информация о запросе провайдера')
+        if 'source_fence' in w:
+            f=w['source_fence']
+            if (not isinstance(f,dict) or set(f)!={'method','id','run_id','fence'}
+                or f.get('method')!='specialist-source-fence-v1' or not isinstance(f.get('id'),str)
+                or not f['id'] or f.get('run_id')!=bundle['run_id'] or f.get('fence')!=bundle['fence']):
+                raise ValueError('Повреждена история защиты источника')
         mapping={'route':binding,'source_hash':p['request_hash'],'prompt_sha256':p['prompt_hash'],'schema_sha256':p['schema_hash']}
         verify_wire(w['wire'],literature.manifest_hash(w['wire']),mapping)
         if w['wire']['request_builder_sha256']!=p['request_builder_sha256']:

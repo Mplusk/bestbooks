@@ -59,6 +59,7 @@ from . import ollama_literary
 from . import chapter_finding_adjudication
 from . import scene_disclosure
 from . import batch_disclosure  # Register immutable batch disclosure intents.
+from . import specialist_source_guard  # Register durable specialist fences.
 from . import revision_impact
 from . import semantic_diff_guard
 from . import canon_fact_link  # Register immutable revision correspondence.
