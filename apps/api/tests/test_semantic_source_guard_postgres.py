@@ -305,7 +305,8 @@ def test_queued_fact_claim_is_redispatched_after_writer_commits(postgres,monkeyp
         db.get(jobs.Run,run_id).status='succeeded'
         task=semantic_pair_tasks.SemanticPairTask(id=str(uuid4()),project_id=ids[0][0],scene_id=ids[0][2],
             request_key='retry-claim',body_hash='hash',status='queued',
-            snapshot={'project_id':ids[0][0],'scene_id':ids[0][2],'fact_review_source':{}},routes={},configuration={},
+            snapshot={'project_id':ids[0][0],'scene_id':ids[0][2],'fact_review_source':{},
+                      'source_guard_version':'semantic-source-guard-v1'},routes={},configuration={},
             attempts=[],result=None,error=None,created_at=1,due=0,lease=0,fence=0)
         db.add(task); task_id=task.id
     monkeypatch.setattr(semantic_pair_tasks,'SEMANTIC_FACT_REVIEW_ENABLED',True)
