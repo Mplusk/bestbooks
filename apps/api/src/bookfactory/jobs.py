@@ -58,7 +58,8 @@ def _review_checkpoint_scope(run, fence, role, binding, deferred_raw=None):
                      lambda payload,prompt,schema: scene_stage_evidence.dispatch(run.id,fence,payload,prompt,schema))
         def capture_raw(raw):
             if (role in {'extractor','continuity_reviewer','style_reviewer'} and run.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'
-                or role in {'writer','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'} and run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'):
+                or role in {'writer','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'} and run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'
+                or role=='regression_previous' and run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'):
                 from .semantic_raw_receipt import MAX_RAW_RESPONSE_BYTES
                 if (deferred_raw is None or deferred_raw or not isinstance(raw,dict)
                     or not isinstance(raw.get('raw_response'),str)
@@ -2211,6 +2212,10 @@ def action(
                 from .scene_edit_provenance import valid_editor_before_regression
                 if not valid_editor_before_regression(db,r):
                     raise HTTPException(409,'Не подтверждена исходная правка для продолжения сравнения')
+                if r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1':
+                    from . import scene_editor_resume, inplace_resume
+                    if not scene_editor_resume.ENABLED or not inplace_resume.current_evidence(db,r,reconstruct=False):
+                        raise HTTPException(409,'Безопасное продолжение сравнения недоступно или источник изменился')
         # Preserve provider cooldown and consumed attempts after an owner pause.
         if status == "paused_provider" and r.error in {
             "attempt_budget_exhausted",
@@ -3284,6 +3289,12 @@ def execute(id):
             and scene_stage_evidence.ENABLED and r.stage>0
             and r.routing['sequence'][r.stage-1]=='editor'):
             from . import scene_edit_provenance
+            if r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1':
+                from . import scene_editor_resume, inplace_resume
+                if not scene_editor_resume.ENABLED or not inplace_resume.current_evidence(db,r,reconstruct=False):
+                    r.status,r.error,r.lease='paused_stale','Безопасное продолжение сравнения недоступно или источник изменился',0
+                    log(db,r)
+                    return
             if (scene_edit_provenance.ENABLED
                 and not scene_edit_provenance.valid_editor_before_regression(db,r)):
                 r.status,r.error,r.lease='paused_stale','Не подтверждён предшествующий этап редактора',0
@@ -3929,7 +3940,8 @@ def execute(id):
             return
         guarded_review=bool(not error and isinstance(r.routing,dict) and (
             role in {'extractor','continuity_reviewer','style_reviewer'} and r.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'
-            or role in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'} and r.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'))
+            or role in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'} and r.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'
+            or role=='regression_previous' and r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'))
         if guarded_review:
             from . import specialist_source_guard, scene_pipeline_preflight
             from sqlalchemy.exc import SQLAlchemyError as ExtractorFenceDBError
@@ -3943,6 +3955,11 @@ def execute(id):
                 wire=scene_stage_evidence._checked_row(db,r.id,fence,'wire')
                 if len(deferred_raw)!=1 or current_run_source(db,r)!=r.source:
                     raise ValueError('Extractor source changed')
+                if role=='regression_previous':
+                    from . import scene_editor_resume, inplace_resume
+                    if (not scene_editor_resume.ENABLED or not scene_editor_resume.candidate(db,r,active_fence=fence)
+                        or not inplace_resume._routing_current(db,r)):
+                        raise ValueError('Editor predecessor changed')
                 if role=='extractor' and not scene_pipeline_preflight.extraction_allowed(db,r):
                     raise ValueError('Extractor preflight changed')
                 if role=='continuity_reviewer':

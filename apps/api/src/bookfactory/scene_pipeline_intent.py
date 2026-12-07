@@ -138,7 +138,13 @@ def attach(db: Session, run):
     from . import scene_stage_evidence
     if scene_stage_evidence.ENABLED:
         run.routing={**run.routing,'local_checkpoint_method':'scene-local-checkpoint-v1'}
-    from . import specialist_source_guard,review_final_stage
+    from . import specialist_source_guard, review_final_stage, scene_editor_resume
+    if (scene_editor_resume.ENABLED and run.kind=='write' and run.source.get('branch_id') is None
+        and isinstance(run.source.get('text'),str) and run.source['text'].strip()):
+        if not (scene_stage_evidence.ENABLED and specialist_source_guard.installed(db)):
+            raise ValueError('Защита сравнения правки недоступна')
+        run.routing={**run.routing,'specialist_guard_method':'specialist-source-fence-v1',
+                     'editor_regression_guard_method':scene_editor_resume.GUARD_METHOD}
     if run.source.get('branch_id') is not None and run.kind=='write':
         from . import scene_branch_contract
         if (not specialist_source_guard.ENABLED or not scene_stage_evidence.ENABLED
@@ -195,7 +201,7 @@ def valid(db: Session, run, intent=None):
             or initial.get('scene_pipeline') != METHOD or run.routing.get('scene_pipeline') != METHOD
             or not isinstance(initial.get('sequence'),list) or not isinstance(run.routing.get('sequence'),list)
             or not valid_stage_extensions(initial,run.routing,run.kind)
-            or any(initial.get(key) != run.routing.get(key) for key in ('bindings','configuration','preset','sources','software_version','local_checkpoint_method','specialist_guard_method','lqe_resume_guard_method','review_extractor_guard_method','review_defer_final_method','scene_branch_pipeline','branch_writer_guard_method','batch_draft'))
+            or any(initial.get(key) != run.routing.get(key) for key in ('bindings','configuration','preset','sources','software_version','local_checkpoint_method','specialist_guard_method','lqe_resume_guard_method','review_extractor_guard_method','review_defer_final_method','editor_regression_guard_method','scene_branch_pipeline','branch_writer_guard_method','batch_draft'))
             or not non_google_routes(run.routing)):
             return False
         graph=value.get('execution_graph')

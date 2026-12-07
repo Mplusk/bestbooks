@@ -44,7 +44,8 @@ def shape(value,project_id):
     initial=sequence==['scene_local_preflight','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'] and value['stage']<=5
     from .scene_edit_resume import SEQUENCE as EDIT_SEQUENCE
     edited=sequence==EDIT_SEQUENCE and value['stage']>=8
-    if (not isinstance(sequence,list) or not (writer or initial or edited)
+    pending_editor=sequence==EDIT_SEQUENCE[:8] and value['stage']==7
+    if (not isinstance(sequence,list) or not (writer or initial or edited or pending_editor)
         or len(s['steps'])!=value['stage'] or any(not isinstance(step,dict) or step.get('role')!=sequence[i]
             or step.get('stage_index')!=i or step.get('status')!='succeeded' or step.get('error') is not None
             for i,step in enumerate(s['steps']))):
@@ -64,9 +65,10 @@ def verify(value,project_id,revisions,history):
              and h.data['archived_scene_pipeline_intent'].get('run_id')==run_id]
     initial_route=intents[0].get('intent',{}).get('initial_routing') if len(intents)==1 else None
     edited='provisional_base' in s['routing']
+    pending_editor=stage==7 and s['routing'].get('sequence',[])[-2:]==['editor','regression_previous']
     expected_route=({k:v for k,v in s['routing'].items() if k not in {'sequence','provisional_base'}}
-                    if edited else s['routing'])
-    actual_route=({k:v for k,v in initial_route.items() if k!='sequence'} if edited and isinstance(initial_route,dict) else initial_route)
+                    if edited or pending_editor else s['routing'])
+    actual_route=({k:v for k,v in initial_route.items() if k!='sequence'} if (edited or pending_editor) and isinstance(initial_route,dict) else initial_route)
     if len(intents)!=1 or actual_route!=expected_route:
         raise ValueError('Не найден исходный маршрут продолжения')
     groups=[h.data.get('archived_scene_stage_evidence') for h in history if h.kind=='scene_stage_evidence'
@@ -75,6 +77,35 @@ def verify(value,project_id,revisions,history):
     def entries(kind):
         return [entry for group in groups for entry in group.get('entries',[])
                 if isinstance(entry,dict) and entry.get('kind')==kind]
+    if pending_editor:
+        if edited or intents[0].get('intent',{}).get('initial_source')!=s['source']:
+            raise ValueError('Исходная сцена правки не подтверждена')
+        preflights=[h.data.get('archived_scene_preflight') for h in history if h.kind=='scene_preflight'
+                    and isinstance(h.data.get('archived_scene_preflight'),dict)
+                    and h.data['archived_scene_preflight'].get('run_id')==run_id]
+        if sum(item.get('record')==s['steps'][0] for item in preflights)!=1:
+            raise ValueError('Не найдена локальная проверка правки')
+        for index,kind in ((1,'extract_result'),(2,'review_result'),(3,'review_result'),
+                           (4,'quality_result'),(5,'quality_result'),(6,'edit_candidate')):
+            matches=[group for group in groups if any(isinstance(entry,dict) and entry.get('kind')==kind
+                and entry.get('data',{}).get('record')==s['steps'][index] for entry in group.get('entries',[]))]
+            if len(matches)!=1: raise ValueError('Не найден выполненный этап правки')
+            starts=[entry.get('data') for entry in matches[0]['entries'] if entry.get('kind')=='start']
+            if len(starts)!=1 or starts[0].get('predecessor_snapshot')!=s['steps'][:index]:
+                raise ValueError('Этап правки не связан с предыдущими результатами')
+        # A later archive may also contain the continuation's own attempt.
+        # It is historical and cannot make an earlier delivery retryable.
+        for group in groups:
+            starts=[entry for entry in group.get('entries',[]) if isinstance(entry,dict)
+                    and entry.get('kind')=='start' and isinstance(entry.get('data'),dict)
+                    and entry['data'].get('role')=='regression_previous']
+            if starts and (type(group.get('fence')) is not int or group['fence']<=value['fence']):
+                raise ValueError('Сравнение правки начиналось до решения')
+        runs=[h.data for h in history if h.kind=='run' and h.data.get('origin_ref')==run_id]
+        brief=[{key:step.get(key) for key in ('role','status','target_revision_id')} for step in s['steps']]
+        if len(runs)!=1 or not isinstance(runs[0].get('steps'),list) or runs[0]['steps'][:stage]!=brief:
+            raise ValueError('История запуска не соответствует правке')
+        return True
     if edited:
         transitions=[e.get('data') for e in entries('transition') if isinstance(e.get('data'),dict)
                      and e['data'].get('method')=='scene-editor-transition-candidate-v1']
