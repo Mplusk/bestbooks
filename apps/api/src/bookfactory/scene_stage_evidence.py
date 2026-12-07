@@ -148,7 +148,7 @@ def _checked_row(db, run_id, fence, kind):
     return row
 
 
-def _checked_origin(db, plan, delivery):
+def _checked_origin(db, plan, delivery, *, provisional_scope=False):
     """Check immutable request ownership without locking Run or Project.
 
     Late responses remain inert evidence even after the fence advances. This
@@ -191,7 +191,8 @@ def _checked_origin(db, plan, delivery):
             _branch_specialist_source(db,run,role,p.get('fence'),p.get('stage_index'),require_current=False)
             or
             role=='editor' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
-            and scene_edit_provenance.valid_first_verifier_before_next_edit(db,run,active_fence=p.get('fence'))
+            and scene_edit_provenance.valid_first_verifier_before_next_edit(db,run,active_fence=p.get('fence'),
+                provisional_scope=provisional_scope,allow_result=provisional_scope)
             or
             role=='extractor' and not run.routing.get('provisional_base') and scene_writer_provenance.valid_extractor_after_writer(
                 db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)
@@ -1043,7 +1044,9 @@ def capture_edit_candidate(db, run, fence, record):
     plan=_checked_row(db,run.id,fence,'plan')
     delivery=_checked_row(db,run.id,fence,'dispatch')
     response=_checked_row(db,run.id,fence,'receipt')
-    _,intent=_checked_origin(db,plan,delivery)
+    next_editor=(run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                 and run.routing.get('provisional_base') is not None)
+    _,intent=_checked_origin(db,plan,delivery,provisional_scope=next_editor)
     if (response.project_id!=run.project_id or response.data.get('plan_id')!=plan.id
         or response.data.get('plan_hash')!=plan.data_hash or response.data.get('dispatch_id')!=delivery.id
         or response.data.get('dispatch_hash')!=delivery.data_hash):
@@ -1052,6 +1055,9 @@ def capture_edit_candidate(db, run, fence, record):
     ancestry=intent.intent.get('editor_ancestry')
     if ancestry is not None:
         capture_intent(db,intent,run,db.get(literature.Revision,intent.intent['initial_source']['scene_revision_id']))
+    if next_editor:
+        if not isinstance(ancestry,dict): raise ValueError('Missing original editor ancestry')
+        ancestry=copy.deepcopy(ancestry); ancestry['head_id']=run.source.get('scene_revision_id')
     verify_edit_candidate(plan.data,response.data.get('response'),record,ancestry=ancestry)
     return _append(db,run.project_id,run.id,fence,'edit_candidate',{
         'method':'scene-editor-candidate-v1','status':'unverified_candidate',

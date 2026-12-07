@@ -304,7 +304,7 @@ def valid_quality_predecessor(db,run,source,stage_index,fence,*,require_current,
         return False
 
 
-def valid_first_verifier_before_next_edit(db,run,*,return_proof=False,active_fence=None,provisional_scope=False):
+def valid_first_verifier_before_next_edit(db,run,*,return_proof=False,active_fence=None,provisional_scope=False,allow_result=False):
     """Read-only proof of the first cycle's verifier, never a dispatch permit.
 
     This is the first building block for a later editor cycle. The caller must
@@ -317,6 +317,14 @@ def valid_first_verifier_before_next_edit(db,run,*,return_proof=False,active_fen
     from .scene_writer_provenance import provider_receipt
     from . import specialist_source_guard
     try:
+        if (allow_result and active_fence is not None and isinstance(run.steps,list)
+            and type(run.stage) is int and len(run.steps)==run.stage+1):
+            record=run.steps[-1]
+            if (not isinstance(record,dict) or record.get('role')!='editor'
+                or record.get('stage_index')!=run.stage or record.get('status')!='succeeded'): return False
+            from types import SimpleNamespace
+            names=('id','kind','project_id','scene_id','body_hash','status','error','fence','source','routing','stage')
+            run=SimpleNamespace(**{key:getattr(run,key) for key in names},steps=run.steps[:-1])
         sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
         if (not ENABLED or run.kind!='write' or run.error is not None
             or run.status not in ({'running','pause_requested'} if active_fence is not None else {'queued','paused_user'})
