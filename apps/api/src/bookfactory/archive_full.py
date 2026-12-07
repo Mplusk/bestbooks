@@ -3222,7 +3222,8 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                               and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
                               and isinstance(previous,dict)
                               and h.data['archived_scene_stage_evidence'].get('id')==previous.get('id')]
-                    if len(matching)!=1 or matching[0]!=previous:
+                    from .portable_scene_stage import same_bundle
+                    if len(matching)!=1 or not same_bundle(matching[0],previous):
                         raise ValueError('Не найдена независимая история первого сравнения')
                 # The frozen snapshots alone are not evidence: each referenced
                 # specialist and primary review must have its own portable,

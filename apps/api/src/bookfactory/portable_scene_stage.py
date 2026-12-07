@@ -7,6 +7,24 @@ from .archive_evidence import check_sensitive
 from .semantic_raw_receipt import MAX_RAW_RESPONSE_BYTES, verify_wire
 
 
+def same_bundle(first,second):
+    """Evidence entries are a unique keyed set; SQL row order is not authority."""
+    if not isinstance(first,dict) or not isinstance(second,dict) or set(first)!=set(second):
+        return False
+    if any(first[key]!=second[key] for key in first if key!='entries'):
+        return False
+    def sorted_entries(bundle):
+        entries=bundle.get('entries')
+        if not isinstance(entries,list) or any(not isinstance(item,dict)
+            or not isinstance(item.get('id'),str) or not isinstance(item.get('kind'),str) for item in entries):
+            return None
+        keys=[(item['kind'],item['id']) for item in entries]
+        if len(set(keys))!=len(keys): return None
+        return sorted(entries,key=lambda item:(item['kind'],item['id']))
+    left=sorted_entries(first); right=sorted_entries(second)
+    return left is not None and right is not None and left==right
+
+
 def capture(rows,intent,revision,after_revision=None,editor_entry=None,accepted_revision=None,*,verified_author=None):
     entries=[{'id':row.id,'project_id':row.project_id,'run_id':row.run_id,'fence':row.fence,
               'kind':row.kind,'data':copy.deepcopy(row.data),'data_hash':row.data_hash} for row in rows]
