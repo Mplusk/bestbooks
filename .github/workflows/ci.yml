@@ -3,6 +3,7 @@ on:
   push:
     branches-ignore:
       - deploy-ready
+      - codex/editor-next-cycle-check
   pull_request:
   workflow_dispatch:
 permissions:
