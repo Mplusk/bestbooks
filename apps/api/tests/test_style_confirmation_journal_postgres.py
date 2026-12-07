@@ -76,6 +76,10 @@ def test_claim_cannot_race_with_existing_source_write(postgres,monkeypatch):
     install(postgres,monkeypatch); ids,run=seed(postgres)
     with postgres.begin() as db:
         obj=task(db,ids[0][0],ids[0][2],run); task_id=obj.id
+        db.execute(sa.text("UPDATE style_confirmation_tasks SET lease=30 WHERE id=:id"),{'id':task_id})
+        with pytest.raises(sa.exc.DBAPIError,match='Invalid style task transition'):
+            with db.begin_nested():
+                db.execute(sa.text("UPDATE style_confirmation_tasks SET lease=31,fence=1 WHERE id=:id"),{'id':task_id})
     with postgres() as writer:
         writer.execute(sa.text("UPDATE literature_projects SET title='held' WHERE id=:id"),{'id':ids[0][0]})
         with postgres() as claimant:

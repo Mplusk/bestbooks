@@ -70,7 +70,9 @@ def task_ddl(q):
                 RAISE EXCEPTION 'Another style confirmation is active' USING ERRCODE='55000';
             END IF;
         END IF;
-        IF NOT ((OLD.status='queued' AND NEW.status='running' AND NEW.fence=OLD.fence+1)
+        IF NOT ((OLD.status='queued' AND NEW.status='queued' AND NEW.fence=OLD.fence
+                 AND NEW.error IS NOT DISTINCT FROM OLD.error AND NEW.lease>OLD.lease)
+             OR (OLD.status='queued' AND NEW.status='running' AND NEW.fence=OLD.fence+1)
              OR (OLD.status='running' AND NEW.status IN ('succeeded','failed','stale','unknown_remote_outcome') AND NEW.fence=OLD.fence)) THEN
             RAISE EXCEPTION 'Invalid style task transition';
         END IF;
