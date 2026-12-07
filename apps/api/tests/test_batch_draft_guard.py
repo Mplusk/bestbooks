@@ -74,6 +74,40 @@ def test_batch_rejects_bad_routes_before_network(bad):
     with pytest.raises(ValueError): validate_routes(run)
 
 
+def test_pipeline_batch_requires_locked_intent_and_independent_critic(monkeypatch):
+    from bookfactory import scene_pipeline_intent, style_provisional
+    def binding(model):
+        return {'provider': 'ollama', 'model': model, 'resolved_model': model,
+                'family': 'test', 'fallbacks': []}
+    bindings = {'writer': binding('glm-5.3'), 'extractor': binding('glm-5.3-flash'),
+                'continuity_reviewer': binding('deepseek-v4-pro'), 'style_reviewer': binding('glm-5.3'),
+                'literary_critic': binding('kimi-k3.1-pro'), 'quality': binding('kimi-k3.1-pro'),
+                'quality_verifier': binding('deepseek-v4-pro')}
+    run = Row(routing={'scene_pipeline': scene_pipeline_intent.METHOD,
+                       'scene_branch_pipeline': 'scene-branch-ancestry-v1',
+                       'sequence': ['writer', 'scene_local_preflight', 'extractor', 'continuity_reviewer',
+                                    'style_reviewer', 'quality', 'quality_verifier'], 'bindings': bindings})
+    monkeypatch.setattr(scene_pipeline_intent, 'valid', lambda *_: True)
+    monkeypatch.setattr(style_provisional, 'eligible', lambda *_: True)
+    with pytest.raises(ValueError):
+        validate_routes(run)  # No transaction, so portable assertions cannot authorize a live call.
+    validate_routes(run, db=object())
+    bindings['quality'] = binding('other')
+    with pytest.raises(ValueError):
+        validate_routes(run, db=object())
+    bindings['quality'] = bindings['literary_critic']
+    bindings['literary_critic']['model'] = 'glm-5.3'
+    bindings['literary_critic']['resolved_model'] = 'glm-5.3'
+    with pytest.raises(ValueError):
+        validate_routes(run, db=object())
+
+
+def test_portable_pipeline_history_requires_the_linked_journal():
+    from bookfactory.portable_batch_pipeline import verify
+    with pytest.raises(ValueError):
+        verify({'id': 'run', 'source': {}, 'routing': {}, 'steps': []}, 'project', {}, None)
+
+
 def test_working_branch_only_uses_confirmed_main_facts(client):
     project = client.post('/api/v1/projects', json={'title': 'Мир'}).json()
     base = '/api/v1/projects/' + project['id']

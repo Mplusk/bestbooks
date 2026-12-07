@@ -116,6 +116,8 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         assert scene_pipeline_intent.valid(db, run)
         intent = db.query(scene_pipeline_intent.ScenePipelineIntent).filter_by(run_id=run.id).one()
         assert intent.intent['self_style_candidate_method'] == 'style-self-candidate-v1'
+        from bookfactory.batch_draft_guard import validate_routes
+        validate_routes(run, db=db)
         run_id = run.id
 
     # Follow the same frozen profile through the actual dispatcher and workers.
