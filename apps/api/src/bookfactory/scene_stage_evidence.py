@@ -195,6 +195,11 @@ def _checked_origin(db, plan, delivery, *, provisional_scope=False):
             and scene_edit_provenance.valid_second_extractor_boundary(db,run,active_fence=p.get('fence'),
                 provisional_scope=provisional_scope,allow_result=provisional_scope)
             or
+            role=='continuity_reviewer' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and run.routing.get('sequence',[])[:p.get('stage_index',0)].count('editor')==2
+            and scene_edit_provenance.valid_second_extraction_predecessor(db,run,active_fence=p.get('fence'),
+                provisional_scope=provisional_scope,allow_result=provisional_scope)
+            or
             role=='regression_original' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
             and scene_editor_resume.next_original_candidate(db,run,active_fence=p.get('fence'),
                 provisional_scope=provisional_scope,allow_result=provisional_scope)
@@ -728,7 +733,9 @@ def capture_continuity_result(db,run,fence,record):
     plan=_checked_row(db,run.id,fence,'plan')
     dispatch=_checked_row(db,run.id,fence,'dispatch')
     receipt=_checked_row(db,run.id,fence,'receipt')
-    _checked_origin(db,plan,dispatch)
+    second=(run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and run.routing.get('sequence',[])[:run.stage].count('editor')==2)
+    _checked_origin(db,plan,dispatch,provisional_scope=second)
     if (receipt.project_id!=run.project_id or receipt.data.get('plan_id')!=plan.id
         or receipt.data.get('plan_hash')!=plan.data_hash or receipt.data.get('dispatch_id')!=dispatch.id
         or receipt.data.get('dispatch_hash')!=dispatch.data_hash):
@@ -737,8 +744,6 @@ def capture_continuity_result(db,run,fence,record):
         scene_pipeline_intent.ScenePipelineIntent.run_id==run.id)).intent.get('initial_source'):
         from . import scene_edit_provenance
         writer=scene_review_provenance.valid_extractor_predecessor(db,run,run.source,run.stage,fence,require_current=True)
-        second=(run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
-                and run.routing.get('sequence',[])[:run.stage].count('editor')==2)
         edit=(scene_edit_provenance.ENABLED and scene_edit_provenance.valid_extraction_predecessor(
             db,run,run.source,run.stage,fence,require_current=True,provisional_scope=True)) if not second else (
             scene_edit_provenance.ENABLED and scene_edit_provenance.valid_second_extraction_predecessor(

@@ -571,6 +571,15 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                             bundle=portable_scene_stage.capture_continuity_after_second_edit(
                                                 rows,revision,previous['extractor'],prior['original'],prior['prior'])
                                             assert bundle['run_id']==run_id
+                                            def single(kind):
+                                                entries=[entry for entry in bundle['entries'] if entry['kind']==kind]
+                                                assert len(entries)==1
+                                                return entries[0]['data']
+                                            single('wire')
+                                            receipt=single('receipt')['response']; review=single('review_result')
+                                            assert receipt['transport']=='test' and receipt['actual_model']=='version-reviewer'
+                                            assert review['validation']['id']==review['record']['validation_id']==ready.steps[-1]['validation_id']
+                                            assert db.get(literature.Validation,review['validation']['id']).revision_id==revision.id
                                             forged=copy.deepcopy(bundle)
                                             start=next(entry for entry in forged['entries'] if entry['kind']=='start')
                                             start['data']['predecessor_snapshot'][-1]['role']='forged'
