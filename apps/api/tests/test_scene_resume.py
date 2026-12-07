@@ -152,6 +152,9 @@ def test_v2_resume_after_durable_local_preflight(trace_job,monkeypatch,v2_real_m
     client,factory,project,_,old_id,_=trace_job
     monkeypatch.setattr(scene_resume,'ENABLED',True)
     monkeypatch.setattr(scene_stage_evidence,'ENABLED',True)
+    from bookfactory import providers
+    with factory.begin() as s:
+        for model in s.scalars(select(providers.Catalog)).all(): model.input_limit=64000
     origin,_=start_local(client,factory,old_id,project)
     jobs.execute.run(origin)
     with factory.begin() as s:
@@ -178,6 +181,16 @@ def test_v2_resume_after_durable_local_preflight(trace_job,monkeypatch,v2_real_m
     broken.history.remove(points[0])
     with pytest.raises(ValueError): validate_archive(broken,allow_original_canon=True)
     calls=[]
+    diagnostics=[]
+    from bookfactory import specialist_source_guard as guard
+    for module,name in [(scene_resume,'valid'),(scene_stage_evidence,'receipt'),(guard,'complete'),(local,'extraction_allowed')]:
+        original=getattr(module,name)
+        def capture(*args,_f=original,_name=name,**kwargs):
+            try:
+                result=_f(*args,**kwargs);diagnostics.append((_name,str(result)[:200]));return result
+            except Exception as exc:
+                diagnostics.append((_name,type(exc).__name__+': '+str(exc)[:200]));raise
+        monkeypatch.setattr(module,name,capture)
     class Transport:
         attempt_log=[]
         def count_tokens(self,*args): return 1
@@ -189,7 +202,8 @@ def test_v2_resume_after_durable_local_preflight(trace_job,monkeypatch,v2_real_m
     jobs.execute.run(new)
     with factory() as s:
         run=s.get(jobs.Run,new)
-        assert run.stage==2 and run.steps[-1]['role']=='extractor', (run.status,run.error)
+        evidence=s.scalars(select(scene_stage_evidence.SceneStageEvidence).where(scene_stage_evidence.SceneStageEvidence.run_id==new)).all()
+        assert run.stage==2 and run.steps[-1]['role']=='extractor', (run.status,run.error,diagnostics,[(e.kind,e.data.get('response',{}).get('transport')) for e in evidence])
         assert run.steps[-1]['transport']=='test'
     assert calls==['selected']
 
@@ -233,8 +247,8 @@ def test_v2_resume_rejects_tampered_preflight(trace_job,monkeypatch,v2_real_migr
     with factory() as s: assert not s.scalar(select(scene_resume.SceneResumeIntent.id))
 
 
-@pytest.mark.parametrize('crash',[False,True])
-def test_v2_resume_wire_fences_source_and_configuration(trace_job,monkeypatch,v2_real_migrations,crash):
+@pytest.mark.parametrize('failure',[None,'transport','receipt'])
+def test_v2_resume_wire_fences_source_and_configuration(trace_job,monkeypatch,v2_real_migrations,failure):
     if not os.getenv('BOOKFACTORY_TEST_POSTGRES'): pytest.skip('Требуется PostgreSQL с защитой 0079')
     import json
     import sqlalchemy as sa
@@ -243,12 +257,27 @@ def test_v2_resume_wire_fences_source_and_configuration(trace_job,monkeypatch,v2
     from test_scene_pipeline_preflight import start_local
     client,factory,project,connection,old_id,_=trace_job
     monkeypatch.setattr(scene_resume,'ENABLED',True);monkeypatch.setattr(scene_stage_evidence,'ENABLED',True)
+    from bookfactory import providers
+    with factory.begin() as s:
+        for model in s.scalars(select(providers.Catalog)).all(): model.input_limit=64000
     origin,_=start_local(client,factory,old_id,project)
     jobs.execute.run(origin)
     with factory.begin() as s: s.get(jobs.Run,origin).status='succeeded'
     response=client.post(P+f'/jobs/{origin}/resume-from/1',headers={'Idempotency-Key':'fence-case'})
     assert response.status_code==202,response.text
     new=response.json()['id'];checks=[]
+    original_receipt=scene_stage_evidence.receipt_in_transaction
+    def receipt_then_check(*args,**kwargs):
+        result=original_receipt(*args,**kwargs)
+        with factory.begin() as s:
+            row=s.scalar(select(guard.SpecialistSourceFence).where(guard.SpecialistSourceFence.run_id==new))
+            assert row and row.status=='running'
+            with pytest.raises(sa.exc.DBAPIError):
+                with s.begin_nested(): s.execute(sa.text('UPDATE provider_connections SET generation=generation+1 WHERE id=:id'),{'id':connection})
+            checks.append('after receipt')
+        if failure=='receipt': raise ValueError('Synthetic transaction failure after receipt')
+        return result
+    monkeypatch.setattr(scene_stage_evidence,'receipt_in_transaction',receipt_then_check)
     class Transport:
         attempt_log=[]
         def count_tokens(self,*args): return 1
@@ -262,21 +291,26 @@ def test_v2_resume_wire_fences_source_and_configuration(trace_job,monkeypatch,v2
                     with pytest.raises(sa.exc.DBAPIError):
                         with s.begin_nested(): s.execute(sa.text(sql),params)
                     checks.append(sql)
-            if crash: raise RuntimeError('Synthetic interrupted transport')
+            if failure=='transport': raise RuntimeError('Synthetic interrupted transport')
             return Result(json.dumps({'facts':[]}),'version-'+model,'fixture',{})
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
     jobs.execute.run(new)
-    assert len(checks)==2
+    assert len(checks)==(2 if failure=='transport' else 3)
     with factory.begin() as s:
         row=s.scalar(select(guard.SpecialistSourceFence).where(guard.SpecialistSourceFence.run_id==new))
         run=s.get(jobs.Run,new)
-        if crash:
+        if failure:
             assert row.status=='unknown_remote_outcome' and run.status=='unknown_remote_outcome'
+            assert not s.scalar(select(scene_stage_evidence.SceneStageEvidence.id).where(
+                scene_stage_evidence.SceneStageEvidence.run_id==new,scene_stage_evidence.SceneStageEvidence.kind=='receipt'))
+            monkeypatch.setattr(guard,'ENABLED',False)  # Simulate reloaded settings; DB fence must survive.
             with pytest.raises(sa.exc.DBAPIError):
                 with s.begin_nested(): s.execute(sa.text('UPDATE provider_connections SET generation=generation+1 WHERE id=:id'),{'id':connection})
         else:
             assert row.status=='completed' and run.stage==2, (run.status,run.error)
+    archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+    assert archive.status_code==200,archive.text
 
 
 def test_v2_restart_race_with_scene_edit_postgres(trace_job,monkeypatch,v2_real_migrations):
