@@ -31,7 +31,7 @@ def test_source_rebaseline_allows_only_verified_ollama_attribution():
 
 
 @pytest.mark.parametrize('variant',['stable','rotated','routing_changed','changed_revision','google','actual_mismatch',
-    'inplace_1','inplace_2','inplace_3','inplace_4','inplace_rotated',
+    'inplace_1','inplace_2','inplace_3','inplace_4','inplace_rotated','inplace_ollama','inplace_ollama_spoof',
     pytest.param('inplace_concurrent',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')),
     pytest.param('concurrent',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required'))])
 def test_real_start_writer_continues_to_formal_gate(trace_job,monkeypatch,variant,tmp_path):
@@ -42,6 +42,14 @@ def test_real_start_writer_continues_to_formal_gate(trace_job,monkeypatch,varian
             'responses/stream':{'result':'supported','generation':1},
             'responses/structured':{'result':'supported','generation':1},'resolved/responses':'version-writer'}))
         new_bindings=copy.deepcopy(bindings); new_bindings['writer']={'connection_id':connection_id,'model':'writer'}
+        if variant.startswith('inplace_ollama'):
+            ollama_id=providers.uid()
+            db.add(providers.Connection(id=ollama_id,provider='ollama',name='Тест Ollama',generation=1))
+            db.flush()
+            db.add(providers.Catalog(connection_id=ollama_id,model='writer',name='writer',raw={},methods=[],probes={
+                'chatCompletions/stream':{'result':'supported','generation':1},
+                'resolved/chatCompletions':'version-writer'}))
+            new_bindings['writer']={'connection_id':ollama_id,'model':'writer'}
         db.add(providers.Profile(scope=project,preset='custom',bindings=new_bindings))
     scene=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Новая','text':''}).json()['id']
     docs=P+f'/projects/{project}/documents'
@@ -92,6 +100,12 @@ def test_real_start_writer_continues_to_formal_gate(trace_job,monkeypatch,varian
             assert old.stage==target and old.status=='paused_user', (old.stage,old.status,old.error)
             prefix=copy.deepcopy(old.steps); before_calls=list(calls)
         path=P+f'/jobs/{origin_id}/resume-here/{target}'
+        if variant=='inplace_ollama_spoof':
+            from bookfactory import lqe_independent
+            monkeypatch.setattr(lqe_independent,'ollama_author',lambda *_:{'model':'writer','actual_model':'forged'})
+            assert client.post(path,headers={'Idempotency-Key':'inplace-key'}).status_code==409
+            assert calls==before_calls
+            return
         if variant=='inplace_concurrent':
             barrier=Barrier(2,timeout=10)
             def submit():
