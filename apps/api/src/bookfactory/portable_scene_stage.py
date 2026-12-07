@@ -479,7 +479,7 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
                            {'method','plan_id','plan_hash','dispatch_id','dispatch_hash','verification','wire','source_fence'})
             or w['method']!='scene-stage-wire-v1' or w['plan_id']!=plan['id'] or w['plan_hash']!=plan['data_hash']
             or w['dispatch_id']!=dispatch['id'] or w['dispatch_hash']!=dispatch['data_hash']
-            or w['verification']!='unverified_adapter_metadata'):
+            or w['verification']!='unverified_adapter_metadata' or not isinstance(w.get('wire'),dict)):
             raise ValueError('Повреждена информация о запросе провайдера')
         from .specialist_source_guard import required as guard_required
         if (routing.get('specialist_guard_method')=='specialist-source-fence-v1'
