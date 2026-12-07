@@ -447,7 +447,7 @@ def values(obj, names):
 def remap_refs(value, ids, field=""):
     # Text can itself look like a UUID; only fields that actually carry
     # references and snapshot dictionary keys are eligible for remapping.
-    if field in {"archived_scene_resume_intent", "archived_story_event_bundle", "archived_fact_state_bundle", "archived_auto_fact_state_origin", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_batch_disclosure", "archived_scene_preflight", "archived_scene_pipeline_intent", "archived_scene_stage_evidence", "archived_chapter_audit_evidence", "archived_review_reuse_chain_intent"}:
+    if field in {"archived_scene_inplace_resume", "archived_scene_resume_intent", "archived_story_event_bundle", "archived_fact_state_bundle", "archived_auto_fact_state_origin", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_batch_disclosure", "archived_scene_preflight", "archived_scene_pipeline_intent", "archived_scene_stage_evidence", "archived_chapter_audit_evidence", "archived_review_reuse_chain_intent"}:
         # Original run IDs and hashes are evidence, not local references.
         return value
     if isinstance(value, str):
@@ -1229,7 +1229,7 @@ def export_archive(
     try:
         history = [
             {"id": x.id, "kind": x.kind, "data": safe_data(x.kind, x.data,
-                include_history_payload or (include_evidence and x.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "chapter_audit_evidence", "semantic_guard", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"}))}
+                include_history_payload or (include_evidence and x.kind in {"scene_inplace_resume", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "chapter_audit_evidence", "semantic_guard", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"}))}
             for x in db.scalars(
                 select(ArchiveHistory).where(ArchiveHistory.project_id == project_id)
             ).all()
@@ -1573,6 +1573,26 @@ def export_archive(
             raise HTTPException(409, 'Нельзя перенести историю локальных проверок без потерь') from exc
     if any(row.project_id!=project_id or row.run_id not in local_ids for row in stage_evidence):
         raise HTTPException(409,'История вызовов сценового конвейера не связана с запуском')
+    from .inplace_resume import InplaceResumeDecision
+    from sqlalchemy import inspect
+    decisions=[]
+    if db.get_bind().dialect.name!='sqlite' or inspect(db.connection()).has_table(InplaceResumeDecision.__tablename__):
+        decisions=db.scalars(select(InplaceResumeDecision).where(or_(
+            InplaceResumeDecision.project_id==project_id,
+            InplaceResumeDecision.run_id.in_(select(Run.id).where(Run.project_id==project_id))))).all()
+    if (decisions or any(h['kind']=='scene_inplace_resume' for h in history)) and not include_evidence:
+        raise HTTPException(409,'Для истории продолжения нужен экспорт доказательств')
+    if decisions:
+        from .portable_inplace_resume import capture as capture_inplace
+        try:
+            for decision in decisions:
+                if decision.project_id!=project_id or decision.run_id not in local_ids:
+                    raise ValueError('Решение продолжения относится к другому проекту')
+                run=db.get(Run,decision.run_id)
+                history.append({'id':decision.id,'kind':'scene_inplace_resume',
+                    'data':{'archived_scene_inplace_resume':capture_inplace(decision,run)}})
+        except (ValueError,TypeError,KeyError,AttributeError) as exc:
+            raise HTTPException(409,'Нельзя перенести историю продолжения без потерь') from exc
     # Read run summaries after acquiring the evidence-related Run locks, so
     # summaries and captured provenance cannot describe different versions.
     try:
@@ -1958,7 +1978,7 @@ def export_archive(
             for x in historical_books
         ],
     )
-    if data.canon_fact_revision_links or data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "chapter_audit_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("fact_states") or r.coverage.get("approved_decision_ids") for r in data.validations):
+    if data.canon_fact_revision_links or data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"scene_inplace_resume", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "chapter_audit_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("fact_states") or r.coverage.get("approved_decision_ids") for r in data.validations):
         try:
             validate_archive(data, allow_original_canon=include_evidence)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -2591,6 +2611,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
         "batch_warning": {"archived_batch_warning"},
         "batch_disclosure": {"archived_batch_disclosure"},
         "scene_preflight": {"archived_scene_preflight"},
+        "scene_inplace_resume": {"archived_scene_inplace_resume"},
         "scene_pipeline_intent": {"archived_scene_pipeline_intent"},
         "scene_stage_evidence": {"archived_scene_stage_evidence"},
         "chapter_audit_evidence": {"archived_chapter_audit_evidence"},
@@ -2601,6 +2622,12 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
     for history in data.history:
         if history.kind not in allowed_history or set(history.data) - allowed_history[history.kind]:
             raise ValueError("Некорректная историческая запись")
+        if history.kind=='scene_inplace_resume':
+            from .portable_inplace_resume import verify as verify_inplace
+            bundle=history.data.get('archived_scene_inplace_resume')
+            if not allow_original_canon or not isinstance(bundle,dict) or bundle.get('id')!=history.id:
+                raise ValueError('История продолжения требует исходных ID')
+            verify_inplace(bundle,data.source_project_id,revs,data.history)
         if history.kind=='scene_resume_intent':
             from .portable_scene_resume import verify as verify_scene_resume
             bundle=history.data.get('archived_scene_resume_intent')

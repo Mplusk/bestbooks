@@ -557,6 +557,7 @@ class Run(Base):
     due: Mapped[int] = mapped_column(default=0, index=True)
     lease: Mapped[int] = mapped_column(default=0)
     fence: Mapped[int] = mapped_column(default=0)
+    inplace_resume_fence: Mapped[int | None] = mapped_column(Integer, nullable=True)
     preview: Mapped[str | None] = mapped_column(Text)
     retry_of: Mapped[str | None] = mapped_column(String(36))
 
@@ -2817,6 +2818,18 @@ def execute(id):
             r.lease = 0
             log(db,r)
             return
+        if r.inplace_resume_fence is not None:
+            from .inplace_resume import InplaceResumeDecision, valid_decision
+            from . import scene_resume
+            decision=db.scalar(select(InplaceResumeDecision).where(InplaceResumeDecision.run_id==r.id,
+                                InplaceResumeDecision.fence==r.inplace_resume_fence,InplaceResumeDecision.stage==r.stage))
+            project_lock=_lock_review_reuse_project(db,r)
+            if project_lock is None: return
+            if not scene_resume.ENABLED or project_lock.status!='active' or not valid_decision(db,r,decision):
+                r.status,r.error,r.lease='paused_stale','Доказательства продолжения или настройки изменились',0
+                log(db,r)
+                return
+            r.inplace_resume_fence=None
         if isinstance(r.routing,dict) and 'batch_draft' in r.routing:
             from .batch_draft_guard import validate_completed_stages
             try: validate_completed_stages(r)
