@@ -1,7 +1,7 @@
-"""Disabled worker for fenced batch-disclosure reviews.
+"""Opt-in worker for fenced batch-disclosure reviews.
 
 The task is registered, but never scheduled while the release gate is off.
-The gate stays off until archive replay and provider provenance are verified.
+Actual source, model identity and PostgreSQL guards are checked independently.
 """
 
 import json
@@ -32,8 +32,8 @@ def run(task_id):
     try:
         # Re-read the current run, routes and connection after dispatch was
         # committed. Completion rechecks them once again before recording a
-        # usable result. The release gate stays off while the gap between this
-        # transaction and network dispatch is not fully addressed.
+        # usable result. A committed running marker and PG triggers fence
+        # source and configuration changes during the network call.
         with SessionLocal.begin() as db:
             task = db.get(batch_disclosure.BatchDisclosureTask,task_id)
             intent = db.get(batch_disclosure.BatchDisclosureIntent,task.intent_id)

@@ -11,6 +11,42 @@ from test_postgres_integration import postgres  # noqa:F401
 from test_private_workspace import P, login
 
 
+@pytest.mark.parametrize('state',['running','checked'])
+def test_disabled_dispatch_recovers_unknown_without_requeue(postgres,monkeypatch,state):
+    from bookfactory import dispatcher, batch_disclosure_worker
+    install_batch_guard(postgres,monkeypatch)
+    monkeypatch.setattr(dispatcher,'SessionLocal',postgres)
+    monkeypatch.setattr(dispatcher,'dispatch_style_confirmation',lambda:None)
+    monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',False)
+    monkeypatch.setattr(batch_disclosure,'CONTEXT_TRANSFER_AVAILABLE',False)
+    monkeypatch.setattr(batch_disclosure_worker.run,'apply_async',lambda **_:pytest.fail('Unexpected provider call'))
+    with postgres.begin() as session:
+        project=literature.Project(id='batch-disabled-project',title='Synthetic')
+        session.add(project); session.flush()
+        book=literature.Book(id='batch-disabled-book',project_id=project.id,title='Synthetic')
+        session.add(book); session.flush()
+        scene=literature.Scene(id='batch-disabled-scene',project_id=project.id,book_id=book.id,title='Synthetic')
+        session.add(scene); session.flush()
+        for rid,status in (('batch-disabled-source','succeeded'),('batch-disabled-target','waiting_disclosure')):
+            session.add(jobs.Run(id=rid,project_id=project.id,scene_id=scene.id,kind='write',body_hash='test',
+                                 status=status,fence=1,source={},routing={},steps=[]))
+        session.flush()
+        session.add(batch_disclosure.BatchDisclosureIntent(id='batch-disabled-intent',project_id=project.id,
+            run_id='batch-disabled-target',source_run_id='batch-disabled-source',snapshot={},
+            snapshot_sha256=literature.manifest_hash({})))
+        session.flush()
+        session.add(batch_disclosure.BatchDisclosureTask(id='batch-disabled-task',project_id=project.id,
+            intent_id='batch-disabled-intent',status=state,ordinal=1,fence=1,lease=0))
+    dispatcher.dispatch()
+    with postgres() as session:
+        task=session.get(batch_disclosure.BatchDisclosureTask,'batch-disabled-task')
+        run=session.get(jobs.Run,'batch-disabled-target')
+        if state=='running':
+            assert task.status=='unknown_remote_outcome' and run.status=='unknown_remote_outcome'
+        else:
+            assert task.status=='checked' and run.status=='waiting_disclosure'
+
+
 def test_unknown_disclosure_recovery_releases_only_after_attestation(postgres,monkeypatch):
     install_batch_guard(postgres,monkeypatch)
     monkeypatch.setenv('APP_SECRET',base64.urlsafe_b64encode(os.urandom(32)).decode())
