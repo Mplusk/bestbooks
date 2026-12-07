@@ -96,6 +96,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                 if case==77 or case==88 and len(calls)==11:
                     import sqlalchemy as sa
                     with factory.begin() as s:
+                        s.execute(sa.text("SET LOCAL lock_timeout = '500ms'"))
                         for sql,params in [('UPDATE literature_projects SET title=:v WHERE id=:id',{'v':'blocked','id':project}),
                                            ('UPDATE provider_connections SET generation=generation+1 WHERE id=:id',{'id':connection_id})]:
                             with pytest.raises(sa.exc.DBAPIError):
