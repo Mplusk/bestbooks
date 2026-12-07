@@ -16,7 +16,8 @@ def make():
     output={'coverage':{'criterion':'vocabulary','status':'CHECKED','quote':text,'reason':'Проверено'},
             'checks':[{'name':'spelling','status':'CLEAR'},{'name':'punctuation','status':'CLEAR'}], 'findings':[]}
     raw={'role':'linguist','provider':'ollama','model':'reviewer','actual_model':'reviewer',
-         'transport':'test','response_id':'synthetic','raw_response':json.dumps(output,ensure_ascii=False)}
+         'transport':'test','response_id':'synthetic','raw_response':json.dumps(output,ensure_ascii=False),
+         'source_hash':'request','prompt_sha256':'prompt','schema_sha256':'schema'}
     record={**{k:raw[k] for k in ('role','provider','model','actual_model','transport','response_id')},
             'status':'succeeded','output':output,'source_hash':'request','prompt_sha256':'prompt','schema_sha256':'schema',
             'target_revision_id':'rev','source_manifest_hash':literature.manifest_hash(source)}
@@ -31,6 +32,8 @@ def test_synthetic_specialist_receipt_is_exactly_replayed():
         altered=copy.deepcopy(record); altered[field]='forged'
         with pytest.raises(ValueError): scene_lqe_evidence.verify_specialist(plan,raw,altered,revision)
     altered=copy.deepcopy(raw); altered['raw_response']=altered['raw_response'].replace('Кот помолчал','Другая цитата')
+    with pytest.raises(ValueError): scene_lqe_evidence.verify_specialist(plan,altered,record,revision)
+    altered=copy.deepcopy(raw); altered['prompt_sha256']='forged'
     with pytest.raises(ValueError): scene_lqe_evidence.verify_specialist(plan,altered,record,revision)
 
 
