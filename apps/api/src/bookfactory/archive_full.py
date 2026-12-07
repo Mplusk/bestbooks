@@ -3032,8 +3032,9 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     or matches[0][0]['source_fence_history'].get('status')!='completed'):
                     raise ValueError('Не найдены доказательства перенесённого стиля')
                 origins=[x for x in runs if x.get('origin_ref')==bundle['origin_run_id']]
+                projected=[{k:step.get(k) for k in ('role','status','target_revision_id')} for step in bundle['intent']['prefix']]
                 if (len(origins)!=1 or origins[0].get('status')!='cancelled' or origins[0].get('stage')!=4
-                    or origins[0].get('steps')!=bundle['intent']['prefix']):
+                    or origins[0].get('steps')!=projected):
                     raise ValueError('Остановленный источник финализации не подтверждён')
                 reviews=[entry for stage in stages for entry in stage.get('entries',[]) if isinstance(entry,dict)
                          and entry.get('kind')=='review_result' and entry.get('data',{}).get('record')==bundle['intent']['prefix'][2]]
