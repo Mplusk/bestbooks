@@ -72,6 +72,7 @@ export type ModelCatalog = {
 export type Routing = {
   version?: number;
   sources?: Record<string, string>;
+  disabled_specialists?: string[];
   preset: string;
   roles: string[];
   bindings: Record<string, Binding>;

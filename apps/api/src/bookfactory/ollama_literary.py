@@ -83,6 +83,7 @@ def updated_bindings(current, connection_id, effective_roles):
                 output_limit=32000 if model == DEEPSEEK else None,
             ).model_dump()
             for role, model in models.items()
+            if role not in current or current[role] is not None
         },
     }
 

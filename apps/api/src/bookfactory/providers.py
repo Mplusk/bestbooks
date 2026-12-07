@@ -222,6 +222,7 @@ class RoutingInput(Input):
     project_id: str | None = None
     preset: Literal["openai", "gemini", "openai_gemini", "gemini_openai", "custom"]
     bindings: dict[str, Binding]
+    disabled_specialists: list[str] = Field(default_factory=list, max_length=len(SPECIALISTS))
 
 
 class Probe(Input):
@@ -588,7 +589,7 @@ def probe(id: str, data: Probe, db: Session = Depends(get_db)):
     return {"result": status, "qualification": "unverified"}
 
 
-def effective(db, scope=None, book_id=None):
+def effective(db, scope=None, book_id=None, *, include_disabled=False):
     if scope:
         from .literature import project
 
@@ -609,34 +610,37 @@ def effective(db, scope=None, book_id=None):
     override = latest(scope) if scope else None
     book_profile = latest("book:" + book_id) if book_id else None
     item = book_profile or override or base
-    return {
+    sources = {}
+    bindings = {}
+    for level, profile in (("workspace", base), ("series", override), ("book", book_profile)):
+        if not profile:
+            continue
+        for role, binding in profile.bindings.items():
+            if level == "book" and role in SPECIALISTS and binding is None:
+                bindings.pop(role, None)
+                sources.pop(role, None)
+            else:
+                bindings[role] = binding
+                sources[role] = level
+    result = {
         "version": item.id if item else None,
         "preset": item.preset if item else "custom",
-        "sources": {
-            role: level
-            for level, profile in (
-                ("workspace", base),
-                ("series", override),
-                ("book", book_profile),
-            )
-            if profile
-            for role in profile.bindings
-        },
-        "bindings": {
-            **(base.bindings if base else {}),
-            **(override.bindings if override else {}),
-            **(book_profile.bindings if book_profile else {}),
-        },
+        "sources": sources,
+        "bindings": bindings,
         "roles": ROLES,
         "presets": PRESETS,
     }
+    if include_disabled and book_profile:
+        result["disabled_specialists"] = [role for role in SPECIALISTS
+                                          if role in book_profile.bindings and book_profile.bindings[role] is None]
+    return result
 
 
 @router.get("/routing")
 def routing(
     project_id: str | None = None, book_id: str | None = None, db: Session = Depends(get_db)
 ):
-    return effective(db, project_id, book_id)
+    return effective(db, project_id, book_id, include_disabled=True)
 
 
 @router.put("/routing")
@@ -652,16 +656,20 @@ def set_routing(data: RoutingInput, db: Session = Depends(get_db)):
         Profile(
             scope=("book:" + data.book_id) if data.book_id else (data.project_id or "workspace"),
             preset=data.preset,
-            bindings={k: v.model_dump() for k, v in data.bindings.items()},
+            bindings={**{k: v.model_dump() for k, v in data.bindings.items()},
+                      **dict.fromkeys(data.disabled_specialists)},
         )
     )
     db.commit()
-    return effective(db, data.project_id, data.book_id)
+    return effective(db, data.project_id, data.book_id, include_disabled=True)
 
 
 def validate_roles(db, data):
     if set(data.bindings) - set(ROLES):
         raise HTTPException(422, "Неизвестная роль")
+    disabled = set(data.disabled_specialists)
+    if disabled and (not data.book_id or disabled - set(SPECIALISTS) or disabled.intersection(data.bindings)):
+        raise HTTPException(422, "Для книги можно отключить только дополнительные роли без собственного назначения")
     for role, bind in data.bindings.items():
         c, _, _ = get_binding(db, bind.model_dump())
         seen = {(bind.connection_id, bind.model, bind.family)}

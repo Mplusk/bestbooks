@@ -44,3 +44,52 @@ it('validates, sets and clears independent primary and fallback output limits', 
     fallbacks: [{ ...fallback, output_limit: null }],
   });
 });
+
+it('can skip an inherited specialist for one book and restore inheritance', async () => {
+  const target = { connection_id: 'c', model: 'm', fallbacks: [] };
+  const initial: api.Routing = {
+    preset: 'custom',
+    presets: ['custom'],
+    roles: ['plot_expert', 'continuity_reviewer'],
+    bindings: { plot_expert: target, continuity_reviewer: target },
+    sources: { plot_expert: 'series', continuity_reviewer: 'workspace' },
+  };
+  let routing = initial;
+  const changes: string[][] = [];
+  vi.spyOn(api, 'api').mockImplementation(async (path, options) => {
+    if (path === '/projects') return [{ id: 'series', title: 'Серия' }] as never;
+    if (path === '/projects/series/books') return [{ id: 'book', title: 'Книга' }] as never;
+    if (path === '/routing?project_id=series&book_id=book') return routing as never;
+    if (path === '/routing') {
+      const body = JSON.parse(String(options?.body));
+      expect(body.book_id).toBe('book');
+      expect(body.bindings).toEqual({});
+      changes.push(body.disabled_specialists);
+      routing = {
+        ...initial,
+        version: changes.length,
+        disabled_specialists: body.disabled_specialists,
+        bindings: body.disabled_specialists.length ? { continuity_reviewer: target } : initial.bindings,
+      };
+      return routing as never;
+    }
+    return initial as never;
+  });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RoutingRoles initial={initial} providers={[]} onSaved={() => {}} initialProject="series" />
+    </QueryClientProvider>,
+  );
+  await screen.findByRole('option', { name: 'Книга' });
+  fireEvent.change(screen.getByLabelText('Книга'), { target: { value: 'book' } });
+  fireEvent.click(await screen.findByText('Сюжет и причинность', { exact: false, selector: 'summary' }));
+  const label = 'Пропустить дополнительную проверку для этой книги';
+  fireEvent.click(screen.getByLabelText(label));
+  fireEvent.click(screen.getByText('Сохранить назначения'));
+  await waitFor(() => expect(changes).toEqual([['plot_expert']]));
+  fireEvent.click(await screen.findByText('Сюжет и причинность', { exact: false, selector: 'summary' }));
+  expect((screen.getByLabelText(label) as HTMLInputElement).checked).toBe(true);
+  fireEvent.click(screen.getByLabelText(label));
+  fireEvent.click(screen.getByText('Сохранить назначения'));
+  await waitFor(() => expect(changes).toEqual([['plot_expert'], []]));
+});

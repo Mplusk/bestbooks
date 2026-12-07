@@ -166,9 +166,11 @@ function RoleEditor({
   const [overridden, setOverridden] = useState<string[]>(
     initial.roles.filter((r) => initial.sources?.[r] === level),
   );
+  const [disabledSpecialists, setDisabledSpecialists] = useState(initial.disabled_specialists ?? []);
   function update(role: string, next: Binding) {
     setBindings((old) => ({ ...old, [role]: next }));
     setOverridden((old) => (old.includes(role) ? old : [...old, role]));
+    setDisabledSpecialists((old) => old.filter((r) => r !== role));
   }
   function requiredProvider(role: string, selectedPreset: string) {
     return selectedPreset === 'custom' || role === 'embeddings'
@@ -363,79 +365,90 @@ function RoleEditor({
       <div className="role-list">
         {initial.roles.map((role) => {
           const binding = bindings[role] ?? { connection_id: '', model: '', fallbacks: [] };
+          const disabled = disabledSpecialists.includes(role);
           return (
             <details className="role-detail" key={role}>
               <summary>
-                {labels[role] || role} <span>{binding.model || 'Не назначено'}</span>
+                {labels[role] || role} <span>{disabled ? 'Отключено для книги' : binding.model || 'Не назначено'}</span>
               </summary>
-              <p className="muted">
-                {overridden.includes(role)
-                  ? 'Собственное назначение'
-                  : 'Источник: ' + (sourceLabels[initial.sources?.[role] || ''] || 'не назначено')}
-              </p>
-              {target(role, binding, (next) => update(role, next))}
-              {project && overridden.includes(role) && (
-                <button
-                  className="button"
-                  onClick={() => setOverridden((old) => old.filter((r) => r !== role))}
-                >
-                  Наследовать после сохранения
-                </button>
+              {book && role in specialistRoles && (
+                <label className="check-line">
+                  <input type="checkbox" checked={disabled}
+                    onChange={(e) => setDisabledSpecialists((old) => e.target.checked
+                      ? [...old, role] : old.filter((r) => r !== role))} />
+                  Пропустить дополнительную проверку для этой книги
+                </label>
               )}
-              <h3>Разрешённые резервные модели</h3>
-              {(binding.fallbacks ?? []).map((fb, index) => (
-                <div className="fallback" key={index}>
-                  {target(role, fb, (next) => {
-                    const fallbacks = [...(binding.fallbacks ?? [])];
-                    fallbacks[index] = { ...fb, ...next };
-                    update(role, { ...binding, fallbacks });
-                  })}
-                  <fieldset>
-                    <legend>Причины переключения</legend>
-                    {Object.entries(reasonLabels).map(([v, l]) => (
-                      <label className="check-line" key={v}>
-                        <input
-                          type="checkbox"
-                          checked={fb.reasons.includes(v)}
-                          onChange={(e) => {
-                            const fallbacks = [...(binding.fallbacks ?? [])];
-                            fallbacks[index] = {
-                              ...fb,
-                              reasons: e.target.checked
-                                ? [...fb.reasons, v]
-                                : fb.reasons.filter((x) => x !== v),
-                            };
-                            update(role, { ...binding, fallbacks });
-                          }}
-                        />
-                        {l}
-                      </label>
-                    ))}
-                  </fieldset>
+              {!disabled && <>
+                <p className="muted">
+                  {overridden.includes(role)
+                    ? 'Собственное назначение'
+                    : 'Источник: ' + (sourceLabels[initial.sources?.[role] || ''] || 'не назначено')}
+                </p>
+                {target(role, binding, (next) => update(role, next))}
+                {project && overridden.includes(role) && (
                   <button
-                    type="button"
                     className="button"
-                    onClick={() =>
-                      update(role, {
-                        ...binding,
-                        fallbacks: (binding.fallbacks ?? []).filter((_, i) => i !== index),
-                      })
-                    }
+                    onClick={() => setOverridden((old) => old.filter((r) => r !== role))}
                   >
-                    Убрать резервную модель
+                    Наследовать после сохранения
                   </button>
-                </div>
-              ))}
-              <button
-                type="button"
-                className="button"
-                disabled={(binding.fallbacks ?? []).length >= 4}
-                onClick={() =>
-                  update(role, { ...binding, fallbacks: [...(binding.fallbacks ?? []), blank()] })
-                }
-              >
-                Добавить резервную модель
-              </button>
+                )}
+                <h3>Разрешённые резервные модели</h3>
+                {(binding.fallbacks ?? []).map((fb, index) => (
+                  <div className="fallback" key={index}>
+                    {target(role, fb, (next) => {
+                      const fallbacks = [...(binding.fallbacks ?? [])];
+                      fallbacks[index] = { ...fb, ...next };
+                      update(role, { ...binding, fallbacks });
+                    })}
+                    <fieldset>
+                      <legend>Причины переключения</legend>
+                      {Object.entries(reasonLabels).map(([v, l]) => (
+                        <label className="check-line" key={v}>
+                          <input
+                            type="checkbox"
+                            checked={fb.reasons.includes(v)}
+                            onChange={(e) => {
+                              const fallbacks = [...(binding.fallbacks ?? [])];
+                              fallbacks[index] = {
+                                ...fb,
+                                reasons: e.target.checked
+                                  ? [...fb.reasons, v]
+                                  : fb.reasons.filter((x) => x !== v),
+                              };
+                              update(role, { ...binding, fallbacks });
+                            }}
+                          />
+                          {l}
+                        </label>
+                      ))}
+                    </fieldset>
+                    <button
+                      type="button"
+                      className="button"
+                      onClick={() =>
+                        update(role, {
+                          ...binding,
+                          fallbacks: (binding.fallbacks ?? []).filter((_, i) => i !== index),
+                        })
+                      }
+                    >
+                      Убрать резервную модель
+                    </button>
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  className="button"
+                  disabled={(binding.fallbacks ?? []).length >= 4}
+                  onClick={() =>
+                    update(role, { ...binding, fallbacks: [...(binding.fallbacks ?? []), blank()] })
+                  }
+                >
+                  Добавить резервную модель
+                </button>
+              </>}
             </details>
           );
         })}
@@ -458,7 +471,8 @@ function RoleEditor({
           try {
             const valid = Object.fromEntries(
               Object.entries(bindings).filter(
-                ([role, v]) => v.connection_id && v.model && (!project || overridden.includes(role)),
+                ([role, v]) => v.connection_id && v.model && !disabledSpecialists.includes(role)
+                  && (!project || overridden.includes(role)),
               ),
             );
             for (const b of Object.values(valid)) {
@@ -472,7 +486,8 @@ function RoleEditor({
             }
             await api(
               '/routing',
-              json({ project_id: project || null, book_id: book || null, preset, bindings: valid }, 'PUT'),
+              json({ project_id: project || null, book_id: book || null, preset, bindings: valid,
+                ...(book ? { disabled_specialists: disabledSpecialists } : {}) }, 'PUT'),
             );
             setNotice('Назначения сохранены.');
             onSaved();

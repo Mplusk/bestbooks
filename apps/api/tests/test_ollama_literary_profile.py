@@ -69,6 +69,40 @@ def profile_count(factory):
         return db.scalar(select(func.count()).select_from(providers.Profile))
 
 
+def test_optional_specialist_can_be_disabled_and_inherited_per_book(workspace):
+    client, _, request, _, inherited, overridden = workspace
+    project = request["project_id"]
+    assert client.post(ACTIVATION, json=request).status_code == 200
+    original = routing(client, project, inherited)
+    other_book = routing(client, project, overridden)
+    profile = {"project_id": project, "book_id": inherited, "preset": "custom", "bindings": {}}
+    for wrong in (
+        {**profile, "disabled_specialists": ["continuity_reviewer"]},
+        {**profile, "book_id": None, "disabled_specialists": ["plot_expert"]},
+        {**profile, "bindings": {"plot_expert": original["bindings"]["plot_expert"]},
+         "disabled_specialists": ["plot_expert"]},
+    ):
+        assert client.put(P + "/routing", json=wrong).status_code == 422
+
+    update = client.put(P + "/routing", json={**profile, "disabled_specialists": ["plot_expert"]})
+    assert update.status_code == 200, update.text
+    actual = routing(client, project, inherited)
+    assert actual["disabled_specialists"] == ["plot_expert"]
+    assert actual["bindings"] == {k: v for k, v in original["bindings"].items() if k != "plot_expert"}
+    assert "plot_expert" not in actual["sources"]
+
+    # Reapplying the series' Ollama profile must preserve the book's explicit choice.
+    assert client.post(ACTIVATION, json=request).status_code == 200
+    refreshed = routing(client, project, inherited)
+    assert refreshed["disabled_specialists"] == ["plot_expert"]
+    assert refreshed["bindings"] == actual["bindings"]
+    assert routing(client, project, overridden) == other_book
+    restored = client.put(P + "/routing", json=profile)
+    assert restored.status_code == 200
+    assert restored.json()["disabled_specialists"] == []
+    assert restored.json()["bindings"] == original["bindings"]
+
+
 def test_activation_replaces_series_and_book_overrides_and_queues_the_verified_routes(workspace):
     client, factory, request, other, inherited, overridden = workspace
     project, cloud = request["project_id"], request["connection_id"]
