@@ -271,6 +271,10 @@ def start_attempt(db,run,fence,role,binding):
             and run.routing.get('sequence',[])[:run.stage].count('editor')>=2
             and scene_edit_provenance.valid_second_extractor_boundary(db,run,active_fence=fence,provisional_scope=True)
             or
+            role=='continuity_reviewer' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and run.routing.get('sequence',[])[:run.stage].count('editor')==2
+            and scene_edit_provenance.valid_second_extraction_predecessor(db,run,active_fence=fence,provisional_scope=True)
+            or
             role=='regression_original' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
             and scene_editor_resume.next_original_candidate(db,run,active_fence=fence,provisional_scope=True)
             or
@@ -347,6 +351,10 @@ def prepare(run_id, fence, role, binding, payload, prompt, schema):
                 role=='extractor' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
                 and run.routing.get('sequence',[])[:run.stage].count('editor')>=2
                 and scene_edit_provenance.valid_second_extractor_boundary(db,run,active_fence=fence)
+                or
+                role=='continuity_reviewer' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                and run.routing.get('sequence',[])[:run.stage].count('editor')==2
+                and scene_edit_provenance.valid_second_extraction_predecessor(db,run,active_fence=fence)
                 or
                 role=='regression_original' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
                 and scene_editor_resume.next_original_candidate(db,run,active_fence=fence)
@@ -482,6 +490,11 @@ def wire(run_id, fence, value):
                 predecessors=(scene_editor_resume.NEXT_AVAILABLE and scene_edit_provenance.valid_second_extractor_boundary(db,run,active_fence=fence)
                               and inplace_resume._routing_current(db,run)
                               and scene_pipeline_preflight.extraction_allowed(db,run) is True)
+            elif (run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                  and run.routing.get('sequence',[])[:run.stage].count('editor')==2 and plan.data.get('role')=='continuity_reviewer'):
+                from . import scene_edit_provenance, scene_editor_resume, inplace_resume
+                predecessors=(scene_editor_resume.NEXT_AVAILABLE and scene_edit_provenance.valid_second_extraction_predecessor(
+                    db,run,active_fence=fence) and inplace_resume._routing_current(db,run))
             elif (run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
                   and run.routing.get('provisional_base') is not None
                   and plan.data.get('role') in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}):
