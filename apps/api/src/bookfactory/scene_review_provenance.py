@@ -24,13 +24,13 @@ def different_writer_model(db,run,review_identity):
     return not quality_identity_overlap({'model':name},review_identity)
 
 
-def valid_extractor_predecessor(db,run,source,stage_index,fence,*,require_current):
+def valid_extractor_predecessor(db,run,source,stage_index,fence,*,require_current,completing_guard_id=None):
     from .portable_scene_pipeline_intent import capture as capture_intent
     from .portable_scene_stage import capture as capture_stage, capture_extractor_after_writer
     from .portable_story_event import FACT_FIELDS
     try:
         if not scene_writer_provenance.valid_extractor_after_writer(
-            db,run,source,stage_index,fence,require_current=require_current):
+            db,run,source,stage_index,fence,require_current=require_current,completing_guard_id=completing_guard_id):
             return False
         intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
             scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))

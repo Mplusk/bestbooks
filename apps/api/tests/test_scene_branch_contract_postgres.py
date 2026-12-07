@@ -112,8 +112,8 @@ def test_branch_intent_http_archive_is_inert_and_preserves_ancestry(trace_job,mo
 
 
 @pytest.mark.skipif(not __import__('os').getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')
-@pytest.mark.parametrize(('fail_after_receipt','followthrough','fail_extract'),[(False,False,False),(True,False,False),(False,True,False),(False,True,True)])
-def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_path,fail_after_receipt,followthrough,fail_extract):
+@pytest.mark.parametrize(('fail_after_receipt','followthrough','fail_extract','follow_continuity','fail_continuity'),[(False,False,False,False,False),(True,False,False,False,False),(False,True,False,False,False),(False,True,True,False,False),(False,True,False,True,False),(False,True,False,True,True)])
+def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_path,fail_after_receipt,followthrough,fail_extract,follow_continuity,fail_continuity):
     from contextlib import nullcontext
     from types import SimpleNamespace
     from fastapi import HTTPException
@@ -191,7 +191,7 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
         attempt_log=[]
         def generate(self,model,family,prompt,payload,limit,schema,stream=False):
             calls.append(model); self.on_semantic_wire('chat_completions',prompt,payload,schema,{'test':True})
-            if followthrough and model=='glm-5.3-flash':
+            if followthrough and model in {'glm-5.3-flash','deepseek-v4-pro'}:
                 from sqlalchemy import text
                 from sqlalchemy.exc import DBAPIError
                 with factory.begin() as probe:
@@ -201,7 +201,11 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
                     with pytest.raises(DBAPIError):
                         with probe.begin_nested():
                             probe.execute(text('UPDATE provider_connections SET generation=generation+1 WHERE id=(SELECT id FROM provider_connections LIMIT 1)'))
-            return Result(json.dumps({'facts': []}) if schema else 'Кот у окна.',model,'fixture')
+            output=({'facts': []} if model=='glm-5.3-flash' else
+                    {'findings': [], 'summary': 'Тест',
+                     'plan_compliance': {'status':'PASS','reason':'Тест','quote':'Кот у окна.'},
+                     'extraction_coverage': {'status':'PASS','reason':'Тест'}})
+            return Result(json.dumps(output,ensure_ascii=False) if schema else 'Кот у окна.',model,'fixture')
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
     if fail_after_receipt:
@@ -293,3 +297,24 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
         if fail_extract:
             jobs.execute.run(run_id)
             assert calls==['glm-5.3','glm-5.3-flash']
+        if follow_continuity:
+            if fail_continuity:
+                monkeypatch.setattr(literature,'save_ai_review',lambda *_a,**_k:(_ for _ in ()).throw(HTTPException(409,'synthetic review failure')))
+            jobs.execute.run(run_id)
+            with factory() as db:
+                reviewed=db.get(jobs.Run,run_id)
+                guard=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
+                    specialist_source_guard.SpecialistSourceFence.run_id==run_id,
+                    specialist_source_guard.SpecialistSourceFence.fence==reviewed.fence))
+                assert guard and guard.status==('unknown_remote_outcome' if fail_continuity else 'completed'),(reviewed.status,reviewed.error)
+                if fail_continuity:
+                    assert reviewed.status=='unknown_remote_outcome'
+                    assert not db.scalar(select(evidence.SceneStageEvidence.id).where(
+                        evidence.SceneStageEvidence.run_id==run_id,evidence.SceneStageEvidence.fence==reviewed.fence,
+                        evidence.SceneStageEvidence.kind=='receipt'))
+                else:
+                    assert reviewed.stage==4 and reviewed.status=='queued',(reviewed.stage,reviewed.status,reviewed.error)
+            assert calls==['glm-5.3','glm-5.3-flash','deepseek-v4-pro']
+            if fail_continuity:
+                jobs.execute.run(run_id)
+                assert len(calls)==3
