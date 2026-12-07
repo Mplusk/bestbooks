@@ -26,7 +26,7 @@ def shape(value,project_id):
         'source_hash','routing_hash','steps_hash','key_hash','source','routing','steps'}
     if (value.get('project_id')!=project_id or not isinstance(s,dict) or set(s)!=expected
         or s.get('method')!=METHOD or s.get('project_id')!=project_id or s.get('run_id')!=value.get('run_id')
-        or type(value.get('stage')) is not int or value['stage'] not in range(1,14)
+        or type(value.get('stage')) is not int or value['stage'] not in range(1,15)
         or type(value.get('fence')) is not int or value['fence']<0
         or s.get('stage')!=value['stage'] or s.get('fence')!=value['fence'] or s.get('key_hash')!=value.get('key_hash')
         or not isinstance(value.get('id'),str) or not value['id'] or not isinstance(value.get('run_id'),str)
@@ -45,10 +45,11 @@ def shape(value,project_id):
     expert_sequence=specialist_sequence(s['routing'])
     expert_writer=bool(s['source'].get('branch_id') and expert_sequence and value['stage']<len(expert_sequence))
     initial=sequence==['scene_local_preflight','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'] and value['stage']<=5
-    from .scene_edit_resume import SEQUENCE as EDIT_SEQUENCE
-    edited=sequence==EDIT_SEQUENCE and value['stage']>=8
+    from .scene_edit_resume import SEQUENCE as EDIT_SEQUENCE, ORIGINAL_SEQUENCE
+    edited=(sequence==EDIT_SEQUENCE and value['stage']>=8 or sequence==ORIGINAL_SEQUENCE and value['stage']>=9)
     pending_editor=sequence==EDIT_SEQUENCE[:8] and value['stage']==7
-    if (not isinstance(sequence,list) or not (writer or expert_writer or initial or edited or pending_editor)
+    pending_original=sequence==ORIGINAL_SEQUENCE[:9] and value['stage']==8
+    if (not isinstance(sequence,list) or not (writer or expert_writer or initial or edited or pending_editor or pending_original)
         or len(s['steps'])!=value['stage'] or any(not isinstance(step,dict) or step.get('role')!=sequence[i]
             or step.get('stage_index')!=i or step.get('status')!='succeeded' or step.get('error') is not None
             for i,step in enumerate(s['steps']))):
@@ -69,9 +70,10 @@ def verify(value,project_id,revisions,history):
     initial_route=intents[0].get('intent',{}).get('initial_routing') if len(intents)==1 else None
     edited='provisional_base' in s['routing']
     pending_editor=stage==7 and s['routing'].get('sequence',[])[-2:]==['editor','regression_previous']
+    pending_original=stage==8 and s['routing'].get('sequence',[])[-3:]==['editor','regression_previous','regression_original']
     expected_route=({k:v for k,v in s['routing'].items() if k not in {'sequence','provisional_base'}}
-                    if edited or pending_editor else s['routing'])
-    actual_route=({k:v for k,v in initial_route.items() if k!='sequence'} if (edited or pending_editor) and isinstance(initial_route,dict) else initial_route)
+                    if edited or pending_editor or pending_original else s['routing'])
+    actual_route=({k:v for k,v in initial_route.items() if k!='sequence'} if (edited or pending_editor or pending_original) and isinstance(initial_route,dict) else initial_route)
     if len(intents)!=1 or actual_route!=expected_route:
         raise ValueError('Не найден исходный маршрут продолжения')
     groups=[h.data.get('archived_scene_stage_evidence') for h in history if h.kind=='scene_stage_evidence'
@@ -80,7 +82,7 @@ def verify(value,project_id,revisions,history):
     def entries(kind):
         return [entry for group in groups for entry in group.get('entries',[])
                 if isinstance(entry,dict) and entry.get('kind')==kind]
-    if pending_editor:
+    if pending_editor or pending_original:
         if edited or intents[0].get('intent',{}).get('initial_source')!=s['source']:
             raise ValueError('Исходная сцена правки не подтверждена')
         preflights=[h.data.get('archived_scene_preflight') for h in history if h.kind=='scene_preflight'
@@ -88,8 +90,10 @@ def verify(value,project_id,revisions,history):
                     and h.data['archived_scene_preflight'].get('run_id')==run_id]
         if sum(item.get('record')==s['steps'][0] for item in preflights)!=1:
             raise ValueError('Не найдена локальная проверка правки')
-        for index,kind in ((1,'extract_result'),(2,'review_result'),(3,'review_result'),
-                           (4,'quality_result'),(5,'quality_result'),(6,'edit_candidate')):
+        prefix_checks=[(1,'extract_result'),(2,'review_result'),(3,'review_result'),
+                       (4,'quality_result'),(5,'quality_result'),(6,'edit_candidate')]
+        if pending_original: prefix_checks.append((7,'regression'))
+        for index,kind in prefix_checks:
             matches=[group for group in groups if any(isinstance(entry,dict) and entry.get('kind')==kind
                 and entry.get('data',{}).get('record')==s['steps'][index] for entry in group.get('entries',[]))]
             if len(matches)!=1: raise ValueError('Не найден выполненный этап правки')
@@ -101,7 +105,7 @@ def verify(value,project_id,revisions,history):
         for group in groups:
             starts=[entry for entry in group.get('entries',[]) if isinstance(entry,dict)
                     and entry.get('kind')=='start' and isinstance(entry.get('data'),dict)
-                    and entry['data'].get('role')=='regression_previous']
+                    and entry['data'].get('role')==('regression_original' if pending_original else 'regression_previous')]
             if starts and (type(group.get('fence')) is not int or group['fence']<=value['fence']):
                 raise ValueError('Сравнение правки начиналось до решения')
         runs=[h.data for h in history if h.kind=='run' and h.data.get('origin_ref')==run_id]
@@ -110,6 +114,9 @@ def verify(value,project_id,revisions,history):
             raise ValueError('История запуска не соответствует правке')
         return True
     if edited:
+        from .scene_edit_resume import ORIGINAL_SEQUENCE
+        has_original=s['routing'].get('sequence')==ORIGINAL_SEQUENCE
+        local_index=9 if has_original else 8
         transitions=[e.get('data') for e in entries('transition') if isinstance(e.get('data'),dict)
                      and e['data'].get('method')=='scene-editor-transition-candidate-v1']
         if (len(transitions)!=1 or transitions[0].get('after_source')!=s['source']
@@ -120,13 +127,16 @@ def verify(value,project_id,revisions,history):
                     and isinstance(h.data.get('archived_scene_preflight'),dict)
                     and h.data['archived_scene_preflight'].get('run_id')==run_id]
         if any(sum(item.get('record')==s['steps'][index] for item in preflights)!=1
-               for index in (0,8) if stage>index): raise ValueError('Не найдена локальная проверка')
-        for index,kind in ((1,'extract_result'),(2,'review_result'),(3,'review_result'),
-                           (4,'quality_result'),(5,'quality_result'),(6,'edit_candidate'),(7,'regression'),
-                           (9,'extract_result'),(10,'review_result'),(11,'review_result'),(12,'quality_result')):
+               for index in (0,local_index) if stage>index): raise ValueError('Не найдена локальная проверка')
+        checks=[(1,'extract_result'),(2,'review_result'),(3,'review_result'),
+                (4,'quality_result'),(5,'quality_result'),(6,'edit_candidate'),(7,'regression')]
+        if has_original: checks.append((8,'regression'))
+        checks.extend([(local_index+1,'extract_result'),(local_index+2,'review_result'),
+                       (local_index+3,'review_result'),(local_index+4,'quality_result')])
+        for index,kind in checks:
             if stage<=index: continue
             expected=s['steps'][index]
-            if index==7:
+            if index==(8 if has_original else 7):
                 if expected.get('result_revision_id')!=revision.id: raise ValueError('Изменена редакция после сравнения')
                 expected={k:v for k,v in expected.items() if k!='result_revision_id'}
             matches=[group for group in groups if any(isinstance(entry,dict) and entry.get('kind')==kind

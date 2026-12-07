@@ -7,6 +7,24 @@ from .archive_evidence import check_sensitive
 from .semantic_raw_receipt import MAX_RAW_RESPONSE_BYTES, verify_wire
 
 
+def same_bundle(first,second):
+    """Evidence entries are a unique keyed set; SQL row order is not authority."""
+    if not isinstance(first,dict) or not isinstance(second,dict) or set(first)!=set(second):
+        return False
+    if any(first[key]!=second[key] for key in first if key!='entries'):
+        return False
+    def sorted_entries(bundle):
+        entries=bundle.get('entries')
+        if not isinstance(entries,list) or any(not isinstance(item,dict)
+            or not isinstance(item.get('id'),str) or not isinstance(item.get('kind'),str) for item in entries):
+            return None
+        keys=[(item['kind'],item['id']) for item in entries]
+        if len(set(keys))!=len(keys): return None
+        return sorted(entries,key=lambda item:(item['kind'],item['id']))
+    left=sorted_entries(first); right=sorted_entries(second)
+    return left is not None and right is not None and left==right
+
+
 def capture(rows,intent,revision,after_revision=None,editor_entry=None,accepted_revision=None,*,verified_author=None):
     entries=[{'id':row.id,'project_id':row.project_id,'run_id':row.run_id,'fence':row.fence,
               'kind':row.kind,'data':copy.deepcopy(row.data),'data_hash':row.data_hash} for row in rows]
@@ -511,7 +529,7 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
         or start['stage_index']<0 or start['stage_index']>=len(sequence)
         or sequence[start['stage_index']]!=start.get('role') or start.get('role') not in scene_stage_evidence.ROLES
         or sequence[:len(initial_routing['sequence'])]!=initial_routing['sequence']
-        or any(routing.get(k)!=initial_routing.get(k) for k in ('bindings','configuration','preset','sources','software_version','local_checkpoint_method','specialist_guard_method','lqe_resume_guard_method','review_extractor_guard_method','scene_branch_pipeline','branch_writer_guard_method','batch_draft'))
+        or any(routing.get(k)!=initial_routing.get(k) for k in ('bindings','configuration','preset','sources','software_version','local_checkpoint_method','specialist_guard_method','lqe_resume_guard_method','review_extractor_guard_method','editor_regression_guard_method','scene_branch_pipeline','branch_writer_guard_method','batch_draft'))
         or not scene_stage_evidence.scene_pipeline_intent.non_google_routes(routing)
         or not isinstance(binding,dict) or not isinstance(start.get('predecessor_snapshot'),list)):
         raise ValueError('Старт попытки не соответствует исходному запуску')
@@ -706,13 +724,16 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
             or value['plan_id']!=plan['id'] or value['plan_hash']!=plan['data_hash']
             or value['receipt_id']!=kinds['receipt']['id'] or value['receipt_hash']!=kinds['receipt']['data_hash']):
             raise ValueError('История правки не соответствует ответу')
-        scene_stage_evidence.verify_edit_candidate(p,raw,value['record'])
+        scene_stage_evidence.verify_edit_candidate(p,raw,value['record'],ancestry=intent['intent'].get('editor_ancestry'))
     regression=kinds.get('regression')
     if regression:
         value=regression['data']
-        if (set(value)!={'method','status','plan_id','plan_hash','receipt_id','receipt_hash',
-                         'editor_id','editor_hash','editor_fence','editor_data','record'}
-            or value['method']!='scene-regression-candidate-v1' or value['status']!='unverified_candidate'
+        original=value.get('method')=='scene-regression-original-candidate-v1'
+        fields={'method','status','plan_id','plan_hash','receipt_id','receipt_hash',
+                'editor_id','editor_hash','editor_fence','editor_data','record'}
+        if (set(value)!=(fields|{'previous_bundle'} if original else fields)
+            or value['method'] not in {'scene-regression-candidate-v1','scene-regression-original-candidate-v1'}
+            or value['status']!='unverified_candidate'
             or value['plan_id']!=plan['id'] or value['plan_hash']!=plan['data_hash']
             or value['receipt_id']!=kinds['receipt']['id'] or value['receipt_hash']!=kinds['receipt']['data_hash']
             or not isinstance(editor_entry,dict) or editor_entry.get('kind')!='edit_candidate'
@@ -722,7 +743,27 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
             or literature.manifest_hash(editor_entry['data'])!=editor_entry['data_hash']
             or value['editor_data'].get('record') not in p['predecessor_snapshot']):
             raise ValueError('История проверки правки не связана с исходной правкой')
-        scene_stage_evidence.verify_first_regression(p,raw,value['editor_data'],value['record'])
+        if original:
+            previous=value.get('previous_bundle')
+            if (not isinstance(previous,dict) or previous.get('run_id')!=bundle['run_id']
+                or previous.get('project_id')!=bundle['project_id'] or type(previous.get('fence')) is not int
+                or previous['fence']>=bundle['fence']):
+                raise ValueError('Не найдена предыдущая проверка правки')
+            from .specialist_source_guard import verify_archive as verify_fence
+            verify_fence(previous)
+            if (not isinstance(previous.get('source_fence_history'),dict)
+                or previous['source_fence_history'].get('status')!='completed'):
+                raise ValueError('Не подтверждён исход предыдущего сравнения')
+            prior=[item for item in previous.get('entries',[]) if isinstance(item,dict) and item.get('kind')=='regression']
+            if (len(prior)!=1 or not isinstance(prior[0].get('data'),dict)
+                or prior[0]['data'].get('method')!='scene-regression-candidate-v1'):
+                raise ValueError('Не найдена первая оценка правки')
+            _verify(previous,intent,revision,editor_entry=editor_entry,accepted_revision=accepted_revision)
+            scene_stage_evidence.verify_original_regression(p,raw,value['editor_data'],prior[0]['data'],value['record'],
+                ancestry=intent['intent'].get('editor_ancestry'))
+        else:
+            scene_stage_evidence.verify_first_regression(p,raw,value['editor_data'],value['record'],
+                ancestry=intent['intent'].get('editor_ancestry'))
     transition=kinds.get('transition')
     if transition:
         t=transition['data']; after=t.get('after_source')

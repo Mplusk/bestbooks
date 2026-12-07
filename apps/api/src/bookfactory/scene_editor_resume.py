@@ -9,6 +9,7 @@ from sqlalchemy import select
 from . import scene_edit_provenance, scene_initial_provenance, scene_pipeline_intent
 
 ENABLED = os.getenv('BOOKFACTORY_EDITOR_PIPELINE_ENABLED','false').strip().casefold()=='true'
+ORIGINAL_AVAILABLE = False
 GUARD_METHOD = 'editor-regression-source-fence-v1'
 
 
@@ -20,7 +21,7 @@ def unsupported_cursor(run):
         or type(run.stage) is not int or not 0<=run.stage<len(sequence)):
         return False
     role=sequence[run.stage]
-    return role=='regression_original' or role=='editor' and run.stage!=6
+    return role=='regression_original' and not ORIGINAL_AVAILABLE or role=='editor' and run.stage!=6
 
 
 def candidate(db, run, *, active_fence=None):
@@ -61,5 +62,75 @@ def candidate(db, run, *, active_fence=None):
             if starts: return False
         elif (type(active_fence) is not int or len(starts)!=1 or starts[0].fence!=active_fence): return False
         return True
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return False
+
+
+def original_candidate(db,run,*,active_fence=None):
+    """Verify the first comparison before considering the baseline comparison.
+
+    This read-only result is not yet a dispatch permit; the caller must also
+    hold the source/configuration fence and prove the outgoing request.
+    """
+    from . import literature, providers, scene_resume, scene_stage_evidence, scene_writer_provenance
+    from . import specialist_source_guard
+    from .portable_scene_pipeline_intent import capture as capture_intent
+    from .portable_scene_stage import capture as capture_stage
+    try:
+        initial=list(scene_initial_provenance.SEQUENCE)
+        sequence=[*initial,'editor','regression_previous','regression_original']
+        if (not ENABLED or not scene_edit_provenance.ENABLED or not scene_stage_evidence.ENABLED
+            or not scene_writer_provenance.ENABLED or run.kind!='write' or run.error is not None
+            or run.status not in ({'running','pause_requested'} if active_fence is not None else {'paused_user','queued'})
+            or type(run.stage) is not int or run.stage!=8 or not isinstance(run.routing,dict)
+            or run.routing.get('sequence')!=sequence or run.routing.get('editor_regression_guard_method')!=GUARD_METHOD
+            or run.routing.get('provisional_base') is not None or not isinstance(run.source,dict)
+            or run.source.get('branch_id') is not None or not scene_resume.known_origin_history(run)
+            or not isinstance(run.steps,list) or len(run.steps)!=8
+            or any(not isinstance(step,dict) or step.get('role')!=sequence[index]
+                   or step.get('stage_index')!=index or step.get('status')!='succeeded' or step.get('error') is not None
+                   for index,step in enumerate(run.steps))): return False
+        intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+            scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
+        if not intent or not scene_pipeline_intent.valid(db,run,intent): return False
+        source=intent.intent['initial_source']; routing=intent.intent['initial_routing']; ancestry=intent.intent.get('editor_ancestry')
+        if (source!=run.source or routing.get('sequence')!=initial or not isinstance(ancestry,dict)
+            or ancestry.get('baseline_id') in (None,source.get('scene_revision_id'))
+            or not isinstance(ancestry.get('baseline_text'),str)
+            or run.steps[7].get('regression',{}).get('status')!='PENDING'
+            or {k:v for k,v in run.routing.items() if k!='sequence'}!={k:v for k,v in routing.items() if k!='sequence'}): return False
+        fields=('id','kind','project_id','scene_id','body_hash','status','error','fence','source')
+        prefix=SimpleNamespace(**{key:getattr(run,key) for key in fields},routing={**run.routing,'sequence':sequence[:8]},
+                               stage=7,steps=run.steps[:7])
+        initial_view=SimpleNamespace(**{key:getattr(run,key) for key in ('id','kind','project_id','scene_id','body_hash','status','error')},
+                                     source=source,routing=routing,steps=run.steps[:6])
+        if (not scene_initial_provenance.valid(db,initial_view,6,run.fence+1,require_current=True)
+            or not scene_edit_provenance.valid_editor_before_regression(db,prefix)): return False
+        rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+            scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
+        editors=[row for row in rows if row.kind=='edit_candidate' and isinstance(row.data,dict)
+                 and row.data.get('record')==run.steps[6]]
+        results=[row for row in rows if row.kind=='regression' and isinstance(row.data,dict)
+                 and row.data.get('record')==run.steps[7]]
+        if len(editors)!=1 or len(results)!=1 or editors[0].fence>=results[0].fence: return False
+        first=[row for row in rows if row.fence==results[0].fence]
+        starts=[row for row in first if row.kind=='start']; receipts=[row for row in first if row.kind=='receipt']
+        if (len(starts)!=1 or len(receipts)!=1 or starts[0].data.get('role')!='regression_previous'
+            or starts[0].data.get('predecessor_snapshot')!=run.steps[:7]
+            or not scene_writer_provenance.provider_receipt(receipts[0].data.get('response'))): return False
+        revision=db.get(literature.Revision,source['scene_revision_id'])
+        accepted_id=starts[0].data.get('accepted_revision_id')
+        accepted=db.get(literature.Revision,accepted_id) if accepted_id else None
+        entry={key:getattr(editors[0],key) for key in ('id','project_id','run_id','fence','kind','data','data_hash')}
+        capture_stage(first,capture_intent(db,intent,run,revision),revision,editor_entry=entry,accepted_revision=accepted)
+        sent=[row for row in rows if row.kind=='start' and isinstance(row.data,dict)
+              and row.data.get('role')=='regression_original']
+        if (active_fence is None and sent or active_fence is not None
+            and (type(active_fence) is not int or len(sent)!=1 or sent[0].fence!=active_fence)): return False
+        guard=(db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
+            specialist_source_guard.SpecialistSourceFence.run_id==run.id,
+            specialist_source_guard.SpecialistSourceFence.fence==active_fence)) if active_fence is not None else None)
+        if guard is not None and (guard.project_id!=run.project_id or guard.status!='running'): return False
+        return providers.try_lock_model_configuration(db,completing_specialist_fence=guard.id if guard else None)
     except (ValueError,TypeError,KeyError,AttributeError):
         return False

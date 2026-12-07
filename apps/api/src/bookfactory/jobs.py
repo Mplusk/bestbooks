@@ -59,7 +59,7 @@ def _review_checkpoint_scope(run, fence, role, binding, deferred_raw=None):
         def capture_raw(raw):
             if (role in {'extractor','continuity_reviewer','style_reviewer'} and run.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'
                 or role in {'writer','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier',*specialists.ROLES} and run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'
-                or role=='regression_previous' and run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
+                or role in {'regression_previous','regression_original'} and run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
                 or role in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
                    and run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
                    and run.routing.get('provisional_base') is not None):
@@ -2257,6 +2257,12 @@ def action(
             from . import scene_editor_resume
             if scene_editor_resume.unsupported_cursor(r):
                 raise HTTPException(409,'Повторный редакторский цикл или сравнение с исходной версией пока не поддерживается')
+            if (r.routing.get('editor_regression_guard_method')==scene_editor_resume.GUARD_METHOD
+                and isinstance(sequence,list) and type(r.stage) is int and 0<=r.stage<len(sequence)
+                and sequence[r.stage]=='regression_original'):
+                from . import inplace_resume
+                if not inplace_resume.current_evidence(db,r,reconstruct=False):
+                    raise HTTPException(409,'Не подтверждено сравнение с исходной версией')
             if (scene_editor_resume.ENABLED and r.routing.get('editor_regression_guard_method')!=scene_editor_resume.GUARD_METHOD
                 and (r.routing.get('provisional_base') is not None
                      or isinstance(sequence,list) and type(r.stage) is int and 0<=r.stage<len(sequence)
@@ -3334,6 +3340,12 @@ def execute(id):
                 r.status,r.error,r.lease='paused_review','Повторный редакторский цикл или сравнение с исходной версией пока не поддерживается',0
                 log(db,r)
                 return
+            if (role=='regression_original' and r.routing.get('editor_regression_guard_method')==scene_editor_resume.GUARD_METHOD):
+                from . import inplace_resume
+                if not inplace_resume.current_evidence(db,r,reconstruct=False):
+                    r.status,r.error,r.lease='paused_stale','Не подтверждено сравнение с исходной версией',0
+                    log(db,r)
+                    return
             if (scene_editor_resume.ENABLED and r.routing.get('editor_regression_guard_method')!=scene_editor_resume.GUARD_METHOD
                 and (r.routing.get('provisional_base') is not None
                      or role in {'editor','regression_previous','regression_original'})):
@@ -4060,7 +4072,7 @@ def execute(id):
         guarded_review=bool(not error and isinstance(r.routing,dict) and (
             role in {'extractor','continuity_reviewer','style_reviewer'} and r.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'
             or role in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier',*specialists.ROLES} and r.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'
-            or role=='regression_previous' and r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
+            or role in {'regression_previous','regression_original'} and r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
             or postedit_guard))
         if guarded_review:
             from . import specialist_source_guard, scene_pipeline_preflight
@@ -4080,6 +4092,12 @@ def execute(id):
                     if (not scene_editor_resume.ENABLED or not scene_editor_resume.candidate(db,r,active_fence=fence)
                         or not inplace_resume._routing_current(db,r)):
                         raise ValueError('Editor predecessor changed')
+                if role=='regression_original' and r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1':
+                    from . import scene_editor_resume, inplace_resume
+                    if (not scene_editor_resume.ENABLED or not scene_editor_resume.ORIGINAL_AVAILABLE
+                        or not scene_editor_resume.original_candidate(db,r,active_fence=fence)
+                        or not inplace_resume._routing_current(db,r)):
+                        raise ValueError('Previous regression or baseline changed')
                 if postedit_guard:
                     from . import scene_edit_resume
                     if not scene_edit_resume.valid_boundary(db,r,active_fence=fence):
@@ -4368,6 +4386,12 @@ def execute(id):
                                 r.status, r.error, r.lease = "paused_review", (notice + " ".join(report["reasons"]))[:160], 0
                                 log(db, r)
                                 return
+                            if (role=='regression_previous' and report['status']=='PENDING'
+                                and scene_stage_evidence.ENABLED and r.routing.get('scene_pipeline')==scene_pipeline_intent.METHOD):
+                                try:
+                                    scene_stage_evidence.capture_first_regression(db,r,fence,record)
+                                except (ValueError,TypeError,KeyError,AttributeError,IndexError) as exc:
+                                    raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
                             if report["status"] == "PASS" and r.kind == "compare":
                                 # A comparison is evidence only. It never promotes a revision.
                                 r.steps = [*r.steps[:-1], dict(record)]
@@ -4383,10 +4407,11 @@ def execute(id):
                                 regression_candidate = None
                                 if (scene_stage_evidence.ENABLED
                                     and r.routing.get('scene_pipeline') == scene_pipeline_intent.METHOD):
-                                    if role != 'regression_previous':
+                                    if role not in {'regression_previous','regression_original'}:
                                         raise HTTPException(409,'CHECKPOINT_INTEGRITY')
                                     try:
-                                        regression_candidate=scene_stage_evidence.capture_first_regression(db,r,fence,record)
+                                        regression_candidate=(scene_stage_evidence.capture_first_regression(db,r,fence,record)
+                                            if role=='regression_previous' else scene_stage_evidence.capture_original_regression(db,r,fence,record))
                                     except (ValueError,TypeError,KeyError,AttributeError,IndexError) as exc:
                                         raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
                                 r.routing = {**r.routing, "provisional_base": r.routing.get("provisional_base", rev)}

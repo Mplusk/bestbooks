@@ -419,6 +419,11 @@ def wire(run_id, fence, value):
                 from . import scene_editor_resume, inplace_resume
                 predecessors=(scene_editor_resume.ENABLED and scene_editor_resume.candidate(db,run,active_fence=fence)
                               and inplace_resume._routing_current(db,run))
+            elif run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1' and plan.data.get('role')=='regression_original':
+                from . import scene_editor_resume, inplace_resume
+                predecessors=(scene_editor_resume.ENABLED and scene_editor_resume.ORIGINAL_AVAILABLE
+                              and scene_editor_resume.original_candidate(db,run,active_fence=fence)
+                              and inplace_resume._routing_current(db,run))
             elif (run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
                   and run.routing.get('provisional_base') is not None
                   and plan.data.get('role') in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}):
@@ -528,7 +533,7 @@ def receipt_in_transaction(db,run_id,fence,raw,*,wait):
     if (specialist_source_guard.required(plan.data.get('routing'),plan.data.get('role'))
         and not (plan.data.get('role') in {'extractor','continuity_reviewer','style_reviewer'} and plan.data.get('routing',{}).get('review_extractor_guard_method')=='review-extractor-source-fence-v1')
         and not (plan.data.get('role') in {'writer','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier',*lqe_specialists.ROLES} and plan.data.get('routing',{}).get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1')
-        and not (plan.data.get('role')=='regression_previous' and plan.data.get('routing',{}).get('editor_regression_guard_method')=='editor-regression-source-fence-v1')
+        and not (plan.data.get('role') in {'regression_previous','regression_original'} and plan.data.get('routing',{}).get('editor_regression_guard_method')=='editor-regression-source-fence-v1')
         and not (plan.data.get('role') in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
                  and plan.data.get('routing',{}).get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
                  and plan.data.get('routing',{}).get('provisional_base') is not None)):
@@ -957,7 +962,7 @@ def capture_writer_transition(db, run, fence, record, before_source, before_acce
     return _append(db,run.project_id,run.id,fence,'transition',value)
 
 
-def verify_edit_candidate(plan, raw, record):
+def verify_edit_candidate(plan, raw, record, *, ancestry=None):
     """Reconstruct a local edit from the frozen predecessor and exact reply."""
     from types import SimpleNamespace
     from . import lqe_edits
@@ -966,6 +971,19 @@ def verify_edit_candidate(plan, raw, record):
     source=plan.get('source'); prior=plan.get('predecessor_snapshot')
     if not isinstance(source,dict) or not isinstance(prior,list) or not isinstance(source.get('protected'),list):
         raise ValueError('Invalid editor source')
+    baseline_id=source.get('scene_revision_id'); baseline_text=source.get('text')
+    if ancestry is not None:
+        revisions=ancestry.get('revisions') if isinstance(ancestry,dict) else None
+        pinned_text=(ancestry.get('baseline_text') if isinstance(ancestry,dict) else None)
+        if pinned_text is None and isinstance(ancestry,dict) and ancestry.get('baseline_id')==source.get('scene_revision_id'):
+            pinned_text=source.get('text')
+        if (not isinstance(revisions,list) or not revisions or not isinstance(revisions[-1],dict)
+            or ancestry.get('project_id')!=source.get('project_id') or ancestry.get('scene_id')!=source.get('scene_id')
+            or ancestry.get('head_id')!=source.get('scene_revision_id') or ancestry.get('baseline_id')!=revisions[-1].get('id')
+            or not isinstance(pinned_text,str)
+            or literature.digest(pinned_text)!=revisions[-1].get('sha256')):
+            raise ValueError('Editor baseline is not pinned to its ancestry')
+        baseline_id=ancestry['baseline_id']; baseline_text=pinned_text
     response=lqe_edits.Edits.model_validate_json(raw.get('raw_response','')).model_dump()
     frozen=SimpleNamespace(source=source,steps=prior,routing=plan.get('routing') or {})
     issues=lqe_edits.targets(frozen)
@@ -984,22 +1002,23 @@ def verify_edit_candidate(plan, raw, record):
         or any(value not in {'A','B'} for value in labels.values())
         or not isinstance(report,dict) or report.get('status')!='PENDING'
         or report.get('previous_revision_id')!=source.get('scene_revision_id')
-        or report.get('baseline_revision_id')!=source.get('scene_revision_id')
+        or report.get('baseline_revision_id')!=baseline_id
         or report.get('reasons')!=[] or report.get('comparisons')!=[]):
         raise ValueError('Editor candidate does not match frozen evidence')
-    old_words=lqe_edits.words(source['text']); new_words=lqe_edits.words(candidate)
-    if not old_words or not new_words:
+    old_words=lqe_edits.words(source['text']); baseline_words=lqe_edits.words(baseline_text); new_words=lqe_edits.words(candidate)
+    if not old_words or not baseline_words or not new_words:
         raise ValueError('Editor candidate has no comparable text')
     change=100*lqe_edits.distance(old_words,new_words)/len(old_words)
+    cumulative=100*lqe_edits.distance(baseline_words,new_words)/len(baseline_words)
     values=plan.get('routing',{}).get('configuration',{}).get('policies',{}).get('values',{})
-    if (report.get('step_percent')!=change or report.get('cumulative_percent')!=change
-        or change>values.get('lqe_step_percent',15) or change>values.get('lqe_total_percent',30)):
+    if (report.get('step_percent')!=change or report.get('cumulative_percent')!=cumulative
+        or change>values.get('lqe_step_percent',15) or cumulative>values.get('lqe_total_percent',30)):
         raise ValueError('Editor change bounds do not match the candidate')
     statistics={key:lqe_edits.analyze_text(text) for key,text in
-                (('previous',source['text']),('original',source['text']),('candidate',candidate))}
+                (('previous',source['text']),('original',baseline_text),('candidate',candidate))}
     from .voice_signals import METHOD as VOICE_METHOD, observations
     if plan.get('routing',{}).get('voice_precheck_method')==VOICE_METHOD:
-        for key,text in (('previous',source['text']),('original',source['text']),('candidate',candidate)):
+        for key,text in (('previous',source['text']),('original',baseline_text),('candidate',candidate)):
             statistics[key]['voice_observations']=observations(text)
     if report.get('statistics')!=statistics:
         raise ValueError('Editor statistics do not match the candidate')
@@ -1010,20 +1029,24 @@ def capture_edit_candidate(db, run, fence, record):
     plan=_checked_row(db,run.id,fence,'plan')
     delivery=_checked_row(db,run.id,fence,'dispatch')
     response=_checked_row(db,run.id,fence,'receipt')
-    _checked_origin(db,plan,delivery)
+    _,intent=_checked_origin(db,plan,delivery)
     if (response.project_id!=run.project_id or response.data.get('plan_id')!=plan.id
         or response.data.get('plan_hash')!=plan.data_hash or response.data.get('dispatch_id')!=delivery.id
         or response.data.get('dispatch_hash')!=delivery.data_hash):
         raise ValueError('Editor receipt does not match plan')
-    verify_edit_candidate(plan.data,response.data.get('response'),record)
+    from .portable_scene_pipeline_intent import capture as capture_intent
+    ancestry=intent.intent.get('editor_ancestry')
+    if ancestry is not None:
+        capture_intent(db,intent,run,db.get(literature.Revision,intent.intent['initial_source']['scene_revision_id']))
+    verify_edit_candidate(plan.data,response.data.get('response'),record,ancestry=ancestry)
     return _append(db,run.project_id,run.id,fence,'edit_candidate',{
         'method':'scene-editor-candidate-v1','status':'unverified_candidate',
         'plan_id':plan.id,'plan_hash':plan.data_hash,'receipt_id':response.id,
         'receipt_hash':response.data_hash,'record':copy.deepcopy(record)})
 
 
-def verify_first_regression(plan, raw, editor, record):
-    """Recompute the first, same-baseline regression without trusting PASS."""
+def verify_first_regression(plan, raw, editor, record, *, ancestry=None):
+    """Recompute the first regression and retain PENDING for a separate baseline."""
     from .lqe_regression import PairReview, evaluate_pinned_pair
     from .planning import different_models
     from .lqe_independent import model_name
@@ -1034,14 +1057,15 @@ def verify_first_regression(plan, raw, editor, record):
         or record.get('role')!='regression_previous' or edit.get('role')!='editor'):
         raise ValueError('Regression evidence is incomplete')
     report=edit.get('regression'); labels=edit.get('labels'); candidate=edit.get('candidate')
+    baseline=source.get('scene_revision_id') if ancestry is None else ancestry.get('baseline_id') if isinstance(ancestry,dict) else None
     if (not isinstance(report,dict) or report.get('status')!='PENDING'
-        or report.get('baseline_revision_id')!=source.get('scene_revision_id')
+        or report.get('baseline_revision_id')!=baseline
         or report.get('previous_revision_id')!=source.get('scene_revision_id')
         or not isinstance(labels,dict) or labels.get('regression_previous') not in {'A','B'}
         or not isinstance(candidate,str) or not different_models(edit,raw)
         or not model_name(edit.get('actual_model')) or not model_name(raw.get('actual_model'))
         or model_name(edit['actual_model'])==model_name(raw['actual_model'])):
-        raise ValueError('Only an independent first-baseline comparison is supported')
+        raise ValueError('Only an independent comparison with the pinned baseline is supported')
     output=PairReview.model_validate_json(raw.get('raw_response','')).model_dump()
     if (output!=record.get('output') or record.get('status')!='succeeded'
         or record.get('revision_id')!=source.get('scene_revision_id')
@@ -1064,8 +1088,72 @@ def verify_first_regression(plan, raw, editor, record):
         'review':output,'verdict':verdict})
     expected['reasons']=verdict['reasons']
     expected['status']={'FAIL':'REJECT','INCONCLUSIVE':'REVIEW','PASS':'PASS'}[verdict['status']]
+    if expected['status']=='PASS' and baseline!=source.get('scene_revision_id'):
+        expected['status']='PENDING'
     if expected!=record.get('regression'):
         raise ValueError('Regression verdict is inconsistent with its original reply')
+    return expected
+
+
+def verify_original_regression(plan,raw,editor,first,record,*,ancestry):
+    """Recompute the original-baseline verdict from pinned text and prior PENDING."""
+    from .lqe_regression import PairReview, evaluate_pinned_pair
+    from .lqe_independent import model_name
+    from .planning import different_models
+    source=plan.get('source') if isinstance(plan,dict) else None
+    routing=plan.get('routing') if isinstance(plan,dict) else None
+    edit=editor.get('record') if isinstance(editor,dict) else None
+    previous=first.get('record') if isinstance(first,dict) else None
+    previous_report=previous.get('regression') if isinstance(previous,dict) else None
+    nodes=ancestry.get('revisions') if isinstance(ancestry,dict) else None
+    if (not isinstance(source,dict) or not isinstance(routing,dict) or not isinstance(edit,dict)
+        or not isinstance(raw,dict) or not isinstance(record,dict) or not isinstance(previous,dict)
+        or not isinstance(previous_report,dict) or not isinstance(nodes,list) or not nodes or not isinstance(nodes[-1],dict)
+        or plan.get('role')!='regression_original' or raw.get('role')!='regression_original'
+        or record.get('role')!='regression_original' or edit.get('role')!='editor'
+        or previous.get('role')!='regression_previous' or previous.get('status')!='succeeded'
+        or previous_report.get('status')!='PENDING'
+        or ancestry.get('project_id')!=source.get('project_id') or ancestry.get('scene_id')!=source.get('scene_id')
+        or ancestry.get('head_id')!=source.get('scene_revision_id')
+        or ancestry.get('baseline_id')!=nodes[-1].get('id')
+        or ancestry.get('baseline_id')==source.get('scene_revision_id')
+        or not isinstance(ancestry.get('baseline_text'),str)
+        or literature.digest(ancestry['baseline_text'])!=nodes[-1].get('sha256')
+        or previous['regression'].get('baseline_revision_id')!=ancestry.get('baseline_id')
+        or previous['regression'].get('previous_revision_id')!=source.get('scene_revision_id')
+        or not matching_actual_model(plan,raw) or not different_models(edit,raw)
+        or not model_name(edit.get('actual_model')) or not model_name(raw.get('actual_model'))
+        or model_name(edit['actual_model'])==model_name(raw['actual_model'])):
+        raise ValueError('Original regression is not linked to the pinned first comparison')
+    labels=edit.get('labels'); candidate=edit.get('candidate')
+    if (not isinstance(labels,dict) or labels.get('regression_original') not in {'A','B'}
+        or not isinstance(candidate,str) or not isinstance(edit.get('targets'),list)
+        or not isinstance(edit.get('target_quotes'),list)):
+        raise ValueError('Original comparison target is incomplete')
+    output=PairReview.model_validate_json(raw.get('raw_response','')).model_dump()
+    if (output!=record.get('output') or record.get('status')!='succeeded'
+        or record.get('revision_id')!=source.get('scene_revision_id')
+        or record.get('stage_index')!=plan.get('stage_index')
+        or record.get('source_manifest_hash')!=literature.manifest_hash(source)
+        or any(record.get(k)!=raw.get(k) for k in ('provider','model','actual_model','transport'))):
+        raise ValueError('Original comparison result does not match the saved receipt')
+    try: payload=json.loads(plan['payload'])
+    except (TypeError,KeyError,ValueError) as exc: raise ValueError('Invalid original comparison payload') from exc
+    label=labels['regression_original']; other='B' if label=='A' else 'A'
+    if (not isinstance(payload,dict) or payload.get('versions')!={label:candidate,other:ancestry['baseline_text']}
+        or payload.get('targets')!=edit.get('targets') or previous not in plan.get('predecessor_snapshot',[])):
+        raise ValueError('Original comparison request does not match pinned versions')
+    values=routing.get('configuration',{}).get('policies',{}).get('values',{})
+    verdict=evaluate_pinned_pair(ancestry['baseline_text'],candidate,edit['targets'],edit['target_quotes'],label,output,
+        target_source=source['text'],require_fix=False,policy=values)
+    expected=copy.deepcopy(previous['regression'])
+    expected['comparisons'].append({'reference_revision_id':ancestry['baseline_id'],'candidate_label':label,
+        'reviewer':record['provider'],'model':record.get('actual_model') or record['model'],
+        'review':output,'verdict':verdict})
+    expected['reasons']=verdict['reasons']
+    expected['status']={'FAIL':'REJECT','INCONCLUSIVE':'REVIEW','PASS':'PASS'}[verdict['status']]
+    if expected!=record.get('regression'):
+        raise ValueError('Original comparison verdict differs from its reply')
     return expected
 
 
@@ -1088,7 +1176,7 @@ def capture_first_regression(db,run,fence,record):
     editor_plan=_checked_row(db,run.id,editor.fence,'plan')
     editor_delivery=_checked_row(db,run.id,editor.fence,'dispatch')
     editor_receipt=_checked_row(db,run.id,editor.fence,'receipt')
-    _checked_origin(db,editor_plan,editor_delivery)
+    _,intent=_checked_origin(db,editor_plan,editor_delivery)
     if (editor.data.get('plan_id')!=editor_plan.id or editor.data.get('plan_hash')!=editor_plan.data_hash
         or editor.data.get('receipt_id')!=editor_receipt.id or editor.data.get('receipt_hash')!=editor_receipt.data_hash
         or editor_receipt.data.get('plan_id')!=editor_plan.id
@@ -1096,13 +1184,61 @@ def capture_first_regression(db,run,fence,record):
         or editor_receipt.data.get('dispatch_hash')!=editor_delivery.data_hash
         or current not in plan.data.get('predecessor_snapshot',[])):
         raise ValueError('Editor provenance does not match regression input')
-    verify_edit_candidate(editor_plan.data,editor_receipt.data.get('response'),current)
-    verify_first_regression(plan.data,response.data.get('response'),editor.data,record)
+    verify_edit_candidate(editor_plan.data,editor_receipt.data.get('response'),current,ancestry=intent.intent.get('editor_ancestry'))
+    verify_first_regression(plan.data,response.data.get('response'),editor.data,record,ancestry=intent.intent.get('editor_ancestry'))
     return _append(db,run.project_id,run.id,fence,'regression',{
         'method':'scene-regression-candidate-v1','status':'unverified_candidate',
         'plan_id':plan.id,'plan_hash':plan.data_hash,'receipt_id':response.id,'receipt_hash':response.data_hash,
         'editor_id':editor.id,'editor_hash':editor.data_hash,'editor_fence':editor.fence,
         'editor_data':copy.deepcopy(editor.data),'record':copy.deepcopy(record)})
+
+
+def capture_original_regression(db,run,fence,record):
+    """Store a baseline verdict together with its already verified first call."""
+    from . import lqe_edits, specialist_source_guard
+    from .portable_scene_pipeline_intent import capture as capture_intent
+    from .portable_scene_stage import capture as capture_stage
+    plan=_checked_row(db,run.id,fence,'plan'); delivery=_checked_row(db,run.id,fence,'dispatch')
+    response=_checked_row(db,run.id,fence,'receipt')
+    _,intent=_checked_origin(db,plan,delivery)
+    if (response.project_id!=run.project_id or response.data.get('plan_id')!=plan.id
+        or response.data.get('plan_hash')!=plan.data_hash or response.data.get('dispatch_id')!=delivery.id
+        or response.data.get('dispatch_hash')!=delivery.data_hash):
+        raise ValueError('Original regression receipt does not match plan')
+    editor_record=lqe_edits.editor_step(run)
+    rows=db.scalars(select(SceneStageEvidence).where(SceneStageEvidence.run_id==run.id)).all()
+    editors=[row for row in rows if row.kind=='edit_candidate' and isinstance(row.data,dict)
+             and row.data.get('record')==editor_record]
+    previous=[row for row in rows if row.kind=='regression' and isinstance(row.data,dict)
+              and row.fence<fence and row.data.get('record',{}).get('role')=='regression_previous']
+    if (len(editors)!=1 or len(previous)!=1 or editors[0].project_id!=run.project_id
+        or previous[0].project_id!=run.project_id or editors[0].fence>=previous[0].fence):
+        raise ValueError('Missing unique prior editor or regression')
+    editor=editors[0]; previous_row=previous[0]
+    editor_entry={key:copy.deepcopy(getattr(editor,key)) for key in ('id','project_id','run_id','fence','kind','data','data_hash')}
+    prior=[row for row in rows if row.fence==previous_row.fence]
+    starts=[row for row in prior if row.kind=='start']
+    if (len(starts)!=1 or starts[0].data.get('accepted_revision_id')!=plan.data.get('accepted_revision_id')
+        or starts[0].data.get('predecessor_snapshot')!=plan.data.get('predecessor_snapshot',[])[:-1]
+        or previous_row.data.get('record')!=plan.data.get('predecessor_snapshot',[])[-1]):
+        raise ValueError('First regression is not the direct predecessor')
+    revision=db.get(literature.Revision,run.source.get('scene_revision_id'))
+    accepted_id=plan.data.get('accepted_revision_id')
+    accepted=db.get(literature.Revision,accepted_id) if accepted_id else None
+    previous_bundle=capture_stage(prior,capture_intent(db,intent,run,revision),revision,
+                                  editor_entry=editor_entry,accepted_revision=accepted)
+    history=specialist_source_guard.archive_snapshot(db,previous_bundle)
+    if not history or history.get('status')!='completed':
+        raise ValueError('First comparison source fence is not completed')
+    previous_bundle['source_fence_history']=history
+    specialist_source_guard.verify_archive(previous_bundle)
+    verify_original_regression(plan.data,response.data.get('response'),editor.data,previous_row.data,record,
+                               ancestry=intent.intent.get('editor_ancestry'))
+    return _append(db,run.project_id,run.id,fence,'regression',{
+        'method':'scene-regression-original-candidate-v1','status':'unverified_candidate',
+        'plan_id':plan.id,'plan_hash':plan.data_hash,'receipt_id':response.id,'receipt_hash':response.data_hash,
+        'editor_id':editor.id,'editor_hash':editor.data_hash,'editor_fence':editor.fence,
+        'editor_data':copy.deepcopy(editor.data),'previous_bundle':previous_bundle,'record':copy.deepcopy(record)})
 
 
 def capture_edit_transition(db,run,fence,record,before_source,before_accepted,regression):
