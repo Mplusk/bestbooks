@@ -4,6 +4,7 @@ on:
     branches-ignore:
       - deploy-ready
       - codex/pipeline-pg-integration2
+      - codex/literary-lock-test
   pull_request:
   workflow_dispatch:
 permissions:
