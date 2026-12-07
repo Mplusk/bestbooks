@@ -637,6 +637,16 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
                 assert current.status in {'paused_review','paused_stale'} and len(current.steps)==4
                 assert len(s.scalars(select(literature.Validation)).all())==before_validations
             with factory.begin() as s: s.delete(s.get(jobs.Run,late_unknown))
+            response=client.post(P+'/jobs',json=body,headers={'Idempotency-Key':'terminal-stale-worker'})
+            assert response.status_code==202,response.text
+            stale=response.json()['id']
+            with factory.begin() as s: s.get(providers.Connection,connection).generation+=1
+            jobs.execute.run(stale)
+            with factory() as s:
+                current=s.get(jobs.Run,stale)
+                assert current.status in {'paused_review','paused_stale'} and len(current.steps)==4
+                assert len(s.scalars(select(literature.Validation)).all())==before_validations
+            with factory.begin() as s: s.get(providers.Connection,connection).generation-=1
             response=client.post(P+'/jobs',json=body,headers={'Idempotency-Key':'terminal-real-final'})
             assert response.status_code==202,response.text
             cached=response.json()['id']

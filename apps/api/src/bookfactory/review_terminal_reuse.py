@@ -30,7 +30,7 @@ def _known_history(db, current):
 
 
 def proof(db, origin, *, require_current_config=True):
-    from . import (jobs, review_final_stage, review_v2_evidence, scene_pipeline_intent,
+    from . import (jobs, review_final_stage, review_v2_evidence, scene_pipeline_intent, scene_resume,
                    scene_pipeline_preflight, portable_scene_final_checkpoint)
     from .campaigns import Campaign
     try:
@@ -43,6 +43,11 @@ def proof(db, origin, *, require_current_config=True):
             or not isinstance(origin.steps[4].get('output'), dict)
             or origin.steps[4]['output'].get('status') != 'PASS'
             or db.scalar(select(Campaign.id).where(Campaign.job_id == origin.id).limit(1))):
+            return None
+        # Always reference the original protected style receipt, never build an
+        # unbounded chain of terminal-only continuations pointing to each other.
+        prior_link=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==origin.id))
+        if prior_link and isinstance(prior_link.intent,dict) and prior_link.intent.get('version')==METHOD:
             return None
         style = review_v2_evidence.style(db, origin, require_current_config=require_current_config)
         if not style or jobs.current_run_source(db, origin) != origin.source:
@@ -112,7 +117,7 @@ def valid_link(db, current, row, origin, *, require_current_config=True):
             or not isinstance(current.steps, list) or value['prefix'] != origin.steps[:4]
             or current.steps[:4] != value['prefix'] or current.stage != 4
             or not scene_pipeline_intent.valid(db, current) or not scene_resume._v2_preflight_valid(db, current)
-            or not _known_history(db,current)):
+            or (require_current_config and not _known_history(db,current))):
             return False
         evidence = proof(db, origin, require_current_config=require_current_config)
         if not evidence or any(value[key] != item for key, item in evidence.items()):
