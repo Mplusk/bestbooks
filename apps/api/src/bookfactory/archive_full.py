@@ -2938,7 +2938,9 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             bundle=history.data.get('archived_scene_inplace_resume')
             if not allow_original_canon or not isinstance(bundle,dict) or bundle.get('id')!=history.id:
                 raise ValueError('История продолжения требует исходных ID')
-            verify_inplace(bundle,data.source_project_id,revs,data.history)
+            from types import SimpleNamespace
+            scoped_reports={v.id:SimpleNamespace(**v.model_dump(),project_id=data.source_project_id) for v in data.validations}
+            verify_inplace(bundle,data.source_project_id,revs,data.history,scoped_reports)
         if history.kind=='scene_resume_intent':
             from .portable_scene_resume import verify as verify_scene_resume
             bundle=history.data.get('archived_scene_resume_intent')
