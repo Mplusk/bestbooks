@@ -101,6 +101,38 @@ def test_candidate_does_not_schedule_when_reviewed_facts_already_differ(site,mon
         assert not db.new and not db.dirty
 
 
+def test_revision_impact_shows_only_current_automatic_comparison_for_the_exact_pair(site, monkeypatch):
+    from test_private_workspace import login
+    from bookfactory.semantic_fact_review import NO_DIFF_METHOD
+
+    client, mailbox, factory = site
+    login(client, mailbox)
+    ids = seed(factory)
+    task_id = str(uuid4())
+    snapshot = {'before_revision_id': ids['before'], 'after_revision_id': ids['after']}
+    with factory.begin() as db:
+        db.add(pairs.SemanticPairTask(id=task_id, project_id=ids['project'], scene_id=ids['scene'],
+            request_key=auto.KEY_PREFIX + 'fixture', body_hash='synthetic',
+            snapshot={**snapshot, 'project_id': ids['project'], 'scene_id': ids['scene']},
+            routes={}, configuration={}, attempts=[], result=None, status='queued', created_at=1, due=0, lease=0, fence=0))
+    result = {'method': NO_DIFF_METHOD, 'items': [{'agreement': 'no_difference_supported_by_two_models'}]}
+    view = {'status': 'succeeded', 'is_current': True, 'result': result}
+    # Stub only the existing current-evidence verifier. The HTTP projection is
+    # read-only and never treats test data as a receipt from a provider.
+    monkeypatch.setattr(pairs, '_current_view', lambda db, row: view if row.id == task_id else None)
+    path = f"/api/v1/projects/{ids['project']}/scenes/{ids['scene']}/revision-impact"
+    response = client.get(path, params=snapshot)
+    assert response.status_code == 200
+    assert response.json()['automatic_comparison'] == 'no_difference_supported'
+    assert response.json()['can_reuse_checks'] is False
+    assert client.get(path, params={**snapshot, 'after_revision_id': ids['before']}).json()['automatic_comparison'] is None
+    view['is_current'] = False
+    assert client.get(path, params=snapshot).json()['automatic_comparison'] == 'stale'
+    with factory() as db:
+        assert db.get(pairs.SemanticPairTask, task_id).status == 'queued'
+        assert db.get(literature.Scene, ids['scene']).accepted_revision_id == ids['before']
+
+
 def test_strict_five_percent_boundary_never_queues(site):
     _,_,factory=site; ids=seed(factory)
     with factory.begin() as db:

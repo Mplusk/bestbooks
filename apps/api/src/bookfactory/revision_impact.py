@@ -7,6 +7,7 @@ text.  This is a mechanical preview, not a semantic or canon comparison.
 import hashlib
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import literature
@@ -80,6 +81,39 @@ def analyze(before, after):
     }
 
 
+def _automatic_comparison(db, project_id, scene_id, before_id, after_id):
+    from .semantic_auto_compare import KEY_PREFIX
+    from .semantic_fact_review import NO_DIFF_METHOD
+    from .semantic_pair_tasks import SemanticPairTask, _current_view
+
+    candidates = db.scalars(select(SemanticPairTask).where(
+        SemanticPairTask.project_id == project_id,
+        SemanticPairTask.scene_id == scene_id,
+        SemanticPairTask.request_key.startswith(KEY_PREFIX, autoescape=True),
+        SemanticPairTask.snapshot['before_revision_id'].as_string() == before_id,
+        SemanticPairTask.snapshot['after_revision_id'].as_string() == after_id,
+    ).limit(2)).all()
+    if not candidates:
+        return None
+    if len(candidates) != 1:
+        return 'unconfirmed'
+    try:
+        comparison = _current_view(db, candidates[0])
+        if not comparison['is_current']:
+            return 'stale'
+        status = comparison['status']
+        if status in {'queued', 'running', 'unknown_remote_outcome', 'failed', 'stale'}:
+            return status
+        result = comparison['result']
+        if status == 'succeeded' and isinstance(result, dict) and result.get('method') == NO_DIFF_METHOD:
+            items = result.get('items')
+            if isinstance(items, list) and len(items) == 1 and items[0].get('agreement') == 'no_difference_supported_by_two_models':
+                return 'no_difference_supported'
+    except (HTTPException, ValueError, TypeError, KeyError, AttributeError):
+        return 'unconfirmed'
+    return 'unconfirmed'
+
+
 @router.get("/projects/{project_id}/scenes/{scene_id}/revision-impact")
 def compare_revisions(
     project_id: str,
@@ -88,7 +122,7 @@ def compare_revisions(
     after_revision_id: str = Query(min_length=1, max_length=36),
     db: Session = Depends(get_db),
 ):
-    """Private mechanical comparison; always requires later independent checks."""
+    """Mechanical comparison with the status of an existing automatic task."""
     literature.project(db, project_id)
     literature.scene(db, project_id, scene_id)
     before = db.get(literature.Revision, before_revision_id)
@@ -97,6 +131,8 @@ def compare_revisions(
         raise HTTPException(404, "Ревизия этой сцены не найдена")
     try:
         comparison = analyze(before, after)
+        comparison['automatic_comparison'] = None if comparison['text_identical'] else _automatic_comparison(
+            db, project_id, scene_id, before.id, after.id)
         # A theoretical dependency projection, never run history. The endpoint
         # does not accept or infer semantic evidence, even if an old task or
         # restored archive happens to exist for these revisions.

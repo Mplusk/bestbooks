@@ -12,7 +12,7 @@ const impact=()=>({method:'revision-impact-v1',scene_id:'s',before_revision_id:'
 const history=[{id:'a',scene_id:'s',text:old,parent_id:null},{id:'b',scene_id:'s',text:next,parent_id:'a'}];
 afterEach(()=>{cleanup();vi.unstubAllGlobals();});
 function renderView(disabled=false) { return render(<RevisionSignals projectId="p" sceneId="s" revisionId="b" savedText={next} disabled={disabled}/>); }
-function setup(response=impact(), latest={id:'s',revision_id:'b',text:next}) {
+function setup(response:unknown=impact(), latest={id:'s',revision_id:'b',text:next}) {
   const paths:string[]=[];
   vi.stubGlobal('fetch',vi.fn(async (url:string)=>{ paths.push(url); if(url.endsWith('/revisions')) return Response.json(history);
     if(url.includes('/revision-impact?')) return Response.json(response); return Response.json(latest); }));
@@ -21,8 +21,13 @@ function setup(response=impact(), latest={id:'s',revision_id:'b',text:next}) {
 it('compares the exact parent and verifies latest revision without calling a model', async ()=>{
   const paths=setup(); renderView(); fireEvent.click(screen.getByText('Сравнить с предыдущей версией'));
   expect(await screen.findByText(/Отрицания/)).toBeTruthy();
-  expect(screen.getByText(/Смысл и факты не подтверждены/)).toBeTruthy();
+  expect(screen.queryByText(/Две независимые модели согласились/)).toBeNull();
   expect(paths).toEqual(['/api/v1/projects/p/scenes/s/revisions','/api/v1/projects/p/scenes/s/revision-impact?before_revision_id=a&after_revision_id=b','/api/v1/projects/p/scenes/s']);
+});
+it('shows semantic agreement only when the server verifies the exact saved pair',async()=>{
+  setup({...impact(), automatic_comparison:'no_difference_supported'});
+  renderView(); fireEvent.click(screen.getByText('Сравнить с предыдущей версией'));
+  expect(await screen.findByText(/Две независимые модели согласились/)).toBeTruthy();
 });
 it('discards mismatched quotation and later changed revision', async ()=>{
   const invalid=impact(); invalid.semantic_signals.signals[0].before_evidence[0].quote='да';

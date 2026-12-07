@@ -5,7 +5,13 @@ import { ReviewedFactDiff } from './ReviewedFactDiff';
 
 type Quote = { start:number; end:number; quote:string };
 type Signal = {kind:string; observation:'changed'|'not_observed'; before_count:number; after_count:number; before_evidence:Quote[]; after_evidence:Quote[]};
-type Signals = {status:'needs_review'; complete_scan:boolean; can_reuse_checks:false; signals:Signal[]};
+type Signals = {status:'needs_review'; complete_scan:boolean; can_reuse_checks:false; signals:Signal[]; automaticStatus:string|null};
+const automaticStatuses: Record<string, string> = {
+  queued:'Независимое сравнение смысла в очереди.', running:'Две модели проверяют влияние правки на смысл.',
+  failed:'Независимое сравнение завершилось ошибкой.', unknown_remote_outcome:'Исход независимого сравнения неизвестен.',
+  stale:'Данные независимого сравнения устарели.', unconfirmed:'Независимое сравнение не подтвердило вывод.',
+  no_difference_supported:'Две независимые модели согласились, что проверенный фрагмент сохранил смысл.',
+};
 const labels:Record<string,string> = {negation:'Отрицания', intention:'Намерения', knowledge:'Знания и предположения', time:'Время', number:'Числа', dialogue:'Прямая речь'};
 const object = (v:unknown): v is Record<string,unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const count = (v:unknown):v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
@@ -30,7 +36,9 @@ function parse(value:unknown, sceneId:string, before:string, after:string, oldTe
       || x.before_evidence.length > x.before_count || x.after_evidence.length > x.after_count) return null;
     seen.add(x.kind);
   }
-  return s as Signals;
+  const automatic = value.automatic_comparison;
+  const automaticStatus = typeof automatic === 'string' && Object.hasOwn(automaticStatuses, automatic) ? automatic : null;
+  return {...s, automaticStatus} as Signals;
 }
 export function RevisionSignals({projectId, sceneId, revisionId, savedText, disabled}:{projectId:string; sceneId:string; revisionId:string; savedText:string; disabled:boolean}) {
   const [result,setResult]=useState<Signals|null>(null), [error,setError]=useState(''), [busy,setBusy]=useState(false), [noParent,setNoParent]=useState(false);
@@ -71,7 +79,7 @@ export function RevisionSignals({projectId, sceneId, revisionId, savedText, disa
   const changed=result?.signals.filter(x=>x.observation==='changed') || [];
   return <section aria-label="Предварительное сравнение версий">
     <h3>Что изменилось в тексте</h3>
-    <p>Локальный поиск языковых сигналов без вызова ИИ. Смысл и факты не подтверждены; проверки на новую версию не переносятся.</p>
+    <p>Сравнение показывает языковые изменения и результат независимой проверки, если она уже выполнена.</p>
     <button className="button" type="button" disabled={disabled || busy} onClick={()=>void check()}>{busy?'Сравниваем…':'Сравнить с предыдущей версией'}</button>
     {disabled && <p>Сначала сохраните изменения сцены.</p>}
     {error && <p role="alert">{error}</p>}
@@ -79,6 +87,7 @@ export function RevisionSignals({projectId, sceneId, revisionId, savedText, disa
     {result && !disabled && <div role="status">
       {!result.complete_scan && <p>Проверена только начальная часть длинного текста.</p>}
       <p>Сравнение относится к сохранённой версии на момент проверки. Изменения на сервере после проверки не отслеживаются.</p>
+      {result.automaticStatus && <p>{automaticStatuses[result.automaticStatus]}</p>}
       {!changed.length ? <p>Сигналы не найдены. Это не означает, что смысл не изменился.</p> : <ul>{changed.map(x=><li key={x.kind}>
         <strong>{labels[x.kind]}</strong>: до — {x.before_count}, после — {x.after_count}.
         {x.before_evidence.length>0 && <p>До: {x.before_evidence.map((q,i)=><q key={i}>{q.quote} </q>)}</p>}
