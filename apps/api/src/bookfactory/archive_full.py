@@ -808,8 +808,13 @@ def export_archive(
         AutoFactStateOrigin.commit_id.in_(select(CanonCommit.id).where(CanonCommit.project_id == project_id)),
     ))).all()
     include_evidence = include_evidence or db.get(archive_evidence.RestoredEvidence, project_id) is not None
-    from .batch_disclosure import BatchDisclosureIntent, BatchDisclosureResult, BatchDisclosureTask, BatchDisclosureWire, BatchDisclosureRelease
+    from .batch_disclosure import BatchDisclosureIntent, BatchDisclosureResult, BatchDisclosureTask, BatchDisclosureWire, BatchDisclosureRelease, BatchWriterFence
     from .jobs import Run
+    if db.scalar(select(BatchWriterFence.id).where(or_(
+        BatchWriterFence.project_id==project_id,
+        BatchWriterFence.run_id.in_(select(Run.id).where(Run.project_id==project_id)),
+    )).limit(1)):
+        raise HTTPException(409,'Экспорт истории отправки текста пока не поддерживается')
     disclosure_intents = db.scalars(select(BatchDisclosureIntent).where(or_(
         BatchDisclosureIntent.project_id == project_id,
         BatchDisclosureIntent.run_id.in_(select(Run.id).where(Run.project_id == project_id)),

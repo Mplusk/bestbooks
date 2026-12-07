@@ -25,6 +25,8 @@ erDiagram
     batch_disclosure_results
     batch_disclosure_tasks
     batch_disclosure_wires
+    batch_writer_fence_releases
+    batch_writer_fences
     canon_change_requests
     canon_fact_revision_links
     canon_revalidations
@@ -164,6 +166,9 @@ erDiagram
     literature_projects ||--o{ batch_disclosure_tasks : "project_id"
     literature_projects ||--o{ batch_disclosure_wires : "project_id"
     batch_disclosure_tasks ||--o{ batch_disclosure_wires : "task_id"
+    batch_writer_fences ||--o{ batch_writer_fence_releases : "fence_id"
+    literature_projects ||--o{ batch_writer_fences : "project_id"
+    editorial_runs ||--o{ batch_writer_fences : "run_id"
     literature_facts |o--o{ canon_change_requests : "old_id"
     literature_projects ||--o{ canon_change_requests : "project_id"
     literature_facts |o--o{ canon_change_requests : "proposed_id"
@@ -571,6 +576,24 @@ erDiagram
 | `data` | JSON | нет | — |
 | `data_sha256` | VARCHAR(64) | нет | — |
 
+## batch_writer_fence_releases
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `fence_id` | VARCHAR(36) | нет | batch_writer_fences.id |
+| `attestation` | VARCHAR(2000) | нет | — |
+
+## batch_writer_fences
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `fence` | INTEGER | нет | — |
+| `status` | VARCHAR(32) | нет | — |
+
 ## canon_change_requests
 
 | Столбец | Тип | NULL | Ключ или ссылка |
@@ -947,6 +970,7 @@ erDiagram
 | `snapshot` | JSON | нет | — |
 | `fact_ids` | JSON | нет | — |
 | `auto_state_fact_ids` | JSON | да | — |
+| `literary_provenance_v` | INTEGER | да | — |
 | `created_at` | TIMESTAMP WITH TIME ZONE | нет | — |
 
 ## literature_chapter_audits

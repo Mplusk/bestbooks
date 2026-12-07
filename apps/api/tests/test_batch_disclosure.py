@@ -181,7 +181,10 @@ def test_snapshot_rejects_changed_inputs(field):
 
 def test_inert_intent_is_idempotent_and_blocks_incomplete_archive(site, monkeypatch):
     from sqlalchemy import select
-    from bookfactory import batch_draft_guard, jobs, providers
+    from bookfactory import batch_draft_guard, batch_source_guard, jobs, providers
+    # This fixture is SQLite and tests only the synthetic protocol. The real
+    # PostgreSQL lock and triggers are verified separately, never implied here.
+    monkeypatch.setattr(batch_source_guard, 'lock', lambda *_: True)
     client, mailbox, factory = site
     login(client, mailbox)
     project = client.post(P+'/projects', json={'title':'Тест'}).json()['id']
