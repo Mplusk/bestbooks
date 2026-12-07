@@ -149,3 +149,104 @@ def test_review_resume_after_extraction(trace_job,monkeypatch,v2_real_migrations
     finally:
         if case in {'storage','late_storage'}:
             with factory.begin() as s: s.execute(sa.text('ALTER TABLE scene_inplace_resume_decisions ENABLE TRIGGER inplace_resume_immutable'))
+
+@pytest.mark.parametrize('stage',[1,3])
+@pytest.mark.parametrize('case',['success','prior_attempt','unknown','late_stale','late_unknown'])
+def test_review_other_inplace_boundaries(trace_job,monkeypatch,v2_real_migrations,tmp_path,stage,case):
+    if not os.getenv('BOOKFACTORY_TEST_POSTGRES'): pytest.skip('Требуется PostgreSQL')
+    from bookfactory import inplace_resume,review_final_stage
+    from bookfactory.archive_full import Archive,validate_archive
+    from test_scene_pipeline_preflight import start_local
+    client,factory,project,connection,old_id,_=trace_job
+    monkeypatch.setattr(scene_resume,'ENABLED',True)
+    monkeypatch.setattr(scene_stage_evidence,'ENABLED',True)
+    monkeypatch.setattr(review_final_stage,'ENABLED',True)
+    with factory.begin() as s:
+        s.execute(sa.text("CREATE FUNCTION protect_inplace_resume() RETURNS trigger AS $$ "
+                          "BEGIN RAISE EXCEPTION 'Inplace resume decision is immutable'; END; $$ LANGUAGE plpgsql"))
+        s.execute(sa.text('CREATE TRIGGER inplace_resume_immutable BEFORE UPDATE OR DELETE '
+                          'ON scene_inplace_resume_decisions FOR EACH ROW EXECUTE FUNCTION protect_inplace_resume()'))
+        for model in s.scalars(select(providers.Catalog)).all(): model.input_limit=64000
+    monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:
+                        isinstance(receipt,dict) and receipt.get('transport')=='test')
+    calls=[]
+    class Transport:
+        attempt_log=[]
+        def count_tokens(self,*_): return 1
+        def generate(self,model,family,prompt,payload,limit,schema,stream=False):
+            calls.append(model)
+            self.on_semantic_wire('openai_responses',prompt,payload,schema,{})
+            if model=='selected': output={'facts':[]}
+            else: output={'findings':[],'summary':'Тест','extraction_coverage':{'status':'PASS','reason':'Тест'},
+                'plan_compliance':{'status':'PASS','reason':'Тест','quote':'Рассвет.'},
+                'extraction_span_assessments':[{'span_id':'S1','status':'NO_SIGNIFICANT_FACTS',
+                    'reason':'Тест','extracted_quotes':[],'omissions':[]}]}
+            return Result(json.dumps(output,ensure_ascii=False),'version-'+model,'fixture',{})
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
+    run_id,scene_id=start_local(client,factory,old_id,project)
+    for _ in range(stage): jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status=='queued' and run.stage==stage,(run.status,run.error,calls)
+        prefix=copy.deepcopy(run.steps)
+    assert client.post(P+f'/jobs/{run_id}/pause').status_code==200
+    if case=='unknown':
+        with factory.begin() as s:
+            run=s.get(jobs.Run,run_id); run.steps=[*run.steps,{'role':'unknown','status':'unknown_remote_outcome'}]
+    elif case=='prior_attempt':
+        with factory.begin() as s:
+            run=s.get(jobs.Run,run_id)
+            scene_stage_evidence._append(s,project,run_id,run.fence+1,'start',{'role':'unknown','stage_index':stage})
+    before=list(calls)
+    preview=client.get(P+f'/jobs/{run_id}/resume-here')
+    assert preview.status_code==200,preview.text
+    if case in {'prior_attempt','unknown'}:
+        assert not preview.json()['available']
+        assert client.post(P+f'/jobs/{run_id}/resume-here/{stage}',headers={'Idempotency-Key':'review-other'}).status_code==409
+        assert calls==before
+        return
+    assert preview.json()['available'],preview.text
+    response=client.post(P+f'/jobs/{run_id}/resume-here/{stage}',headers={'Idempotency-Key':'review-other'})
+    assert response.status_code==202 and response.json()['id']==run_id,response.text
+    if case=='late_stale':
+        with factory.begin() as s: s.get(providers.Connection,connection).generation+=1
+    elif case=='late_unknown':
+        with factory.begin() as s:
+            current=s.get(jobs.Run,run_id)
+            s.add(jobs.Run(id=literature.uid(),project_id=project,scene_id=scene_id,kind='review',body_hash='f'*64,
+                status='failed',error='other',stage=stage,source=current.source,routing=current.routing,
+                steps=[{'role':'other','status':'unknown_remote_outcome'}]))
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        if case in {'late_stale','late_unknown'}:
+            assert run.status=='paused_stale' and run.stage==stage and run.steps==prefix,(run.status,run.error)
+            assert calls==before
+            return
+        assert run.stage==stage+1 and run.status=='queued',(run.status,run.error,calls)
+        assert run.steps[:stage]==prefix and run.steps[-1]['transport']=='test'
+        decision=s.scalar(select(inplace_resume.InplaceResumeDecision).where(inplace_resume.InplaceResumeDecision.run_id==run_id))
+        assert decision and decision.stage==stage and decision.snapshot['steps']==prefix
+    assert len(calls)==len(before)+1
+    archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+    assert archive.status_code==200,archive.text
+    with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped: saved=Archive.model_validate_json(zipped.read('project.json'))
+    validate_archive(saved,allow_original_canon=True)
+    forged=saved.model_copy(deep=True)
+    entry=next(h.data['archived_scene_inplace_resume'] for h in forged.history if h.kind=='scene_inplace_resume')
+    entry['snapshot']['steps'][0]['output']['word_count']+=1
+    entry['snapshot']['steps_hash']=literature.manifest_hash(entry['snapshot']['steps'])
+    entry['snapshot_hash']=literature.manifest_hash(entry['snapshot'])
+    with pytest.raises(ValueError): validate_archive(forged,allow_original_canon=True)
+    from test_restore_original_ids import client_for,post_archive
+    restored,engine=client_for(tmp_path/f'review-inplace-{stage}.db')
+    try:
+        result=post_archive(restored,archive.content)
+        assert result.status_code==201,result.text
+        again=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+        assert again.status_code==200,again.text
+        with zipfile.ZipFile(io.BytesIO(again.content)) as zipped: replay=Archive.model_validate_json(zipped.read('project.json'))
+        assert any(h.kind=='scene_inplace_resume' for h in replay.history)
+    finally:
+        restored.close();engine.dispose()

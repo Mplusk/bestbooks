@@ -1,4 +1,4 @@
-"""Same-run protected review resume before the first continuity dispatch."""
+"""Same-run protected review resume at verified pre-provider boundaries."""
 from fastapi import HTTPException
 from sqlalchemy import select, text
 
@@ -21,25 +21,27 @@ def storage_installed(db):
 
 
 def current_evidence(db,run):
-    """Prove preflight and extraction without authorizing an already sent call."""
+    """Prove the completed prefix without authorizing an already sent call."""
     from . import (inplace_resume, jobs, providers, review_terminal_reuse, review_v2_evidence,
                    scene_pipeline_intent, scene_resume, scene_stage_evidence, specialist_source_guard)
     from .campaigns import Campaign
     try:
         if (run.kind!='review' or not isinstance(run.source,dict) or run.source.get('branch_id') is not None
-            or not scene_resume._v2_review_route(run.routing) or run.stage!=2 or run.error is not None
-            or not isinstance(run.steps,list) or len(run.steps)!=2
+            or not scene_resume._v2_review_route(run.routing) or run.stage not in (1,2,3) or run.error is not None
+            or not isinstance(run.steps,list) or len(run.steps)!=run.stage
             or run.retry_of is not None or not scene_resume.known_origin_history(run)
             or not scene_stage_evidence.ENABLED or not specialist_source_guard.installed(db)
             or not storage_installed(db) or not scene_pipeline_intent.valid(db,run)
             or db.scalar(select(Campaign.id).where(Campaign.job_id==run.id).limit(1))
             or db.scalar(select(scene_resume.SceneResumeIntent.id).where(scene_resume.SceneResumeIntent.run_id==run.id).limit(1))
-            or not review_v2_evidence.paused_after_extractor(db,run)
             or not review_terminal_reuse._known_history(db,run)
             or jobs.current_run_source(db,run)!=run.source
-            or not review_v2_evidence.extractor(db,run)
             or not providers.try_lock_model_configuration(db) or not inplace_resume._routing_current(db,run)):
             return False
-        return True
+        if run.stage==1:
+            return bool(scene_resume._v2_unstarted_extractor(db,run) and scene_resume._v2_preflight_valid(db,run))
+        if run.stage==2:
+            return bool(review_v2_evidence.paused_after_extractor(db,run) and review_v2_evidence.extractor(db,run))
+        return bool(review_v2_evidence.paused_after_continuity(db,run) and review_v2_evidence.continuity(db,run))
     except (HTTPException,ValueError,TypeError,KeyError,AttributeError):
         return False
