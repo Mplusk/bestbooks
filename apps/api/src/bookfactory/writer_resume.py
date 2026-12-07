@@ -183,3 +183,48 @@ def continuity_predecessor(db, current, origin):
         return True
     except (ValueError,TypeError,KeyError,AttributeError):
         return False
+
+
+def style_predecessor(db, current, origin):
+    """Replay both reviewers and hold their saved reports through commit."""
+    from .portable_scene_pipeline_intent import capture as capture_intent
+    from .portable_scene_stage import capture as capture_stage
+    from . import scene_review_provenance
+    try:
+        if not continuity_predecessor(db,current,origin): return False
+        intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+            scene_pipeline_intent.ScenePipelineIntent.run_id==current.id))
+        rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+            scene_stage_evidence.SceneStageEvidence.run_id==current.id)).all()
+        styles=[x for x in rows if x.kind=='review_result' and isinstance(x.data,dict)
+                and x.data.get('method')=='scene-style-result-v1']
+        prior=[x for x in rows if x.kind=='review_result' and isinstance(x.data,dict)
+               and x.data.get('method')=='scene-continuity-result-v1']
+        if not intent or len(styles)!=1 or len(prior)!=1: return False
+        result=styles[0]; group=[x for x in rows if x.fence==result.fence]
+        starts=[x for x in group if x.kind=='start']; receipts=[x for x in group if x.kind=='receipt']
+        if (len(starts)!=1 or len(receipts)!=1 or prior[0].fence>=result.fence
+            or starts[0].data.get('role')!='style_reviewer' or starts[0].data.get('source')!=current.source
+            or type(starts[0].data.get('stage_index')) is not int or starts[0].data['stage_index']>=current.stage
+            or not isinstance(starts[0].data.get('predecessor_snapshot'),list)
+            or sum(step==prior[0].data.get('record') for step in starts[0].data['predecessor_snapshot'])!=1): return False
+        raw=receipts[0].data.get('response'); record=result.data.get('record'); saved=result.data.get('validation')
+        if (not scene_writer_provenance.provider_receipt(raw) or not isinstance(raw,dict)
+            or not scene_review_provenance.different_writer_model(db,origin,{'model':raw.get('actual_model')})
+            or not isinstance(record,dict) or not isinstance(saved,dict)
+            or sum(step==record for step in current.steps)!=1): return False
+        if any(isinstance(item,literature.Validation) and item.id==saved.get('id')
+               for collection in (db.dirty,db.new,db.deleted) for item in collection): return False
+        with db.no_autoflush:
+            validation=db.scalar(select(literature.Validation).where(literature.Validation.id==saved.get('id'))
+                                 .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        if not validation or any(getattr(validation,k)!=saved[k] for k in
+            ('id','project_id','scene_id','revision_id','status','coverage','issues')): return False
+        revision=db.get(literature.Revision,current.source['scene_revision_id'])
+        accepted_id=starts[0].data.get('accepted_revision_id')
+        accepted=db.get(literature.Revision,accepted_id) if accepted_id else None
+        portable=capture_intent(db,intent,current,revision)
+        capture_stage(group,portable,revision,accepted_revision=accepted)
+        return True
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return False

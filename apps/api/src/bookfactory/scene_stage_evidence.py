@@ -603,7 +603,7 @@ def capture_style_result(db,run,fence,record):
         'record':copy.deepcopy(record),'validation':snapshot})
 
 
-def capture_quality_result(db,run,fence,record):
+def capture_quality_result(db,run,fence,record,*,writer_origin=None):
     from . import scene_edit_provenance, scene_lqe_evidence
     plan=_checked_row(db,run.id,fence,'plan')
     dispatch=_checked_row(db,run.id,fence,'dispatch')
@@ -613,11 +613,17 @@ def capture_quality_result(db,run,fence,record):
         or receipt.data.get('plan_hash')!=plan.data_hash or receipt.data.get('dispatch_id')!=dispatch.id
         or receipt.data.get('dispatch_hash')!=dispatch.data_hash):
         raise ValueError('Literary receipt does not match request')
-    if not scene_edit_provenance.valid_style_predecessor(db,run,run.source,run.stage,fence,
-                                                         require_current=True,provisional_scope=True):
-        raise ValueError('Literary predecessor changed after dispatch')
-    if not scene_edit_provenance.different_editor_model(db,run,{'model':record.get('actual_model')}):
-        raise ValueError('Literary model is not independent from editor')
+    if writer_origin is not None:
+        from . import writer_resume, scene_review_provenance
+        if (not writer_resume.style_predecessor(db,run,writer_origin)
+            or not scene_review_provenance.different_writer_model(db,writer_origin,{'model':record.get('actual_model')})):
+            raise ValueError('Literary predecessor or independent author changed')
+    else:
+        if not scene_edit_provenance.valid_style_predecessor(db,run,run.source,run.stage,fence,
+                                                             require_current=True,provisional_scope=True):
+            raise ValueError('Literary predecessor changed after dispatch')
+        if not scene_edit_provenance.different_editor_model(db,run,{'model':record.get('actual_model')}):
+            raise ValueError('Literary model is not independent from editor')
     scene_lqe_evidence.verify_primary(plan.data,receipt.data.get('response'),record,
                                      db.get(literature.Revision,run.source.get('scene_revision_id')))
     return _append(db,run.project_id,run.id,fence,'quality_result',{
