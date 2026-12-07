@@ -2,6 +2,8 @@
 import importlib.util
 import re
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from uuid import uuid4
 
 import pytest
@@ -46,6 +48,39 @@ def test_batch_writer_fence_blocks_source_and_config_until_known(postgres, monke
     with postgres.begin() as db:
         connection=providers.Connection(id=str(uuid4()),provider='ollama',name='synthetic')
         db.add(connection); db.flush(); connection_id=connection.id
+    held=Event(); release=Event()
+    def concurrent_source_update():
+        with postgres.begin() as db:
+            db.execute(sa.text('UPDATE literature_projects SET title=:x WHERE id=:id'),
+                       {'x':'concurrent','id':ids[0][0]})
+            held.set()
+            assert release.wait(20)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future=pool.submit(concurrent_source_update)
+        try:
+            assert held.wait(20)
+            with postgres.begin() as db:
+                # The claim must not wait or race with a source transaction.
+                assert not batch_source_guard.lock(db, ids[0][0])
+        finally:
+            release.set()
+        future.result(timeout=20)
+    held=Event(); release=Event()
+    def concurrent_configuration_update():
+        with postgres.begin() as db:
+            db.execute(sa.text('UPDATE provider_connections SET generation=generation+1 WHERE id=:id'),
+                       {'id':connection_id})
+            held.set()
+            assert release.wait(20)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future=pool.submit(concurrent_configuration_update)
+        try:
+            assert held.wait(20)
+            with postgres.begin() as db:
+                assert not batch_source_guard.lock(db, ids[0][0])
+        finally:
+            release.set()
+        future.result(timeout=20)
     with postgres.begin() as db:
         assert batch_source_guard.installed(db)
         assert batch_source_guard.lock(db, ids[0][0])
