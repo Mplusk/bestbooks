@@ -58,7 +58,7 @@ def _review_checkpoint_scope(run, fence, role, binding, deferred_raw=None):
                      lambda payload,prompt,schema: scene_stage_evidence.dispatch(run.id,fence,payload,prompt,schema))
         def capture_raw(raw):
             if (role in {'extractor','continuity_reviewer','style_reviewer'} and run.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'
-                or role in {'writer','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'} and run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'
+                or role in {'writer','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier',*specialists.ROLES} and run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'
                 or role=='regression_previous' and run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
                 or role in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
                    and run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
@@ -3231,6 +3231,7 @@ def execute(id):
                 from . import scene_writer_provenance
                 from . import scene_review_provenance
                 from . import scene_edit_provenance
+                from . import scene_branch_specialist_provenance
                 from .scene_pipeline_preflight import ROLE as PREFLIGHT_ROLE
                 sequence=r.routing.get('sequence',[])
                 permitted=(scene_stage_evidence.ENABLED and scene_writer_provenance.ENABLED
@@ -3254,6 +3255,10 @@ def execute(id):
                          or (sequence[r.stage]=='style_reviewer' and scene_edit_provenance.ENABLED
                              and scene_edit_provenance.valid_continuity_predecessor(
                                  db,r,r.source,r.stage,r.fence+1,require_current=True))
+                         or (sequence[r.stage] in {*specialists.ROLES,'quality','quality_verifier'}
+                             and r.routing.get('scene_branch_pipeline') and r.routing.get('specialists')
+                             and scene_branch_specialist_provenance.valid_predecessors(
+                                 db,r,r.fence+1,require_current=True))
                          or (sequence[r.stage]=='quality' and not r.routing.get('provisional_base') and not r.routing.get('specialists')
                              and scene_review_provenance.valid_style_predecessor(
                                  db,r,r.source,r.stage,r.fence+1,require_current=True))
@@ -3345,8 +3350,11 @@ def execute(id):
                     log(db,r)
                     return
         if pipeline_intent is not None and role in specialists.ROLES:
-            from . import scene_specialist_provenance
-            if not scene_specialist_provenance.valid_predecessors(db,r,r.fence+1,require_current=True):
+            from . import scene_specialist_provenance, scene_branch_specialist_provenance, scene_review_provenance
+            branch=bool(r.routing.get('scene_branch_pipeline') and r.routing.get('specialists'))
+            previous=(scene_branch_specialist_provenance.valid_predecessors(db,r,r.fence+1,require_current=True)
+                      if branch else scene_specialist_provenance.valid_predecessors(db,r,r.fence+1,require_current=True))
+            if not previous or (branch and not scene_review_provenance.different_writer_model(db,r,r.routing['bindings'].get(role))):
                 r.status,r.error,r.lease='paused_review','Не подтверждены предыдущие этапы литературного специалиста',0
                 log(db,r)
                 return
@@ -3452,13 +3460,21 @@ def execute(id):
                 return
         if (role in {'quality','quality_verifier'} and pipeline_intent is not None
             and r.source!=pipeline_intent.intent.get('initial_source') and not r.routing.get('provisional_base')):
-            from . import scene_review_provenance
-            previous=(scene_review_provenance.valid_style_predecessor(db,r,r.source,r.stage,r.fence+1,require_current=True)
+            from . import scene_review_provenance, scene_branch_specialist_provenance
+            branch_specialists=bool(r.routing.get('scene_branch_pipeline') and r.routing.get('specialists'))
+            previous=(scene_branch_specialist_provenance.valid_predecessors(db,r,r.fence+1,require_current=True)
+                      if branch_specialists else scene_review_provenance.valid_style_predecessor(db,r,r.source,r.stage,r.fence+1,require_current=True)
                       if role=='quality' else scene_review_provenance.valid_quality_predecessor(db,r,r.source,r.stage,r.fence+1,require_current=True))
             primary_quality=[s for s in r.steps if s.get('role')=='quality' and s.get('status')=='succeeded'] if role=='quality_verifier' else []
-            if (not previous or r.routing.get('specialists') or not scene_review_provenance.different_writer_model(db,r,binding)
+            if (not previous or (r.routing.get('specialists') and not branch_specialists) or not scene_review_provenance.different_writer_model(db,r,binding)
                 or (role=='quality_verifier' and (len(primary_quality)!=1 or quality_identity_overlap({'model':primary_quality[0].get('actual_model')},binding)))):
                 r.status,r.error,r.lease='paused_review','Не подтверждены предыдущие проверки и независимость модели',0
+                log(db,r)
+                return
+            if (role=='quality_verifier' and branch_specialists and any(
+                quality_identity_overlap({'model':step.get('actual_model')},binding)
+                for step in r.steps if step.get('role') in specialists.ROLES and step.get('status')=='succeeded')):
+                r.status,r.error,r.lease='paused_review','Итоговый проверяющий совпадает с одним из специалистов',0
                 log(db,r)
                 return
         if (role=='quality' and pipeline_intent is not None and r.routing.get('provisional_base')
@@ -3900,7 +3916,7 @@ def execute(id):
                 r.lease = 0
                 log(db,r)
                 return
-            if not error and role in specialists.ROLES:
+            if not error and role in specialists.ROLES and not (r.routing.get('scene_branch_pipeline') and r.routing.get('specialists')):
                 from . import scene_specialist_provenance
                 from .lqe_independent import independent_source_author
                 if (not scene_specialist_provenance.valid_predecessors(db,r,fence,require_current=True)
@@ -4028,7 +4044,7 @@ def execute(id):
                             and role in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'})
         guarded_review=bool(not error and isinstance(r.routing,dict) and (
             role in {'extractor','continuity_reviewer','style_reviewer'} and r.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'
-            or role in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'} and r.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'
+            or role in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier',*specialists.ROLES} and r.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'
             or role=='regression_previous' and r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
             or postedit_guard))
         if guarded_review:
@@ -4068,6 +4084,12 @@ def execute(id):
                         predecessor=review_v2_evidence.predecessor(db,r,completing_guard_id=guard.id)
                     if not predecessor:
                         raise ValueError('Extractor predecessor changed')
+                if role in specialists.ROLES and r.routing.get('scene_branch_pipeline') and r.routing.get('specialists'):
+                    from . import scene_branch_specialist_provenance, scene_review_provenance
+                    if (not scene_branch_specialist_provenance.valid_predecessors(
+                            db,r,fence,require_current=True,completing_guard_id=guard.id)
+                        or not scene_review_provenance.different_writer_model(db,r,{'model':record.get('actual_model')})):
+                        raise ValueError('Specialist predecessor or author changed')
                 if not postedit_guard and role=='style_reviewer':
                     if r.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1':
                         from . import scene_review_provenance, writer_resume
@@ -4085,11 +4107,14 @@ def execute(id):
                     if not predecessor:
                         raise ValueError('Continuity predecessor changed')
                 if not postedit_guard and role in {'quality','quality_verifier'}:
-                    from . import scene_review_provenance, writer_resume
+                    from . import scene_review_provenance, scene_branch_specialist_provenance, writer_resume
                     check=(scene_review_provenance.valid_style_predecessor if role=='quality'
                            else scene_review_provenance.valid_quality_predecessor)
                     link=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
-                    predecessor=(writer_resume.stage_predecessor(db,r,role,completing_guard_id=guard.id)
+                    predecessor=(scene_branch_specialist_provenance.valid_predecessors(
+                            db,r,fence,require_current=True,completing_guard_id=guard.id)
+                        if r.routing.get('scene_branch_pipeline') and r.routing.get('specialists') else
+                        writer_resume.stage_predecessor(db,r,role,completing_guard_id=guard.id)
                         if link is not None and isinstance(link.intent,dict) and link.intent.get('version')=='writer-resume-v1'
                         else check(db,r,r.source,r.stage,fence,require_current=True,completing_guard_id=guard.id))
                     if not predecessor:
