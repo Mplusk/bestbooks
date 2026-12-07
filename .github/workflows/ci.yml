@@ -3,6 +3,7 @@ on:
   push:
     branches-ignore:
       - deploy-ready
+      - codex/independent-style-qualification
   pull_request:
   workflow_dispatch:
 permissions:
