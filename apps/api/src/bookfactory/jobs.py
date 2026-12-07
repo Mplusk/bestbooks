@@ -3239,6 +3239,7 @@ def execute(id):
                 from . import scene_writer_provenance
                 from . import scene_review_provenance
                 from . import scene_edit_provenance, scene_editor_resume
+                from . import scene_next_review_provenance
                 from . import scene_branch_specialist_provenance
                 from .scene_pipeline_preflight import ROLE as PREFLIGHT_ROLE
                 sequence=r.routing.get('sequence',[])
@@ -3290,6 +3291,9 @@ def execute(id):
                          or (sequence[r.stage]=='quality_verifier' and not r.routing.get('provisional_base') and not r.routing.get('specialists')
                              and scene_review_provenance.valid_quality_predecessor(
                                  db,r,r.source,r.stage,r.fence+1,require_current=True))
+                         or (sequence[r.stage] in {'quality','quality_verifier'} and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                             and not r.routing.get('specialists') and sequence[:r.stage].count('editor')==2
+                             and scene_next_review_provenance.valid(db,r))
                          or (sequence[r.stage]=='quality' and scene_edit_provenance.ENABLED
                              and not r.routing.get('specialists')
                              and scene_edit_provenance.valid_style_predecessor(
@@ -3414,16 +3418,19 @@ def execute(id):
                 return
         if (pipeline_intent is not None and r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
             and r.routing.get('provisional_base') is not None):
-            from . import scene_edit_resume, scene_editor_resume, scene_edit_provenance
+            from . import scene_edit_resume, scene_editor_resume, scene_edit_provenance, scene_next_review_provenance
             second_extract=(role=='extractor' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
                             and r.routing.get('sequence',[])[:r.stage].count('editor')>=2)
             second_continuity=(role=='continuity_reviewer' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
                                and r.routing.get('sequence',[])[:r.stage].count('editor')==2)
             second_style=(role=='style_reviewer' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
                           and r.routing.get('sequence',[])[:r.stage].count('editor')==2)
+            second_literary=(role in {'quality','quality_verifier'} and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                             and not r.routing.get('specialists') and r.routing.get('sequence',[])[:r.stage].count('editor')==2)
             boundary=(scene_edit_provenance.valid_second_extractor_boundary(db,r) if second_extract
                       else scene_edit_provenance.valid_second_extraction_predecessor(db,r) if second_continuity
                       else scene_edit_provenance.valid_second_continuity_predecessor(db,r) if second_style
+                      else scene_next_review_provenance.valid(db,r) if second_literary
                       else scene_edit_resume.valid_boundary(db,r) if role in scene_edit_resume.POSTEDIT_ROLES else True)
             if not scene_editor_resume.ENABLED or not boundary:
                 r.status,r.error,r.lease='paused_stale','Не подтверждены источник и зависимости после правки',0
@@ -3531,8 +3538,12 @@ def execute(id):
                 r.status,r.error,r.lease='paused_review','Итоговый проверяющий совпадает с одним из специалистов',0
                 log(db,r)
                 return
+        second_literary=(role in {'quality','quality_verifier'} and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                         and not r.routing.get('specialists') and r.routing.get('sequence',[])[:r.stage].count('editor')==2)
+        editor_independent=(scene_edit_provenance.different_second_cycle_editors(db,r,binding) if second_literary
+                            else scene_edit_provenance.different_editor_model(db,r,binding)) if role in {'quality','quality_verifier'} else True
         if (role=='quality' and pipeline_intent is not None and r.routing.get('provisional_base')
-            and scene_edit_provenance.ENABLED and not scene_edit_provenance.different_editor_model(db,r,binding)):
+            and scene_edit_provenance.ENABLED and not editor_independent):
             r.status,r.error,r.lease='paused_review','Для литературной проверки нужна другая модель, чем редактор',0
             log(db,r)
             return
@@ -3543,7 +3554,7 @@ def execute(id):
                 prior_quality, _ = lqe_independent.earlier(r)
             except (ValueError, KeyError, TypeError):
                 prior_quality = None
-            if (not prior_quality or not scene_edit_provenance.different_editor_model(db,r,binding)
+            if (not prior_quality or not editor_independent
                 or quality_identity_overlap({'model':prior_quality.get('actual_model')},binding)):
                 r.status,r.error,r.lease='paused_review','Для независимой оценки нужна третья модель',0
                 log(db,r)
@@ -4159,17 +4170,20 @@ def execute(id):
                         or not candidate or not inplace_resume._routing_current(db,r)):
                         raise ValueError('Previous regression or baseline changed')
                 if postedit_guard and role not in {'editor','regression_previous','regression_original'}:
-                    from . import scene_edit_resume, scene_edit_provenance
+                    from . import scene_edit_resume, scene_edit_provenance, scene_next_review_provenance
                     second_extract=(role=='extractor' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
                                     and r.routing.get('sequence',[])[:r.stage].count('editor')>=2)
                     second_continuity=(role=='continuity_reviewer' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
                                        and r.routing.get('sequence',[])[:r.stage].count('editor')==2)
                     second_style=(role=='style_reviewer' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
                                   and r.routing.get('sequence',[])[:r.stage].count('editor')==2)
+                    second_literary=(role in {'quality','quality_verifier'} and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                                     and not r.routing.get('specialists') and r.routing.get('sequence',[])[:r.stage].count('editor')==2)
                     valid=(scene_edit_provenance.valid_second_extractor_boundary(db,r,active_fence=fence)
                            if second_extract else scene_edit_provenance.valid_second_extraction_predecessor(db,r,active_fence=fence)
                            if second_continuity else scene_edit_provenance.valid_second_continuity_predecessor(db,r,active_fence=fence)
-                           if second_style else scene_edit_resume.valid_boundary(db,r,active_fence=fence))
+                           if second_style else scene_next_review_provenance.valid(db,r,active_fence=fence)
+                           if second_literary else scene_edit_resume.valid_boundary(db,r,active_fence=fence))
                     if not valid: raise ValueError('Post-edit predecessor changed')
                 if not postedit_guard and role=='extractor' and not scene_pipeline_preflight.extraction_allowed(db,r):
                     raise ValueError('Extractor preflight changed')
