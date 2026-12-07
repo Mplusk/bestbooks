@@ -107,7 +107,7 @@ def _snapshot(origin, current, target, key):
             'prefix':copy.deepcopy(current.steps),'key_hash':hashlib.sha256(key.encode()).hexdigest()}
 
 
-def valid(db, current, row, *, require_enabled=True, require_current_config=True):
+def valid(db, current, row, *, require_enabled=True, require_current_config=True, completing_guard_id=None):
     """Recheck immutable input and each materialised dependency before work."""
     from . import jobs, revalidation, review_reuse_chain
     try:
@@ -156,14 +156,18 @@ def valid(db, current, row, *, require_enabled=True, require_current_config=True
                 or not scene_pipeline_intent.valid(db,current)): return False
             if row.target_stage==1:
                 if (current.routing.get('local_checkpoint_method')!='scene-local-checkpoint-v1'
+                    or current.routing.get('review_extractor_guard_method')!='review-extractor-source-fence-v1'
                     or not _v2_preflight_valid(db,current) or value['prefix']!=origin.steps[:1]): return False
+                if require_current_config:
+                    from . import specialist_source_guard
+                    if not specialist_source_guard.installed(db): return False
         if row.target_stage:
             if len(value['prefix'])!=1: return False
             if not _v2_review_route(current.routing) and not jobs.valid_reused_extraction(db,current,value['prefix'][0]): return False
             if require_current_config:
                 if _v2_review_route(current.routing):
                     from . import inplace_resume, providers
-                    if not providers.try_lock_model_configuration(db) or not inplace_resume._routing_current(db,current): return False
+                    if not providers.try_lock_model_configuration(db,completing_specialist_fence=completing_guard_id) or not inplace_resume._routing_current(db,current): return False
                 else:
                     scene=db.get(literature.Scene,current.scene_id)
                     if not scene or not revalidation._routing_is_current(db,current.project_id,scene,origin,current.source): return False
@@ -231,9 +235,11 @@ def resume_options(run_id: str, db=Depends(get_db)):
                    and isinstance(origin.source,dict) and not origin.source.get('branch_id')
                    and known_origin_history(origin) and scene_pipeline_intent.valid(db,origin)
                    and _v2_preflight_valid(db,origin))
-        from . import scene_stage_evidence
+        from . import scene_stage_evidence, specialist_source_guard
         reuse=bool(basic and scene_stage_evidence.ENABLED
-                   and origin.routing.get('local_checkpoint_method')=='scene-local-checkpoint-v1')
+                   and origin.routing.get('local_checkpoint_method')=='scene-local-checkpoint-v1'
+                   and origin.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'
+                   and specialist_source_guard.installed(db))
         return {'method':'review-resume-v2-options-v1','run_id':run_id,
                 'options':[{'stage_index':0,'role':'scene_local_preflight','candidate':basic,
                     'completed_result_recorded':any(isinstance(s,dict) and s.get('role')=='scene_local_preflight'
@@ -383,8 +389,10 @@ def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_leng
         current=jobs.start(db,body,key=idempotency_key,retry_of=origin.id,commit=False)
     try:
         if _v2_review_route(current.routing) and stage_index==1:
-            from . import scene_stage_evidence, scene_pipeline_preflight as local
+            from . import scene_stage_evidence, scene_pipeline_preflight as local, specialist_source_guard
             if (not scene_stage_evidence.ENABLED or current.routing.get('local_checkpoint_method')!='scene-local-checkpoint-v1'
+                or current.routing.get('review_extractor_guard_method')!='review-extractor-source-fence-v1'
+                or not specialist_source_guard.installed(db)
                 or not _v2_preflight_valid(db,origin) or current.source!=origin.source):
                 raise ValueError('Не подтверждена исходная локальная контрольная точка')
             local.checkpoint(db,current,origin.steps[0])

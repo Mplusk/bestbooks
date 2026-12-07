@@ -3813,6 +3813,30 @@ def execute(id):
             r.due, r.lease = now() + 5, 0
             log(db, r)
             return
+        if (not error and role=='extractor' and isinstance(r.routing,dict)
+            and r.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'):
+            from . import specialist_source_guard, scene_pipeline_preflight
+            guard=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
+                specialist_source_guard.SpecialistSourceFence.run_id==r.id,
+                specialist_source_guard.SpecialistSourceFence.fence==fence).with_for_update(skip_locked=True))
+            if not guard or not specialist_source_guard.lock(db,r.project_id,completing_fence_id=guard.id):
+                return
+            try:
+                plan=scene_stage_evidence._checked_row(db,r.id,fence,'plan')
+                wire=scene_stage_evidence._checked_row(db,r.id,fence,'wire')
+                receipt=scene_stage_evidence._checked_row(db,r.id,fence,'receipt')
+                if (receipt.data.get('wire_id')!=wire.id or current_run_source(db,r)!=r.source
+                    or not scene_pipeline_preflight.extraction_allowed(db,r)):
+                    raise ValueError('Extractor source changed')
+                resume=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
+                if resume is not None and not scene_resume.valid(db,r,resume,completing_guard_id=guard.id):
+                    raise ValueError('Extractor continuation changed')
+                specialist_source_guard.complete(db,plan,wire)
+            except (ValueError,TypeError,KeyError,AttributeError,HTTPException):
+                guard.status='unknown_remote_outcome'
+                r.status,r.error,r.lease='unknown_remote_outcome','unknown_remote_outcome',0
+                log(db,r)
+                return
         observed_model = True
         if not error and private_reuse is None:
             from .capabilities import observe

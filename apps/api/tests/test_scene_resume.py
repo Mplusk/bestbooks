@@ -21,9 +21,9 @@ def v2_real_migrations(trace_job,monkeypatch):
     from alembic.operations import Operations
     from alembic.migration import MigrationContext
     factory=trace_job[1]
-    for name,table in [('0061_scene_pipeline_intent','scene_pipeline_intents'),
-                       ('0068_scene_resume_intents','scene_resume_intents'),
-                       ('0078_scene_local_checkpoints','scene_local_checkpoints')]:
+    from test_specialist_source_guard_postgres import install
+    install(factory,monkeypatch)
+    for name,table in [('0068_scene_resume_intents','scene_resume_intents')]:
         path=Path(__file__).parents[1]/'alembic'/'versions'/(name+'.py')
         spec=importlib.util.spec_from_file_location(name,path); module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
         with factory.begin() as s:
@@ -66,7 +66,7 @@ def test_v2_restart_rechecks_source_and_executes_new_preflight(trace_job,monkeyp
         run=s.get(jobs.Run,new); assert run.stage==1 and run.steps[0]['role']==local.ROLE
         assert local.verify(run.steps[0],run.source,run.project_id,run.scene_id,0,s.get(literature.Revision,run.source['scene_revision_id']))
     assert not calls
-    assert client.post(P+f'/jobs/{origin}/resume-from/1',headers={'Idempotency-Key':'unsupported'}).status_code==409
+    assert client.post(P+f'/jobs/{origin}/resume-from/2',headers={'Idempotency-Key':'unsupported'}).status_code==409
 
 
 def test_v2_restart_refuses_damaged_local_preflight(trace_job,monkeypatch,v2_real_migrations):
@@ -144,6 +144,7 @@ def test_v2_restart_rejects_changed_model_assignment(trace_job,monkeypatch,v2_re
 
 
 def test_v2_resume_after_durable_local_preflight(trace_job,monkeypatch,v2_real_migrations):
+    if not os.getenv('BOOKFACTORY_TEST_POSTGRES'): pytest.skip('Требуется PostgreSQL с защитой 0079')
     import json
     from bookfactory import scene_resume,scene_stage_evidence,scene_pipeline_preflight as local
     from bookfactory.adapters import Result
@@ -181,6 +182,7 @@ def test_v2_resume_after_durable_local_preflight(trace_job,monkeypatch,v2_real_m
         attempt_log=[]
         def count_tokens(self,*args): return 1
         def generate(self,model,family,*args,**kwargs):
+            self.on_semantic_wire('openai_responses',args[0],args[1],args[3],{})
             calls.append(model);return Result(json.dumps({'facts':[]}),'version-'+model,'fixture',{})
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
@@ -193,6 +195,7 @@ def test_v2_resume_after_durable_local_preflight(trace_job,monkeypatch,v2_real_m
 
 
 def test_v2_resume_never_dispatches_after_new_revision(trace_job,monkeypatch,v2_real_migrations):
+    if not os.getenv('BOOKFACTORY_TEST_POSTGRES'): pytest.skip('Требуется PostgreSQL с защитой 0079')
     from bookfactory import scene_resume,scene_stage_evidence
     from test_scene_pipeline_preflight import start_local
     client,factory,project,_,old_id,_=trace_job
@@ -214,6 +217,7 @@ def test_v2_resume_never_dispatches_after_new_revision(trace_job,monkeypatch,v2_
 
 
 def test_v2_resume_rejects_tampered_preflight(trace_job,monkeypatch,v2_real_migrations):
+    if not os.getenv('BOOKFACTORY_TEST_POSTGRES'): pytest.skip('Требуется PostgreSQL с защитой 0079')
     from bookfactory import scene_resume,scene_stage_evidence
     from test_scene_pipeline_preflight import start_local
     client,factory,project,_,old_id,_=trace_job
@@ -227,6 +231,52 @@ def test_v2_resume_rejects_tampered_preflight(trace_job,monkeypatch,v2_real_migr
     result=client.post(P+f'/jobs/{origin}/resume-from/1',headers={'Idempotency-Key':'bad-local'})
     assert result.status_code==409,result.text
     with factory() as s: assert not s.scalar(select(scene_resume.SceneResumeIntent.id))
+
+
+@pytest.mark.parametrize('crash',[False,True])
+def test_v2_resume_wire_fences_source_and_configuration(trace_job,monkeypatch,v2_real_migrations,crash):
+    if not os.getenv('BOOKFACTORY_TEST_POSTGRES'): pytest.skip('Требуется PostgreSQL с защитой 0079')
+    import json
+    import sqlalchemy as sa
+    from bookfactory import scene_resume,scene_stage_evidence,specialist_source_guard as guard
+    from bookfactory.adapters import Result
+    from test_scene_pipeline_preflight import start_local
+    client,factory,project,connection,old_id,_=trace_job
+    monkeypatch.setattr(scene_resume,'ENABLED',True);monkeypatch.setattr(scene_stage_evidence,'ENABLED',True)
+    origin,_=start_local(client,factory,old_id,project)
+    jobs.execute.run(origin)
+    with factory.begin() as s: s.get(jobs.Run,origin).status='succeeded'
+    response=client.post(P+f'/jobs/{origin}/resume-from/1',headers={'Idempotency-Key':'fence-case'})
+    assert response.status_code==202,response.text
+    new=response.json()['id'];checks=[]
+    class Transport:
+        attempt_log=[]
+        def count_tokens(self,*args): return 1
+        def generate(self,model,family,*args,**kwargs):
+            self.on_semantic_wire('openai_responses',args[0],args[1],args[3],{})
+            with factory.begin() as s:
+                row=s.scalar(select(guard.SpecialistSourceFence).where(guard.SpecialistSourceFence.run_id==new))
+                assert row and row.status=='running'
+                for sql,params in [('UPDATE literature_projects SET title=:v WHERE id=:id',{'v':'blocked','id':project}),
+                                   ('UPDATE provider_connections SET generation=generation+1 WHERE id=:id',{'id':connection})]:
+                    with pytest.raises(sa.exc.DBAPIError):
+                        with s.begin_nested(): s.execute(sa.text(sql),params)
+                    checks.append(sql)
+            if crash: raise RuntimeError('Synthetic interrupted transport')
+            return Result(json.dumps({'facts':[]}),'version-'+model,'fixture',{})
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
+    jobs.execute.run(new)
+    assert len(checks)==2
+    with factory.begin() as s:
+        row=s.scalar(select(guard.SpecialistSourceFence).where(guard.SpecialistSourceFence.run_id==new))
+        run=s.get(jobs.Run,new)
+        if crash:
+            assert row.status=='unknown_remote_outcome' and run.status=='unknown_remote_outcome'
+            with pytest.raises(sa.exc.DBAPIError):
+                with s.begin_nested(): s.execute(sa.text('UPDATE provider_connections SET generation=generation+1 WHERE id=:id'),{'id':connection})
+        else:
+            assert row.status=='completed' and run.stage==2, (run.status,run.error)
 
 
 def test_v2_restart_race_with_scene_edit_postgres(trace_job,monkeypatch,v2_real_migrations):
