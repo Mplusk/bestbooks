@@ -148,6 +148,91 @@ def test_restored_history_suspends_auto_carry_even_after_attestation(site):
         assert not db.scalars(select(carry.SemanticAutoCarryAttempt)).all()
 
 
+def test_scoped_restored_marker_blocks_same_pair_but_not_other_chapter(site):
+    from bookfactory.history import ArchiveHistory
+    from bookfactory.campaigns import Chapter
+    _,_,factory=site
+    ids=seed_candidate(factory)
+    with factory.begin() as db:
+        audit=db.scalar(select(ChapterAudit));task=db.scalar(select(pairs.SemanticPairTask))
+        branch=db.get(Branch,ids['branch']);identifier=str(uuid4())
+        marker={'method':'semantic-auto-carry-journal-v2','id':identifier,'project_id':ids['project'],
+                'audit_id':audit.id,'task_id':task.id,'canon_head_id':branch.canon_head_id,'carry_id':None,
+                'attempts':3,'status':'blocked','reason':'proof_unconfirmed','lease':0,
+                'scene_id':ids['scene'],'chapter_id':audit.chapter_id}
+        db.add(ArchiveHistory(id=identifier,project_id=ids['project'],kind='semantic_auto_carry',
+                              data={'archived_semantic_auto_carry':marker}))
+        original_chapter=db.get(Chapter,audit.chapter_id)
+        original_manifest=dict(audit.manifest)
+    with factory.begin() as db:
+        assert carry._next(db,None)[1] is None
+    with factory.begin() as db:
+        chapter=Chapter(id=str(uuid4()),project_id=ids['project'],book_id=original_chapter.book_id,title='Other')
+        db.add(chapter);db.flush()
+        other=ChapterAudit(id=str(uuid4()),project_id=ids['project'],chapter_id=chapter.id,branch_id=ids['branch'],
+                           status='PASS',binding={},manifest=original_manifest,manifest_sha256='synthetic',report={})
+        db.add(other);other_id=other.id
+    with factory.begin() as db:
+        _,reserved=carry._next(db,None)
+        assert reserved and reserved['audit_id']==other_id
+
+
+def build_archivable_journal_fixture(factory):
+    """Synthetic queued comparison and blocked journal, never provider proof."""
+    from bookfactory.semantic_diff_evidence import build_source
+    from bookfactory.branches import BranchHead
+    ids=seed_candidate(factory)
+    with factory.begin() as db:
+        oldtask=db.scalar(select(pairs.SemanticPairTask));db.delete(oldtask);db.flush()
+        scene=db.get(literature.Scene,ids['scene']);before=db.get(literature.Revision,ids['before']);after=db.get(literature.Revision,ids['after'])
+        branch=db.get(Branch,ids['branch']);audit=db.scalar(select(ChapterAudit))
+        db.get(BranchHead,(branch.id,scene.id)).accepted_revision_id=after.id
+        context={'project_id':ids['project'],'scene_id':scene.id,'scene_revision_id':after.id,
+                 'branch_id':branch.id,'text':after.text}
+        source=build_source(ids['project'],scene.id,branch.id,before,after,after.id,context)
+        routes={'continuity_reviewer':{'provider':'ollama','model':'synthetic-one','family':'x'},
+                'style_reviewer':{'provider':'deepseek','model':'synthetic-two','family':'x'}}
+        task=pairs.SemanticPairTask(id=str(uuid4()),project_id=ids['project'],scene_id=scene.id,
+            request_key='synthetic-inert',body_hash='synthetic',snapshot=source,routes=routes,
+            configuration={},attempts=[],result=None,status='queued',created_at=1,due=0,lease=0,fence=0)
+        db.add(task);db.flush()
+        row=carry.SemanticAutoCarryAttempt(id=str(uuid4()),project_id=ids['project'],audit_id=audit.id,
+            task_id=task.id,canon_head_id=branch.canon_head_id,attempts=3,status='blocked',
+            reason='proof_unconfirmed',lease=0)
+        db.add(row);db.flush()
+        ids.update(task=task.id,audit=audit.id,chapter=audit.chapter_id,journal=row.id)
+    return ids
+
+
+def test_scoped_live_journal_exports_and_restores(site,tmp_path):
+    import io,zipfile
+    from bookfactory import archive_full
+    from bookfactory.history import ArchiveHistory
+    from test_restore_original_ids import client_for,post_archive
+    _,_,factory=site
+    ids=build_archivable_journal_fixture(factory)
+    with factory() as db:
+        archive=archive_full.export_archive(ids['project'],db,include_evidence=True)
+    with zipfile.ZipFile(io.BytesIO(archive.body)) as zipped:
+        parsed=archive_full.Archive.model_validate_json(zipped.read('project.json'))
+    for field in ('scene_id','chapter_id','task_id','audit_id'):
+        altered=parsed.model_copy(deep=True)
+        marker=next(h.data['archived_semantic_auto_carry'] for h in altered.history if h.kind=='semantic_auto_carry')
+        marker[field]=str(uuid4())
+        with pytest.raises(ValueError):archive_full.validate_archive(altered,allow_original_canon=True)
+    client,engine=client_for(tmp_path/'v2-restored.db')
+    try:
+        response=post_archive(client,archive.body);assert response.status_code==201,response.text
+        from sqlalchemy.orm import sessionmaker
+        with sessionmaker(engine)() as db:
+            row=db.get(ArchiveHistory,ids['journal'])
+            marker=row.data['archived_semantic_auto_carry']
+            assert (marker['method'],marker['scene_id'],marker['chapter_id'])==(
+                'semantic-auto-carry-journal-v2',ids['scene'],ids['chapter'])
+            assert not db.get(carry.SemanticAutoCarryAttempt,ids['journal'])
+    finally:client.close();engine.dispose()
+
+
 def test_inert_journal_roundtrip_and_reexport(tmp_path):
     from sqlalchemy.orm import sessionmaker
     from bookfactory.history import ArchiveHistory
@@ -269,3 +354,68 @@ def test_pg_archive_lock_and_restored_marker_are_fail_closed(postgres,monkeypatc
     with postgres() as db:
         assert db.get(ArchiveHistory,marker) is not None
         assert not db.scalars(select(carry.SemanticAutoCarryAttempt)).all()
+
+
+@pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='Requires disposable PostgreSQL')
+def test_pg_scoped_archive_roundtrip_blocks_only_related_pair(postgres,monkeypatch):
+    """Two disposable PostgreSQL schemas; all history is synthetic and inert."""
+    import sqlalchemy as sa
+    from sqlalchemy.orm import sessionmaker
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from bookfactory import archive_full
+    from bookfactory.db import Base,get_db
+    from bookfactory.history import ArchiveHistory
+    from bookfactory.campaigns import Chapter
+    from bookfactory.lqe_chapters import KIND
+    from test_restore_original_ids import post_archive
+    install(postgres,monkeypatch)
+    ids=build_archivable_journal_fixture(postgres)
+    with postgres() as db:
+        payload=archive_full.export_archive(ids['project'],db,include_evidence=True).body
+    admin=sa.create_engine(os.environ['BOOKFACTORY_TEST_POSTGRES'])
+    schema='bf_v2_restore_'+uuid4().hex
+    with admin.begin() as conn:conn.execute(sa.schema.CreateSchema(schema))
+    engine=sa.create_engine(os.environ['BOOKFACTORY_TEST_POSTGRES'],connect_args={'options':'-csearch_path='+schema+',public'})
+    app=FastAPI();app.include_router(literature.router,prefix='/api/v1')
+    factory=sessionmaker(engine,expire_on_commit=False)
+    def override():
+        with factory() as db:yield db
+    app.dependency_overrides[get_db]=override
+    try:
+        with engine.begin() as conn:Base.metadata.create_all(conn,checkfirst=False)
+        install(factory,monkeypatch)
+        with TestClient(app) as client:
+            restored=post_archive(client,payload);assert restored.status_code==201,restored.text
+            status=client.get(f"/api/v1/projects/{ids['project']}/restoration").json()
+            attested=client.post(f"/api/v1/projects/{ids['project']}/restoration/attest",
+                json={'confirm':True,'content_sha256':status['content_sha256']})
+            assert attested.status_code==200,attested.text
+        with factory.begin() as db:
+            marker=db.get(ArchiveHistory,ids['journal']).data['archived_semantic_auto_carry']
+            assert marker['method']=='semantic-auto-carry-journal-v2'
+            scene=db.get(literature.Scene,ids['scene']);branch=db.get(Branch,ids['branch'])
+            head=db.get(CanonCommit,branch.canon_head_id);chapter=db.get(Chapter,ids['chapter'])
+            manifest={'kind':KIND,'canon_head_id':head.parent_id,'scenes':[{'scene_id':'other'}]}
+            same=ChapterAudit(id=str(uuid4()),project_id=ids['project'],chapter_id=chapter.id,
+                branch_id=branch.id,status='PASS',binding={},manifest=manifest,manifest_sha256='synthetic',report={})
+            task=pairs.SemanticPairTask(id=str(uuid4()),project_id=ids['project'],scene_id=scene.id,
+                request_key=auto.KEY_PREFIX+'restored-synthetic',body_hash='synthetic',
+                snapshot={'project_id':ids['project'],'scene_id':scene.id,'after_revision_id':scene.revision_id},
+                routes={},configuration={},attempts=[],result={},status='succeeded',created_at=1,due=0,lease=0,fence=1)
+            db.add_all([same,task])
+        with factory.begin() as db:assert carry._next(db,None)[1] is None
+        with factory.begin() as db:
+            chapter=Chapter(id=str(uuid4()),project_id=ids['project'],book_id=scene.book_id,title='Other')
+            db.add(chapter);db.flush()
+            other=ChapterAudit(id=str(uuid4()),project_id=ids['project'],chapter_id=chapter.id,branch_id=ids['branch'],
+                status='PASS',binding={},manifest=manifest,manifest_sha256='synthetic',report={})
+            db.add(other);other_id=other.id
+        with factory.begin() as db:
+            _,reserved=carry._next(db,None)
+            assert reserved and reserved['audit_id']==other_id
+            assert not db.scalars(select(literary_carry_record.LiteraryCarryRecord)).all()
+    finally:
+        engine.dispose()
+        with admin.begin() as conn:conn.execute(sa.schema.DropSchema(schema,cascade=True))
+        admin.dispose()

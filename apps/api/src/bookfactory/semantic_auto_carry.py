@@ -118,11 +118,27 @@ def _next(db,cursor):
             or scene.project_id!=project.id or scene.revision_id!=snapshot.get('after_revision_id')
             or scene.accepted_revision_id!=snapshot.get('after_revision_id')): continue
         # Restored observations cannot grant reuse or reset the retry budget.
-        # Conservatively suspend all automatic carry in that restored project.
+        # A validated v2 marker blocks the whole scene/chapter pair, across all
+        # audit IDs and canon heads. Legacy or damaged markers block the project.
         from .history import ArchiveHistory
-        if db.scalar(select(ArchiveHistory.id).where(ArchiveHistory.project_id==project.id,
-                                                    ArchiveHistory.kind=='semantic_auto_carry').limit(1)):
-            continue
+        from .portable_semantic_auto_carry import verify,SCOPED_METHOD
+        from .campaigns import Chapter
+        markers=db.scalars(select(ArchiveHistory).where(ArchiveHistory.project_id==project.id,
+                            ArchiveHistory.kind=='semantic_auto_carry').limit(1001)).all()
+        blocked=set();invalid=len(markers)>1000
+        for marker in markers[:1000]:
+            try:
+                bundle=marker.data['archived_semantic_auto_carry']
+                verify(bundle,project.id)
+                if bundle['method']!=SCOPED_METHOD:invalid=True;break
+                scoped_scene=db.get(literature.Scene,bundle['scene_id'])
+                scoped_chapter=db.get(Chapter,bundle['chapter_id'])
+                if (not scoped_scene or not scoped_chapter or scoped_scene.project_id!=project.id
+                    or scoped_chapter.project_id!=project.id):invalid=True;break
+                blocked.add((bundle['scene_id'],bundle['chapter_id']))
+            except (TypeError,KeyError,ValueError,AttributeError):
+                invalid=True;break
+        if invalid:continue
         branch=db.scalar(select(Branch).where(Branch.project_id==project.id,Branch.is_main.is_(True),Branch.archived.is_(False)))
         head=db.get(CanonCommit,branch.canon_head_id) if branch and branch.canon_head_id else None
         if (not head or head.scene_id!=scene.id or head.revision_id!=scene.revision_id
@@ -131,6 +147,7 @@ def _next(db,cursor):
             ChapterAudit.branch_id==branch.id,ChapterAudit.status=='PASS').order_by(ChapterAudit.id).limit(101)).all()
         if len(audits)>100:continue
         for audit in audits:
+            if (scene.id,audit.chapter_id) in blocked:continue
             manifest=audit.manifest
             if (not isinstance(manifest,dict) or manifest.get('kind')!=KIND
                 or manifest.get('canon_head_id')!=head.parent_id or not isinstance(manifest.get('scenes'),list)
@@ -221,9 +238,26 @@ def list_attempts(project_id:str,db=Depends(get_db)):
         scene=db.get(literature.Scene,task.scene_id) if task and task.project_id==project_id else None
         titles[row.id]=(chapter if chapter and chapter.project_id==project_id else None,
                         scene if scene and scene.project_id==project_id else None)
+    from .history import ArchiveHistory
+    from .portable_semantic_auto_carry import verify,SCOPED_METHOD
+    markers=db.scalars(select(ArchiveHistory).where(ArchiveHistory.project_id==project_id,
+                        ArchiveHistory.kind=='semantic_auto_carry').order_by(ArchiveHistory.id).limit(101)).all()
+    blocks=[]
+    for marker in markers[:100]:
+        scoped=False;chapter=None;scene=None
+        try:
+            bundle=marker.data['archived_semantic_auto_carry'];verify(bundle,project_id)
+            if bundle['method']==SCOPED_METHOD:
+                scene=db.get(literature.Scene,bundle['scene_id']);chapter=db.get(Chapter,bundle['chapter_id'])
+                scoped=bool(scene and chapter and scene.project_id==project_id and chapter.project_id==project_id)
+        except (ValueError,TypeError,KeyError,AttributeError):pass
+        blocks.append({'id':marker.id,'scope':'scene_chapter' if scoped else 'project',
+                       'book_id':chapter.book_id if scoped else None,
+                       'chapter_title':chapter.title if scoped else None,'scene_title':scene.title if scoped else None})
     return {'items':[{'id':r.id,'audit_id':r.audit_id,'task_id':r.task_id,'canon_head_id':r.canon_head_id,
         'attempts':r.attempts,'status':r.status,'reason':r.reason,'carry_id':r.carry_id,
         'chapter_title':titles[r.id][0].title if titles[r.id][0] else None,
         'book_id':titles[r.id][0].book_id if titles[r.id][0] else None,
         'scene_title':titles[r.id][1].title if titles[r.id][1] else None} for r in rows[:100]],
-        'truncated':len(rows)>100,'current_proof_checked':False,'can_reuse_checks':False}
+        'restored_blocks':blocks,'truncated':len(rows)>100 or len(markers)>100,
+        'current_proof_checked':False,'can_reuse_checks':False}
