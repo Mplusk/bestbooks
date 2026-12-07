@@ -331,6 +331,7 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
     client,factory,project,connection,old_id,_=trace_job
     monkeypatch.setattr(scene_resume,'ENABLED',True);monkeypatch.setattr(scene_stage_evidence,'ENABLED',True)
     # Test-only identity shim; receipts and visible steps remain transport=test.
+    actual_provider_receipt=scene_writer_provenance.provider_receipt
     monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda value:isinstance(value,dict) and value.get('transport')=='test')
     with factory.begin() as s:
         for model in s.scalars(select(providers.Catalog)).all(): model.input_limit=64000
@@ -412,6 +413,17 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
             assert run.stage==3,(run.status,run.error)
             assert run.steps[-1]['role']=='continuity_reviewer' and run.steps[-1]['transport']=='test'
             assert fence.status=='completed'
+    if not failure:
+        from bookfactory import review_v2_evidence
+        with monkeypatch.context() as context:
+            context.setattr(scene_writer_provenance,'provider_receipt',actual_provider_receipt)
+            with factory() as s:
+                assert review_v2_evidence.continuity(s,s.get(jobs.Run,new)) is None
+        with factory() as s:
+            run=s.get(jobs.Run,new);proof=review_v2_evidence.continuity(s,run)
+            assert proof and proof['record']['transport']=='test' and proof['stage_index']==2
+            altered=copy.deepcopy(run.steps);altered[2]['output']['summary']='tampered';run.steps=altered
+            assert review_v2_evidence.continuity(s,run) is None
     assert calls==['selected','reviewer']
     archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert archive.status_code==200,archive.text
