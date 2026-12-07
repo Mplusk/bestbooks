@@ -413,6 +413,11 @@ def wire(run_id, fence, value):
                         and link.intent.get('version')=='writer-resume-v1' else
                         scene_writer_provenance.valid_extractor_after_writer(db,run,run.source,run.stage,fence,require_current=True))
                 predecessors=scene_pipeline_preflight.extraction_allowed(db,run) is True and author
+            elif (run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'
+                  and plan.data.get('role') in {'continuity_reviewer','style_reviewer','quality','quality_verifier'}
+                  and run.retry_of):
+                from . import writer_resume
+                predecessors=writer_resume.stage_predecessor(db,run,plan.data['role'])
             elif run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1' and plan.data.get('role')=='continuity_reviewer':
                 from . import scene_review_provenance
                 predecessors=scene_review_provenance.valid_extractor_predecessor(db,run,run.source,run.stage,fence,require_current=True)

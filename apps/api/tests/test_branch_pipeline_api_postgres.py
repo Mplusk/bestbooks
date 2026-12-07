@@ -194,6 +194,16 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         with factory() as db:
             state = db.get(jobs.Run, resumed)
             assert state.stage == 2, (state.status, state.error, failures)
+        jobs.execute.run(resumed)
+        with factory() as db:
+            state = db.get(jobs.Run, resumed)
+            assert state.stage == 3, (state.status, state.error, state.steps)
+        assert calls == ['glm-5.3', 'glm-5.3-flash', 'deepseek-v4-pro']
+        jobs.execute.run(resumed)
+        with factory() as db:
+            state = db.get(jobs.Run, resumed)
+            assert state.stage == 4, (state.status, state.error, state.steps)
+        assert calls == ['glm-5.3', 'glm-5.3-flash', 'deepseek-v4-pro', 'extra-expert']
         archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
         assert archive.status_code == 200, archive.text
         from test_restore_original_ids import client_for, post_archive

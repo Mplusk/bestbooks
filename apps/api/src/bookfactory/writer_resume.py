@@ -149,6 +149,23 @@ def valid(db, origin, current, row, *, require_current=True, completing_guard_id
         return False
 
 
+def stage_predecessor(db, current, role, *, completing_guard_id=None):
+    """Verify a carried author and the exact durable prefix for a later call."""
+    from . import jobs, scene_resume
+    link=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==current.id))
+    if (not link or not isinstance(link.intent,dict) or link.intent.get('version')!=METHOD
+        or not scene_resume.valid(db,current,link,completing_guard_id=completing_guard_id)):
+        return False
+    origin=db.get(jobs.Run,link.origin_run_id)
+    if not origin: return False
+    if role=='extractor': return True
+    if role=='continuity_reviewer': return extractor_predecessor(db,current)
+    if role=='style_reviewer': return continuity_predecessor(db,current,origin)
+    if role=='quality': return style_predecessor(db,current,origin)
+    if role=='quality_verifier': return quality_predecessor(db,current,origin)
+    return False
+
+
 def extractor_predecessor(db, current):
     """Verify the complete post-resume extraction, without trusting Run.steps alone."""
     from .portable_scene_pipeline_intent import capture as capture_intent
