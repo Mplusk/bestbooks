@@ -17,12 +17,12 @@ from test_scene_resume import v2_real_migrations  # noqa:F401
 from test_lqe_regression import passing_review
 
 
-@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,8,9,10,11,12,13])
+@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,8,9,10,11,12,13])
 def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target,request):
     case=target
-    guarded=70<=target<=94
+    guarded=70<=target<=95
     if guarded:
-        target=7 if case<=79 or case==94 else 12 if case>=86 else case-72
+        target=7 if case<=79 or case==94 else 13 if case==95 else 12 if case>=86 else case-72
         if trace_job[1].kw['bind'].dialect.name!='postgresql': pytest.skip('requires PostgreSQL triggers')
     if target==7 or guarded:
         request.getfixturevalue('v2_real_migrations')
@@ -325,6 +325,16 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             with factory.begin() as db: db.get(providers.Connection,connection_id).generation-=1
     result=client.post(P+f'/jobs/{run_id}/resume-here/{target}',headers={'Idempotency-Key':'resume-edit'})
     assert result.status_code==202,result.text
+    if case==95:
+        # This synthetic gate is only a transaction probe, not publication evidence.
+        actual_final_validate=literature.final_validate
+        def synthetic_pass(db,*args,**kwargs):
+            report=actual_final_validate(db,*args,**kwargs)
+            validation=db.get(literature.Validation,report['id'])
+            validation.status='PASS'; report['status']='PASS'
+            db.flush()
+            return report
+        monkeypatch.setattr(literature,'final_validate',synthetic_pass)
     if case in {89,93}:
         name='receipt_in_transaction' if case==89 else 'capture_quality_result'
         original=getattr(proof,name)
@@ -357,8 +367,14 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             assert run.stage==target+1 and run.steps[:target]==prefix,(run.stage,run.status,run.error,calls,budgets)
         if target==13:
             assert run.steps[-1]['role']=='final_validate',(run.status,run.error,run.steps[-1])
-            assert run.steps[-1]['status']=='INCONCLUSIVE'
-            assert run.status=='paused_review'
+            assert run.steps[-1]['status']==('PASS' if case==95 else 'INCONCLUSIVE')
+            assert run.status==('succeeded' if case==95 else 'paused_review')
+            if case==95:
+                from bookfactory.branches import BranchHead,main_branch
+                scene_row=db.get(literature.Scene,scene)
+                head=db.get(BranchHead,(main_branch(db,project).id,scene))
+                assert scene_row.revision_id==head.draft_revision_id==run.source['scene_revision_id']
+                assert scene_row.accepted_revision_id is None and head.accepted_revision_id is None
             from bookfactory.scene_pipeline_preflight import SceneLocalCheckpoint
             point=db.scalar(select(SceneLocalCheckpoint).where(SceneLocalCheckpoint.run_id==run.id,
                             SceneLocalCheckpoint.stage_index==run.stage))
