@@ -99,6 +99,23 @@ def test_export_requires_evidence_instead_of_losing_attempt_history(site):
     assert 'архив с доказательствами' in error.value.detail
 
 
+def test_export_rejects_journal_pointing_into_another_project(site):
+    from fastapi import HTTPException
+    from bookfactory import archive_full
+    _,_,factory=site
+    first=seed_candidate(factory);second=seed_candidate(factory)
+    with factory.begin() as db:
+        _,reserved=carry._next(db,None)
+        row=db.get(carry.SemanticAutoCarryAttempt,reserved['id'])
+        other=second['project'] if row.project_id==first['project'] else first['project']
+        foreign=db.scalar(select(pairs.SemanticPairTask).where(pairs.SemanticPairTask.project_id==other))
+        local=row.project_id;row.task_id=foreign.id
+    with factory() as db, pytest.raises(HTTPException) as error:
+        archive_full.export_archive(local,db,include_evidence=True)
+    assert error.value.status_code==409
+    assert 'связь журнала' in error.value.detail
+
+
 def test_history_http_is_private_and_never_grants_reuse(site):
     from test_private_workspace import login
     client,mailbox,factory=site

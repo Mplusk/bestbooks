@@ -822,6 +822,22 @@ def export_archive(
         raise HTTPException(409,'Для журнала автоматических проверок нужен архив с доказательствами')
     if any(row.project_id!=project_id for row in journal_rows):
         raise HTTPException(409,'Журнал автоматических проверок ссылается на другой проект')
+    from .literary_carry_record import LiteraryCarryRecord
+    from .campaigns import Chapter
+    for row in journal_rows:
+        task=db.get(SemanticPairTask,row.task_id)
+        audit=db.get(ChapterAudit,row.audit_id)
+        head=db.get(CanonCommit,row.canon_head_id)
+        scene=db.get(Scene,task.scene_id) if task else None
+        chapter=db.get(Chapter,audit.chapter_id) if audit else None
+        record=db.get(LiteraryCarryRecord,row.carry_id) if row.carry_id else None
+        if (not task or not audit or not head or not scene or not chapter or task.project_id!=project_id
+            or audit.project_id!=project_id or head.project_id!=project_id or scene.project_id!=project_id
+            or chapter.project_id!=project_id or audit.branch_id!=head.branch_id or head.scene_id!=scene.id
+            or not isinstance(task.snapshot,dict) or task.snapshot.get('after_revision_id')!=head.revision_id
+            or (row.carry_id and (not record or record.project_id!=project_id or record.audit_id!=row.audit_id
+                                  or record.new_canon_head_id!=row.canon_head_id))):
+            raise HTTPException(409,'Нарушена связь журнала автоматических проверок с проектом')
     from .batch_disclosure import BatchDisclosureIntent, BatchDisclosureResult, BatchDisclosureTask, BatchDisclosureWire, BatchDisclosureRelease, BatchWriterFence, BatchWriterFenceRelease
     from .jobs import Run
     writer_fences=db.scalars(select(BatchWriterFence).where(or_(
