@@ -135,6 +135,8 @@ def test_fact_review_duplicate_worker_does_not_repeat_delivery(postgres,monkeypa
     """PG fencing with synthetic responses; this does not verify a provider."""
     from bookfactory import semantic_diff_guard, semantic_fact_review
     from test_semantic_fact_review import output
+    from semantic_synthetic_bundles import install_synthetic_guard, bundles
+    install_synthetic_guard(monkeypatch)
     client,path,scene,previous=build(postgres,monkeypatch)
     with postgres.begin() as db:
         old=db.get(semantic_pair_tasks.SemanticPairTask,previous)
@@ -150,10 +152,11 @@ def test_fact_review_duplicate_worker_does_not_repeat_delivery(postgres,monkeypa
             assessment={'method':'reviewed-semantic-impact-v1','status':'observed','can_reuse_checks':False,
                 'before_revision_id':old.id,'after_revision_id':new.id,'before_revision_hash':old.sha256,
                 'after_revision_hash':new.sha256,'before_report_id':fact_reports[0],'after_report_id':fact_reports[1],
-                'before_run_id':'one','after_run_id':'two','before_extraction_hash':'a','after_extraction_hash':'b',
+                'before_run_id':'one','after_run_id':'two','before_extraction_hash':literature.manifest_hash(facts[0]),
+                'after_extraction_hash':literature.manifest_hash(facts[1]),
                 'fact_difference':semantic_diff_guard._fact_difference(*facts)}
             source['fact_review_source']=semantic_fact_review.build_source(old,new,assessment)
-            source['fact_review_bundles']=[{'synthetic':'before'},{'synthetic':'after'}]
+            source['fact_review_bundles']=bundles(old,new,fact_reports,facts,('one','two'))
         return scene_row,old,new,source
     monkeypatch.setattr(semantic_pair_tasks,'_source',fake_source)
     monkeypatch.setattr(semantic_pair_tasks,'SEMANTIC_FACT_REVIEW_ENABLED',True)
