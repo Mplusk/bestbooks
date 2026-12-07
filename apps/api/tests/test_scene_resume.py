@@ -459,6 +459,7 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
         def style_receipt(*args,**kwargs):
             result=original_receipt(*args,**kwargs)
             with factory.begin() as s:
+                s.execute(sa.text("SET LOCAL lock_timeout = '500ms'"))
                 for sql,params in [('UPDATE literature_projects SET title=:v WHERE id=:id',{'v':'blocked','id':project}),
                                    ('UPDATE provider_connections SET generation=generation+1 WHERE id=:id',{'id':connection})]:
                     with pytest.raises(sa.exc.DBAPIError):
