@@ -492,7 +492,7 @@ def _capture_writer_quality_bundle(rows):
             'run_id':start['run_id'],'fence':start['fence'],'entries':entries}
 
 
-def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepted_revision=None,*,authorized_source=None,verified_author=None):
+def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepted_revision=None,*,authorized_source=None,verified_author=None,verified_editor_ancestry=None):
     if (not isinstance(bundle,dict) or set(bundle) not in ({'method','id','project_id','run_id','fence','entries'},
            {'method','id','project_id','run_id','fence','entries','source_fence_history'})
         or bundle['method']!='scene-stage-evidence-history-v1' or not isinstance(bundle['entries'],list)
@@ -724,7 +724,8 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
             or value['plan_id']!=plan['id'] or value['plan_hash']!=plan['data_hash']
             or value['receipt_id']!=kinds['receipt']['id'] or value['receipt_hash']!=kinds['receipt']['data_hash']):
             raise ValueError('История правки не соответствует ответу')
-        scene_stage_evidence.verify_edit_candidate(p,raw,value['record'],ancestry=intent['intent'].get('editor_ancestry'))
+        scene_stage_evidence.verify_edit_candidate(p,raw,value['record'],ancestry=(verified_editor_ancestry
+            if verified_editor_ancestry is not None else intent['intent'].get('editor_ancestry')))
     regression=kinds.get('regression')
     if regression:
         value=regression['data']
@@ -859,3 +860,41 @@ def capture_quality_verifier_after_edit(rows,intent,revision,quality,style,conti
             'run_id':start['run_id'],'fence':start['fence'],'entries':entries}
     verify_quality_verifier_after_edit(bundle,intent,revision,quality,style,continuity,extractor,regression,editor,original_revision,accepted_revision)
     return bundle
+
+
+def verify_editor_after_verifier(bundle,intent,revision,verifier,quality,style,continuity,extractor,
+                                 regression,editor,original_revision,accepted_revision=None):
+    """Verify inert next-editor evidence after the entire first edit cycle.
+
+    This is archive/provenance validation only; it is not a dispatch permit.
+    """
+    verify_quality_verifier_after_edit(verifier,intent,revision,quality,style,continuity,extractor,
+                                       regression,editor,original_revision,accepted_revision)
+    from .specialist_source_guard import verify_archive as verify_fence
+    verify_fence(verifier)
+    if not isinstance(verifier.get('source_fence_history'),dict) or verifier['source_fence_history'].get('status')!='completed':
+        raise ValueError('Не подтверждён исход независимой проверки')
+    def one(group,kind):
+        found=[row.get('data') for row in group.get('entries',[]) if isinstance(row,dict) and row.get('kind')==kind]
+        if len(found)!=1 or not isinstance(found[0],dict): raise ValueError('Недостаточно данных предыдущего этапа')
+        return found[0]
+    previous=one(verifier,'start'); result=one(verifier,'quality_result'); start=one(bundle,'start')
+    record=result.get('record'); prefix=previous.get('predecessor_snapshot')
+    if (not isinstance(prefix,list) or not isinstance(record,dict) or record.get('role')!='quality_verifier'
+        or record.get('status')!='succeeded' or start.get('role')!='editor'
+        or type(start.get('stage_index')) is not int or type(previous.get('stage_index')) is not int
+        or start['stage_index']!=previous['stage_index']+1
+        or start.get('predecessor_snapshot')!=[*prefix,record]
+        or start.get('source')!=previous.get('source')
+        or start.get('accepted_revision_id')!=previous.get('accepted_revision_id')
+        or bundle.get('run_id')!=verifier.get('run_id') or bundle.get('project_id')!=verifier.get('project_id')
+        or type(bundle.get('fence')) is not int or bundle['fence']<=verifier.get('fence',bundle['fence'])):
+        raise ValueError('Редактор не связан с проверенным предыдущим этапом')
+    ancestry=intent.get('intent',{}).get('editor_ancestry')
+    if not isinstance(ancestry,dict) or ancestry.get('head_id')!=original_revision.id:
+        raise ValueError('Не подтверждён исходник редакторской истории')
+    # The earlier, recursively verified regression transition establishes the
+    # candidate revision and its parent. Never alter the frozen intent/hash.
+    derived=copy.deepcopy(ancestry); derived['head_id']=revision.id
+    return _verify(bundle,intent,revision,accepted_revision=accepted_revision,
+                   authorized_source=previous['source'],verified_editor_ancestry=derived)

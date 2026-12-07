@@ -256,6 +256,21 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                     assert run.stage==15 and run.status=='queued',(run.stage,run.status,run.error,calls)
                     assert run.routing['sequence'][15]=='editor'
                     assert scene_edit_provenance.valid_first_verifier_before_next_edit(db,run)
+                    proven=scene_edit_provenance.valid_first_verifier_before_next_edit(db,run,return_proof=True)
+                    from bookfactory import portable_scene_stage
+                    previous=next(row for row in proven['verifier']['entries'] if row['kind']=='start')
+                    next_start=copy.deepcopy(previous)
+                    next_start['id']=literature.uid(); next_start['fence']=run.fence+1
+                    next_start['data'].update(fence=run.fence+1,stage_index=run.stage,role='editor',
+                        routing=copy.deepcopy(run.routing),binding=copy.deepcopy(run.routing['bindings']['editor']),
+                        predecessor_snapshot=copy.deepcopy(run.steps))
+                    next_start['data_hash']=literature.manifest_hash(next_start['data'])
+                    bundle={'method':'scene-stage-evidence-history-v1','id':next_start['id'],
+                            'project_id':project,'run_id':run_id,'fence':run.fence+1,'entries':[next_start]}
+                    assert portable_scene_stage.verify_editor_after_verifier(bundle,**proven)
+                    forged=copy.deepcopy(bundle); forged['entries'][0]['data']['source']['text']='подмена'
+                    forged['entries'][0]['data_hash']=literature.manifest_hash(forged['entries'][0]['data'])
+                    with pytest.raises(ValueError): portable_scene_stage.verify_editor_after_verifier(forged,**proven)
                     guard=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
                         specialist_source_guard.SpecialistSourceFence.run_id==run_id,
                         specialist_source_guard.SpecialistSourceFence.fence==run.fence))

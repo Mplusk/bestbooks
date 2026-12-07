@@ -304,7 +304,7 @@ def valid_quality_predecessor(db,run,source,stage_index,fence,*,require_current,
         return False
 
 
-def valid_first_verifier_before_next_edit(db,run):
+def valid_first_verifier_before_next_edit(db,run,*,return_proof=False):
     """Read-only proof of the first cycle's verifier, never a dispatch permit.
 
     This is the first building block for a later editor cycle. The caller must
@@ -371,7 +371,13 @@ def valid_first_verifier_before_next_edit(db,run):
         c=capture_continuity_after_edit(groups(continuity.fence),portable,revision,x,r,e,before,accepted)
         st=capture_style_after_edit(groups(style.fence),portable,revision,c,x,r,e,before,accepted)
         q=capture_quality_after_edit(groups(quality.fence),portable,revision,st,c,x,r,e,before,accepted)
-        capture_quality_verifier_after_edit(groups(verifier.fence),portable,revision,q,st,c,x,r,e,before,accepted)
+        v=capture_quality_verifier_after_edit(groups(verifier.fence),portable,revision,q,st,c,x,r,e,before,accepted)
+        if return_proof:
+            v['source_fence_history']=specialist_source_guard.archive_snapshot(db,v)
+            specialist_source_guard.verify_archive(v)
+            return {'intent':portable,'revision':revision,'quality':q,'style':st,'continuity':c,
+                    'extractor':x,'regression':r,'editor':e,'original_revision':before,
+                    'accepted_revision':accepted,'verifier':v}
         return True
     except (ValueError,TypeError,KeyError,AttributeError):
         return False
