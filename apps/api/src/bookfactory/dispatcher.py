@@ -217,6 +217,7 @@ def main():
     with ThreadPoolExecutor(max_workers=2) as pool:
         active = {}
         semantic_cursor = None
+        semantic_carry_cursor = None
         while True:
             try:
                 from .campaigns import tick_campaigns
@@ -229,6 +230,8 @@ def main():
                 if semantic_auto_compare.ENABLED:
                     with SessionLocal() as db:
                         semantic_cursor=semantic_auto_compare.tick(db,semantic_cursor)
+                    from . import semantic_auto_carry
+                    semantic_carry_cursor=semantic_auto_carry.tick(SessionLocal,semantic_carry_cursor)
                 dispatch()
                 active = {id: f for id, f in active.items() if not f.done()}
                 with SessionLocal() as db:
