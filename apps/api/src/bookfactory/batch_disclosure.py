@@ -21,9 +21,9 @@ PROVIDERS = {'ollama', 'openai', 'deepseek', 'gigachat'}
 # A worker is not enabled until its actual transport and portable wire history
 # are independently verified; an environment variable cannot bypass this.
 WORKER_AVAILABLE = False
-# Deliberately separate from the worker gate: two checked reviews are not yet
-# permission for the writer to consume previous unaccepted prose. This cannot
-# be enabled by environment configuration and is not connected to dispatch.
+# Deliberately separate from the worker gate: two checked reviews alone are not
+# permission for the writer to consume previous unaccepted prose. The guarded
+# dispatch path exists, but this constant cannot be enabled by configuration.
 CONTEXT_TRANSFER_AVAILABLE = False
 MAX_CONTEXT_SECTIONS = 2
 
@@ -712,8 +712,9 @@ def prepare_limited_context(db, run):
     """Prepare bounded verbatim sections only behind the separate release gate.
 
     Caller must hold the same project/run locks used by inspect_live_evidence.
-    No database mutation or model call occurs here. The returned data is not
-    installed into a Run, sent to a provider, or a publication approval.
+    This function itself does not mutate the database or call a model. The
+    guarded writer may consume its result when both hard-coded gates are enabled;
+    it is not a publication approval.
     """
     if not CONTEXT_TRANSFER_AVAILABLE or not WORKER_AVAILABLE:
         raise ValueError('Передача контекста пакетных черновиков пока недоступна')
