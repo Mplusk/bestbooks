@@ -21,7 +21,7 @@ def test_frozen_orientation_sent_to_both_reviewers_without_mapping(site,monkeypa
     task=started.json()['id']; assert started.json()['candidate_label']==label
     assert started.json()['orientation_source']=='random'
     assert client.post(path+'/semantic-pair',headers={'Idempotency-Key':'blind'},json=body).json()['candidate_label']==label
-    monkeypatch.setattr(semantic_pair_tasks,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(semantic_pair_tasks,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1,managed=False),SimpleNamespace(),b['family']))
     monkeypatch.setattr(semantic_pair_tasks,'require_operation',lambda *args,**kwargs: None)
     monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
     monkeypatch.setattr(lqe_regression,'evaluate_pair',lambda *args,**kwargs:{'status':'PASS'})

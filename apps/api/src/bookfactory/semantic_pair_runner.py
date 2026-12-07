@@ -42,7 +42,7 @@ class Stale(ValueError):
     """The frozen source or authorisation changed; received output stays inert."""
 
 
-def run(before, after, scope, context, reviewers, *, current, prepare, capture, finish, config=None, capture_raw=None, capture_wire=None, blind_label=None):
+def run(before, after, scope, context, reviewers, *, current, prepare, capture, finish, config=None, capture_raw=None, capture_wire=None, blind_label=None, source_guard_version=None):
     """Evaluate exact revisions; use only with a transactional caller.
 
     `reviewers` consists of (frozen_binding, connection) pairs. All callbacks
@@ -59,6 +59,10 @@ def run(before, after, scope, context, reviewers, *, current, prepare, capture, 
         if blind_label not in {'A','B'}:
             raise ValueError('Invalid blind orientation')
         source['blind_label']=blind_label
+    if source_guard_version is not None:
+        if source_guard_version != 'semantic-source-guard-v1':
+            raise ValueError('Unknown semantic source guard')
+        source['source_guard_version']=source_guard_version
     candidate_label=blind_label or 'B'
     if not isinstance(reviewers, (list, tuple)) or len(reviewers) != 2:
         raise ValueError("Two reviewers required")
@@ -140,7 +144,7 @@ def _fact_manifest(request):
 
 
 def _fact_agreement(source,evidence):
-    from .semantic_fact_review import combine
+    from .semantic_fact_review import combine, invalidation_plan
     result=combine(source,evidence[0]['comparison'],evidence[1]['comparison'])
     if all(item.get('record',{}).get('transport')=='provider' for item in evidence):
         # Only the transactional caller may use this result: it requires and
@@ -148,6 +152,7 @@ def _fact_agreement(source,evidence):
         for row in result['items']:
             if row['agreement']=='both_supported_unverified':
                 row['agreement']='supported_by_two_models'
+        result['invalidation_plan']=invalidation_plan(source,result)
     return result
 
 

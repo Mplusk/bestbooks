@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Barrier
 import time
 import pytest
+import sqlalchemy as sa
 from types import SimpleNamespace
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -16,6 +17,8 @@ from semantic_test_identity import permit_test_identities
 
 def build(postgres,monkeypatch):
     permit_test_identities(monkeypatch)
+    # Tests in this module focus on worker fencing; 0073 has separate tests.
+    monkeypatch.setattr(semantic_pair_tasks,'fact_review_barrier_supported',lambda db:True)
     app=FastAPI(); app.include_router(literature.router,prefix='/api/v1'); app.include_router(semantic_pair_tasks.router,prefix='/api/v1')
     def override():
         with postgres() as db: yield db
@@ -246,4 +249,60 @@ def test_semantic_fact_unknown_blocks_settings_until_attested(postgres,monkeypat
     with postgres.begin() as db:
         providers.lock_model_configuration(db)
         assert db.get(semantic_pair_tasks.SemanticPairTask,task_id).status=='unknown_remote_outcome'
+    client.close()
+
+
+def test_guarded_blind_dispatch_blocks_source_and_settings(postgres,monkeypatch):
+    from fastapi import HTTPException
+    from bookfactory import providers
+    from test_semantic_source_guard_postgres import install
+    install(postgres,monkeypatch)
+    client,path,scene,task=build(postgres,monkeypatch)
+    entered,release=Event(),Event(); calls=[]
+    def fake(binding,conn,role,source,instructions,previous,configuration):
+        calls.append(binding['model'])
+        if len(calls)==1:
+            entered.set(); assert release.wait(10)
+        return {'role':role,'status':'succeeded','provider':binding['provider'],'model':binding['model'],
+                'actual_model':binding['model'],'transport':'test','output':{},
+                **semantic_pair_runner._manifest(source,configuration)}
+    monkeypatch.setattr(jobs,'call',fake)
+    with ThreadPoolExecutor(1) as pool:
+        worker=pool.submit(semantic_pair_tasks.execute,task)
+        try:
+            assert entered.wait(10)
+            with postgres() as db:
+                with pytest.raises(HTTPException) as blocked:
+                    providers.disable('not-used',db)
+                assert blocked.value.status_code==409
+            with postgres.begin() as db:
+                with pytest.raises(sa.exc.DBAPIError,match='Semantic source guard active'):
+                    with db.begin_nested():
+                        db.execute(sa.text("UPDATE literature_scenes SET title='blocked' WHERE id=:id"),{'id':scene['id']})
+        finally:
+            release.set()
+        worker.result(timeout=15)
+    result=client.get(path+'/semantic-pair/'+task).json()
+    assert calls==['one','two'] and result['status']=='succeeded'
+    assert all(item['record']['transport']=='test' for item in result['attempts'])
+    client.close()
+
+
+def test_historical_blind_unknown_does_not_lock_configuration(postgres,monkeypatch):
+    import copy
+    from bookfactory import providers
+    from test_semantic_source_guard_postgres import install
+    install(postgres,monkeypatch)
+    client,_path,scene,task=build(postgres,monkeypatch)
+    with postgres.begin() as db:
+        current=db.get(semantic_pair_tasks.SemanticPairTask,task)
+        snapshot=copy.deepcopy(current.snapshot); snapshot.pop('source_guard_version')
+        old=semantic_pair_tasks.SemanticPairTask(id=literature.uid(),project_id=current.project_id,scene_id=current.scene_id,
+            request_key='historical',body_hash=current.body_hash,status='unknown_remote_outcome',snapshot=snapshot,
+            routes=current.routes,configuration=current.configuration,attempts=[],result=None,error='unknown_remote_outcome',
+            created_at=1,due=0,lease=0,fence=1)
+        db.add(old)
+    with postgres.begin() as db:
+        providers.lock_model_configuration(db)
+        db.execute(sa.text("UPDATE literature_scenes SET title='allowed' WHERE id=:id"),{'id':scene['id']})
     client.close()

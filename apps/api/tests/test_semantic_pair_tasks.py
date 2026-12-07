@@ -9,6 +9,8 @@ from semantic_test_identity import permit_test_identities
 def ready(site,monkeypatch):
     # Most fixtures below use a fixed B comparison; dedicated tests exercise A/B.
     monkeypatch.setattr(taskmod,'secrets',SimpleNamespace(choice=lambda _choices:'B'))
+    # Synthetic SQLite tests exercise the pipeline, not the PostgreSQL guard.
+    monkeypatch.setattr(taskmod,'fact_review_barrier_supported',lambda db:True)
     client,mailbox,factory=site
     login(client,mailbox)
     project=client.post(P+'/projects',json={'title':'Мир'}).json()['id']
@@ -37,11 +39,51 @@ def test_private_idempotent_task_and_no_google_calls(site,monkeypatch):
     assert client.get(path+'/semantic-pair/'+data['id']).json()['attempts']==[]
 
 
+def test_legacy_queued_without_guard_is_not_sent(site,monkeypatch):
+    import copy
+    from bookfactory import literature
+    client,factory,path,body,routes=ready(site,monkeypatch)
+    new=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'new-protected'},json=body).json()['id']
+    with factory.begin() as db:
+        protected=db.get(taskmod.SemanticPairTask,new)
+        snapshot=copy.deepcopy(protected.snapshot); snapshot.pop('source_guard_version')
+        protected.status='failed'
+        old=taskmod.SemanticPairTask(id=literature.uid(),project_id=protected.project_id,scene_id=protected.scene_id,
+            request_key='old-unprotected',body_hash=protected.body_hash,status='queued',snapshot=snapshot,
+            routes=protected.routes,configuration=protected.configuration,attempts=[],result=None,error=None,
+            created_at=1,due=0,lease=0,fence=0)
+        db.add(old); old_id=old.id
+    monkeypatch.setattr(jobs,'call',lambda *_a,**_k:pytest.fail('Unprotected task must not be sent'))
+    taskmod.execute(old_id)
+    with factory() as db:
+        old=db.get(taskmod.SemanticPairTask,old_id)
+        assert old.status=='stale' and old.attempts==[] and 'защиты источника' in old.error
+    with factory.begin() as db: db.get(taskmod.SemanticPairTask,old_id).fence=1
+    assert client.post(path+'/semantic-pair',headers={'Idempotency-Key':'unsafe-new'},json=body).status_code==409
+    with factory.begin() as db: db.get(taskmod.SemanticPairTask,old_id).fence=0
+    replacement=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'explicit-new'},json=body)
+    assert replacement.status_code==202 and replacement.json()['id']!=old_id
+    with factory() as db:
+        created=db.get(taskmod.SemanticPairTask,replacement.json()['id'])
+        assert created.snapshot['source_guard_version']=='semantic-source-guard-v1'
+
+
+def test_guarded_blind_comparison_refuses_managed_credentials(site,monkeypatch):
+    client,_factory,path,body,_=ready(site,monkeypatch)
+    task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'managed'},json=body).json()['id']
+    monkeypatch.setattr(taskmod,'get_binding',lambda _db,b:(SimpleNamespace(provider=b['provider'],generation=1,managed=True),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'require_operation',lambda *_a,**_k:None)
+    monkeypatch.setattr(jobs,'call',lambda *_a,**_k:pytest.fail('Managed credential must not be sent'))
+    taskmod.execute(task)
+    result=client.get(path+'/semantic-pair/'+task).json()
+    assert result['status']=='failed' and result['attempts']==[]
+
+
 def test_synthetic_two_calls_reserve_and_store_once(site,monkeypatch):
     permit_test_identities(monkeypatch)
     client,factory,path,body,routes=ready(site,monkeypatch)
     task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'key'},json=body).json()['id']
-    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1,managed=False),SimpleNamespace(),b['family']))
     monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
     monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
     monkeypatch.setattr(lqe_regression,'evaluate_pair',lambda *args,**kwargs:{'status':'PASS'})
@@ -63,7 +105,7 @@ def test_synthetic_two_calls_reserve_and_store_once(site,monkeypatch):
 def test_unknown_after_reserved_attempt_is_not_replayed(site,monkeypatch):
     client,factory,path,body,routes=ready(site,monkeypatch)
     task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'key'},json=body).json()['id']
-    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1,managed=False),SimpleNamespace(),b['family']))
     monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
     monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
     calls=[]
@@ -84,7 +126,7 @@ def test_invalid_json_is_captured_before_parsing_and_survives_archive(site, monk
 
     client,factory,path,body,routes=ready(site,monkeypatch)
     task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'raw'},json=body).json()['id']
-    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1,managed=False),SimpleNamespace(),b['family']))
     monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
     monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
     monkeypatch.setattr(capabilities,'generation_limits',lambda *args,**kwargs:(64000,8000))
@@ -137,7 +179,7 @@ def test_real_call_preserves_raw_alongside_verified_synthetic_records(site, monk
     permit_test_identities(monkeypatch)
     client,factory,path,body,routes=ready(site,monkeypatch)
     task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'raw-success'},json=body).json()['id']
-    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1,managed=False),SimpleNamespace(),b['family']))
     monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
     monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
     monkeypatch.setattr(capabilities,'generation_limits',lambda *args,**kwargs:(64000,8000))
@@ -167,7 +209,7 @@ def test_late_raw_is_saved_without_acceptance_or_retry(site, monkeypatch):
 
     client,factory,path,body,routes=ready(site,monkeypatch)
     task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'raw-late'},json=body).json()['id']
-    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1,managed=False),SimpleNamespace(),b['family']))
     monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
     monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
     monkeypatch.setattr(capabilities,'generation_limits',lambda *args,**kwargs:(64000,8000))
@@ -202,7 +244,7 @@ def test_real_ollama_adapter_receipts_before_rejection(site, monkeypatch, bad):
     # Actual OpenAI-compatible adapters require this family; no provider is contacted.
     for route in routes.values(): route.update(family='chatCompletions',input_limit=64000)
     task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'adapter-raw'},json=body).json()['id']
-    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1,managed=False),SimpleNamespace(),b['family']))
     monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
     monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
     monkeypatch.setattr(capabilities,'generation_limits',lambda *args,**kwargs:(64000,8000))
@@ -265,7 +307,7 @@ def test_corrupt_raw_cannot_become_successful_semantic_result(site,monkeypatch,b
     client,factory,path,body,routes=ready(site,monkeypatch)
     for route in routes.values(): route.update(family='chatCompletions',input_limit=64000)
     task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'raw-tamper'},json=body).json()['id']
-    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1,managed=False),SimpleNamespace(),b['family']))
     monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
     monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
     monkeypatch.setattr(capabilities,'generation_limits',lambda *args,**kwargs:(64000,8000))
@@ -310,7 +352,7 @@ def test_context_overflow_is_known_not_sent_and_retry_needs_new_limits(site,monk
     first=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'overflow'},json=body)
     assert first.status_code==202,first.text
     task=first.json()['id']
-    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1,managed=False),SimpleNamespace(),b['family']))
     monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
     monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
     monkeypatch.setattr(capabilities,'generation_limits',lambda *args,**kwargs:(context_cap,1000))
@@ -350,7 +392,7 @@ def test_same_error_after_http_is_not_misclassified_as_not_sent(site,monkeypatch
     client,factory,path,body,routes=ready(site,monkeypatch)
     for route in routes.values(): route.update(family='chatCompletions',input_limit=64000)
     task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'spoof'},json=body).json()['id']
-    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1,managed=False),SimpleNamespace(),b['family']))
     monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
     monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
     monkeypatch.setattr(capabilities,'generation_limits',lambda *args,**kwargs:(64000,1000))
@@ -372,7 +414,7 @@ def test_same_error_after_http_is_not_misclassified_as_not_sent(site,monkeypatch
 def test_late_answer_after_fence_loss_is_inert_and_does_not_clear_unknown(site,monkeypatch):
     client,factory,path,body,routes=ready(site,monkeypatch)
     task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'key'},json=body).json()['id']
-    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1,managed=False),SimpleNamespace(),b['family']))
     monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
     monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
     calls=[]
@@ -399,7 +441,7 @@ def test_stale_revision_before_worker_does_not_call_model(site,monkeypatch):
     client,factory,path,body,routes=ready(site,monkeypatch)
     task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'key'},json=body).json()['id']
     assert client.put(path,json={'text':'Новое изменение.','expected_revision_id':body['after_revision_id']}).status_code==200
-    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1,managed=False),SimpleNamespace(),b['family']))
     monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
     monkeypatch.setattr(jobs,'call',lambda *args,**kwargs: pytest.fail('must not call model'))
     taskmod.execute(task)
@@ -447,7 +489,7 @@ def test_new_key_returns_successful_same_pair_without_new_task(site,monkeypatch)
 def test_received_answer_is_preserved_inert_if_revision_changes_during_call(site,monkeypatch):
     client,factory,path,body,routes=ready(site,monkeypatch)
     task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'key'},json=body).json()['id']
-    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1,managed=False),SimpleNamespace(),b['family']))
     monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
     monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
     calls=[]
@@ -473,7 +515,7 @@ def test_unexpected_actual_model_without_resolved_alias_is_rejected(site,monkeyp
     permit_test_identities(monkeypatch)
     client,factory,path,body,routes=ready(site,monkeypatch)
     task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'key'},json=body).json()['id']
-    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1,managed=False),SimpleNamespace(),b['family']))
     monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
     monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
     calls=[]
@@ -499,7 +541,7 @@ def test_project_must_remain_active_before_each_delivery(site,monkeypatch,when):
     def archive():
         with factory.begin() as db: db.get(literature.Project,project_id).status='archived'
     if when=='before': archive()
-    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1,managed=False),SimpleNamespace(),b['family']))
     monkeypatch.setattr(taskmod,'require_operation',lambda *args,**kwargs: None)
     monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs: __import__('contextlib').nullcontext())
     calls=[]
