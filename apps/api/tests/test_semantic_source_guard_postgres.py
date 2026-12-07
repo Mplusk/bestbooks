@@ -190,6 +190,31 @@ def test_ordinary_http_archive_restore_branch_and_jobs_with_triggers(postgres,mo
             assert result.status_code==200,result.text
 
 
+def test_http_edit_and_archive_return_safe_busy_message(postgres,monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy.exc import DBAPIError
+    from bookfactory.db import get_db
+    from bookfactory.main import semantic_source_write_error
+    install(postgres,monkeypatch); ids,_=seed(postgres)
+    with postgres.begin() as db:
+        db.add(semantic_pair_tasks.SemanticPairTask(id=str(uuid4()),project_id=ids[0][0],scene_id=ids[0][2],
+            request_key='http-guard',body_hash='hash',status='running',
+            snapshot={'project_id':ids[0][0],'scene_id':ids[0][2],'fact_review_source':{}},routes={},configuration={},
+            attempts=[],result=None,error=None,created_at=1,due=0,lease=99,fence=1))
+    app=FastAPI(); app.include_router(literature.router,prefix='/api/v1')
+    app.add_exception_handler(DBAPIError,semantic_source_write_error)
+    def override():
+        with postgres() as db: yield db
+    app.dependency_overrides[get_db]=override
+    with TestClient(app) as client:
+        base='/api/v1/projects/'+ids[0][0]
+        for result in (client.patch(base,json={'title':'Изменение'}),client.post(base+'/archive')):
+            assert result.status_code==409,result.text
+            assert 'проверки фактов' in result.json()['detail']
+            assert 'semantic_source_write_guard' not in result.text
+
+
 def test_ordinary_writers_on_different_projects_do_not_block(postgres,monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
