@@ -131,8 +131,8 @@ def execute(task_id):
 
 
 def expire(db,now):
-    """Never retry a worker whose lease expired; require separate recovery."""
-    if not journal.ENABLED or not runner.ENABLED: return
+    """Keep old in-flight deliveries fenced even after the feature is disabled."""
+    if not journal.installed(db,require_enabled=False): return
     for task in db.scalars(select(journal.StyleConfirmationTask).where(
         journal.StyleConfirmationTask.status=='running',journal.StyleConfirmationTask.lease<now)
         .with_for_update(skip_locked=True)):

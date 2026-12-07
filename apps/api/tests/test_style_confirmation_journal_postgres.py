@@ -88,6 +88,22 @@ def test_claim_cannot_race_with_existing_source_write(postgres,monkeypatch):
         assert db.get(journal.StyleConfirmationTask,task_id).status=='queued'
 
 
+def test_expired_delivery_stays_fenced_when_feature_is_disabled(postgres,monkeypatch):
+    from bookfactory import style_confirmation_worker as worker, style_confirmation_runner as runner
+    install(postgres,monkeypatch); ids,run=seed(postgres)
+    with postgres.begin() as db:
+        obj=task(db,ids[0][0],ids[0][2],run); task_id=obj.id
+        obj.status='running'; obj.fence=1; obj.lease=5
+    monkeypatch.setattr(journal,'ENABLED',False); monkeypatch.setattr(runner,'ENABLED',False)
+    with postgres.begin() as db:
+        worker.expire(db,10)
+        assert db.get(journal.StyleConfirmationTask,task_id).status=='unknown_remote_outcome'
+    with postgres.begin() as db:
+        with pytest.raises(sa.exc.DBAPIError,match='guard active'):
+            with db.begin_nested():
+                db.execute(sa.text("UPDATE literature_projects SET title='blocked' WHERE id=:id"),{'id':ids[0][0]})
+
+
 def test_synthetic_worker_persists_ordered_receipts_once(postgres,monkeypatch):
     import json
     from types import SimpleNamespace
