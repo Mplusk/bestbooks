@@ -619,3 +619,66 @@ def different_second_cycle_editors(db,run,identity):
     actual=[row.data.get('record',{}).get('actual_model') if isinstance(row.data,dict) else None for row in rows]
     return all(isinstance(model,str) and model.strip() and not quality_identity_overlap({'model':model},identity)
                for model in actual)
+
+
+def valid_second_continuity_predecessor(db,run,*,active_fence=None,provisional_scope=False,allow_result=False,return_proof=False):
+    """Prove the second continuity review and its unchanged validation before style."""
+    from types import SimpleNamespace
+    from . import scene_writer_provenance, specialist_source_guard
+    from .portable_scene_stage import capture_continuity_after_second_edit
+    try:
+        if (allow_result and active_fence is not None and isinstance(run.steps,list)
+            and type(run.stage) is int and len(run.steps)==run.stage+1):
+            record=run.steps[-1]
+            if (not isinstance(record,dict) or record.get('role')!='style_reviewer'
+                or record.get('stage_index')!=run.stage or record.get('status')!='succeeded'): return False
+            names=('id','kind','project_id','scene_id','body_hash','status','error','fence','source','routing','stage')
+            run=SimpleNamespace(**{key:getattr(run,key) for key in names},steps=run.steps[:-1])
+        sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
+        if (run.error is not None or run.status not in ({'running','pause_requested'} if active_fence is not None else {'queued','paused_user'})
+            or active_fence is not None and (type(active_fence) is not int or active_fence!=run.fence)
+            or not isinstance(sequence,list) or type(run.stage) is not int or run.stage<1 or run.stage>=len(sequence)
+            or sequence[run.stage]!='style_reviewer' or sequence[run.stage-1]!='continuity_reviewer'
+            or not isinstance(run.steps,list) or len(run.steps)!=run.stage): return False
+        current=run.steps[-1]
+        if (not isinstance(current,dict) or current.get('role')!='continuity_reviewer' or current.get('status')!='succeeded'
+            or current.get('stage_index')!=run.stage-1): return False
+        rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+            scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
+        found=[row for row in rows if row.kind=='review_result' and isinstance(row.data,dict)
+               and row.data.get('method')=='scene-continuity-result-v1' and row.project_id==run.project_id
+               and row.data.get('record')==current]
+        if len(found)!=1 or type(found[0].fence) is not int or found[0].fence>run.fence: return False
+        result=found[0]; previous_fence=result.fence
+        names=('id','kind','project_id','scene_id','body_hash','error','source','routing')
+        previous=SimpleNamespace(**{key:getattr(run,key) for key in names},status='running',
+                                 stage=run.stage-1,fence=previous_fence,steps=run.steps[:-1])
+        evidence=valid_second_extraction_predecessor(db,previous,active_fence=previous_fence,
+                                                      provisional_scope=provisional_scope,return_proof=True)
+        if not isinstance(evidence,dict): return False
+        group=[row for row in rows if row.fence==previous_fence]
+        receipts=[row for row in group if row.kind=='receipt']
+        if len(receipts)!=1 or not scene_writer_provenance.provider_receipt(receipts[0].data.get('response')): return False
+        earlier=evidence['previous']
+        bundle=capture_continuity_after_second_edit(group,earlier['revision'],evidence['extractor'],earlier['original'],earlier['prior'])
+        bundle['source_fence_history']=specialist_source_guard.archive_snapshot(db,bundle)
+        specialist_source_guard.verify_archive(bundle)
+        if not isinstance(bundle.get('source_fence_history'),dict) or bundle['source_fence_history'].get('status')!='completed':
+            return False
+        saved=result.data.get('validation')
+        fields=('id','project_id','scene_id','revision_id','status','coverage','issues')
+        if not isinstance(saved,dict) or not isinstance(saved.get('id'),str): return False
+        if any(isinstance(item,literature.Validation) and item.id==saved['id']
+               for collection in (db.dirty,db.new,db.deleted) for item in collection): return False
+        with db.no_autoflush:
+            validation=db.scalar(select(literature.Validation).where(literature.Validation.id==saved['id'])
+                                 .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        if not validation or any(getattr(validation,key)!=saved.get(key) for key in fields): return False
+        starts=[row for row in rows if row.kind=='start' and isinstance(row.data,dict)
+                and row.data.get('stage_index')==run.stage]
+        if active_fence is None:
+            if starts: return False
+        elif len(starts)>1 or starts and starts[0].fence!=active_fence: return False
+        return {'previous':evidence,'continuity':bundle} if return_proof else True
+    except (HTTPException,ValueError,TypeError,KeyError,AttributeError):
+        return False
