@@ -3,6 +3,7 @@ on:
   push:
     branches-ignore:
       - deploy-ready
+      - codex/executable-scene-dag
   pull_request:
   workflow_dispatch:
 permissions:
