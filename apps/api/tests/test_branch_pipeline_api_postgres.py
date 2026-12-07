@@ -218,6 +218,10 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             with factory() as db:
                 current = db.get(jobs.Run, run_id)
                 assert current.stage == expected_stage, (current.status, current.error, current.stage, calls)
+                if expected_stage == 6:
+                    result = next(s for s in current.steps if s.get('role') == 'quality')
+                    assert result['reviewer_role'] == 'literary_critic'
+                    assert result['actual_model'] == 'kimi-k3.1-pro' and result['transport'] == 'test'
         archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
         assert archive.status_code == 200, archive.text
         from bookfactory.archive_full import Archive
@@ -247,10 +251,18 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                             and step.get('model') == route.get('model')
                             and step.get('actual_model') == route.get('resolved_model')) else None
         monkeypatch.setattr(literature, 'scene_step_identity', synthetic_identity)
+        monkeypatch.setattr(literature, 'distinct_scene_reviewers',
+                            lambda a, b: a.get('transport') == b.get('transport') == 'test'
+                            and a.get('actual_model') != b.get('actual_model'))
         assert portable_batch_pipeline.verify(frozen, project, revisions, archived.history)
         without_confirmation = [h for h in archived.history if h.kind != 'style_confirmation']
         with pytest.raises(ValueError):
             portable_batch_pipeline.verify(frozen, project, revisions, without_confirmation)
+        damaged = copy.deepcopy(archived.history)
+        confirmation = next(h.data['archived_style_confirmation'] for h in damaged if h.kind == 'style_confirmation')
+        next(e for e in confirmation['entries'] if e['kind'] == 'raw')['data']['actual_model'] = 'tampered'
+        with pytest.raises(ValueError):
+            portable_batch_pipeline.verify(frozen, project, revisions, damaged)
         return
     if scenario in ('guided', 'semi_auto'):
         return  # The intentionally paused campaign has no completed warning archive yet.

@@ -203,6 +203,28 @@ def quality_identity_overlap(first, second):
     return bool(names(first) & names(second))
 
 
+def verified_terminal_quality_route(routing, record):
+    """Match a terminal-only branch quality result to its frozen critic route.
+
+    This verifies identity only; it does not convert test transport into evidence.
+    The caller must separately authenticate the immutable intent and receipt.
+    """
+    try:
+        bindings = routing['bindings']
+        critic = bindings['literary_critic']
+        actual = record.get('actual_model')
+        resolved = critic.get('resolved_model')
+        name = lambda value: value.strip().casefold().removeprefix('models/') if isinstance(value, str) else ''
+        return bool(routing.get('scene_branch_pipeline') and not specialists.passes(bindings)
+            and specialists.terminal(bindings) == 'literary_critic' and bindings.get('quality') == critic
+            and isinstance(critic, dict) and critic.get('provider') == record.get('provider')
+            and critic.get('model') == record.get('model') and name(actual) and name(actual) == name(resolved)
+            and all(isinstance(bindings.get(role), dict) and not quality_identity_overlap(bindings[role], {'model': actual})
+                    for role in ('writer', 'style_reviewer')))
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
 def recent_verified_reviews(db, run):
     """Use reused findings only after revalidating their materialised origin."""
     from .review_reuse import valid_materialized
@@ -4162,6 +4184,13 @@ def execute(id):
                                         record["reviewer_role"] = specialists.terminal(r.routing["bindings"])
                                         record["specialist_hashes"] = [literature.manifest_hash(s) for s in prior]
                                         record["output"] = specialists.combine(text, record["output"], prior, policy)
+                                    elif (r.routing.get('scene_branch_pipeline') and not specialists.passes(r.routing['bindings'])
+                                          and specialists.terminal(r.routing['bindings']) == 'literary_critic'):
+                                        # A terminal-only route has no specialist passes, but its
+                                        # quality result still belongs to the explicitly assigned critic.
+                                        if not verified_terminal_quality_route(r.routing, record):
+                                            raise HTTPException(409, 'CHECKPOINT_INTEGRITY')
+                                        record['reviewer_role'] = 'literary_critic'
                                     record["quality"] = lqe_quality.assess(text, record["output"], policy)
                                     resumed_writer=(resume_row is not None and isinstance(resume_row.intent,dict)
                                                     and resume_row.intent.get('version')=='writer-resume-v1')
