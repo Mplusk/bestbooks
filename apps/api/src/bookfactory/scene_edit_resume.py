@@ -69,7 +69,8 @@ def _valid_second_resume(db,run,stages,*,reconstruct=True):
         routing=run.routing if isinstance(run.routing,dict) else {}
         expected_sequence=(NEXT_SEQUENCE[:run.stage+1] if type(run.stage) is int and run.stage in {15,16,17}
                            else NEXT_SEQUENCE)
-        if (not scene_editor_resume.ENABLED or not scene_editor_resume.NEXT_AVAILABLE or not scene_edit_provenance.ENABLED
+        if (not scene_editor_resume.ENABLED or not scene_editor_resume.NEXT_AVAILABLE
+            or not scene_editor_resume.next_scope_matches(run.project_id) or not scene_edit_provenance.ENABLED
             or not scene_stage_evidence.ENABLED or not scene_writer_provenance.ENABLED
             or not specialist_source_guard.installed(db) or run.kind!='write' or run.status not in {'paused_user','queued'}
             or run.error is not None or type(run.stage) is not int or run.stage not in stages
@@ -115,7 +116,7 @@ def _valid_second_resume(db,run,stages,*,reconstruct=True):
         try:
             body=jobs.TaskInput(project_id=run.project_id,scene_id=run.scene_id,kind='write',
                                 instructions=run.instructions,scene_pipeline=scene_pipeline_intent.METHOD)
-            scratch=jobs.start(db,body,key='inplace-next-style-'+literature.uid(),retry_of=run.id,commit=False)
+            scratch=jobs.start(db,body,key='inplace-second-edit-'+literature.uid(),retry_of=run.id,commit=False)
             rebuilt=copy.deepcopy(scratch.routing); source=copy.deepcopy(scratch.source)
         finally:
             savepoint.rollback()

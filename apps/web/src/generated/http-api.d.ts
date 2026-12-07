@@ -3917,6 +3917,8 @@ export interface components {
             };
             /** Book Id */
             book_id?: string | null;
+            /** Disabled Specialists */
+            disabled_specialists?: string[];
             /**
              * Preset
              * @enum {string}

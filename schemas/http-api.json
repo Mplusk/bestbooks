@@ -3218,6 +3218,14 @@
             ],
             "title": "Book Id"
           },
+          "disabled_specialists": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "title": "Disabled Specialists",
+            "type": "array"
+          },
           "preset": {
             "enum": [
               "openai",
