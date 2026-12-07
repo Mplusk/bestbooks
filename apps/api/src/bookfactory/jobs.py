@@ -2402,7 +2402,7 @@ def extractor_retry_quotes(configuration):
     return configuration.get("prompts", {}).get("retry_extraction_quotes", [])
 
 
-def extractor_payload(source, instructions, retry_quotes=(), *, quote_selection=False):
+def extractor_payload(source, instructions, retry_quotes=(), *, quote_selection=False, basis_method=None):
     # Extraction describes the text, not the current canon.  Names are hints,
     # and later independent reviewers see the complete current world.
     model_source = {
@@ -2430,12 +2430,13 @@ def extractor_payload(source, instructions, retry_quotes=(), *, quote_selection=
     # Inference provenance requires the IDs of knowledge/clue events visible to
     # this scene. Changes to these entries change the actual extractor payload,
     # and therefore invalidate any attempted reuse.
-    knowledge = [
-        item for item in source.get("world", {}).get("states", [])
-        if item.get("predicate") in {"knows", "holds_clue", "inferred"}
-    ]
-    if knowledge:
+    from . import extraction_basis
+
+    knowledge = extraction_basis.visible_events(source)
+    if knowledge or basis_method == extraction_basis.METHOD:
         payload_data["доступные_основания_знания"] = knowledge
+    if basis_method == extraction_basis.METHOD:
+        payload_data["правило_оснований_знания"] = extraction_basis.INSTRUCTION
     if source.get("extractor_entity_hints"):
         payload_data["имена_для_извлечения"] = source["extractor_entity_hints"]
         payload_data["примечание_к_именам"] = (
@@ -2475,12 +2476,20 @@ def extractor_configuration(configuration):
         "extractor_template": prompts.get("base_templates", PROMPTS)["extractor"],
         "extractor_instruction": prompts.get("values", {}).get("extractor", ""),
         "extraction_schema": configuration.get("output_schemas", {}).get("Extraction") or strict_schema(Extraction),
+        "extraction_basis_method": configuration.get("extraction_basis_method"),
     }
 
 
 def extractor_quote_selection(configuration):
     schema = configuration.get("output_schemas", {}).get("Extraction") or strict_schema(Extraction)
     return "source_quote_id" in schema.get("$defs", {}).get("Assertion", {}).get("properties", {})
+
+
+def extractor_schema(source, configuration):
+    from . import extraction_basis
+
+    schema = configuration.get('output_schemas', {}).get('Extraction') or strict_schema(Extraction)
+    return extraction_basis.restrict(schema, source, configuration)
 
 
 def reusable_source_status(original):
@@ -2525,8 +2534,11 @@ def _reusable_extraction(db, original, current, *, allow_story_event):
         return None
     configuration = current.routing.get("configuration", {})
     selection = extractor_quote_selection(configuration)
-    payload = extractor_payload(original.source, original.instructions, extractor_retry_quotes(original.routing.get("configuration", {})), quote_selection=selection)
-    if payload != extractor_payload(current.source, current.instructions, extractor_retry_quotes(configuration), quote_selection=selection):
+    basis_method = configuration.get('extraction_basis_method')
+    payload = extractor_payload(original.source, original.instructions, extractor_retry_quotes(original.routing.get("configuration", {})),
+                                quote_selection=selection, basis_method=basis_method)
+    if payload != extractor_payload(current.source, current.instructions, extractor_retry_quotes(configuration),
+                                    quote_selection=selection, basis_method=basis_method):
         return None
     steps = [s for s in original.steps if s.get("role") == "extractor" and s.get("status") == "succeeded"]
     if len(steps) != 1:
@@ -2537,7 +2549,7 @@ def _reusable_extraction(db, original, current, *, allow_story_event):
     system_prompt = prompts.get("base_instruction", EDITORIAL_INSTRUCTION)
     system_prompt += prompts.get("base_templates", PROMPTS)["extractor"]
     system_prompt += "\n" + prompts.get("values", {}).get("extractor", "")
-    schema = configuration.get("output_schemas", {}).get("Extraction") or strict_schema(Extraction)
+    schema = extractor_schema(current.source, configuration)
     facts = step.get("output", {}).get("facts")
     evidence = step.get("extraction", {})
     # Story-event archival proof currently binds an actual extractor step to
@@ -2568,13 +2580,16 @@ def _reusable_extraction(db, original, current, *, allow_story_event):
     if not verify(current.source.get("text", ""), step):
         return None
     from .assertion_anchors import extraction_fingerprint
+    from .extraction_basis import allowed_ids
 
     revision = db.get(literature.Revision, current.source["scene_revision_id"])
     if not revision or revision.scene_id != current.scene_id:
         return None
+    basis_ids = allowed_ids(current.source, configuration)
     for fact_id, output in zip(evidence["ids"], facts):
         fact = db.get(literature.Fact, fact_id)
         if (not fact or fact.project_id != current.project_id or not isinstance(output, dict)
+            or basis_ids is not None and fact.basis_event_id is not None and fact.basis_event_id not in basis_ids
             or any(output.get(k) != getattr(fact, k) for k in (
                 "subject", "predicate", "value", "quote", "modality", "holder", "basis_event_id"
             ))):
@@ -2759,7 +2774,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
             payload_data["принятые_образцы_голоса"] = examples
     payload = (
         extractor_payload(source, instructions, extractor_retry_quotes(configuration),
-                          quote_selection=extractor_quote_selection(configuration))
+                          quote_selection=extractor_quote_selection(configuration),
+                          basis_method=configuration.get('extraction_basis_method'))
         if role == "extractor" else json.dumps(payload_data, ensure_ascii=False,
             **({"separators": (",", ":")} if role == "writer" and "writer_context" in source else {}))
     )
@@ -2782,7 +2798,10 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     )
     schema = None
     if cls:
-        schema = configuration.get("output_schemas", {}).get(cls.__name__) or strict_schema(cls)
+        if role == 'extractor':
+            schema = extractor_schema(source, configuration)
+        else:
+            schema = configuration.get("output_schemas", {}).get(cls.__name__) or strict_schema(cls)
         if role == 'style_confirmation':
             schema=strict_schema(cls)
         if fact_review:
@@ -4512,8 +4531,12 @@ def execute(id):
                             except (ValueError,TypeError,KeyError,AttributeError) as exc:
                                 raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
                     elif role == "extractor":
+                        from .extraction_basis import allowed_ids
+
+                        basis_ids = allowed_ids(r.source, r.routing.get('configuration', {}))
                         checked = literature.save_ai_extractions(
-                            db, r.project_id, r.scene_id, rev, record["output"]["facts"], branch_id
+                            db, r.project_id, r.scene_id, rev, record["output"]["facts"], branch_id,
+                            visible_basis_event_ids=basis_ids,
                         )
                         record["extraction"] = checked
                         r.steps = [*r.steps[:-1], dict(record)]
@@ -4525,7 +4548,9 @@ def execute(id):
                         if checked.get("rejected"):
                             r.status, r.error = (
                                 "paused_review",
-                                "Не удалось подтвердить одну или несколько цитат",
+                                ('Извлечение указало недоступное основание знания'
+                                 if any(item['reason']=='UNKNOWN_KNOWLEDGE_SOURCE' for item in checked['rejected'])
+                                 else 'Часть предложений извлечения не прошла проверку доказательств'),
                             )
                             log(db, r)
                             return

@@ -47,6 +47,19 @@ def test_dynamic_sequence_and_unindexed_final_validation_are_shown_honestly():
     assert graph['future_branches_known'] is False
 
 
+def test_current_stage_retains_provider_metadata_when_its_result_requires_review():
+    value = run()
+    value.stage = 0
+    value.steps[0] = {'stage_index': 0, 'role': 'extractor', 'status': 'succeeded',
+                      'transport': 'provider', 'provider': 'ollama', 'actual_model': 'fixture'}
+    stage = describe(value)['stages'][0]
+    assert stage['state'] == 'paused'
+    assert stage['result'] == {'source':'recorded','origin_run_id':None,'transport':'provider',
+                               'provider':'ollama','actual_model':'fixture'}
+    value.error = 'unknown_remote_outcome'
+    assert describe(value)['stages'][0]['result'] is None
+
+
 def test_final_validation_never_gains_a_guessed_predecessor():
     value = run(); value.steps = [{'role':'final_validate', 'status':'PASS', 'output':{}}]
     graph = describe(value)['execution_graph']

@@ -86,7 +86,9 @@ def describe(run):
             state = "unknown"
 
         result = None
-        if state == "recorded" and last:
+        review_required = (state == 'paused' and run.status == 'paused_review' and last
+                           and last.get('status') in {'succeeded', 'provisional'})
+        if (state == "recorded" or review_required) and last:
             transport = last.get("transport") if last.get("transport") in {"provider", "test", "local"} else "unknown"
             provider = last.get("provider") if last.get("provider") in _PROVIDERS else None
             result = {"source": "reused" if last["status"] == "reused" else "recorded",

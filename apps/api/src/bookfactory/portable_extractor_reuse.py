@@ -73,12 +73,13 @@ def verify(bundle, project_id, revision):
         if not jobs.reusable_extractor_identity(origin,record):
             raise ValueError('Модель извлечения не подтверждена')
         selection = jobs.extractor_quote_selection(conf)
-        payload = jobs.extractor_payload(source,bundle['instructions'],jobs.extractor_retry_quotes(conf),quote_selection=selection)
+        payload = jobs.extractor_payload(source,bundle['instructions'],jobs.extractor_retry_quotes(conf),
+                                         quote_selection=selection, basis_method=conf.get('extraction_basis_method'))
         prompts=conf.get('prompts',{})
         prompt=prompts.get('base_instruction',jobs.EDITORIAL_INSTRUCTION)
         prompt+=prompts.get('base_templates',jobs.PROMPTS)['extractor']
         prompt+='\n'+prompts.get('values',{}).get('extractor','')
-        schema=conf.get('output_schemas',{}).get('Extraction') or jobs.strict_schema(jobs.Extraction)
+        schema=jobs.extractor_schema(source,conf)
         if (record.get('role') != 'extractor' or record.get('status') != 'succeeded'
             or record.get('extractor_input_version') != (2 if selection else 1)
             or record.get('fallback_index') is not None or record.get('target_revision_id') != revision.id
@@ -96,9 +97,13 @@ def verify(bundle, project_id, revision):
             or extraction.get('rejected') or len(ids) != len(output) or len(ids) != len(facts)
             or len(set(ids)) != len(ids)):
             raise ValueError('Утверждения повторного извлечения неполные')
+        from .extraction_basis import allowed_ids
+
+        basis_ids=allowed_ids(source,conf)
         for fact,row,fact_id in zip(facts,output,ids):
             if (not isinstance(fact,dict) or set(fact) != set(FACT_FIELDS) or not isinstance(row,dict)
                 or fact['id'] != fact_id or fact['project_id'] != project_id
+                or basis_ids is not None and fact['basis_event_id'] is not None and fact['basis_event_id'] not in basis_ids
                 or any(row.get(k) != fact[k] for k in ('subject','predicate','value','quote','modality','holder','basis_event_id'))):
                 raise ValueError('Повреждена связь с утверждением')
             extraction_fingerprint(SimpleNamespace(**fact),revision)

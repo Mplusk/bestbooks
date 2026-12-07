@@ -241,7 +241,8 @@ def test_queued_cursor_past_last_node_stops_without_network(trace_job,monkeypatc
     assert calls==[]
 
 
-def test_experimental_ledger_preserves_rejected_extraction(trace_job,monkeypatch,tmp_path):
+@pytest.mark.parametrize('bad_basis', [False, True])
+def test_experimental_ledger_preserves_rejected_extraction(trace_job,monkeypatch,tmp_path,bad_basis):
     from bookfactory import scene_stage_evidence as proof
     client,factory,project,_,old_id,_=trace_job
     run_id,_=start_local(client,factory,old_id,project)
@@ -249,8 +250,11 @@ def test_experimental_ledger_preserves_rejected_extraction(trace_job,monkeypatch
     class Transport:
         attempt_log=[]
         def generate(self,model,family,*args,**kwargs):
+            if bad_basis:
+                assert args[3]['$defs']['Assertion']['properties']['basis_event_id'] == {'type':'null'}
             output={'facts':[{'subject':'Тим','predicate':'sees','value':'свет',
-                              'quote':'Не существующая цитата.','modality':'narrated_observation'}]}
+                              'quote':'Рассвет.' if bad_basis else 'Не существующая цитата.',
+                              'basis_event_id':'s2' if bad_basis else None, 'modality':'narrated_observation'}]}
             return Result(json.dumps(output,ensure_ascii=False),'version-'+model,'fixture',{})
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _c:Transport())
@@ -261,7 +265,8 @@ def test_experimental_ledger_preserves_rejected_extraction(trace_job,monkeypatch
         result=s.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
                         proof.SceneStageEvidence.kind=='extract_result'))
         assert result and result.data['record']['extraction']['status']=='INCONCLUSIVE'
-        assert result.data['record']['extraction']['rejected'][0]['reason']=='INVALID_OR_AMBIGUOUS_EVIDENCE'
+        assert result.data['record']['extraction']['rejected'][0]['reason']==(
+            'UNKNOWN_KNOWLEDGE_SOURCE' if bad_basis else 'INVALID_OR_AMBIGUOUS_EVIDENCE')
         assert result.data['facts']==[]
     exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert exported.status_code==200,exported.text

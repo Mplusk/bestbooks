@@ -83,6 +83,32 @@ def test_model_call_sends_fragments_and_keeps_raw_response(monkeypatch):
     assert record["transport"] == "test"
 
 
+def test_extractor_schema_keeps_quote_selectors_separate_from_known_world_events():
+    import json
+    from bookfactory.extraction_basis import METHOD as BASIS_METHOD
+
+    source = {'text': 'Лиса увидела письмо.', 'world': {'states': [
+        {'id': 'event-known', 'predicate': 'knows'}, {'id': 'event-location', 'predicate': 'location'},
+    ]}}
+    schema = jobs.strict_schema(jobs.Extraction)
+    config = {'extraction_basis_method': BASIS_METHOD, 'output_schemas': {'Extraction': schema}}
+    frozen = copy.deepcopy(schema)
+    properties = jobs.extractor_schema(source, config)['$defs']['Assertion']['properties']
+    assert properties['basis_event_id'] == {'anyOf': [
+        {'type': 'string', 'enum': ['event-known']}, {'type': 'null'},
+    ]}
+    assert properties['source_quote_id'] == frozen['$defs']['Assertion']['properties']['source_quote_id']
+    assert schema == frozen
+    without_world = {'text': source['text']}
+    empty = jobs.extractor_schema(without_world, config)['$defs']['Assertion']['properties']
+    assert empty['basis_event_id'] == {'type': 'null'}
+    assert jobs.extractor_schema(source, {'output_schemas': {'Extraction': schema}}) == frozen
+    payload = json.loads(jobs.extractor_payload(without_world, '', quote_selection=True, basis_method=BASIS_METHOD))
+    assert payload['исходные_цитаты'][0]['id'] == 's1'
+    assert payload['доступные_основания_знания'] == []
+    assert 'source_quote_id' in payload['правило_оснований_знания']
+
+
 def test_legacy_schema_rejects_unadvertised_selector(monkeypatch):
     class Transport:
         def count_tokens(self, *_): return 1

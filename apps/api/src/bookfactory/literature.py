@@ -1184,6 +1184,8 @@ def save_ai_extractions(
     revision_id: str,
     proposals: list[dict],
     branch_id: str | None = None,
+    *,
+    visible_basis_event_ids: frozenset[str] | None = None,
 ) -> dict:
     """Store separately scoped, quote-backed proposals, never accepted canon."""
     project(db, project_id, True)
@@ -1242,7 +1244,8 @@ def save_ai_extractions(
             from .semantic import WorldEvent
 
             basis = db.get(WorldEvent, basis_event_id)
-            if not basis or basis.project_id != project_id:
+            if (not basis or basis.project_id != project_id
+                or visible_basis_event_ids is not None and basis_event_id not in visible_basis_event_ids):
                 rejected.append({"index": index, "reason": "UNKNOWN_KNOWLEDGE_SOURCE"})
                 continue
         start = revision.text.find(quote)

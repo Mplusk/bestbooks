@@ -545,7 +545,7 @@ def receipt_in_transaction(db,run_id,fence,raw,*,wait):
 
 def verify_extractor_result(plan,raw,record,facts,revision):
     from types import SimpleNamespace
-    from . import extraction_quotes, jobs
+    from . import extraction_basis, extraction_quotes, jobs
     from .assertion_anchors import extraction_fingerprint
     from .portable_story_event import FACT_FIELDS
     try:
@@ -568,6 +568,10 @@ def verify_extractor_result(plan,raw,record,facts,revision):
                 if isinstance(quote,str) and source['text'].count(quote)==1:
                     raise ValueError('Valid quote was marked rejected')
         saved_items=[item for index,item in enumerate(output['facts']) if index not in rejected_ids]
+        basis_ids=extraction_basis.allowed_ids(source,plan['routing'].get('configuration',{}))
+        if basis_ids is not None and any(item.get('basis_event_id') is not None
+                                         and item['basis_event_id'] not in basis_ids for item in saved_items):
+            raise ValueError('Unknown knowledge basis was saved')
         if (plan['role']!='extractor' or not matching_actual_model(plan,raw)
             or record.get('role')!='extractor' or record.get('status')!='succeeded'
             or record.get('output')!=output or not extraction_quotes.verify(source['text'],record)

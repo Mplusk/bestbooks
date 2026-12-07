@@ -68,7 +68,7 @@ def verify_input(run, step):
         if not extractor_quote_selection(configuration):
             return False
         payload = extractor_payload(run.source, run.instructions, extractor_retry_quotes(configuration),
-                                    quote_selection=True)
+                                    quote_selection=True, basis_method=configuration.get('extraction_basis_method'))
         return step.get("source_hash") == hashlib.sha256(payload.encode()).hexdigest()
     except (AttributeError, KeyError, TypeError, ValueError):
         return False

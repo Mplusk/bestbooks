@@ -154,6 +154,7 @@ def snapshot(db):
         strict_schema,
     )
     from .planning import SeriesOutline
+    from .extraction_basis import METHOD as BASIS_METHOD
     from .fact_span_coverage import INSTRUCTION, MAX_SPANS, MAX_SPAN_CHARS, METHOD, TARGET_SPAN_CHARS
     from .fact_state_review import INSTRUCTION as STATE_INSTRUCTION, METHOD as STATE_METHOD
 
@@ -179,6 +180,7 @@ def snapshot(db):
                                "max_spans": MAX_SPANS, "max_span_chars": MAX_SPAN_CHARS,
                                "target_span_chars": TARGET_SPAN_CHARS},
         "fact_state_contract": {"method": STATE_METHOD, "instruction": STATE_INSTRUCTION},
+        "extraction_basis_method": BASIS_METHOD,
         "output_schemas": {
             cls.__name__: strict_schema(cls)
             for cls in (
