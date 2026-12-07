@@ -953,11 +953,15 @@ export function AISettings({ search = '' }: { search?: string }) {
                     <details>
                       <summary>Проверить совместимость</summary>
                       <p className="muted">Пробный запрос обращается к провайдеру.</p>
-                      {Object.entries(m.probes ?? {}).map(([name, value]) => (
-                        <p key={name}>
-                          {name}: {value.result} · {new Date(value.at * 1000).toLocaleString('ru-RU')}
-                        </p>
-                      ))}
+                      {Object.entries(m.probes ?? {}).map(([name, value]) => {
+                        if (typeof value === 'string') {
+                          return name.startsWith('resolved/') && value
+                            ? <p key={name}>Модель из последнего ответа ({name.slice('resolved/'.length)}): {value}</p>
+                            : null;
+                        }
+                        if (!value || typeof value.result !== 'string' || typeof value.at !== 'number' || !Number.isFinite(value.at)) return null;
+                        return <p key={name}>{name}: {value.result} · {new Date(value.at * 1000).toLocaleString('ru-RU')}</p>;
+                      })}
                       <ModelProbe
                         model={m}
                         connectionId={modelsFor}

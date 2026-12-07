@@ -221,7 +221,8 @@ function RoleEditor({
               <option value={binding.model}>{binding.model} · отсутствует в каталоге</option>
             )}
             {cache[binding.connection_id]?.map((m) => {
-              const probe = m.probes?.[family + '/' + operation]?.result;
+              const entry = m.probes?.[family + '/' + operation];
+              const probe = entry && typeof entry === 'object' ? entry.result : undefined;
               const capability = m.compatibility?.[operation === 'embeddings' ? 'embeddings' : 'generation'];
               const blocked =
                 m.state !== 'available' ||

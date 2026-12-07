@@ -44,7 +44,7 @@ export type Model = {
   output_limit: number | null;
   methods: string[];
   compatibility?: Record<'generation' | 'embeddings', { state: 'unknown' | 'unsupported'; reason: string }>;
-  probes?: Record<string, { result: string; at: number }>;
+  probes?: Record<string, { result: string; at: number } | string>;
 };
 export type Fallback = {
   connection_id: string;

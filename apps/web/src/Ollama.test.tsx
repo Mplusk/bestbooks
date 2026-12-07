@@ -68,6 +68,23 @@ it('creates an Ollama Cloud connection and probes a catalog model without offeri
   expect(JSON.parse(String(probe?.[1]?.body))).toEqual({ model: 'glm-5.3', operation: 'structured', family: 'chatCompletions' });
 });
 
+it('shows the last model reported by the provider without treating its name as a dated probe', async () => {
+  const withResolved: ModelCatalog = { ...catalog, items: [{ ...model, probes: {
+    'resolved/chatCompletions': 'glm-5.3',
+    'chatCompletions/structured': { result: 'supported', at: 1 },
+  } }] };
+  mockTransport((path) => {
+    if (path === '/providers') return { items: [ollama] };
+    if (path.startsWith(`/providers/${ollama.id}/models`)) return withResolved;
+    return {};
+  });
+  render(<QueryClientProvider client={new QueryClient()}><AISettings /></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Модели' }));
+  fireEvent.click(await screen.findByText('Проверить совместимость'));
+  expect(screen.getByText('Модель из последнего ответа (chatCompletions): glm-5.3')).toBeTruthy();
+  expect(screen.queryByText(/Invalid Date/)).toBeNull();
+});
+
 it('uses the Ollama Chat Completions probe result and saves a manual assignment', async () => {
   const request = mockTransport((path) => {
     if (path === '/projects') return [];
