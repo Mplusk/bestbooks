@@ -130,6 +130,30 @@ def test_fact_review_stops_before_unsafe_call(monkeypatch,bad):
             capture=lambda *_:True,capture_raw=lambda *_:True,capture_wire=lambda *_:True,finish=lambda *_:True)
 
 
+@pytest.mark.parametrize('bad',['transport','first_actual','second_actual'])
+def test_fact_review_requires_actual_independent_model_identity(monkeypatch,bad):
+    from bookfactory import jobs, semantic_pair_runner as runner
+    from semantic_test_identity import permit_test_identities
+    before,after,assessment=data(); fact_source=review.build_source(before,after,assessment)
+    snapshot={'before_revision_id':before.id,'after_revision_id':after.id,'before_text':before.text,
+              'after_text':after.text,'fact_review_source':fact_source}
+    routes=[({'provider':'ollama','model':'a','family':'x'},SimpleNamespace(provider='ollama')),
+            ({'provider':'deepseek','model':'b','family':'x'},SimpleNamespace(provider='deepseek'))]
+    if bad!='transport': permit_test_identities(monkeypatch)
+    calls=[]
+    def call(binding,_connection,role,request,_instructions,_previous,_configuration):
+        calls.append(binding['model'])
+        wrong=(bad=='first_actual' and len(calls)==1) or (bad=='second_actual' and len(calls)==2)
+        return {'role':role,'status':'succeeded','provider':binding['provider'],'model':binding['model'],
+                'actual_model':'other' if wrong else binding['model'],'transport':'test',
+                'output':output(fact_source,request['prior_assessment']),**runner._fact_manifest(request)}
+    monkeypatch.setattr(jobs,'call',call)
+    with pytest.raises(ValueError):
+        runner.run_fact_reviews(snapshot,routes,current=lambda _s:True,prepare=lambda _p:True,
+            capture=lambda *_:True,capture_raw=lambda *_:True,capture_wire=lambda *_:True,finish=lambda *_:True)
+    assert len(calls)==(2 if bad=='second_actual' else 1)
+
+
 def test_fact_pair_archive_recomputes_frozen_assessments(monkeypatch):
     import copy
     from types import SimpleNamespace
