@@ -64,7 +64,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                  'continuity_reviewer': 'deepseek-v4-pro', 'style_reviewer': 'glm-5.3',
                  'literary_critic': 'kimi-k3.1-pro'}
         if scenario == 'writer_resume':
-            roles['style_reviewer'] = 'deepseek-v4-pro'
+            roles['style_reviewer'] = 'extra-expert'
         if scenario == 'extra':
             roles['plot_expert'] = 'extra-expert'
         db.add(providers.Profile(scope='book:' + book, preset='custom',
