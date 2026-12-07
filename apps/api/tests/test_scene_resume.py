@@ -589,6 +589,7 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
                       'expected_revision_id':scene.revision_id,'scene_pipeline':'local-preflight-v1','review_cache':'reuse_only'}
             previous_calls=len(calls)
             from bookfactory import review_terminal_reuse, stage_checkpoints
+            with factory() as s: before_runs=set(s.scalars(select(jobs.Run.id)))
             with monkeypatch.context() as context:
                 context.setattr(scene_writer_provenance,'provider_receipt',actual_provider_receipt)
                 with factory() as s: assert review_terminal_reuse.proof(s,s.get(jobs.Run,style_run)) is None
@@ -612,6 +613,7 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
             assert response.status_code==409,response.text
             with factory.begin() as s: s.delete(s.get(jobs.Run,unknown_id))
             assert len(calls)==previous_calls
+            with factory() as s: assert set(s.scalars(select(jobs.Run.id)))==before_runs
             response=client.post(P+'/jobs',json=body,headers={'Idempotency-Key':'terminal-cache'})
             assert response.status_code==202,response.text
             cached=response.json()['id']
@@ -622,6 +624,19 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
                 link=s.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==cached))
                 assert previous.status=='succeeded' and current.stage==4 and current.steps==previous.steps[:4]
                 assert link.intent['version']=='scene-resume-final-terminal-v1' and scene_resume.valid(s,current,link)
+            with factory.begin() as s:
+                s.execute(sa.text('ALTER TABLE scene_resume_intents DISABLE TRIGGER scene_resume_intents_immutable'))
+            try:
+                jobs.execute.run(cached)
+                with factory() as s:
+                    current=s.get(jobs.Run,cached)
+                    assert current.status in {'paused_review','paused_stale'} and len(current.steps)==4
+            finally:
+                with factory.begin() as s:
+                    s.execute(sa.text('ALTER TABLE scene_resume_intents ENABLE TRIGGER scene_resume_intents_immutable'))
+            response=client.post(P+'/jobs',json=body,headers={'Idempotency-Key':'terminal-late-unknown'})
+            assert response.status_code==202,response.text
+            cached=response.json()['id']
             # An unknown delivery appearing after queueing must block even this
             # local-only continuation; no new final report may be created.
             with factory.begin() as s:
@@ -665,6 +680,12 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
             point=next(h for h in bad.history if h.kind=='scene_final_checkpoint' and
                        h.data['archived_scene_final_checkpoint']['record']['run_id']==style_run)
             bad.history.remove(point)
+            with pytest.raises(ValueError): validate_archive(bad,allow_original_canon=True)
+            bad=copied.model_copy(deep=True)
+            archived_link=next(h.data['archived_scene_resume_intent'] for h in bad.history
+                if h.kind=='scene_resume_intent' and h.data['archived_scene_resume_intent']['run_id']==cached)
+            archived_link['intent']['style_result_hash']='f'*64
+            archived_link['intent_hash']=literature.manifest_hash(archived_link['intent'])
             with pytest.raises(ValueError): validate_archive(bad,allow_original_canon=True)
             from test_restore_original_ids import client_for,post_archive
             restored,engine=client_for(tmp_path/'terminal-auto.db')

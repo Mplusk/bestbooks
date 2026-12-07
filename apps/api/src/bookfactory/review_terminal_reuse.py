@@ -7,11 +7,26 @@ import copy
 import hashlib
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from . import literature
 
 METHOD = 'scene-resume-final-terminal-v1'
+
+
+def storage_installed(db):
+    """Require the real PostgreSQL append-only resume-intent trigger."""
+    if db.get_bind().dialect.name != 'postgresql': return False
+    rows=db.execute(text('''SELECT p.proname,p.prosrc,p.proconfig,p.prosecdef,t.tgtype,t.tgargs
+        FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid
+        JOIN pg_catalog.pg_namespace pn ON pn.oid=p.pronamespace
+        WHERE n.nspname=current_schema() AND pn.nspname=current_schema() AND c.relname='scene_resume_intents'
+          AND t.tgname='scene_resume_intents_immutable' AND NOT t.tgisinternal AND t.tgenabled IN ('O','A')
+          AND t.tgqual IS NULL AND p.pronargs=0''')).all()
+    return bool(len(rows)==1 and rows[0][0]=='protect_scene_resume_intents'
+        and rows[0][1].strip()=="BEGIN RAISE EXCEPTION 'Scene resume intent is immutable'; END;"
+        and rows[0][2] is None and rows[0][3] is False and rows[0][4]==27 and bytes(rows[0][5])==b'')
 
 
 def _known_history(db, current):
@@ -76,7 +91,7 @@ def build_link(db, origin, current, key):
         or origin.scene_id != current.scene_id or current.kind != 'review' or current.stage != 4
         or current.steps != origin.steps[:4] or current.source != origin.source or current.routing != origin.routing
         or current.instructions != origin.instructions or current.routing.get('review_defer_final_method') != review_final_stage.METHOD
-        or not scene_resume._v2_preflight_valid(db, current) or not scene_pipeline_intent.valid(db, current)
+        or not storage_installed(db) or not scene_resume._v2_preflight_valid(db, current) or not scene_pipeline_intent.valid(db, current)
         or not providers.try_lock_model_configuration(db) or not inplace_resume._routing_current(db, current)
         or jobs.current_run_source(db, current) != current.source):
         raise ValueError('Terminal review continuation changed')
@@ -117,7 +132,7 @@ def valid_link(db, current, row, origin, *, require_current_config=True):
             or not isinstance(current.steps, list) or value['prefix'] != origin.steps[:4]
             or current.steps[:4] != value['prefix'] or current.stage != 4
             or not scene_pipeline_intent.valid(db, current) or not scene_resume._v2_preflight_valid(db, current)
-            or (require_current_config and not _known_history(db,current))):
+            or (require_current_config and (not storage_installed(db) or not _known_history(db,current)))):
             return False
         evidence = proof(db, origin, require_current_config=require_current_config)
         if not evidence or any(value[key] != item for key, item in evidence.items()):
