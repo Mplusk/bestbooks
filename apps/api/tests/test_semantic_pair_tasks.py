@@ -475,15 +475,44 @@ def test_new_key_cannot_repeat_active_or_unknown_pair(site,monkeypatch,status):
 
 
 def test_new_key_returns_successful_same_pair_without_new_task(site,monkeypatch):
+    permit_test_identities(monkeypatch)
     client,factory,path,body,routes=ready(site,monkeypatch)
     task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'key'},json=body).json()['id']
-    with factory.begin() as db:
-        db.get(taskmod.SemanticPairTask,task).status='succeeded'
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1,managed=False),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'require_operation',lambda *_a,**_k:None)
+    monkeypatch.setattr(jobs,'heartbeat',lambda *_a,**_k:__import__('contextlib').nullcontext())
+    monkeypatch.setattr(lqe_regression,'evaluate_pair',lambda *_a,**_k:{'status':'PASS'})
+    def fake(binding,_connection,role,source,_instructions,_previous,configuration):
+        return {'role':role,'status':'succeeded','provider':binding['provider'],'model':binding['model'],
+                'actual_model':binding['model'],'transport':'test','output':{},**semantic_pair_runner._manifest(source,configuration)}
+    monkeypatch.setattr(jobs,'call',fake)
+    taskmod.execute(task)
     response=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'another'},json=body)
     assert response.status_code==202 and response.json()['id']==task and response.json()['status']=='succeeded'
     with factory() as db:
         from sqlalchemy import select
         assert len(db.scalars(select(taskmod.SemanticPairTask)).all())==1
+
+
+def test_current_successful_pair_rejects_tampered_result(site,monkeypatch):
+    import copy
+    permit_test_identities(monkeypatch)
+    client,factory,path,body,routes=ready(site,monkeypatch)
+    task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'key'},json=body).json()['id']
+    monkeypatch.setattr(taskmod,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1,managed=False),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(taskmod,'require_operation',lambda *_a,**_k:None)
+    monkeypatch.setattr(jobs,'heartbeat',lambda *_a,**_k:__import__('contextlib').nullcontext())
+    monkeypatch.setattr(lqe_regression,'evaluate_pair',lambda *_a,**_k:{'status':'PASS'})
+    def fake(binding,_connection,role,source,_instructions,_previous,configuration):
+        return {'role':role,'status':'succeeded','provider':binding['provider'],'model':binding['model'],
+                'actual_model':binding['model'],'transport':'test','output':{},**semantic_pair_runner._manifest(source,configuration)}
+    monkeypatch.setattr(jobs,'call',fake); taskmod.execute(task)
+    assert client.get(path+'/semantic-pair/'+task).status_code==200
+    with factory.begin() as db:
+        row=db.get(taskmod.SemanticPairTask,task); forged=copy.deepcopy(row.result)
+        forged['evidence'][0]['record']['actual_model']='forged'; row.result=forged
+    response=client.get(path+'/semantic-pair/'+task)
+    assert response.status_code==409 and 'повреждён' in response.json()['detail']
 
 
 def test_received_answer_is_preserved_inert_if_revision_changes_during_call(site,monkeypatch):
