@@ -302,3 +302,69 @@ def valid_quality_predecessor(db,run,source,stage_index,fence,*,require_current,
         return True
     except (ValueError,TypeError,KeyError,AttributeError):
         return False
+
+
+def valid_first_verifier_before_next_edit(db,run):
+    """Read-only proof of the first cycle's verifier, never a dispatch permit.
+
+    This is the first building block for a later editor cycle. The caller must
+    still validate the new editor's own request, source fence and attempt limit.
+    """
+    from .portable_scene_pipeline_intent import capture as capture_intent
+    from .portable_scene_stage import (capture as capture_stage, capture_extractor_after_edit,
+        capture_continuity_after_edit, capture_style_after_edit, capture_quality_after_edit,
+        capture_quality_verifier_after_edit)
+    from .scene_writer_provenance import provider_receipt
+    try:
+        sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
+        if (not ENABLED or run.kind!='write' or run.error is not None
+            or run.status not in {'queued','paused_user'} or not isinstance(sequence,list)
+            or type(run.stage) is not int or run.stage<1 or run.stage>=len(sequence)
+            or sequence[run.stage]!='editor' or sequence[run.stage-1]!='quality_verifier'
+            or not isinstance(run.steps,list) or len(run.steps)!=run.stage): return False
+        if not valid_quality_predecessor(db,run,run.source,run.stage,run.fence+1,require_current=True): return False
+        intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+            scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
+        rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+            scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
+        edits=[r for r in rows if r.kind=='edit_candidate']
+        transitions=[r for r in rows if r.kind=='transition']
+        if len(edits)!=1 or len(transitions)!=1: return False
+        transition=transitions[0]
+        results=[(kind,method) for kind,method in (('extract_result','scene-extractor-result-v1'),
+            ('review_result','scene-continuity-result-v1'),('review_result','scene-style-result-v1'),
+            ('quality_result','scene-quality-result-v1'),('quality_result','scene-quality-verifier-result-v1'))]
+        groups_by_result=[]
+        for kind,method in results:
+            found=[r for r in rows if r.kind==kind and isinstance(r.data,dict)
+                   and r.data.get('method')==method and r.fence>transition.fence]
+            if len(found)!=1: return False
+            groups_by_result.append(found[0])
+        edit=edits[0]; extract,continuity,style,quality,verifier=groups_by_result
+        if not edit.fence<transition.fence<extract.fence<continuity.fence<style.fence<quality.fence<verifier.fence<=run.fence:
+            return False
+        record=verifier.data.get('record')
+        if (not isinstance(record,dict) or record!=run.steps[-1] or record.get('role')!='quality_verifier'
+            or record.get('stage_index')!=run.stage-1 or record.get('status')!='succeeded'): return False
+        groups=lambda f:[r for r in rows if r.fence==f]
+        starts=[r for r in groups(verifier.fence) if r.kind=='start']
+        receipts=[r for r in groups(verifier.fence) if r.kind=='receipt']
+        if (len(starts)!=1 or len(receipts)!=1 or starts[0].data.get('predecessor_snapshot')!=run.steps[:-1]
+            or not provider_receipt(receipts[0].data.get('response'))): return False
+        before=db.get(literature.Revision,intent.intent['initial_source']['scene_revision_id'])
+        revision=db.get(literature.Revision,run.source['scene_revision_id'])
+        accepted_id=starts[0].data.get('accepted_revision_id')
+        accepted=db.get(literature.Revision,accepted_id) if accepted_id else None
+        portable=capture_intent(db,intent,run,before)
+        e=capture_stage(groups(edit.fence),portable,before,accepted_revision=accepted)
+        entry={'id':edit.id,'project_id':edit.project_id,'run_id':edit.run_id,'fence':edit.fence,
+               'kind':edit.kind,'data':edit.data,'data_hash':edit.data_hash}
+        r=capture_stage(groups(transition.fence),portable,before,revision,entry,accepted)
+        x=capture_extractor_after_edit(groups(extract.fence),portable,revision,r,e,before,accepted)
+        c=capture_continuity_after_edit(groups(continuity.fence),portable,revision,x,r,e,before,accepted)
+        st=capture_style_after_edit(groups(style.fence),portable,revision,c,x,r,e,before,accepted)
+        q=capture_quality_after_edit(groups(quality.fence),portable,revision,st,c,x,r,e,before,accepted)
+        capture_quality_verifier_after_edit(groups(verifier.fence),portable,revision,q,st,c,x,r,e,before,accepted)
+        return True
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return False

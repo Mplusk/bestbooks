@@ -17,10 +17,10 @@ from test_scene_resume import v2_real_migrations  # noqa:F401
 from test_lqe_regression import passing_review
 
 
-@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,8,9,10,11,12,13])
+@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,8,9,10,11,12,13])
 def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target,request):
     case=target
-    guarded=70<=target<=102
+    guarded=70<=target<=103
     if guarded:
         target=7 if case<=79 or case==94 or case>=96 else 13 if case==95 else 12 if case>=86 else case-72
         if trace_job[1].kw['bind'].dialect.name!='postgresql': pytest.skip('requires PostgreSQL triggers')
@@ -121,7 +121,8 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                 output=passing_review(pair,label)
             elif len(calls) in ({2,3,10,11} if case>=97 else {2,3,9,10}):
                 findings=([{'severity':'major','category':'STYLE','quote':'маленький фонарь',
-                    'message':'Лишнее определение ослабляет ритм','suggestion':'Убрать определение'}] if len(calls)==3 else [])
+                    'message':'Лишнее определение ослабляет ритм','suggestion':'Убрать определение'}] if len(calls)==3 else [{'severity':'major','category':'STYLE','quote':'Почтальон поправил сумку',
+                    'message':'Фраза требует уточнения','suggestion':'Уточнить действие'}] if case==103 and len(calls)==11 else [])
                 output={'findings':findings,'summary':'Проверка','extraction_span_assessments':[{'span_id':'S1',
                     'status':'NO_SIGNIFICANT_FACTS','reason':'Тест','extracted_quotes':[],'omissions':[]}]}
                 if model=='reviewer': output.update(extraction_coverage={'status':'PASS','reason':'Тест'},
@@ -249,6 +250,25 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                 with factory() as db:
                     run=db.get(jobs.Run,run_id)
                     if run.status!='queued': break
+            if case==103:
+                with factory() as db:
+                    run=db.get(jobs.Run,run_id)
+                    assert run.stage==15 and run.status=='queued',(run.stage,run.status,run.error,calls)
+                    assert run.routing['sequence'][15]=='editor'
+                    assert scene_edit_provenance.valid_first_verifier_before_next_edit(db,run)
+                    saved=run.steps; changed=copy.deepcopy(saved)
+                    changed[-1]['actual_model']='forged'; run.steps=changed
+                    assert not scene_edit_provenance.valid_first_verifier_before_next_edit(db,run)
+                    run.steps=saved
+                    assert db.get(literature.Scene,scene).revision_id==run.routing['provisional_base']
+                archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                assert archive.status_code==200,archive.text
+                jobs.execute.run(run_id)
+                with factory() as db:
+                    stopped=db.get(jobs.Run,run_id)
+                    assert stopped.status=='paused_review' and 'не поддерживается' in stopped.error
+                assert calls.count('editor')==1
+                return
             with factory() as db:
                 run=db.get(jobs.Run,run_id)
                 assert run.stage==15 and run.status=='paused_review',(run.stage,run.status,run.error,calls)
