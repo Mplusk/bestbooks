@@ -7,6 +7,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from redis import Redis
 from . import (
     auth,
@@ -68,6 +69,29 @@ from . import stage_checkpoints
 from . import stage_graph
 
 app = FastAPI(title="BookFactory", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.exception_handler(DBAPIError)
+async def semantic_source_write_error(request: Request, exc: DBAPIError):
+    # Only errors emitted by the database guard are translated. Never return
+    # SQL, parameters or provider data in an HTTP response.
+    original=getattr(exc,'orig',None)
+    diag=getattr(original,'diag',None)
+    message=getattr(diag,'message_primary',None)
+    sqlstate=getattr(original,'sqlstate',None)
+    reasons={
+        ('55000','Semantic source guard active'): 'Проект защищён во время проверки фактов; повторите после её завершения.',
+        ('40001','Semantic source guard busy'): 'Снимок проекта сейчас фиксируется; повторите через несколько секунд.',
+        ('40001','Semantic source guard requires READ COMMITTED'): 'Для изменения проекта требуется транзакция READ COMMITTED.',
+        ('23503','Semantic source guard unknown parent'): 'Не удалось подтвердить принадлежность данных проекту.',
+        ('23503','Semantic source guard missing scope'): 'Не удалось подтвердить принадлежность данных проекту.',
+    }
+    reason=reasons.get((sqlstate,message))
+    if reason is None:
+        raise exc
+    return JSONResponse({'detail':reason},status_code=409)
+
+
 app.include_router(auth.router, prefix="/api/v1")
 for module in (
     literature,

@@ -77,6 +77,7 @@ def test_semantic_project_guard_and_heartbeat(postgres,monkeypatch):
     with postgres.begin() as db:
         db.execute(sa.text('UPDATE literature_projects SET title=:title WHERE id=:id'),{'title':'Другой проект','id':ids[1][0]})
         db.execute(sa.text('UPDATE editorial_runs SET lease=200,due=201 WHERE id=:id'),{'id':run_id})
+        db.execute(sa.text('UPDATE semantic_pair_tasks SET lease=200 WHERE id=:id'),{'id':task_id})
         with pytest.raises(sa.exc.DBAPIError,match='Semantic source guard active'):
             with db.begin_nested(): db.execute(sa.text('UPDATE literature_projects SET title=:title WHERE id=:id'),{'title':'Заблокировано','id':ids[0][0]})
         with pytest.raises(sa.exc.DBAPIError,match='Semantic source guard active'):
@@ -115,6 +116,54 @@ def test_ordinary_create_edit_restore_and_delete(postgres,monkeypatch):
         fact=literature.Fact(id=str(uuid4()),project_id=project,subject='Кот',predicate='живет',value='дом')
         db.add(fact); db.commit(); db.delete(fact); db.commit()
         literature.archive_project(project,db); literature.unarchive_project(project,db)
+
+
+def test_ordinary_http_archive_restore_branch_and_jobs_with_triggers(postgres,monkeypatch):
+    """Use ordinary HTTP routes on a real isolated PG schema after 0073."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from bookfactory.db import get_db
+    install(postgres,monkeypatch)
+    app=FastAPI()
+    app.include_router(literature.router,prefix='/api/v1')
+    app.include_router(jobs.router,prefix='/api/v1')
+    def override():
+        with postgres() as db: yield db
+    app.dependency_overrides[get_db]=override
+    with TestClient(app) as client:
+        result=client.post('/api/v1/projects',json={'title':'Обычный проект'})
+        assert result.status_code==201,result.text
+        project=result.json()['id']; base=f'/api/v1/projects/{project}'
+        result=client.post(base+'/books',json={'title':'Книга'})
+        assert result.status_code==201,result.text
+        book=result.json()['id']
+        result=client.post(base+f'/books/{book}/scenes',json={'title':'Сцена','text':'Начало'})
+        assert result.status_code==201,result.text
+        scene=result.json(); path=base+'/scenes/'+scene['id']
+        result=client.put(path,json={'text':'Продолжение','expected_revision_id':scene['revision_id']})
+        assert result.status_code==200,result.text
+        revision=result.json()['revision_id']
+        result=client.post(path+'/restore',json={'revision_id':scene['revision_id'],'expected_revision_id':revision})
+        assert result.status_code==200,result.text
+        result=client.post(base+'/facts',json={'subject':'Кот','predicate':'живет','value':'дом'})
+        assert result.status_code==201,result.text
+        result=client.post(base+'/branches',json={'title':'Черновик'})
+        assert result.status_code==201,result.text
+        exported=client.get(base+'/archive-export?include_evidence=true')
+        assert exported.status_code==200,exported.text
+        restored=client.post('/api/v1/archives/import',files={'file':('project.zip',exported.content,'application/zip')})
+        assert restored.status_code==201,restored.text
+        assert restored.json()['id']!=project
+        with postgres.begin() as db:
+            run=jobs.Run(id=str(uuid4()),project_id=project,scene_id=scene['id'],kind='review',
+                body_hash='synthetic',status='queued',source={'project_id':project,'scene_id':scene['id'],
+                'scene_title':'Сцена','scene_revision_id':revision},routing={'sequence':['extractor']},steps=[])
+            db.add(run); run_id=run.id
+        result=client.post(f'/api/v1/jobs/{run_id}/cancel')
+        assert result.status_code==200 and result.json()['status']=='cancelled',result.text
+        for action in ('archive','unarchive'):
+            result=client.post(base+'/'+action)
+            assert result.status_code==200,result.text
 
 
 def test_ordinary_writers_on_different_projects_do_not_block(postgres,monkeypatch):
@@ -198,6 +247,38 @@ def test_shared_writers_coexist_and_exclusive_claim_fails_fast(postgres,monkeypa
             with postgres.begin() as claim:
                 available=claim.scalar(sa.text("SELECT pg_try_advisory_xact_lock(hashtextextended('bookfactory:semantic-source:'||:id,0))"),{'id':ids[0][0]})
                 assert available is False
+
+
+def test_queued_fact_claim_is_redispatched_after_writer_commits(postgres,monkeypatch):
+    from bookfactory import dispatcher
+    install(postgres,monkeypatch); ids,run_id=seed(postgres)
+    with postgres.begin() as db:
+        db.get(jobs.Run,run_id).status='succeeded'
+        task=semantic_pair_tasks.SemanticPairTask(id=str(uuid4()),project_id=ids[0][0],scene_id=ids[0][2],
+            request_key='retry-claim',body_hash='hash',status='queued',
+            snapshot={'project_id':ids[0][0],'scene_id':ids[0][2],'fact_review_source':{}},routes={},configuration={},
+            attempts=[],result=None,error=None,created_at=1,due=0,lease=0,fence=0)
+        db.add(task); task_id=task.id
+    monkeypatch.setattr(semantic_pair_tasks,'SEMANTIC_FACT_REVIEW_ENABLED',True)
+    monkeypatch.setattr(semantic_pair_tasks,'SessionLocal',postgres)
+    monkeypatch.setattr(dispatcher,'SessionLocal',postgres)
+    monkeypatch.setattr(jobs,'call',lambda *_a,**_k:pytest.fail('A blocked claim must not call a model'))
+    scheduled=[]
+    monkeypatch.setattr(semantic_pair_tasks.execute,'apply_async',lambda **kw:scheduled.append(kw['args'][0]))
+    clock=[1000]
+    monkeypatch.setattr(dispatcher,'now',lambda:clock[0])
+    with postgres.begin() as writer:
+        # A guarded writer holds the shared source lock until this transaction commits.
+        writer.execute(sa.text('UPDATE literature_scenes SET title=\'Writer in flight\' WHERE id=:id'),{'id':ids[0][2]})
+        dispatcher.dispatch()
+        assert scheduled==[task_id]
+        semantic_pair_tasks.execute.run(task_id)
+        with postgres() as db:
+            task=db.get(semantic_pair_tasks.SemanticPairTask,task_id)
+            assert task.status=='queued' and task.fence==0 and task.attempts==[] and task.due==1030
+    clock[0]=1031
+    dispatcher.dispatch()
+    assert scheduled==[task_id,task_id]
 
 
 def test_guarded_chunk_cascade_is_safe(postgres,monkeypatch):
