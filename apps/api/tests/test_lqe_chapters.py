@@ -262,6 +262,41 @@ def test_synthetic_segmented_journal_replay_and_tamper(client, monkeypatch, tmp_
     finally:
         target.close()
         engine.dispose()
+
+
+def test_synthetic_whole_chapter_quote_retry_replay(client, monkeypatch):
+    import pytest
+    from sqlalchemy import select
+    from bookfactory import chapter_audit_ledger as ledger, independent_audits, literature
+
+    _, path, _first, second, raw, _project, _book = setup(client, monkeypatch)
+    audit_id = client.post(path).json()['id']
+    raw['transitions'][0]['right_quote'] = 'Выдумка'
+    audits.audit_chapter.run(audit_id)
+    raw['transitions'][0]['right_quote'] = second['text']
+    audits.audit_chapter.run(audit_id)
+    audits.audit_chapter.run(audit_id)
+    assert client.get(path).json()['reports'][0]['status'] == 'PASS'
+    with client.factory() as db, db.no_autoflush, monkeypatch.context() as replay:
+        audit = db.get(audits.ChapterAudit, audit_id)
+        audit.verification_binding = {**audit.verification_binding,
+            'primary_resolved_model': 'resolved-m', 'resolved_model': 'resolved-v'}
+        entries = db.scalars(select(ledger.ChapterAuditEvidence).where(ledger.ChapterAuditEvidence.audit_id == audit_id)).all()
+        plan = next(item for item in entries if item.kind == 'plan' and item.evidence['phase'] == 'verification')
+        plan.evidence = {**plan.evidence, 'binding': audit.verification_binding}
+        plan.evidence_sha256 = literature.manifest_hash(plan.evidence)
+        receipt = next(item for item in entries if item.kind == 'receipt' and item.fence == plan.fence)
+        receipt.evidence = {**receipt.evidence, 'plan_sha256': plan.evidence_sha256}
+        receipt.evidence_sha256 = literature.manifest_hash(receipt.evidence)
+        replay.setattr(independent_audits, 'verified', lambda *_: True)
+        with pytest.raises(ValueError, match='Literary receipt or request does not match'):
+            ledger.verify_literary_live(db, audit)
+        replay.setattr(ledger, 'provider_transport', lambda label: label == 'unknown')
+        assert ledger.verify_literary_live(db, audit)['fences'] == [1, 2, 3]
+        audit.primary_report = {key: value for key, value in audit.primary_report.items() if key != 'first_invalid'}
+        with pytest.raises(ValueError):
+            ledger.verify_literary_live(db, audit)
+        db.rollback()
 def test_whole_chapter_and_freshness(client, monkeypatch):  # noqa: F811
     base, path, first, second, raw, p, b = setup(client, monkeypatch)
     assert client.get(path).json()["reports"] == []
@@ -500,6 +535,33 @@ def test_segmented_chapter_queue_and_replay(client, monkeypatch):  # noqa: F811
         assert len(attempts) == 10
         assert {item.fence for item in attempts} == {1, 2, 3, 4, 5}
         assert all(item.evidence['transport'] == 'unknown' for item in attempts)
+    # Replay a bounded invalid-quote retry with synthetic fixtures only. The
+    # production trust rule rejects this adapter's unknown transport.
+    import pytest
+    from bookfactory import chapter_audit_ledger as ledger, independent_audits, literature
+    with client.factory() as db, db.no_autoflush, monkeypatch.context() as replay:
+        audit = db.get(audits.ChapterAudit, rid)
+        audit.verification_binding = {**audit.verification_binding,
+            'primary_resolved_model': 'resolved-m', 'resolved_model': 'resolved-v'}
+        entries = db.scalars(select(ChapterAuditEvidence).where(ChapterAuditEvidence.audit_id == rid)).all()
+        for plan in [item for item in entries if item.kind == 'plan' and item.evidence['phase'] == 'verification']:
+            plan.evidence = {**plan.evidence, 'binding': audit.verification_binding}
+            plan.evidence_sha256 = literature.manifest_hash(plan.evidence)
+            receipt = next(item for item in entries if item.kind == 'receipt' and item.fence == plan.fence)
+            receipt.evidence = {**receipt.evidence, 'plan_sha256': plan.evidence_sha256}
+            receipt.evidence_sha256 = literature.manifest_hash(receipt.evidence)
+        replay.setattr(independent_audits, 'verified', lambda *_: True)
+        with pytest.raises(ValueError, match='Literary receipt or request does not match'):
+            ledger.verify_literary_live(db, audit)
+        replay.setattr(ledger, 'provider_transport', lambda label: label == 'unknown')
+        assert ledger.verify_literary_live(db, audit)['fences'] == [1, 2, 3, 4, 5]
+        original = audit.primary_report
+        changed = copy.deepcopy(original)
+        changed['segments'][0].pop('first_invalid')
+        audit.primary_report = changed
+        with pytest.raises(ValueError):
+            ledger.verify_literary_live(db, audit)
+        db.rollback()
     with client.factory.begin() as db:
         assert not chapters.publication_blockers(db, p, b)
         audit = db.get(audits.ChapterAudit, rid)

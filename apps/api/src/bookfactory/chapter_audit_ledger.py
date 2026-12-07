@@ -183,11 +183,11 @@ def verify_live(db, audit):
 def verify_literary_live(db, audit):
     """Verify a narrow live LQE journal; never grants reuse.
 
-    Old reports, mocked or unknown transports, unresolved aliases and retries
-    fail closed. Passage identifiers and segments without retries
+    Old reports, mocked or unknown transports and unresolved aliases fail
+    closed. Passage identifiers, segments and bounded quote retries
     are reconstructed in order. Archived journals cannot satisfy this check.
     """
-    from . import chapter_quotes, independent_audits, lqe_chapters, lqe_segments
+    from . import chapter_quotes, independent_audits, lqe_chapters, lqe_quality, lqe_segments
     from .campaigns import chapter
     from .lqe_quality import InvalidQuote
 
@@ -252,14 +252,29 @@ def verify_literary_live(db, audit):
         ('verification', audit.verification_binding, audit.verification_report, secondary),
     ):
         if (route.get('provider') not in {'openai', 'ollama', 'deepseek', 'gigachat'}
-            or route.get('quote_protocol') not in (None, chapter_quotes.METHOD) or not isinstance(report, dict)
-            or 'first_invalid' in report or 'retry_instruction' in report):
+            or route.get('quote_protocol') not in (None, chapter_quotes.METHOD) or not isinstance(report, dict)):
             raise ValueError('Unsupported literary audit evidence')
-        saved = {key: value for key, value in report.items() if key != 'independent_review_method'}
+        saved = {key: value for key, value in report.items()
+                 if key not in ('independent_review_method', 'first_invalid', 'retry_instruction')}
         try:
             if 'segments' not in report:
                 raw = report.get('output')
                 instruction, payload = manifest['system'], expected_payload
+                first_invalid = report.get('first_invalid')
+                retry = first_invalid is not None
+                if retry:
+                    if (route.get('quote_protocol') or report.get('retry_instruction') != lqe_quality.QUOTE_RETRY):
+                        raise ValueError('Unsupported literary retry')
+                    verify_step(phase, route, first_invalid, expected_model, instruction, payload, expected_schema)
+                    try:
+                        lqe_chapters.assess(manifest, first_invalid)
+                    except InvalidQuote:
+                        pass
+                    else:
+                        raise ValueError('Literary retry has no invalid quote')
+                    instruction += '\n' + lqe_quality.QUOTE_RETRY
+                elif 'retry_instruction' in report:
+                    raise ValueError('Missing literary retry evidence')
                 if route.get('quote_protocol') == chapter_quotes.METHOD:
                     passages = chapter_quotes.catalog(manifest['scenes'])
                     if not passages or not isinstance(raw, dict) or raw.get('_passage_method') != chapter_quotes.METHOD:
@@ -277,10 +292,27 @@ def verify_literary_live(db, audit):
                     raise ValueError('Incomplete literary segments')
                 previous = []
                 for step in [*segments, synthesis]:
-                    if not isinstance(step, dict) or 'first_invalid' in step:
-                        raise ValueError('Unsupported literary retry')
+                    if not isinstance(step, dict):
+                        raise ValueError('Invalid literary segment')
                     instruction, body = lqe_segments.request(manifest, previous)
                     payload = json.dumps(body, ensure_ascii=False, separators=(',', ':'))
+                    first_invalid = step.get('first_invalid')
+                    if first_invalid is not None:
+                        verify_step(phase, route, first_invalid, expected_model,
+                                    instruction, payload, manifest['schema'])
+                        try:
+                            if len(previous) < len(segments):
+                                lqe_segments.part_report(manifest, len(previous), first_invalid)
+                            else:
+                                lqe_segments.combine(manifest, segments, {
+                                    'output': first_invalid,
+                                    'request_hash': lqe_segments.digest(manifest, segments, False)},
+                                    audit.primary_report if phase == 'verification' else None)
+                        except InvalidQuote:
+                            pass
+                        else:
+                            raise ValueError('Literary retry has no invalid quote')
+                        instruction += '\n' + lqe_quality.QUOTE_RETRY
                     verify_step(phase, route, step.get('output'), expected_model,
                                 instruction, payload, manifest['schema'])
                     if len(previous) < len(segments):
