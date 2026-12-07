@@ -96,6 +96,20 @@ def compare_revisions(
     if not before or not after or before.scene_id != scene_id or after.scene_id != scene_id:
         raise HTTPException(404, "Ревизия этой сцены не найдена")
     try:
-        return analyze(before, after)
+        comparison = analyze(before, after)
+        # A theoretical dependency projection, never run history. The endpoint
+        # does not accept or infer semantic evidence, even if an old task or
+        # restored archive happens to exist for these revisions.
+        comparison['advisory_dependency_plan'] = None
+        if not comparison['text_identical']:
+            from .pipeline_impact_plan import plan
+            advisory = plan(project_id, scene_id, before.id, after.id)
+            advisory['limitations'] = [
+                'Это справочный граф одного возможного прохода редактуры, а не исполненный или полный граф задачи.',
+                'Смысл изменения, актуальность маршрутов и доказательств не проверены.',
+                'План не меняет состояние, не запускает этапы и не разрешает повторное использование результатов.',
+            ]
+            comparison['advisory_dependency_plan'] = advisory
+        return comparison
     except (ValueError, UnicodeEncodeError) as exc:
         raise HTTPException(409, "Не подтверждены ревизии или их связь") from exc

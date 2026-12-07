@@ -32,6 +32,16 @@ def test_revision_impact_owner_scope_and_fail_closed(site):
     assert result["normalized_text_identical"] is True
     assert result["text_identical"] is False
     assert result["semantic_impact"] == "not_checked" and result["can_reuse_checks"] is False
+    advisory = result['advisory_dependency_plan']
+    assert advisory['semantic_impact'] == 'unconfirmed' and advisory['evidence'] == 'none'
+    assert advisory['executable'] is False and advisory['can_reuse_checks'] is False
+    assert advisory['project_id'] == 'p' and advisory['scene_id'] == 's'
+    assert advisory['before_revision_id'] == 'r1' and advisory['after_revision_id'] == 'r2'
+    assert 'postedit_extractor' in advisory['stale_nodes'] and 'writer' not in advisory['stale_nodes']
+    assert len(advisory['limitations']) == 3
+    assert client.get(path, params=query).json() == result
+    unchanged = client.get(path, params={'before_revision_id':'r1','after_revision_id':'r1'}).json()
+    assert unchanged['text_identical'] and unchanged['advisory_dependency_plan'] is None
     assert "ёж" not in response.text
     assert client.get(path, params={**query, "after_revision_id": "secret"}).status_code == 404
     assert client.get("/api/v1/projects/other/scenes/s/revision-impact", params=query).status_code == 404
