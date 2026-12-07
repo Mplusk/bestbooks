@@ -1,6 +1,7 @@
 """Durable, fail-closed specialist disclosure fence. No network occurs here."""
 import importlib.util
 import os
+import re
 from pathlib import Path
 from sqlalchemy import ForeignKey, Integer, String, UniqueConstraint, event, select, text
 from sqlalchemy.orm import Mapped, mapped_column
@@ -39,8 +40,8 @@ def required(routing,role):
     return isinstance(routing,dict) and bool(routing.get('specialists')) and role in {*lqe_specialists.ROLES,'quality','quality_verifier'}
 
 
-def installed(db):
-    if not ENABLED or db.get_bind().dialect.name!='postgresql': return False
+def installed(db,*,require_enabled=True):
+    if (require_enabled and not ENABLED) or db.get_bind().dialect.name!='postgresql': return False
     try:
         from . import batch_source_guard, semantic_source_guard
         if not batch_source_guard.installed(db): return False
@@ -71,14 +72,35 @@ def installed(db):
         expected|={(table,'sp_cfg_'+table,'specialist_config_write_guard',31,b'') for table in module.CONFIG_TABLES}
         expected|={(table,table+'_immutable','specialist_source_fence_immutable',27,b'')
                    for table in ('specialist_source_fences','specialist_source_fence_releases')}
-        return len(rows)==len(expected) and {(a,b,c,d,bytes(e)) for a,b,c,d,e in rows}==expected
+        if len(rows)!=len(expected) or {(a,b,c,d,bytes(e)) for a,b,c,d,e in rows}!=expected: return False
+        definitions=(('0061_scene_pipeline_intent.py','prevent_scene_pipeline_intent_mutation','scene_pipeline_intent_immutable','scene_pipeline_intents'),
+                     ('0062_scene_stage_evidence.py','prevent_scene_stage_evidence_mutation','scene_stage_evidence_immutable','scene_stage_evidence'),
+                     ('0078_scene_local_checkpoints.py','prevent_scene_local_checkpoint_mutation','scene_local_checkpoint_immutable','scene_local_checkpoints'))
+        wanted={}
+        for filename,function,trigger,table in definitions:
+            source=(path.parent/filename).read_text(encoding='utf-8')
+            match=re.search(re.escape(function)+r'\(\) RETURNS trigger AS \$\$(.*?)\$\$',source,re.DOTALL)
+            if not match: return False
+            wanted[trigger]=(table,function,match.group(1).strip())
+        immutable=db.execute(text('''SELECT c.relname,t.tgname,p.proname,p.prosrc,t.tgtype,t.tgargs,p.prosecdef,p.proconfig
+            FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
+            JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid
+            JOIN pg_catalog.pg_namespace pn ON pn.oid=p.pronamespace
+            WHERE n.nspname=current_schema() AND pn.nspname=current_schema() AND NOT t.tgisinternal
+              AND t.tgenabled IN ('O','A') AND t.tgqual IS NULL AND p.pronargs=0
+              AND t.tgname IN ('scene_pipeline_intent_immutable','scene_stage_evidence_immutable','scene_local_checkpoint_immutable')''')).all()
+        if len(immutable)!=len(wanted): return False
+        return all(trigger in wanted and (table,function,body.strip())==wanted[trigger] and event==27
+                   and bytes(args)==b'' and not sec and cfg is None
+                   for table,trigger,function,body,event,args,sec,cfg in immutable)
     except (OSError,ValueError,TypeError,AttributeError,ImportError,IndexError):
         return False
 
 
-def lock(db,project_id):
+def lock(db,project_id,*,completing_fence_id=None):
     from . import batch_source_guard
-    return installed(db) and batch_source_guard.lock(db,project_id)
+    return (installed(db,require_enabled=completing_fence_id is None)
+            and batch_source_guard.lock(db,project_id,completing_specialist_fence=completing_fence_id))
 
 
 def current_binding(db,binding,role):
@@ -113,7 +135,7 @@ def begin(db,run,wire,fence_id):
 
 
 def complete(db,plan,wire):
-    if not installed(db) or not wire: raise ValueError('Specialist source guard unavailable')
+    if not installed(db,require_enabled=False) or not wire: raise ValueError('Specialist source guard unavailable')
     from . import jobs
     row=db.scalar(select(SpecialistSourceFence).where(SpecialistSourceFence.run_id==plan.run_id,
         SpecialistSourceFence.fence==plan.fence).with_for_update(skip_locked=True))
@@ -133,7 +155,7 @@ def attest_stopped(db,fence_id,attestation,confirmed_stopped):
         raise ValueError('Требуется подтверждение остановки исполнителей и описание проверки')
     attestation=attestation.strip(); archive_evidence.check_sensitive({'attestation':attestation})
     project_id=db.scalar(select(SpecialistSourceFence.project_id).where(SpecialistSourceFence.id==fence_id))
-    if not project_id or not lock(db,project_id): raise ValueError('Не удалось заблокировать исходные данные')
+    if not project_id or not lock(db,project_id,completing_fence_id=fence_id): raise ValueError('Не удалось заблокировать исходные данные')
     from .scene_stage_evidence import archive_receipt_lock
     if not archive_receipt_lock(db,project_id,wait=False): raise ValueError('История занята экспортом')
     fence=db.scalar(select(SpecialistSourceFence).where(SpecialistSourceFence.id==fence_id)

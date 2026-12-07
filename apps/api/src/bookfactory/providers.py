@@ -46,19 +46,20 @@ def lock_model_configuration(db):
     ensure_configuration_idle(db)
 
 
-def try_lock_model_configuration(db, *, completing_batch_task=None):
+def try_lock_model_configuration(db, *, completing_batch_task=None, completing_specialist_fence=None):
     """Nonblocking variant for callers already holding project/run locks."""
     if db.get_bind().dialect.name == 'postgresql':
         if not db.scalar(text('SELECT pg_try_advisory_xact_lock(:key)'), {'key': 18695673560544068}):
             return False
     try:
-        ensure_configuration_idle(db, completing_batch_task=completing_batch_task)
+        ensure_configuration_idle(db, completing_batch_task=completing_batch_task,
+                                  completing_specialist_fence=completing_specialist_fence)
     except HTTPException:
         return False
     return True
 
 
-def ensure_configuration_idle(db, *, completing_batch_task=None):
+def ensure_configuration_idle(db, *, completing_batch_task=None, completing_specialist_fence=None):
     # A committed dispatch may still be in flight, including after worker
     # loss. Hold no database locks across the network; instead prevent
     # configuration writes until the outcome is known. Unknown outcomes are
@@ -74,6 +75,14 @@ def ensure_configuration_idle(db, *, completing_batch_task=None):
         batch_busy=batch_busy.where(BatchDisclosureTask.id != completing_batch_task)
     if db.scalar(batch_busy.limit(1)):
         raise HTTPException(409, 'Настройки заняты проверкой пакетного черновика; исход вызова должен быть установлен')
+    from .specialist_source_guard import SpecialistSourceFence, SpecialistSourceFenceRelease
+    specialist_busy=select(SpecialistSourceFence.id).where(
+        SpecialistSourceFence.status.in_(('running','unknown_remote_outcome')),
+        ~select(SpecialistSourceFenceRelease.id).where(SpecialistSourceFenceRelease.fence_id==SpecialistSourceFence.id).exists())
+    if completing_specialist_fence is not None:
+        specialist_busy=specialist_busy.where(SpecialistSourceFence.id!=completing_specialist_fence)
+    if db.scalar(specialist_busy.limit(1)):
+        raise HTTPException(409,'Настройки заняты литературной проверкой; исход вызова должен быть установлен')
     # Only guarded snapshots or fact-review tasks participate: old blind
     # comparisons do not have a durable guard and must remain inert history.
     # The feature is PostgreSQL-only; SQLite is used for synthetic tests.

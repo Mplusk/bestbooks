@@ -86,12 +86,13 @@ def installed(db):
         return False
 
 
-def lock(db, project_id, *, completing_task_id=None):
+def lock(db, project_id, *, completing_task_id=None, completing_specialist_fence=None):
     """Fence configuration and project writes for a short database transaction."""
     if not installed(db) or not isinstance(project_id,str) or not project_id:
         return False
     from . import providers
-    if not providers.try_lock_model_configuration(db, completing_batch_task=completing_task_id):
+    if not providers.try_lock_model_configuration(db, completing_batch_task=completing_task_id,
+                                                   completing_specialist_fence=completing_specialist_fence):
         return False
     return bool(db.scalar(text("SELECT pg_try_advisory_xact_lock(hashtextextended('bookfactory:semantic-source:'||:project,0))"),
                           {'project':project_id}))
