@@ -363,8 +363,24 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             assert state.steps[-1]['role'] == 'final_validate'
             assert state.steps[-1]['status'] != 'PASS'
         assert calls[-1] == verifier and calls.count('glm-5.3') == 1
+        indexed=client.get(P+f'/jobs/{resumed}/scene-checkpoint-inputs')
+        assert indexed.status_code==200,indexed.text
+        index=indexed.json()
+        assert index['method']=='scene-input-index-v1'
+        assert {item['role'] for item in index['inputs']} == {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
+        assert all(item['reusable'] is False for item in index['inputs'])
         archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
         assert archive.status_code == 200, archive.text
+        from bookfactory.scene_checkpoint_key import scene_input_hash
+        with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+            serialized=json.loads(zipped.read('project.json'))
+        intent=next(item['data']['archived_scene_pipeline_intent']['intent'] for item in serialized['history']
+            if item['kind']=='scene_pipeline_intent' and item['data']['archived_scene_pipeline_intent']['run_id']==resumed)
+        plans=[entry['data'] for item in serialized['history'] if item['kind']=='scene_stage_evidence'
+            and item['data']['archived_scene_stage_evidence']['run_id']==resumed
+            for entry in item['data']['archived_scene_stage_evidence']['entries'] if entry['kind']=='plan']
+        assert {(item['stage_index'],item['role'],item['input_hash']) for item in index['inputs']} == {
+            (plan['stage_index'],plan['role'],scene_input_hash(plan,intent)) for plan in plans}
         from bookfactory.archive_full import Archive, validate_archive
         for tamper in ('writer', 'branch'):
             with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
@@ -386,7 +402,17 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         try:
             result = post_archive(restored, archive.content)
             assert result.status_code == 201, result.text
-            assert restored.get(P + f'/projects/{project}/archive-export?include_evidence=true').status_code == 200
+            again = restored.get(P + f'/projects/{project}/archive-export?include_evidence=true')
+            assert again.status_code == 200, again.text
+            with zipfile.ZipFile(io.BytesIO(again.content)) as zipped:
+                restored_data=json.loads(zipped.read('project.json'))
+            restored_intent=next(item['data']['archived_scene_pipeline_intent']['intent'] for item in restored_data['history']
+                if item['kind']=='scene_pipeline_intent' and item['data']['archived_scene_pipeline_intent']['run_id']==resumed)
+            restored_plans=[entry['data'] for item in restored_data['history'] if item['kind']=='scene_stage_evidence'
+                and item['data']['archived_scene_stage_evidence']['run_id']==resumed
+                for entry in item['data']['archived_scene_stage_evidence']['entries'] if entry['kind']=='plan']
+            assert {(plan['stage_index'],plan['role'],scene_input_hash(plan,restored_intent)) for plan in restored_plans} == {
+                (item['stage_index'],item['role'],item['input_hash']) for item in index['inputs']}
         finally:
             restored.close(); engine.dispose()
         return

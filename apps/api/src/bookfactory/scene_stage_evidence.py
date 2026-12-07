@@ -24,6 +24,13 @@ ROLES = frozenset({'writer', 'extractor', 'continuity_reviewer', 'style_reviewer
 KINDS = frozenset({'start','plan','dispatch','wire','receipt','edit_candidate','regression','transition','extract_result','review_result','quality_result','final_result','special_result','style_candidate'})
 
 
+def _branch_specialist_source(db,run,role,fence,stage,*,require_current):
+    from . import scene_branch_specialist_provenance
+    return bool(run.routing.get('scene_branch_pipeline') and run.routing.get('specialists')
+        and role in {*lqe_specialists.ROLES,'quality','quality_verifier'} and run.stage==stage
+        and scene_branch_specialist_provenance.valid_predecessors(db,run,fence,require_current=require_current))
+
+
 def _current_pipeline_source(db,run):
     from . import jobs
     if not run.routing.get('provisional_base'):
@@ -181,6 +188,8 @@ def _checked_origin(db, plan, delivery):
         from . import scene_writer_provenance, scene_review_provenance, scene_edit_provenance
         role=p.get('role')
         if (not scene_writer_provenance.ENABLED or not (
+            _branch_specialist_source(db,run,role,p.get('fence'),p.get('stage_index'),require_current=False)
+            or
             role=='extractor' and not run.routing.get('provisional_base') and scene_writer_provenance.valid_extractor_after_writer(
                 db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)
             or role=='extractor' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_extractor_after_edit(
@@ -193,9 +202,9 @@ def _checked_origin(db, plan, delivery):
                 db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)
             or role=='style_reviewer' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_continuity_predecessor(
                 db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)
-            or role=='quality' and not run.routing.get('provisional_base') and scene_review_provenance.valid_style_predecessor(
+            or role=='quality' and not run.routing.get('provisional_base') and not (run.routing.get('scene_branch_pipeline') and run.routing.get('specialists')) and scene_review_provenance.valid_style_predecessor(
                 db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)
-            or role=='quality_verifier' and not run.routing.get('provisional_base') and scene_review_provenance.valid_quality_predecessor(
+            or role=='quality_verifier' and not run.routing.get('provisional_base') and not (run.routing.get('scene_branch_pipeline') and run.routing.get('specialists')) and scene_review_provenance.valid_quality_predecessor(
                 db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)
             or role=='quality' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_style_predecessor(
                 db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)
@@ -239,6 +248,8 @@ def start_attempt(db,run,fence,role,binding):
     if run.source!=intent.intent.get('initial_source'):
         from . import scene_writer_provenance, scene_review_provenance, scene_edit_provenance
         if (not scene_writer_provenance.ENABLED or not (
+            _branch_specialist_source(db,run,role,fence,run.stage,require_current=True)
+            or
             role=='extractor' and not run.routing.get('provisional_base') and scene_writer_provenance.valid_extractor_after_writer(
                 db,run,run.source,run.stage,fence,require_current=True)
             or role=='extractor' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_extractor_after_edit(
@@ -251,9 +262,9 @@ def start_attempt(db,run,fence,role,binding):
                 db,run,run.source,run.stage,fence,require_current=True)
             or role=='style_reviewer' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_continuity_predecessor(
                 db,run,run.source,run.stage,fence,require_current=True,provisional_scope=True)
-            or role=='quality' and not run.routing.get('provisional_base') and scene_review_provenance.valid_style_predecessor(
+            or role=='quality' and not run.routing.get('provisional_base') and not (run.routing.get('scene_branch_pipeline') and run.routing.get('specialists')) and scene_review_provenance.valid_style_predecessor(
                 db,run,run.source,run.stage,fence,require_current=True)
-            or role=='quality_verifier' and not run.routing.get('provisional_base') and scene_review_provenance.valid_quality_predecessor(
+            or role=='quality_verifier' and not run.routing.get('provisional_base') and not (run.routing.get('scene_branch_pipeline') and run.routing.get('specialists')) and scene_review_provenance.valid_quality_predecessor(
                 db,run,run.source,run.stage,fence,require_current=True)
             or role=='quality' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_style_predecessor(
                 db,run,run.source,run.stage,fence,require_current=True,provisional_scope=True)
@@ -301,6 +312,8 @@ def prepare(run_id, fence, role, binding, payload, prompt, schema):
         if run.source != intent.intent.get('initial_source'):
             from . import scene_writer_provenance, scene_review_provenance, scene_edit_provenance
             if (not scene_writer_provenance.ENABLED or not (
+                _branch_specialist_source(db,run,role,fence,run.stage,require_current=True)
+                or
                 role=='extractor' and not run.routing.get('provisional_base') and scene_writer_provenance.valid_extractor_after_writer(
                     db,run,run.source,run.stage,fence,require_current=True)
                 or role=='extractor' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_extractor_after_edit(
@@ -313,9 +326,9 @@ def prepare(run_id, fence, role, binding, payload, prompt, schema):
                 db,run,run.source,run.stage,fence,require_current=True)
             or role=='style_reviewer' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_continuity_predecessor(
                 db,run,run.source,run.stage,fence,require_current=True)
-            or role=='quality' and not run.routing.get('provisional_base') and scene_review_provenance.valid_style_predecessor(
+            or role=='quality' and not run.routing.get('provisional_base') and not (run.routing.get('scene_branch_pipeline') and run.routing.get('specialists')) and scene_review_provenance.valid_style_predecessor(
                 db,run,run.source,run.stage,fence,require_current=True)
-            or role=='quality_verifier' and not run.routing.get('provisional_base') and scene_review_provenance.valid_quality_predecessor(
+            or role=='quality_verifier' and not run.routing.get('provisional_base') and not (run.routing.get('scene_branch_pipeline') and run.routing.get('specialists')) and scene_review_provenance.valid_quality_predecessor(
                 db,run,run.source,run.stage,fence,require_current=True)
             or role=='quality' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_style_predecessor(
                 db,run,run.source,run.stage,fence,require_current=True)
@@ -423,6 +436,10 @@ def wire(run_id, fence, value):
                         scene_writer_provenance.valid_extractor_after_writer(db,run,run.source,run.stage,fence,require_current=True))
                 predecessors=scene_pipeline_preflight.extraction_allowed(db,run) is True and author
             elif (run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'
+                  and run.routing.get('specialists') and plan.data.get('role') in {*lqe_specialists.ROLES,'quality','quality_verifier'}):
+                from . import scene_branch_specialist_provenance
+                predecessors=scene_branch_specialist_provenance.valid_predecessors(db,run,fence,require_current=True)
+            elif (run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'
                   and plan.data.get('role') in {'continuity_reviewer','style_reviewer','quality','quality_verifier'}
                   and run.retry_of):
                 from . import writer_resume
@@ -510,7 +527,7 @@ def receipt_in_transaction(db,run_id,fence,raw,*,wait):
     from . import specialist_source_guard
     if (specialist_source_guard.required(plan.data.get('routing'),plan.data.get('role'))
         and not (plan.data.get('role') in {'extractor','continuity_reviewer','style_reviewer'} and plan.data.get('routing',{}).get('review_extractor_guard_method')=='review-extractor-source-fence-v1')
-        and not (plan.data.get('role') in {'writer','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'} and plan.data.get('routing',{}).get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1')
+        and not (plan.data.get('role') in {'writer','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier',*lqe_specialists.ROLES} and plan.data.get('routing',{}).get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1')
         and not (plan.data.get('role')=='regression_previous' and plan.data.get('routing',{}).get('editor_regression_guard_method')=='editor-regression-source-fence-v1')
         and not (plan.data.get('role') in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
                  and plan.data.get('routing',{}).get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
@@ -798,7 +815,10 @@ def capture_quality_result(db,run,fence,record,*,writer_origin=None):
         raise ValueError('Literary receipt does not match request')
     if writer_origin is not None:
         from . import writer_resume, scene_review_provenance
-        predecessor=(scene_review_provenance.valid_style_predecessor(db,run,run.source,run.stage,fence,require_current=True)
+        from . import scene_branch_specialist_provenance
+        predecessor=(scene_branch_specialist_provenance.valid_predecessors(db,run,fence,require_current=True)
+                     if writer_origin.id==run.id and run.routing.get('scene_branch_pipeline') and run.routing.get('specialists') else
+                     scene_review_provenance.valid_style_predecessor(db,run,run.source,run.stage,fence,require_current=True)
                      if writer_origin.id==run.id else writer_resume.style_predecessor(db,run,writer_origin))
         if (not predecessor
             or not scene_review_provenance.different_writer_model(db,writer_origin,{'model':record.get('actual_model')})):
@@ -836,7 +856,10 @@ def capture_quality_verifier_result(db,run,fence,record,*,writer_origin=None):
         raise ValueError('Independent literary receipt does not match request')
     if writer_origin is not None:
         from . import writer_resume, scene_review_provenance
-        predecessor=(scene_review_provenance.valid_quality_predecessor(db,run,run.source,run.stage,fence,require_current=True)
+        from . import scene_branch_specialist_provenance
+        predecessor=(scene_branch_specialist_provenance.valid_predecessors(db,run,fence,require_current=True)
+                     if writer_origin.id==run.id and run.routing.get('scene_branch_pipeline') and run.routing.get('specialists') else
+                     scene_review_provenance.valid_quality_predecessor(db,run,run.source,run.stage,fence,require_current=True)
                      if writer_origin.id==run.id else writer_resume.quality_predecessor(db,run,writer_origin))
         if (not predecessor
             or not scene_review_provenance.different_writer_model(db,writer_origin,{'model':record.get('actual_model')})):

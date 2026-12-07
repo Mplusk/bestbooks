@@ -369,6 +369,9 @@ def _candidate_for_hashes(db, current, plan_id, role, binding, hashes, require_b
     try:
         if stage_checkpoints.review_content_key(p) != stage_checkpoints.review_content_key(actual_plan):
             return None
+        from .scene_checkpoint_key import review_input_hash
+        if review_input_hash(p) != review_input_hash(actual_plan):
+            return None
     except (ValueError,TypeError):
         return None
     dispatches = db.scalars(select(stage_checkpoints.StageAttemptDispatch).where(

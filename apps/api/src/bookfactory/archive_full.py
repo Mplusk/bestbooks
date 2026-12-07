@@ -1566,11 +1566,13 @@ def export_archive(
                     initial_revision = db.get(Revision,intent.intent.get('initial_source',{}).get('scene_revision_id')) if isinstance(intent.intent,dict) else None
                     history.append({'id':intent.id,'kind':'scene_pipeline_intent',
                         'data':{'archived_scene_pipeline_intent':capture_pipeline_intent(db,intent,run,initial_revision)}})
-                    from .portable_scene_stage import capture as capture_stage, capture_extractor_after_writer, capture_continuity_after_writer, capture_style_after_writer, capture_extractor_after_edit, capture_continuity_after_edit, capture_style_after_edit, capture_quality_after_edit, capture_quality_verifier_after_edit, capture_quality_after_writer, capture_quality_verifier_after_writer
+                    from .portable_scene_stage import capture as capture_stage, capture_extractor_after_writer, capture_continuity_after_writer, capture_style_after_writer, capture_extractor_after_edit, capture_continuity_after_edit, capture_style_after_edit, capture_quality_after_edit, capture_quality_verifier_after_edit, capture_quality_after_writer, capture_quality_verifier_after_writer, capture_specialist_after_writer, verify_specialists_before_quality
+                    from .lqe_specialists import ROLES as SPECIALIST_ROLES
                     run_evidence=[row for row in stage_evidence if row.run_id==run.id]
                     if any(row.project_id!=project_id for row in run_evidence):
                         raise ValueError('История вызова принадлежит другому проекту')
                     writer_bundle=extractor_bundle=continuity_bundle=style_bundle=quality_bundle=editor_bundle=edit_bundle=None
+                    specialist_bundles=[]
                     for fence in sorted({row.fence for row in run_evidence}):
                         group=[row for row in run_evidence if row.fence==fence]
                         transitions=[row for row in group if row.kind=='transition']
@@ -1627,6 +1629,11 @@ def export_archive(
                                 bundle=capture_style_after_writer(group,portable_intent,stage_revision,continuity_bundle,extractor_bundle,writer_bundle,initial_revision,accepted_revision)
                                 if style_bundle is not None: raise ValueError('Повторная история проверки стиля')
                                 style_bundle=bundle
+                            elif (role in SPECIALIST_ROLES and run.routing.get('scene_branch_pipeline') and run.routing.get('specialists')
+                                  and all(x is not None for x in (style_bundle,continuity_bundle,extractor_bundle,writer_bundle))):
+                                bundle=capture_specialist_after_writer(db,group,portable_intent,stage_revision,style_bundle,continuity_bundle,
+                                    extractor_bundle,writer_bundle,initial_revision,specialist_bundles,accepted_revision)
+                                specialist_bundles.append(bundle)
                             elif role=='quality' and all(x is not None for x in (style_bundle,continuity_bundle,extractor_bundle,edit_bundle,editor_bundle)):
                                 bundle=capture_quality_after_edit(group,portable_intent,stage_revision,style_bundle,continuity_bundle,extractor_bundle,edit_bundle,editor_bundle,initial_revision,accepted_revision)
                                 if quality_bundle is not None: raise ValueError('Повторная история литературной оценки')
@@ -1635,10 +1642,16 @@ def export_archive(
                                 bundle=capture_quality_verifier_after_edit(group,portable_intent,stage_revision,quality_bundle,style_bundle,continuity_bundle,extractor_bundle,edit_bundle,editor_bundle,initial_revision,accepted_revision)
                             elif role=='quality' and all(x is not None for x in (style_bundle,continuity_bundle,extractor_bundle,writer_bundle)):
                                 bundle=capture_quality_after_writer(group,portable_intent,stage_revision,style_bundle,continuity_bundle,extractor_bundle,writer_bundle,initial_revision,accepted_revision)
+                                if run.routing.get('scene_branch_pipeline') and run.routing.get('specialists'):
+                                    verify_specialists_before_quality(bundle,specialist_bundles,portable_intent,stage_revision,
+                                        style_bundle,continuity_bundle,extractor_bundle,writer_bundle,initial_revision,accepted_revision)
                                 if quality_bundle is not None: raise ValueError('Повторная история литературной оценки')
                                 quality_bundle=bundle
                             elif role=='quality_verifier' and all(x is not None for x in (quality_bundle,style_bundle,continuity_bundle,extractor_bundle,writer_bundle)):
                                 bundle=capture_quality_verifier_after_writer(group,portable_intent,stage_revision,quality_bundle,style_bundle,continuity_bundle,extractor_bundle,writer_bundle,initial_revision,accepted_revision)
+                                if run.routing.get('scene_branch_pipeline') and run.routing.get('specialists'):
+                                    verify_specialists_before_quality(bundle,specialist_bundles,portable_intent,stage_revision,
+                                        style_bundle,continuity_bundle,extractor_bundle,writer_bundle,initial_revision,accepted_revision)
                             else:
                                 raise ValueError('Нет подтверждённых зависимостей проверки')
                         if (len(transitions)==1 and isinstance(transitions[0].data,dict)
@@ -3262,6 +3275,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                         and not any(entry.get('kind')=='final_result' for entry in entries)):
                         raise ValueError('Не найден результат итоговой проверки запуска')
             else:
+                from . import lqe_specialists as archive_specialists
                 predecessors=[h.data.get('archived_scene_stage_evidence') for h in data.history
                     if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
                     and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']
@@ -3283,6 +3297,29 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     verify_extractor_after_edit(bundle,intents[0],revision,predecessors[0],editor_groups[0],original_revision,accepted_revision)
                 elif start.get('role')=='extractor' and transition.get('method') in {'scene-writer-transition-candidate-v1','scene-branch-writer-transition-candidate-v1'}:
                     verify_extractor_after_writer(bundle,intents[0],revision,predecessors[0],original_revision,accepted_revision)
+                elif (start.get('role') in archive_specialists.ROLES
+                      and start.get('routing',{}).get('scene_branch_pipeline') and start.get('routing',{}).get('specialists')):
+                    from . import lqe_specialists
+                    from .portable_scene_stage import verify_specialists_after_writer
+                    def specialist_groups(role):
+                        return [h.data.get('archived_scene_stage_evidence') for h in data.history
+                            if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
+                            and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']
+                            and any(isinstance(e,dict) and e.get('kind')=='start' and isinstance(e.get('data'),dict)
+                                    and e['data'].get('role')==role and e['data'].get('source')==source
+                                    for e in h.data['archived_scene_stage_evidence'].get('entries',[]))]
+                    expert_extract_groups=specialist_groups('extractor'); expert_continuity_groups=specialist_groups('continuity_reviewer')
+                    expert_style_groups=specialist_groups('style_reviewer')
+                    expert_roles=lqe_specialists.passes(start['routing']['bindings'])
+                    if start['role'] not in expert_roles or any(len(x)!=1 for x in (expert_extract_groups,expert_continuity_groups,expert_style_groups)):
+                        raise ValueError('Не найдены зависимости специалиста ветки')
+                    before=[]
+                    for role in expert_roles[:expert_roles.index(start['role'])]:
+                        groups=specialist_groups(role)
+                        if len(groups)!=1: raise ValueError('Не найден предыдущий специалист')
+                        before.append(groups[0])
+                    verify_specialists_after_writer([*before,bundle],intents[0],revision,expert_style_groups[0],expert_continuity_groups[0],
+                        expert_extract_groups[0],predecessors[0],original_revision,accepted_revision,allow_unfinished=True)
                 elif start.get('role') in {'continuity_reviewer','style_reviewer','quality','quality_verifier'}:
                     extractors=[h.data.get('archived_scene_stage_evidence') for h in data.history
                         if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
@@ -3354,6 +3391,16 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                                     verify_quality_verifier_after_writer(bundle,intents[0],revision,qualities[0],writer_styles[0],continuity[0],extractors[0],predecessors[0],original_revision,accepted_revision)
                                 else:
                                     verify_quality_after_writer(bundle,intents[0],revision,writer_styles[0],continuity[0],extractors[0],predecessors[0],original_revision,accepted_revision)
+                                if start.get('routing',{}).get('scene_branch_pipeline') and start.get('routing',{}).get('specialists'):
+                                    from . import lqe_specialists
+                                    from .portable_scene_stage import verify_specialists_before_quality
+                                    specialists=[]
+                                    for role in lqe_specialists.passes(start['routing']['bindings']):
+                                        groups=stage_groups(role)
+                                        if len(groups)!=1: raise ValueError('Не найден специалист перед литературной оценкой')
+                                        specialists.append(groups[0])
+                                    verify_specialists_before_quality(bundle,specialists,intents[0],revision,writer_styles[0],
+                                        continuity[0],extractors[0],predecessors[0],original_revision,accepted_revision)
                             else:
                                 verify_style_after_writer(bundle,intents[0],revision,continuity[0],extractors[0],predecessors[0],original_revision,accepted_revision)
                 else:

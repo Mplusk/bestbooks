@@ -324,6 +324,92 @@ def verify_style_after_writer(bundle,intent,revision,continuity,extractor,writer
     return _verify(bundle,intent,revision,accepted_revision=accepted_revision,authorized_source=first[0]['source'])
 
 
+def verify_specialists_after_writer(bundles,intent,revision,style,continuity,extractor,writer,
+                                    original_revision,accepted_revision=None,*,allow_unfinished=False):
+    """Replay the ordered specialist prefix; this grants no execution authority."""
+    from . import lqe_specialists, jobs
+    from .specialist_source_guard import verify_archive as verify_fence
+
+    verify_style_after_writer(style,intent,revision,continuity,extractor,writer,original_revision,accepted_revision)
+    if not isinstance(bundles,list) or not bundles:
+        raise ValueError('Не найдена история специалистов')
+    routing=intent.get('intent',{}).get('initial_routing',{}) if isinstance(intent,dict) else {}
+    passes=lqe_specialists.passes(routing.get('bindings',{})) if isinstance(routing,dict) else []
+    sequence=routing.get('sequence')
+    prefix=['writer','scene_local_preflight','extractor','continuity_reviewer','style_reviewer']
+    if (not passes or len(bundles)>len(passes) or sequence!=prefix+passes+['quality','quality_verifier']
+        or not routing.get('scene_branch_pipeline') or not routing.get('specialists')):
+        raise ValueError('Не подтверждён маршрут специалистов ветки')
+    def entries(group,kind):
+        return [entry for entry in group.get('entries',[]) if isinstance(entry,dict) and entry.get('kind')==kind]
+    style_starts=entries(style,'start'); style_results=entries(style,'review_result')
+    authors=entries(writer,'receipt')
+    if len(style_starts)!=1 or len(style_results)!=1 or len(authors)!=1:
+        raise ValueError('Не подтверждены автор и проверка стиля')
+    source=style_starts[0]['data'].get('source'); style_record=style_results[0]['data'].get('record')
+    author=authors[0]['data'].get('response',{}); prior_fence=style.get('fence'); prior=[]
+    for offset,bundle in enumerate(bundles):
+        starts=entries(bundle,'start'); results=entries(bundle,'special_result'); receipts=entries(bundle,'receipt')
+        unfinished=allow_unfinished and offset==len(bundles)-1 and not results
+        if (len(starts)!=1 or (not unfinished and (len(results)!=1 or len(receipts)!=1))
+            or (unfinished and (len(results)!=0 or len(receipts)>1)) or type(prior_fence) is not int
+            or type(bundle.get('fence')) is not int or bundle['fence']<=prior_fence
+            or bundle.get('project_id')!=writer.get('project_id') or bundle.get('run_id')!=writer.get('run_id')):
+            raise ValueError('Неполная последовательность специалистов')
+        start=starts[0]['data']; record=results[0]['data'].get('record') if results else None
+        raw=receipts[0]['data'].get('response') if receipts else None
+        position=len(prefix)+offset; snapshot=start.get('predecessor_snapshot')
+        if (start.get('role')!=passes[offset] or start.get('stage_index')!=position or start.get('source')!=source
+            or not isinstance(snapshot,list) or len(snapshot)!=position
+            or [item.get('role') if isinstance(item,dict) else None for item in snapshot]!=sequence[:position]
+            or snapshot[4]!=style_record or any(snapshot[len(prefix)+i]!=item for i,item in enumerate(prior))
+            or (not unfinished and (not isinstance(record,dict) or record.get('role')!=passes[offset]
+                or record.get('stage_index')!=position or record.get('status')!='succeeded'
+                or not isinstance(raw,dict) or not raw.get('actual_model') or not author.get('actual_model')
+                or jobs.quality_identity_overlap({'model':raw['actual_model']},{'model':author['actual_model']})))):
+            raise ValueError('Специалист не связан с независимым источником и предыдущими этапами')
+        verify_fence(bundle)
+        _verify(bundle,intent,revision,accepted_revision=accepted_revision,authorized_source=source)
+        if record is not None: prior.append(record)
+        prior_fence=bundle['fence']
+    return True
+
+
+def capture_specialist_after_writer(db,rows,intent,revision,style,continuity,extractor,writer,
+                                    original_revision,prior,accepted_revision=None):
+    from .specialist_source_guard import archive_snapshot
+    entries=[{'id':row.id,'project_id':row.project_id,'run_id':row.run_id,'fence':row.fence,
+              'kind':row.kind,'data':copy.deepcopy(row.data),'data_hash':row.data_hash} for row in rows]
+    start=next((x for x in entries if x['kind']=='start'),None)
+    if not start: raise ValueError('Не найден старт специалиста')
+    bundle={'method':'scene-stage-evidence-history-v1','id':start['id'],'project_id':start['project_id'],
+            'run_id':start['run_id'],'fence':start['fence'],'entries':entries}
+    guard=archive_snapshot(db,bundle)
+    if guard is not None: bundle['source_fence_history']=guard
+    verify_specialists_after_writer([*prior,bundle],intent,revision,style,continuity,extractor,writer,
+                                    original_revision,accepted_revision,allow_unfinished=True)
+    return bundle
+
+
+def verify_specialists_before_quality(bundle,specialists,intent,revision,style,continuity,extractor,writer,
+                                      original_revision,accepted_revision=None):
+    from . import lqe_specialists
+    verify_specialists_after_writer(specialists,intent,revision,style,continuity,extractor,writer,
+                                    original_revision,accepted_revision)
+    passes=lqe_specialists.passes(intent['intent']['initial_routing']['bindings'])
+    starts=[entry['data'] for entry in bundle.get('entries',[]) if entry.get('kind')=='start']
+    if (len(specialists)!=len(passes) or len(starts)!=1 or starts[0].get('role') not in {'quality','quality_verifier'}
+        or not isinstance(starts[0].get('predecessor_snapshot'),list)):
+        raise ValueError('Не найдены все специалисты перед литературной оценкой')
+    snapshot=starts[0]['predecessor_snapshot']
+    for role,prior in zip(passes,specialists,strict=True):
+        records=[e['data'].get('record') for e in prior['entries'] if e.get('kind')=='special_result']
+        if (len(records)!=1 or not isinstance(records[0],dict) or records[0].get('role')!=role
+            or sum(step==records[0] for step in snapshot)!=1 or prior.get('fence',0)>=bundle.get('fence',0)):
+            raise ValueError('Литературная оценка не связана с ответами специалистов')
+    return True
+
+
 def _writer_quality_predecessor(bundle,previous,writer,role,result_kind):
     def entries(group,kind):
         return [e.get('data') for e in group.get('entries',[]) if isinstance(e,dict) and e.get('kind')==kind]
