@@ -140,7 +140,8 @@ def valid_extraction_predecessor(db,run,source,stage_index,fence,*,require_curre
         intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
             scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
         rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
-            scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
+            scene_stage_evidence.SceneStageEvidence.run_id==run.id,
+            scene_stage_evidence.SceneStageEvidence.fence<fence)).all()
         edits=[r for r in rows if r.kind=='edit_candidate']; transitions=[r for r in rows if r.kind=='transition']
         results=[r for r in rows if r.kind=='extract_result' and len(transitions)==1 and r.fence>transitions[0].fence]
         if len(edits)!=1 or len(transitions)!=1 or len(results)!=1: return False
@@ -185,7 +186,8 @@ def valid_continuity_predecessor(db,run,source,stage_index,fence,*,require_curre
         intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
             scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
         rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
-            scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
+            scene_stage_evidence.SceneStageEvidence.run_id==run.id,
+            scene_stage_evidence.SceneStageEvidence.fence<fence)).all()
         edits=[r for r in rows if r.kind=='edit_candidate']; transitions=[r for r in rows if r.kind=='transition']
         results=[r for r in rows if r.kind=='extract_result' and len(transitions)==1 and r.fence>transitions[0].fence]
         reviews=[r for r in rows if r.kind=='review_result' and r.data.get('method')=='scene-continuity-result-v1' and len(transitions)==1 and r.fence>transitions[0].fence]
@@ -228,7 +230,8 @@ def valid_style_predecessor(db,run,source,stage_index,fence,*,require_current,pr
         intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
             scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
         rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
-            scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
+            scene_stage_evidence.SceneStageEvidence.run_id==run.id,
+            scene_stage_evidence.SceneStageEvidence.fence<fence)).all()
         edits=[r for r in rows if r.kind=='edit_candidate']; transitions=[r for r in rows if r.kind=='transition']
         extracts=[r for r in rows if r.kind=='extract_result' and len(transitions)==1 and r.fence>transitions[0].fence]
         continuity=[r for r in rows if r.kind=='review_result' and r.data.get('method')=='scene-continuity-result-v1' and len(transitions)==1 and r.fence>transitions[0].fence]
@@ -272,7 +275,8 @@ def valid_quality_predecessor(db,run,source,stage_index,fence,*,require_current,
         intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
             scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
         rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
-            scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
+            scene_stage_evidence.SceneStageEvidence.run_id==run.id,
+            scene_stage_evidence.SceneStageEvidence.fence<fence)).all()
         edits=[r for r in rows if r.kind=='edit_candidate']; transitions=[r for r in rows if r.kind=='transition']
         extracts=[r for r in rows if r.kind=='extract_result' and len(transitions)==1 and r.fence>transitions[0].fence]
         continuity=[r for r in rows if r.kind=='review_result' and r.data.get('method')=='scene-continuity-result-v1' and len(transitions)==1 and r.fence>transitions[0].fence]
@@ -333,7 +337,8 @@ def valid_first_verifier_before_next_edit(db,run,*,return_proof=False,active_fen
             or type(run.stage) is not int or run.stage<1 or run.stage>=len(sequence)
             or sequence[run.stage]!='editor' or sequence[run.stage-1]!='quality_verifier'
             or not isinstance(run.steps,list) or len(run.steps)!=run.stage): return False
-        if not valid_quality_predecessor(db,run,run.source,run.stage,run.fence+1,require_current=True,
+        limit_fence=active_fence if active_fence is not None else run.fence+1
+        if not valid_quality_predecessor(db,run,run.source,run.stage,limit_fence,require_current=True,
                                          provisional_scope=provisional_scope): return False
         from . import lqe_edits
         if (not lqe_edits.targets(run) or lqe_edits.repeated_reason(run) or lqe_edits.repair_limit_reason(run)
@@ -346,8 +351,9 @@ def valid_first_verifier_before_next_edit(db,run,*,return_proof=False,active_fen
                   and r.data.get('stage_index')==run.stage]
         if (active_fence is None and attempts or active_fence is not None and
             (len(attempts)>1 or attempts and attempts[0].fence!=active_fence)): return False
-        edits=[r for r in rows if r.kind=='edit_candidate']
-        transitions=[r for r in rows if r.kind=='transition']
+        prior_rows=[row for row in rows if row.fence<limit_fence]
+        edits=[r for r in prior_rows if r.kind=='edit_candidate']
+        transitions=[r for r in prior_rows if r.kind=='transition']
         if len(edits)!=1 or len(transitions)!=1: return False
         transition=transitions[0]
         results=[(kind,method) for kind,method in (('extract_result','scene-extractor-result-v1'),

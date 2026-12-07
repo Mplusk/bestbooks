@@ -95,7 +95,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                     traceback.print_exc()
                     raise
             monkeypatch.setattr(module,name,diagnostic)
-        if case==105:
+        if case in {105,106}:
             from bookfactory import lqe_edits
             for module,name in ((scene_edit_provenance,'valid_first_verifier_before_next_edit'),
                                 (scene_edit_provenance,'valid_quality_predecessor'),
@@ -108,6 +108,17 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                         print('synthetic next cycle check:',_name,repr(result),kwargs)
                     return result
                 monkeypatch.setattr(module,name,trace_check)
+            if case==106:
+                from bookfactory import portable_scene_stage
+                capture=portable_scene_stage.capture_editor_after_verifier
+                def traced_capture(*args,**kwargs):
+                    try: return capture(*args,**kwargs)
+                    except Exception as exc:
+                        import traceback
+                        print('synthetic next cycle portable exception:',type(exc).__name__)
+                        traceback.print_exc()
+                        raise
+                monkeypatch.setattr(portable_scene_stage,'capture_editor_after_verifier',traced_capture)
     calls=[]
     class Transport:
         attempt_log=[]
