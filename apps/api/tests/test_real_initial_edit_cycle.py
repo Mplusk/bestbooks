@@ -13,11 +13,14 @@ from bookfactory.adapters import Result
 from bookfactory.lqe_metrics import KEYS
 from test_private_workspace import P, site  # noqa:F401
 from test_job_model_trace import trace_job  # noqa:F401
+from test_scene_resume import v2_real_migrations  # noqa:F401
 from test_lqe_regression import passing_review
 
 
 @pytest.mark.parametrize('target',[7,8,9,10,11,12,13])
-def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target):
+def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target,request):
+    if target==7:
+        request.getfixturevalue('v2_real_migrations')
     client,factory,project,connection_id,old_id,bindings=trace_job
     with factory.begin() as db:
         book=db.get(literature.Scene,db.get(jobs.Run,old_id).scene_id).book_id
