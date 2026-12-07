@@ -65,6 +65,23 @@ def test_early_second_decisions_portable(trace_job,monkeypatch,tmp_path,request,
     assert any(e['kind']=='receipt' and e['data']['response'].get('transport')=='test'
                for h in document['history'] if h['kind']=='scene_stage_evidence'
                for e in h['data']['archived_scene_stage_evidence']['entries'])
+    from bookfactory.archive_full import Archive,validate_archive
+    faults={18:'unknown'} if local_boundary else {15:'prefix',16:'fence',17:'revision',19:'marker',20:'unknown'}
+    for stage,fault in faults.items():
+        damaged=copy.deepcopy(document); entry=next(h['data']['archived_scene_inplace_resume']
+            for h in damaged['history'] if h['kind']=='scene_inplace_resume'
+            and h['data']['archived_scene_inplace_resume']['stage']==stage)
+        snap=entry['snapshot']
+        if fault=='prefix': snap['steps'][stage-1]['forged_field']=True
+        if fault=='fence': entry['fence']=snap['fence']=0
+        if fault=='revision': snap['source']['scene_revision_id']='forged-revision'
+        if fault=='marker': snap['routing']['editor_next_cycle_method']='forged'
+        if fault=='unknown': snap['steps'][0]['attempts']=[{'outcome':'unknown_remote_outcome'}]
+        for field in ('source','routing','steps'):
+            snap[field+'_hash']=literature.manifest_hash(snap[field])
+        entry['snapshot_hash']=literature.manifest_hash(snap)
+        with pytest.raises(ValueError):
+            validate_archive(Archive.model_validate(damaged),allow_original_canon=True)
     from test_restore_original_ids import client_for,post_archive
     restored,engine=client_for(tmp_path/('early-local.db' if local_boundary else 'early-remote.db'))
     try:
