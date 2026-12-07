@@ -1,4 +1,5 @@
 import os
+import copy
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 
@@ -20,6 +21,21 @@ from bookfactory import (
     chapter_audits,
     assertion_anchors,
 )  # noqa: F401
+
+
+def configured_test_route(db, project_id, book_id, bindings):
+    """Real book snapshot for synthetic campaign records; no provider call."""
+    for provider in {item['provider'] for item in bindings.values()}:
+        db.add(providers.Connection(id='fixture-'+provider, provider=provider, name='test',
+                                    generation=1, enabled=True, managed=False, secret=''))
+    profile_bindings={role:{'connection_id':'fixture-'+item['provider'], 'model':item['model']}
+                      for role,item in bindings.items()}
+    db.add(providers.Profile(scope='book:'+book_id,preset='custom',bindings=profile_bindings))
+    db.flush()
+    frozen=campaigns._campaign_route_snapshot(db,project_id,book_id)
+    route=copy.deepcopy(frozen['route'])
+    for role,item in bindings.items(): route['bindings'][role]['provider']=item['provider']
+    return frozen,route
 
 
 @pytest.fixture
@@ -106,7 +122,7 @@ def test_campaign_boundaries_idempotency_and_gate(client, monkeypatch):
             body_hash="test",
             status="queued",
             source={},
-            routing={},
+            routing=providers.effective(db, data.project_id, book['id']),
             instructions="",
         )
         db.add(run)
@@ -180,9 +196,10 @@ def test_campaign_mode_controls_branch_progress(client, monkeypatch, mode, quali
     scene = client.post(root + '/scenes', json={'title': 'Сцена', 'text': 'Текст'}).json()
     chapter = client.post(root + '/chapters', json={'title': 'Глава'}).json()
     with client.factory.begin() as db:
+        snapshot,route=configured_test_route(db,p['id'],book['id'],{})
         run = jobs.Run(id=literature.uid(), project_id=p['id'], scene_id=scene['id'], kind='write',
-            request_key='run', body_hash='hash', status='succeeded', source={}, routing={}, instructions='')
-        config = {'campaign_workflow_mode': mode} if mode else {}
+            request_key='run', body_hash='hash', status='succeeded', source={}, routing=route, instructions='')
+        config = {'campaign_workflow_mode': mode, 'book_routing': snapshot}
         obj = campaigns.Campaign(id=literature.uid(), project_id=p['id'], chapter_id=chapter['id'],
             branch_id='branch', request_key='campaign', body_hash='hash', scene_ids=[scene['id'], 'next'],
             kind='write', config_snapshot=config, status='running', cursor=0, job_id=run.id)
@@ -236,15 +253,16 @@ def test_semi_auto_does_not_promote_unproven_or_uncertain_run(client, monkeypatc
     if bad == 'step_unknown': step['error'] = 'unknown_remote_outcome'
     if bad == 'step_exhausted': step['error'] = 'attempt_budget_exhausted'
     with client.factory.begin() as db:
+        snapshot,route=configured_test_route(db,p['id'],book['id'],{'writer':{'provider':'ollama','model':'m'}})
         run = jobs.Run(id=literature.uid(), project_id=p['id'], scene_id=scene['id'], kind='write',
             request_key='run-test', body_hash='hash', status='succeeded', source={},
-            routing={'bindings': {'writer': {'provider': 'ollama', 'model': 'm'}}},
+            routing=route,
             instructions='', steps=[step, {'role': 'final_validate', 'status': 'PASS'}],
             error={'run_unknown': 'unknown_remote_outcome', 'run_exhausted': 'attempt_budget_exhausted',
                    'run_unrepresentable': 'retry_after_unrepresentable'}.get(bad))
         obj = campaigns.Campaign(id=literature.uid(), project_id=p['id'], chapter_id=chapter['id'],
             branch_id='branch', request_key='campaign-test', body_hash='hash', scene_ids=[scene['id']],
-            kind='write', config_snapshot={'campaign_workflow_mode': 'semi_auto'},
+            kind='write', config_snapshot={'campaign_workflow_mode': 'semi_auto','book_routing':snapshot},
             status='running', cursor=0, job_id=run.id)
         db.add_all([run, obj]); campaign_id = obj.id
     accepted = []
@@ -277,24 +295,25 @@ def test_semi_auto_checks_real_qualification_and_model_trace(client, monkeypatch
     monkeypatch.setattr(qualification, 'configuration', lambda *args: cfg)
     monkeypatch.setattr(qualification, 'current', lambda *args: {'status': 'qualified'})
     with client.factory.begin() as db:
+        snapshot,route=configured_test_route(db,p['id'],b['id'],bindings)
         run = jobs.Run(id=literature.uid(), project_id=p['id'], scene_id=scene['id'], kind='write',
             request_key='verified-run', body_hash='hash', status='succeeded', source={},
-            routing={'qualification_hash': literature.manifest_hash(cfg), 'bindings': bindings}, instructions='', steps=steps)
+            routing={**route,'qualification_hash': literature.manifest_hash(cfg)}, instructions='', steps=steps)
         obj = campaigns.Campaign(id=literature.uid(), project_id=p['id'], chapter_id=chapter['id'],
             branch_id='branch', request_key='verified-campaign', body_hash='hash', scene_ids=[scene['id'], 'next'],
-            kind='write', config_snapshot={'campaign_workflow_mode': 'semi_auto'}, status='running', cursor=0, job_id=run.id)
+            kind='write', config_snapshot={'campaign_workflow_mode': 'semi_auto','book_routing':snapshot}, status='running', cursor=0, job_id=run.id)
         db.add_all([run, obj]); campaign_id, run_id = obj.id, run.id
     accepted = []
     monkeypatch.setattr(campaigns, 'accept_local_step', lambda *args: accepted.append(True))
     # A stale qualification must stop even with otherwise valid model traces.
     with client.factory.begin() as db:
-        db.get(jobs.Run, run_id).routing = {'qualification_hash': 'stale', 'bindings': bindings}
+        db.get(jobs.Run, run_id).routing = {**route,'qualification_hash': 'stale'}
     with client.factory() as db: campaigns.tick_campaigns(db)
     assert client.get('/api/v1/campaigns/' + campaign_id).json()['status'] == 'paused_review'
     assert not accepted
     # Restoring the current qualification allows the worker to reach the separately guarded acceptance step.
     with client.factory.begin() as db:
-        db.get(jobs.Run, run_id).routing = {'qualification_hash': literature.manifest_hash(cfg), 'bindings': bindings}
+        db.get(jobs.Run, run_id).routing = {**route,'qualification_hash': literature.manifest_hash(cfg)}
         db.get(campaigns.Campaign, campaign_id).status = 'running'
     with client.factory() as db: campaigns.tick_campaigns(db)
     assert accepted and client.get('/api/v1/campaigns/' + campaign_id).json()['cursor'] == 1
@@ -317,12 +336,12 @@ def test_same_reviewer_model_stops_before_real_acceptance(client, monkeypatch):
     monkeypatch.setattr(qualification, 'configuration', lambda *args: cfg)
     monkeypatch.setattr(qualification, 'current', lambda *args: {'status': 'qualified'})
     with client.factory.begin() as db:
+        snapshot,route=configured_test_route(db,p['id'],b['id'],bindings)
         run = jobs.Run(id=literature.uid(), project_id=p['id'], scene_id=scene['id'], kind='write', request_key='same-run',
-            body_hash='hash', status='succeeded', source={}, routing={'qualification_hash': literature.manifest_hash(cfg),
-            'bindings': bindings}, instructions='', steps=steps)
+            body_hash='hash', status='succeeded', source={}, routing={**route,'qualification_hash': literature.manifest_hash(cfg)}, instructions='', steps=steps)
         obj = campaigns.Campaign(id=literature.uid(), project_id=p['id'], chapter_id=chapter['id'], branch_id='branch',
             request_key='same-campaign', body_hash='hash', scene_ids=[scene['id']], kind='write',
-            config_snapshot={'campaign_workflow_mode': 'semi_auto'}, status='running', cursor=0, job_id=run.id)
+            config_snapshot={'campaign_workflow_mode': 'semi_auto','book_routing':snapshot}, status='running', cursor=0, job_id=run.id)
         db.add_all([run, obj]); campaign_id = obj.id
     with client.factory() as db:
         campaigns.tick_campaigns(db)
@@ -676,6 +695,11 @@ def test_branch_campaign_advances_only_after_branch_final_validation(client, mon
         == 409
     )
     with client.factory.begin() as db:
+        _snapshot, route = configured_test_route(db,p['id'],b['id'],{
+            'extractor': {'provider':'openai','model':'writer-model'},
+            'continuity_reviewer': {'provider':'openai','model':'reviewer-one'},
+            'style_reviewer': {'provider':'deepseek','model':'reviewer-two'},
+        })
         for i, s in enumerate(scenes):
             db.add(
                 semantic.SceneScope(
@@ -714,7 +738,7 @@ def test_branch_campaign_advances_only_after_branch_final_validation(client, mon
             body_hash="test",
             status="queued",
             source=context(db, data.project_id, data.scene_id, data.branch_id),
-            routing={},
+            routing=copy.deepcopy(route),
             instructions="",
             steps=[],
         )
@@ -763,7 +787,7 @@ def test_branch_campaign_advances_only_after_branch_final_validation(client, mon
         steps[0].update(provider="openai", actual_model="writer-model", model="writer-model", transport="provider")
         steps[1].update(provider="openai", actual_model="reviewer-one", model="reviewer-one", transport="provider")
         steps[2].update(provider="deepseek", actual_model="reviewer-two", model="reviewer-two", transport="provider")
-        run.routing = {"bindings": {step["role"]: {"provider": step["provider"], "model": step["model"]} for step in steps}}
+        run.routing = copy.deepcopy(route)
         report = literature.final_validate(db, p["id"], scenes[0]["id"], rev, source, steps, run)
         assert report["status"] == "PASS"
         from fastapi.encoders import jsonable_encoder
@@ -848,7 +872,7 @@ def test_branch_campaign_advances_only_after_branch_final_validation(client, mon
         steps[0].update(provider="openai", actual_model="writer-model", model="writer-model", transport="provider")
         steps[1].update(provider="openai", actual_model="reviewer-one", model="reviewer-one", transport="provider")
         steps[2].update(provider="deepseek", actual_model="reviewer-two", model="reviewer-two", transport="provider")
-        run.routing = {"bindings": {step["role"]: {"provider": step["provider"], "model": step["model"]} for step in steps}}
+        run.routing = copy.deepcopy(route)
         report = literature.final_validate(db, p["id"], scenes[1]["id"], rev, source, steps, run)
         assert report["status"] == "PASS"
         from fastapi.encoders import jsonable_encoder
