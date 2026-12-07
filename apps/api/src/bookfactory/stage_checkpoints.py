@@ -391,12 +391,18 @@ def _local_input(db, run, intent, point):
 
     record = point.record
     index = point.stage_index
+    if isinstance(record,dict) and record.get('method') == scene_pipeline_preflight.RESUME_ENVELOPE:
+        candidate=record.get('record')
+        if (not isinstance(candidate,dict) or not scene_pipeline_preflight.valid_resume_envelope(record,candidate)
+            or not scene_pipeline_preflight.checkpoint_matches(db,run,candidate)):
+            raise ValueError('Связь локального продолжения повреждена')
+        record=candidate
     if (not isinstance(record, dict) or not isinstance(record.get('revision_id'), str)
         or point.project_id != run.project_id or point.run_id != run.id):
         raise ValueError('Локальный результат не связан с задачей')
     revision = db.get(literature.Revision, record.get('revision_id'))
     if record.get('role') == scene_pipeline_preflight.ROLE:
-        if (record.get('stage_index') != index or point.record_hash != literature.manifest_hash(record)
+        if (record.get('stage_index') != index or not scene_pipeline_preflight.checkpoint_matches(db,run,record)
             or sum(step == record for step in run.steps) != 1
             or not scene_pipeline_preflight.verify(record, record.get('source_snapshot'),
                                                    run.project_id, run.scene_id, index, revision)):
