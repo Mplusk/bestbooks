@@ -139,9 +139,23 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             calls.append(model)
             if hasattr(self, 'on_semantic_wire'):
                 self.on_semantic_wire('chat_completions', prompt, payload, schema, {'test': True})
+            if scenario == 'writer_resume' and model in {'glm-5.3-flash', 'deepseek-v4-pro', 'extra-expert', 'kimi-k3.1-pro'}:
+                # Probe actual PostgreSQL fences while the synthetic model call is
+                # in flight, with a bounded wait to avoid hiding deadlocks.
+                from sqlalchemy import text
+                from sqlalchemy.exc import DBAPIError
+                with factory.begin() as probe:
+                    probe.execute(text("SET LOCAL lock_timeout = '500ms'"))
+                    for statement, values in (
+                        ('UPDATE literature_projects SET title=:title WHERE id=:id', {'title':'forbidden', 'id':project}),
+                        ('UPDATE provider_connections SET generation=generation+1 WHERE id=:id', {'id':connection_id}),
+                    ):
+                        with pytest.raises(DBAPIError):
+                            with probe.begin_nested():
+                                probe.execute(text(statement), values)
             if stream:
                 output = 'Кот у окна.'
-            elif schema and 'coverage' in schema.get('properties', {}):
+            elif scenario.startswith('writer_resume') and schema and 'coverage' in schema.get('properties', {}):
                 from bookfactory.lqe_metrics import KEYS
                 output = json.dumps({'coverage': [{'criterion': key, 'status': 'CHECKED',
                     'quote': 'Кот у окна.', 'reason': 'Тест'} for key in KEYS],
