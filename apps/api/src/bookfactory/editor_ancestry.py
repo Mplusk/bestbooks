@@ -7,6 +7,7 @@ from . import literature
 
 METHOD='editor-ancestry-v1'
 MAX_REVISIONS=2048
+MAX_BASELINE_BYTES=1024*1024
 
 
 def capture(db,project_id,scene_id,head_id):
@@ -30,13 +31,17 @@ def capture(db,project_id,scene_id,head_id):
         current=rev.parent_id
     if not items or not db.get(literature.Revision,head_id).text.strip():
         raise ValueError('Для сравнения нужен непустой текст')
+    baseline=db.get(literature.Revision,items[-1]['id'])
+    if len(baseline.text.encode('utf-8'))>MAX_BASELINE_BYTES:
+        raise ValueError('Исходная ревизия слишком велика для доказательства сравнения')
     return {'method':METHOD,'project_id':project_id,'scene_id':scene_id,
-            'head_id':head_id,'baseline_id':items[-1]['id'],'revisions':items}
+            'head_id':head_id,'baseline_id':items[-1]['id'],'baseline_text':baseline.text,'revisions':items}
 
 
 def verify_archive(value,revisions):
     """Rebuild the same ordered chain against archived immutable revisions."""
-    if (not isinstance(value,dict) or set(value)!={'method','project_id','scene_id','head_id','baseline_id','revisions'}
+    if (not isinstance(value,dict) or set(value) not in ({'method','project_id','scene_id','head_id','baseline_id','revisions'},
+                                                       {'method','project_id','scene_id','head_id','baseline_id','baseline_text','revisions'})
         or value.get('method')!=METHOD or not isinstance(revisions,dict)
         or any(not isinstance(value.get(key),str) or not value[key] for key in ('project_id','scene_id','head_id','baseline_id'))
         or not isinstance(value.get('revisions'),list) or not 1<=len(value['revisions'])<=MAX_REVISIONS):
@@ -63,4 +68,9 @@ def verify_archive(value,revisions):
                 raise ValueError('История сравнения обрезана до исходной ревизии')
     if value['baseline_id']!=value['revisions'][-1]['id']:
         raise ValueError('Исходная ревизия сравнения не совпадает')
+    if 'baseline_text' in value:
+        baseline=revisions.get(value['baseline_id'])
+        if (not isinstance(value['baseline_text'],str) or len(value['baseline_text'].encode('utf-8'))>MAX_BASELINE_BYTES
+            or not baseline or value['baseline_text']!=baseline.text):
+            raise ValueError('Исходный текст сравнения не совпадает с архивом')
     return True

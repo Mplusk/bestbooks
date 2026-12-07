@@ -17,12 +17,12 @@ from test_scene_resume import v2_real_migrations  # noqa:F401
 from test_lqe_regression import passing_review
 
 
-@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,8,9,10,11,12,13])
+@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,8,9,10,11,12,13])
 def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target,request):
     case=target
-    guarded=70<=target<=95
+    guarded=70<=target<=102
     if guarded:
-        target=7 if case<=79 or case==94 else 13 if case==95 else 12 if case>=86 else case-72
+        target=7 if case<=79 or case==94 or case>=96 else 13 if case==95 else 12 if case>=86 else case-72
         if trace_job[1].kw['bind'].dialect.name!='postgresql': pytest.skip('requires PostgreSQL triggers')
     if target==7 or guarded:
         request.getfixturevalue('v2_real_migrations')
@@ -45,7 +45,12 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
               'За окном медленно просыпался сад, и солнечный луч скользнул по старой дорожке. '
               'Почтальон поправил сумку и прислушался к тихому шороху листьев у ворот.')
     candidate=original.replace('маленький фонарь','фонарь')
-    scene=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Правка','text':original}).json()['id']
+    initial=original.replace('старой дорожке','узкой дорожке') if case>=96 else original
+    created=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Правка','text':initial}).json()
+    scene=created['id']
+    if case>=96:
+        with factory.begin() as db:
+            literature.save_ai_draft(db,project,scene,created['revision_id'],original,None,revision_source='reviewed_edit')
     for kind in ('style','plan'):
         doc=client.post(P+f'/projects/{project}/documents',json={'kind':kind,'title':kind,'content':'Для теста'}).json()
         assert client.post(P+f'/projects/{project}/documents/{doc["id"]}/approve').status_code==200
@@ -58,6 +63,8 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
     if guarded:
         from bookfactory import scene_editor_resume
         monkeypatch.setattr(scene_editor_resume,'ENABLED',case!=94)
+        if case>=97:
+            monkeypatch.setattr(scene_editor_resume,'ORIGINAL_AVAILABLE',True)
     if case>=80:
         # Diagnostic names and exception types only; all transport is synthetic.
         from bookfactory import scene_edit_resume, scene_review_provenance, specialist_source_guard
@@ -93,7 +100,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             calls.append(model)
             if guarded and (model=='regression' or case>=80 and len(calls)>=8):
                 self.on_semantic_wire('openai_responses',instruction,payload,args[1],{})
-                if case==77 or case==88 and len(calls)==11:
+                if case==77 or case==88 and len(calls)==11 or case==100 and model=='regression' and calls.count('regression')==2:
                     import sqlalchemy as sa
                     with factory.begin() as s:
                         s.execute(sa.text("SET LOCAL lock_timeout = '500ms'"))
@@ -101,10 +108,10 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                            ('UPDATE provider_connections SET generation=generation+1 WHERE id=:id',{'id':connection_id})]:
                             with pytest.raises(sa.exc.DBAPIError):
                                 with s.begin_nested(): s.execute(sa.text(sql),params)
-                if case==79 or case==90 and len(calls)==11:
+                if case==79 or case==90 and len(calls)==11 or case==101 and model=='regression' and calls.count('regression')==2:
                     from bookfactory import scene_editor_resume
                     monkeypatch.setattr(scene_editor_resume,'ENABLED',False)
-                if case==76 or case==91 and len(calls)==11:
+                if case==76 or case==91 and len(calls)==11 or case==102 and model=='regression' and calls.count('regression')==2:
                     from bookfactory.adapters import ProviderError
                     raise ProviderError('unknown_remote_outcome')
             if model=='selected': output={'facts':[]}
@@ -112,7 +119,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             elif model=='regression':
                 pair=json.loads(payload); label='A' if pair['versions']['A']==candidate else 'B'
                 output=passing_review(pair,label)
-            elif len(calls) in {2,3,9,10}:
+            elif len(calls) in ({2,3,10,11} if case>=97 else {2,3,9,10}):
                 findings=([{'severity':'major','category':'STYLE','quote':'маленький фонарь',
                     'message':'Лишнее определение ослабляет ритм','suggestion':'Убрать определение'}] if len(calls)==3 else [])
                 output={'findings':findings,'summary':'Проверка','extraction_span_assessments':[{'span_id':'S1',
@@ -149,6 +156,133 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
         assert client.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
         return
     assert client.post(P+f'/jobs/{run_id}/pause').status_code==200
+    if case>=96:
+        from bookfactory import scene_editor_resume
+        with factory() as db:
+            run=db.get(jobs.Run,run_id)
+            edits=db.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                            proof.SceneStageEvidence.kind=='edit_candidate')).all()
+            assert len(edits)==1 and edits[0].data['record']['regression']['baseline_revision_id']==created['revision_id']
+            assert scene_editor_resume.candidate(db,run)
+        assert client.post(P+f'/jobs/{run_id}/resume').status_code==200
+        jobs.execute.run(run_id)
+        with factory() as db:
+            run=db.get(jobs.Run,run_id)
+            first=db.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                            proof.SceneStageEvidence.kind=='regression')).all()
+            assert run.stage==8 and run.steps[-1]['regression']['status']=='PENDING'
+            assert len(first)==1 and first[0].data['record']==run.steps[-1]
+            assert scene_editor_resume.original_candidate(db,run)
+            from bookfactory import lqe_edits, scene_pipeline_intent
+            intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run_id))
+            editor_row=db.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                                 proof.SceneStageEvidence.kind=='edit_candidate'))
+            pair=lqe_edits.comparison_input(db,run,'regression_original')
+            label=run.steps[6]['labels']['regression_original']
+            output=passing_review(pair,label)
+            binding=run.routing['bindings']['regression_original']
+            raw={'role':'regression_original','provider':binding['provider'],'model':binding['model'],
+                 'actual_model':'version-regression','transport':'test','raw_response':json.dumps(output,ensure_ascii=False)}
+            record={'role':'regression_original','status':'succeeded','provider':raw['provider'],'model':raw['model'],
+                    'actual_model':raw['actual_model'],'transport':'test','output':output,
+                    'revision_id':run.source['scene_revision_id'],'stage_index':8,
+                    'source_manifest_hash':literature.manifest_hash(run.source)}
+            record['regression']=lqe_edits.compare(db,run,record)
+            plan={'role':'regression_original','source':run.source,'routing':run.routing,'binding':binding,
+                  'stage_index':8,'payload':json.dumps(pair,ensure_ascii=False),'predecessor_snapshot':copy.deepcopy(run.steps)}
+            assert proof.verify_original_regression(plan,raw,editor_row.data,first[0].data,record,
+                                                    ancestry=intent.intent['editor_ancestry'])['status']=='PASS'
+            bad=copy.deepcopy(record); bad['regression']['status']='PENDING'
+            with pytest.raises(ValueError):
+                proof.verify_original_regression(plan,raw,editor_row.data,first[0].data,bad,
+                                                 ancestry=intent.intent['editor_ancestry'])
+            bad=copy.deepcopy(plan); payload=json.loads(bad['payload']); payload['versions'][label]='Подмена'
+            bad['payload']=json.dumps(payload,ensure_ascii=False)
+            with pytest.raises(ValueError):
+                proof.verify_original_regression(bad,raw,editor_row.data,first[0].data,record,
+                                                 ancestry=intent.intent['editor_ancestry'])
+            saved=run.steps; changed=copy.deepcopy(saved)
+            changed[-1]['regression']['comparisons'][0]['reviewer']='forged'
+            run.steps=changed
+            assert not scene_editor_resume.original_candidate(db,run)
+            run.steps=saved
+            run.error='unknown_remote_outcome'
+            assert not scene_editor_resume.original_candidate(db,run)
+            run.error=None
+            with monkeypatch.context() as production_policy:
+                production_policy.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:False)
+                assert not scene_editor_resume.original_candidate(db,run)
+        assert calls.count('regression')==1
+        if case==96:
+            jobs.execute.run(run_id)
+            with factory() as db:
+                run=db.get(jobs.Run,run_id)
+                assert run.status=='paused_review' and 'не поддерживается' in run.error
+            assert calls.count('regression')==1
+        else:
+            if case in {98,99}:
+                assert client.post(P+f'/jobs/{run_id}/pause').status_code==200
+                if case==99:
+                    with factory.begin() as db:
+                        current=db.get(jobs.Run,run_id); changed=copy.deepcopy(current.steps)
+                        changed[-1]['regression']['comparisons'][0]['reviewer']='forged'
+                        current.steps=changed
+                    assert not client.get(P+f'/jobs/{run_id}/resume-here').json()['available']
+                    assert client.post(P+f'/jobs/{run_id}/resume').status_code==409
+                    assert calls.count('regression')==1
+                    return
+                preview=client.get(P+f'/jobs/{run_id}/resume-here')
+                assert preview.status_code==200 and preview.json()['available'],preview.text
+                resumed=client.post(P+f'/jobs/{run_id}/resume-here/8',headers={'Idempotency-Key':'resume-original'})
+                assert resumed.status_code==202,resumed.text
+            if case in {101,102}:
+                jobs.execute.run(run_id)
+                with factory() as db:
+                    stopped=db.get(jobs.Run,run_id)
+                    assert stopped.status=='unknown_remote_outcome',(stopped.status,stopped.error)
+                    assert db.get(literature.Scene,scene).revision_id==stopped.source['scene_revision_id']
+                jobs.execute.run(run_id)
+                assert calls.count('regression')==2
+                return
+            for _ in range(7):
+                jobs.execute.run(run_id)
+                with factory() as db:
+                    run=db.get(jobs.Run,run_id)
+                    if run.status!='queued': break
+            with factory() as db:
+                run=db.get(jobs.Run,run_id)
+                assert run.stage==15 and run.status=='paused_review',(run.stage,run.status,run.error,calls)
+                assert run.steps[-1]['role']=='final_validate' and run.steps[-1]['status']=='INCONCLUSIVE'
+                assert db.get(literature.Scene,scene).accepted_revision_id is None
+            assert calls.count('regression')==2
+        archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+        assert archive.status_code==200,archive.text
+        from bookfactory.archive_full import Archive
+        with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+            exported=Archive.model_validate_json(zipped.read('project.json'))
+        frozen=next(h.data['archived_scene_pipeline_intent'] for h in exported.history
+                    if h.kind=='scene_pipeline_intent' and h.data['archived_scene_pipeline_intent']['run_id']==run_id)
+        stage=next(h.data['archived_scene_stage_evidence'] for h in exported.history
+                   if h.kind=='scene_stage_evidence' and h.data['archived_scene_stage_evidence']['run_id']==run_id
+                   and any(e['kind']=='start' and e['data']['role']=='editor'
+                           for e in h.data['archived_scene_stage_evidence']['entries']))
+        start=copy.deepcopy(next(e for e in stage['entries'] if e['kind']=='start'))
+        start['data']['routing']['editor_regression_guard_method']='forged'
+        start['data_hash']=literature.manifest_hash(start['data'])
+        forged={k:copy.deepcopy(stage[k]) for k in ('method','id','project_id','run_id','fence')}
+        forged['entries']=[start]
+        revision=next(row for row in exported.revisions if row.id==start['data']['source']['scene_revision_id'])
+        from bookfactory import portable_scene_stage
+        with pytest.raises(ValueError): portable_scene_stage.verify(forged,frozen,revision)
+        from test_restore_original_ids import client_for,post_archive
+        restored,engine=client_for(tmp_path/'ancestor-candidate.db')
+        try:
+            imported=post_archive(restored,archive.content)
+            assert imported.status_code==201,imported.text
+            assert restored.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
+        finally:
+            restored.close();engine.dispose()
+        return
     if case==94:
         from bookfactory import scene_editor_resume
         before_calls=list(calls)

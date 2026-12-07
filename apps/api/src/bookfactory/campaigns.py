@@ -1153,11 +1153,9 @@ def provider_steps_verified(run, db=None):
 
 def uncertain_campaign_run(run):
     """Unknown outcomes and exhausted budgets must never be treated as success."""
-    unsafe = ("unknown_remote_outcome", "attempt_budget_exhausted", "retry_after_unrepresentable")
-    if run.error in unsafe or not isinstance(run.steps, list):
-        return True
-    return any(not isinstance(step, dict) or step.get("status") in unsafe or step.get("error") in unsafe
-               for step in run.steps)
+    from .scene_resume import known_origin_history
+
+    return not known_origin_history(run)
 
 
 def qualified_runs(db: Session, obj: Campaign):

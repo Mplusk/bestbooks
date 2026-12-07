@@ -5,19 +5,23 @@ from test_campaigns import client  # noqa:F401
 
 
 @pytest.mark.parametrize('mode', [None, 'guided', 'semi_auto', 'batch_draft'])
-@pytest.mark.parametrize('history_error', ['unknown_remote_outcome', 'attempt_budget_exhausted', 'retry_after_unrepresentable'])
-def test_campaign_and_direct_resume_reject_uncertain_history(client, monkeypatch, mode, history_error):
+@pytest.mark.parametrize('history_error, nested', [('unknown_remote_outcome', False),
+    ('attempt_budget_exhausted', False), ('retry_after_unrepresentable', False), ('unknown_remote_outcome', True)])
+def test_campaign_and_direct_resume_reject_uncertain_history(client, monkeypatch, mode, history_error, nested):
     project=client.post('/api/v1/projects',json={'title':'Тест'}).json()['id']
     root=f'/api/v1/projects/{project}'
     book=client.post(root+'/books',json={'title':'Книга'}).json()['id']
     scene=client.post(f'{root}/books/{book}/scenes',json={'title':'Сцена','text':'Текст'}).json()['id']
     chapter=client.post(f'{root}/books/{book}/chapters',json={'title':'Глава'}).json()['id']
     campaign_id,run_id=literature.uid(),literature.uid()
+    step = {'role': 'extractor', 'status': 'failed', 'error': history_error, 'transport': 'test'}
+    if nested:
+        step.update(error='rate_limit', attempts=[{'operation': 'generate', 'outcome': history_error}])
     with client.factory.begin() as db:
         routing=campaigns._campaign_route_snapshot(db,project,book)
         db.add(jobs.Run(id=run_id,project_id=project,scene_id=scene,kind='review',body_hash='test',
             status='paused_provider',stage=0,error='rate_limit',source={},routing={**routing['route'],'sequence':['extractor']},
-            instructions='',steps=[{'role':'extractor','status':'failed','error':history_error,'transport':'test'}]))
+            instructions='',steps=[step]))
         db.add(campaigns.Campaign(id=campaign_id,project_id=project,chapter_id=chapter,request_key='test',
             body_hash='test',scene_ids=[scene],kind='review',job_id=run_id,status='paused_provider',cursor=0,
             config_snapshot={'campaign_workflow_mode':mode,'book_routing':routing}))

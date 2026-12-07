@@ -31,3 +31,14 @@ def test_editor_components_use_one_disabled_by_default_runtime_switch():
         if value is not None: env['BOOKFACTORY_EDITOR_PIPELINE_ENABLED']=value
         result=subprocess.run([sys.executable,'-c',code],env=env,check=True,capture_output=True,text=True)
         assert result.stdout.strip()==expected
+
+
+def test_original_comparison_has_separate_disabled_by_default_switch():
+    code=('from bookfactory import scene_editor_resume; '
+          'print(int(scene_editor_resume.ORIGINAL_AVAILABLE))')
+    for value,expected in ((None,'0'),('false','0'),('true','1')):
+        env=dict(os.environ,DATABASE_URL='sqlite://',BOOKFACTORY_BLOCK_GOOGLE_API='true')
+        env.pop('BOOKFACTORY_ORIGINAL_REGRESSION_ENABLED',None)
+        if value is not None: env['BOOKFACTORY_ORIGINAL_REGRESSION_ENABLED']=value
+        result=subprocess.run([sys.executable,'-c',code],env=env,check=True,capture_output=True,text=True)
+        assert result.stdout.strip()==expected

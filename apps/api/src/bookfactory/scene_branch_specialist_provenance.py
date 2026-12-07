@@ -22,7 +22,7 @@ def route_supported(db,run):
             or not specialist_source_guard.installed(db) or run.kind!='write' or not run.source.get('branch_id')
             or route.get('scene_branch_pipeline')!=scene_branch_contract.METHOD
             or route.get('branch_writer_guard_method')!=scene_branch_contract.WRITER_FENCE_METHOD
-            or not passes or not route.get('specialists') or route.get('provisional_base') or route.get('batch_draft')
+            or not passes or not route.get('specialists') or route.get('provisional_base')
             or route.get('sequence')!=prefix+passes+['quality','quality_verifier']
             or lqe_specialists.terminal(bindings)!='literary_critic'
             or bindings.get('quality')!=bindings.get('literary_critic')):

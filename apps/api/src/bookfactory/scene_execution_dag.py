@@ -126,6 +126,7 @@ def _unknown_outcome(records):
 def transition(db,run,graph):
     """Check a graph edge; additional provider/provenance guards still apply."""
     from . import literature
+    from .scene_resume import known_origin_history
     try:
         index=run.stage
         nodes=graph['nodes']; sequence=run.routing['sequence']
@@ -133,7 +134,7 @@ def transition(db,run,graph):
             or not 0 <= index < len(nodes) or len(nodes) != len(sequence)
             or nodes != nodes_for(sequence,graph['version'])):
             return 'stop'
-        if graph['version'] == VERSION and _unknown_outcome(run.steps):
+        if graph['version'] == VERSION and not known_origin_history(run):
             return 'stop'
         if index == 0:
             return 'allow' if nodes[0]['transition']=='source_current' else 'stop'
@@ -175,6 +176,7 @@ def transition(db,run,graph):
 def terminal_allowed(run, intent):
     """Check the materialized prefix before entering the local gate or editing."""
     from . import literature, scene_pipeline_intent
+    from .scene_resume import known_origin_history
     try:
         frozen = intent.get('execution_graph')
         if frozen is None or frozen.get('version') in {V1, V2}:
@@ -188,7 +190,7 @@ def terminal_allowed(run, intent):
         predecessor_index = len(sequence) - 1
         if terminal['requires'] != [f'{predecessor_index}:{predecessor_role}']:
             return False
-        if _unknown_outcome(run.steps):
+        if not known_origin_history(run):
             return False
         predecessor = next(step for step in run.steps if step.get('stage_index') == predecessor_index
                            and step['status'] in {'succeeded', 'reused'})

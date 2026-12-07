@@ -15,6 +15,8 @@ def capture(db,row,run,revision):
     if ancestry is not None:
         from . import editor_ancestry
         current=editor_ancestry.capture(db,row.project_id,run.scene_id,ancestry.get('head_id'))
+        if 'baseline_text' not in ancestry:
+            current.pop('baseline_text')
         if current!=ancestry:
             raise ValueError('Изменилась редакторская история')
         ids={item['id'] for item in ancestry['revisions']}

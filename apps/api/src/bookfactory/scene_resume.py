@@ -21,22 +21,35 @@ def known_origin_history(run):
     This only detects stored uncertainty. It does not validate stage evidence,
     model identity, the current source, or grant permission to resume.
     """
-    unsafe={'unknown_remote_outcome','attempt_budget_exhausted','retry_after_unrepresentable'}
-    def blocked(value):
-        return value is not None and (not isinstance(value,str) or value in unsafe)
-    if (blocked(getattr(run,'status',None)) or blocked(getattr(run,'error',None))
-        or not isinstance(getattr(run,'steps',None),list)):
-        return False
-    for step in run.steps:
-        if not isinstance(step,dict) or blocked(step.get('status')) or blocked(step.get('error')):
-            return False
-        attempts=step.get('attempts',[])
-        if attempts is None: attempts=[]
-        if not isinstance(attempts,list): return False
+    return delivery_problem(run) is None
+
+
+def delivery_problem(run):
+    values = [getattr(run, 'status', None), getattr(run, 'error', None)]
+    steps = getattr(run, 'steps', None)
+    malformed = not isinstance(steps, list)
+    for step in steps if not malformed else ():
+        if not isinstance(step, dict):
+            malformed = True
+            continue
+        values.extend((step.get('status'), step.get('error')))
+        attempts = step.get('attempts')
+        if attempts is None:
+            continue
+        if not isinstance(attempts, list):
+            malformed = True
+            continue
         for attempt in attempts:
-            if not isinstance(attempt,dict) or any(blocked(attempt.get(key)) for key in ('status','error','outcome')):
-                return False
-    return True
+            if not isinstance(attempt, dict):
+                malformed = True
+                continue
+            values.extend(attempt.get(key) for key in ('status', 'error', 'outcome'))
+    for code in ('unknown_remote_outcome', 'attempt_budget_exhausted', 'retry_after_unrepresentable'):
+        if code in values:
+            return code
+    if malformed or any(value is not None and not isinstance(value, str) for value in values):
+        return 'История запуска не допускает повтор'
+    return None
 
 
 class SceneResumeIntent(Base):

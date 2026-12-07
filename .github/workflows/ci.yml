@@ -60,8 +60,9 @@ jobs:
           BOOKFACTORY_BRANCH_PIPELINE_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-branch-pipeline-compose.py true
           docker compose --env-file .env.ci config --format json | python3 scripts/check-branch-pipeline-compose.py false BOOKFACTORY_BRANCH_SPECIALISTS_ENABLED
           BOOKFACTORY_BRANCH_SPECIALISTS_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-branch-pipeline-compose.py true BOOKFACTORY_BRANCH_SPECIALISTS_ENABLED
-          docker compose --env-file .env.ci config --format json | python3 scripts/check-editor-pipeline-compose.py false
+          docker compose --env-file .env.ci config --format json | python3 scripts/check-editor-pipeline-compose.py false false
           BOOKFACTORY_EDITOR_PIPELINE_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-editor-pipeline-compose.py true
+          BOOKFACTORY_EDITOR_PIPELINE_ENABLED=true BOOKFACTORY_ORIGINAL_REGRESSION_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-editor-pipeline-compose.py true true
           BOOKFACTORY_SEMANTIC_AUTOCOMPARE_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-lqe-resume-compose.py false true
           docker compose --env-file .env.ci config --format json | python3 scripts/check-batch-context-compose.py false
           BOOKFACTORY_BATCH_CONTEXT_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-batch-context-compose.py true
