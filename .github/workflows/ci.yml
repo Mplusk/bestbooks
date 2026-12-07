@@ -109,7 +109,7 @@ jobs:
             -v "$RUNNER_TEMP/bookfactory-reports:/reports" \
             -e BOOKFACTORY_TEST_POSTGRES=postgresql+psycopg://bestbooks:ci-test-only-not-for-production@postgres:5432/bestbooks \
             -e BOOKFACTORY_TEST_REDIS=redis://redis:6379/0 \
-            bestbooks-test python -m pytest -q -o faulthandler_timeout=90 --junitxml=/reports/backend.xml
+            bestbooks-test python -m pytest -q -o faulthandler_timeout=90 --junitxml=/reports/backend.xml $(python3 scripts/ci-test-partition.py remaining)
       - name: Save backend test report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -157,6 +157,62 @@ jobs:
           docker run --rm --network bestbooks_private -e "DATABASE_URL=$migration_test_url" -e REDIS_URL=redis://redis:6379/0 bestbooks-previous-ci alembic upgrade head
           docker run --rm --network bestbooks_private -e "DATABASE_URL=$migration_test_url" -e REDIS_URL=redis://redis:6379/0 bestbooks-app:ci alembic upgrade head
           docker run --rm --network bestbooks_private -e "DATABASE_URL=$migration_test_url" -e REDIS_URL=redis://redis:6379/0 bestbooks-app:ci alembic check
+  backend-postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [writer-branch, editor]
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg17@sha256:feb68f4f15446397d8cac7f4fe48fe4586de83160d1fc48b46283312d1a33966
+        env:
+          POSTGRES_USER: bestbooks
+          POSTGRES_PASSWORD: ci-test-only-not-for-production
+          POSTGRES_DB: bestbooks
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U bestbooks -d bestbooks"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7.4.3-alpine@sha256:f773b35a95e170d92dd4214a3ec4859b1b7960bf56896ae687646d695f311187
+        ports: [6379:6379]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build identical backend test image
+        run: docker build --target test -f deploy/Dockerfile.api -t bestbooks-test .
+      - name: Run isolated backend partition
+        env:
+          TEST_GROUP: ${{ matrix.group }}
+        run: |
+          set -euo pipefail
+          python3 scripts/tests/test_ci_test_partition.py
+          if [ "$TEST_GROUP" = writer-branch ]; then
+            docker run --rm --network host -v "$PWD/scripts:/ci-scripts:ro" \
+              -e BOOKFACTORY_TEST_POSTGRES=postgresql+psycopg://bestbooks:ci-test-only-not-for-production@127.0.0.1:5432/bestbooks \
+              -e BOOKFACTORY_TEST_REDIS=redis://127.0.0.1:6379/0 \
+              -e BOOKFACTORY_BLOCK_GOOGLE_API=true \
+              bestbooks-test python /ci-scripts/tests/test_ci_test_partition.py /app --collect
+          fi
+          sudo install -d -o 10001 -g 10001 -m 0755 "$RUNNER_TEMP/bookfactory-reports"
+          docker run --rm --network host \
+            -v "$RUNNER_TEMP/bookfactory-reports:/reports" \
+            -e BOOKFACTORY_TEST_POSTGRES=postgresql+psycopg://bestbooks:ci-test-only-not-for-production@127.0.0.1:5432/bestbooks \
+            -e BOOKFACTORY_TEST_REDIS=redis://127.0.0.1:6379/0 \
+            -e BOOKFACTORY_BLOCK_GOOGLE_API=true \
+            bestbooks-test python -m pytest -q -o faulthandler_timeout=90 --junitxml="/reports/$TEST_GROUP.xml" $(python3 scripts/ci-test-partition.py "$TEST_GROUP")
+      - name: Save backend partition report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: backend-tests-${{ matrix.group }}
+          path: ${{ runner.temp }}/bookfactory-reports/${{ matrix.group }}.xml
+          if-no-files-found: ignore
+          retention-days: 30
   browser-e2e:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -204,7 +260,7 @@ jobs:
           powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./scripts/tests/test-offsite-retention.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   deploy:
-    needs: [validate, browser-e2e, windows-offsite]
+    needs: [validate, backend-postgres, browser-e2e, windows-offsite]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
