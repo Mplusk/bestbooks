@@ -3069,7 +3069,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                         if h.kind == 'batch_warning' and h.id == snap['campaign_id']]
             if history.id != value['id'] or len(warnings) != 1 or not isinstance(warnings[0],dict):
                 raise ValueError('Не найдена история пакетной кампании раскрытия')
-            verify_batch_warnings(warnings[0],data.source_project_id,revs)
+            verify_batch_warnings(warnings[0],data.source_project_id,revs,data.history)
             campaign = warnings[0]['value']; cursor = snap['cursor']; entries = campaign['entries']
             if (campaign.get('branch_id') != snap['branch_id'] or cursor >= len(campaign['scene_ids'])
                 or campaign['scene_ids'][cursor] != snap['target_source']['scene_id']
@@ -3098,7 +3098,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             if not allow_original_canon or set(history.data) != {'archived_batch_warning'}:
                 raise ValueError('История предупреждений требует восстановления с исходными ID')
             bundle = history.data['archived_batch_warning']
-            verify_batch_warnings(bundle, data.source_project_id, revs)
+            verify_batch_warnings(bundle, data.source_project_id, revs, data.history)
             v = bundle['value']
             if history.id != v['campaign_id'] or v['branch_id'] not in branches or v['chapter_id'] not in chapters:
                 raise ValueError('История предупреждений не соответствует проекту')
@@ -3113,7 +3113,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             for entry in v['entries']:
                 pin, embedded = entry['pin'], entry['report']
                 heads = [x for x in data.branch_heads if x.branch_id == v['branch_id'] and x.scene_id == pin['scene_id']]
-                historical = v.get('method') == 'batch-warning-history-v2'
+                historical = v.get('method') in ('batch-warning-history-v2', 'batch-warning-history-v4')
                 if (len(heads) != 1 or (not historical and
                     (heads[0].draft_revision_id != entry['head']['draft_revision_id']
                      or heads[0].accepted_revision_id != entry['head']['accepted_revision_id']))):
@@ -3128,7 +3128,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     or runs[0].get('branch_id') != v['branch_id'] or runs[0].get('operation') != 'write'
                     or runs[0].get('status') != 'succeeded'):
                     raise ValueError('Не найдена исходная проверка предупреждения')
-            if v.get('method') == 'batch-warning-history-v2' and v.get('unfinished_run'):
+            if v.get('method') in ('batch-warning-history-v2', 'batch-warning-history-v4') and v.get('unfinished_run'):
                 pending = v['unfinished_run']
                 runs = [h.data for h in data.history if h.kind == 'run' and h.data.get('origin_ref') == pending['id']]
                 if (len(runs) != 1 or runs[0].get('scene_id') != pending['scene_id']

@@ -6,6 +6,7 @@ import os
 import json
 import io
 import zipfile
+import copy
 import pytest
 from sqlalchemy import select
 from bookfactory import jobs, literature, providers, scene_branch_contract
@@ -17,7 +18,7 @@ from test_style_confirmation_journal_postgres import install
 
 
 @pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'), reason='PostgreSQL required')
-@pytest.mark.parametrize('scenario', ['complete', 'extra', 'cancel', 'guided', 'semi_auto'])
+@pytest.mark.parametrize('scenario', ['complete', 'extra', 'cancel', 'guided', 'semi_auto', 'batch_draft', 'portable_synthetic'])
 def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, monkeypatch, tmp_path, scenario):
     client, factory, project, _, old_id, _ = trace_job
     install(factory, monkeypatch)
@@ -80,8 +81,21 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                                 probes={'resolved/chatCompletions': model}), 'chatCompletions')
     monkeypatch.setattr(jobs, 'get_binding', binding)
     monkeypatch.setattr(providers, 'get_binding', binding)
-    if scenario in ('guided', 'semi_auto'):
+    if scenario in ('guided', 'semi_auto', 'batch_draft'):
         from bookfactory import campaigns
+        if scenario == 'batch_draft':
+            from bookfactory import batch_disclosure, qualification, settings
+            monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', True)
+            monkeypatch.setattr(batch_disclosure, 'WORKER_AVAILABLE', True)
+            monkeypatch.setattr(batch_disclosure, 'CONTEXT_TRANSFER_AVAILABLE', True)
+            monkeypatch.setattr(qualification, 'current', lambda *_: {
+                'status': 'qualified', 'configuration_hash': 'synthetic-qualification'})
+            original_snapshot = settings.snapshot
+            def synthetic_autopilot(db):
+                value = copy.deepcopy(original_snapshot(db))
+                value['policies']['values']['mode'] = 'autopilot'
+                return value
+            monkeypatch.setattr(settings, 'snapshot', synthetic_autopilot)
         response = client.post(P + '/campaigns', headers={'Idempotency-Key': 'synthetic-campaign'},
             json={'project_id': project, 'chapter_id': chapter, 'scene_ids': [scene], 'kind': 'write',
                   'branch_id': branch_id, 'workflow_mode': scenario})
@@ -99,7 +113,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
     if scenario == 'extra':
         assert response.status_code == 409 and 'Экспертные проходы' in response.text, response.text
         return
-    assert response.status_code == (200 if scenario in ('guided', 'semi_auto') else 202), response.text
+    assert response.status_code == (200 if scenario in ('guided', 'semi_auto', 'batch_draft') else 202), response.text
     if scenario == 'cancel':
         run_id = response.json()['id']
         assert client.post(P + f'/jobs/{run_id}/cancel').json()['status'] == 'cancelled'
@@ -116,6 +130,8 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         assert scene_pipeline_intent.valid(db, run)
         intent = db.query(scene_pipeline_intent.ScenePipelineIntent).filter_by(run_id=run.id).one()
         assert intent.intent['self_style_candidate_method'] == 'style-self-candidate-v1'
+        from bookfactory.batch_draft_guard import validate_routes
+        validate_routes(run, db=db)
         run_id = run.id
 
     # Follow the same frozen profile through the actual dispatcher and workers.
@@ -144,6 +160,11 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                     'input_hash': body['input_hash'], 'coverage': 'COMPLETE', 'findings': [], 'omissions': []})
             elif model == 'glm-5.3-flash':
                 output = json.dumps({'facts': []})
+            elif schema and 'coverage' in schema.get('properties', {}):
+                from bookfactory.lqe_metrics import KEYS
+                output = json.dumps({'spelling': 'CLEAR', 'punctuation': 'CLEAR', 'contradictions': 'CLEAR',
+                    'coverage': [{'criterion': k, 'status': 'CHECKED', 'quote': 'Кот у окна.', 'reason': 'Тест'}
+                                 for k in KEYS], 'findings': []}, ensure_ascii=False)
             elif model == 'deepseek-v4-pro':
                 output = json.dumps({'findings': [], 'summary': 'Тест',
                     'extraction_coverage': {'status': 'PASS', 'reason': 'Тест'},
@@ -182,7 +203,107 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         assert next(row for row in rows if row.kind == 'raw').data['transport'] == 'test'
         assert db.get(jobs.Run, run_id).status == 'paused_review'
     assert calls.count('kimi-k3.1-pro') == 1
-    if scenario in ('guided', 'semi_auto'):
+    if scenario == 'portable_synthetic':
+        # Even if the first application gate is replaced in the test, the
+        # portable chain must reject a synthetic confirmation as authority.
+        from bookfactory import style_confirmation_apply
+        from bookfactory.portable_style_confirmation import capture as capture_confirmation
+        def synthetic_bundle(db, task, revision):
+            rows = db.scalars(select(style_confirmation_journal.StyleConfirmationEvidence).where(
+                style_confirmation_journal.StyleConfirmationEvidence.task_id == task.id)).all()
+            return capture_confirmation(task, rows, None, revision)
+        monkeypatch.setattr(style_confirmation_apply, '_bundle', synthetic_bundle)
+        with pytest.raises(ValueError):
+            with factory.begin() as db:
+                style_confirmation_apply.apply(db, confirmations[0])
+        with factory() as db:
+            current = db.get(jobs.Run, run_id)
+            assert current.status == 'paused_review' and current.stage == 4
+            assert all(step.get('transport') in (None, 'local', 'test') for step in current.steps)
+        # Test-only identity bypass: continue exercising serialization while
+        # all stored receipts remain transport=test. This is not qualification.
+        from bookfactory import portable_scene_stage
+        monkeypatch.setattr(portable_scene_stage, 'verify_style_after_writer', lambda *_a, **_kw: True)
+        with factory.begin() as db:
+            style_confirmation_apply.apply(db, confirmations[0])
+        for expected_stage in (6, 7):
+            jobs.execute.run(run_id)
+            with factory() as db:
+                current = db.get(jobs.Run, run_id)
+                assert current.stage == expected_stage, (current.status, current.error, current.stage, calls)
+                if expected_stage == 6:
+                    result = next(s for s in current.steps if s.get('role') == 'quality')
+                    assert result['reviewer_role'] == 'literary_critic'
+                    assert result['actual_model'] == 'kimi-k3.1-pro' and result['transport'] == 'test'
+        archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
+        assert archive.status_code == 200, archive.text
+        from bookfactory.archive_full import Archive
+        with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+            archived = Archive.model_validate_json(zipped.read('project.json'))
+        revisions = {rev.id: rev for rev in archived.revisions}
+        with factory() as db:
+            current = db.get(jobs.Run, run_id)
+            frozen = {key: copy.deepcopy(getattr(current, key)) for key in ('id', 'project_id', 'scene_id', 'kind',
+                      'source', 'routing', 'steps')}
+        if len(frozen['steps']) == 7:
+            frozen['steps'].append({'role': 'final_validate'})
+        intents = [h.data['archived_scene_pipeline_intent'] for h in archived.history
+                   if h.kind == 'scene_pipeline_intent' and h.data['archived_scene_pipeline_intent']['run_id'] == run_id]
+        assert len(intents) == 1
+        # A completed status is only a local fixture for replay of the saved
+        # stage graph; it is never persisted or exported as provider evidence.
+        intents[0]['run_status'], intents[0]['run_error'] = 'succeeded', None
+        from bookfactory import portable_batch_pipeline
+        with pytest.raises(ValueError, match='транспорта'):
+            portable_batch_pipeline.verify(frozen, project, revisions, archived.history)
+        monkeypatch.setattr(portable_batch_pipeline, '_provider_transport',
+                            lambda raw: isinstance(raw, dict) and raw.get('transport') == 'test')
+        def synthetic_identity(run, role, step):
+            route = run.routing.get('bindings', {}).get(role, {})
+            return step if (step.get('transport') == 'test' and step.get('provider') == route.get('provider')
+                            and step.get('model') == route.get('model')
+                            and step.get('actual_model') == route.get('resolved_model')) else None
+        monkeypatch.setattr(literature, 'scene_step_identity', synthetic_identity)
+        monkeypatch.setattr(literature, 'distinct_scene_reviewers',
+                            lambda a, b: a.get('transport') == b.get('transport') == 'test'
+                            and a.get('actual_model') != b.get('actual_model'))
+        assert portable_batch_pipeline.verify(frozen, project, revisions, archived.history)
+        # Build a bounded in-memory PASS fixture to exercise the v3 envelope;
+        # no approval, qualification, or model response is written to the DB.
+        from types import SimpleNamespace
+        from bookfactory import batch_draft_guard, portable_batch_warnings
+        revision = revisions[frozen['source']['scene_revision_id']]
+        coverage = {'kind': 'final_validation', 'not_run': [], 'branch_id': branch_id,
+                    'source_manifest_hash': literature.manifest_hash(frozen['source'])}
+        report = SimpleNamespace(id='synthetic-report', project_id=project, scene_id=scene,
+            revision_id=revision.id, status='PASS', coverage=coverage, issues=[])
+        head = SimpleNamespace(branch_id=branch_id, scene_id=scene, draft_revision_id=revision.id,
+                               accepted_revision_id=None)
+        frozen['status'], frozen['error'] = 'succeeded', None
+        frozen['steps'][-1] = {'role': 'final_validate', 'status': 'PASS', 'output': {
+            'id': report.id, 'status': 'PASS', 'scene_id': scene, 'revision_id': revision.id,
+            'coverage': coverage, 'issues': []}}
+        row = SimpleNamespace(**frozen)
+        pin = batch_draft_guard.capture(project, branch_id, scene, head, revision, row, report,
+                                        frozen['source'], method='batch-draft-pin-v2')
+        value = {'method': portable_batch_warnings.PIPELINE_METHOD, 'campaign_id': 'synthetic-campaign',
+            'project_id': project, 'chapter_id': chapter, 'branch_id': branch_id, 'scene_ids': [scene],
+            'cursor': 1, 'status': 'needs_audit', 'warnings': [], 'entries': [{'pin': pin,
+                'head': vars(head), 'run': frozen, 'report': vars(report)}]}
+        bundle = {'value': value, 'sha256': literature.manifest_hash(value)}
+        assert portable_batch_warnings.verify(bundle, project, revisions, archived.history)
+        without_confirmation = [h for h in archived.history if h.kind != 'style_confirmation']
+        with pytest.raises(ValueError):
+            portable_batch_pipeline.verify(frozen, project, revisions, without_confirmation)
+        with pytest.raises(ValueError):
+            portable_batch_warnings.verify(bundle, project, revisions, without_confirmation)
+        damaged = copy.deepcopy(archived.history)
+        confirmation = next(h.data['archived_style_confirmation'] for h in damaged if h.kind == 'style_confirmation')
+        next(e for e in confirmation['entries'] if e['kind'] == 'raw')['data']['actual_model'] = 'tampered'
+        with pytest.raises(ValueError):
+            portable_batch_pipeline.verify(frozen, project, revisions, damaged)
+        return
+    if scenario in ('guided', 'semi_auto', 'batch_draft'):
         return  # The intentionally paused campaign has no completed warning archive yet.
     archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
     assert archive.status_code == 200, archive.text
