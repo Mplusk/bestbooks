@@ -436,6 +436,9 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                 previous['data']['record']['regression']['status']='REJECT'
                                 previous['data_hash']=literature.manifest_hash(previous['data'])
                                 outer['data_hash']=literature.manifest_hash(outer['data'])
+                                from bookfactory.archive_full import Archive,validate_archive
+                                with pytest.raises(ValueError,match='История предыдущего сравнения не совпадает'):
+                                    validate_archive(Archive.model_validate(document),allow_original_canon=True)
                                 members['project.json']=json.dumps(document,ensure_ascii=False).encode()
                                 import hashlib
                                 manifest=json.loads(members['manifest.json'])
