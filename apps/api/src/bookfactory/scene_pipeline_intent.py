@@ -59,8 +59,13 @@ def valid_stage_extensions(initial, routing, kind):
     suffix=sequence[len(original):]
     if not suffix:
         return True
-    if kind!='write' or not original or original[-1]!='quality_verifier':
+    if not original or not (kind=='write' and original[-1]=='quality_verifier'
+                            or kind in {'write','review'} and original==['editor']):
         return False
+    # Some pinned legacy/test runs start directly at an editor; their first
+    # extension is still the ordinary editor-to-regression edge.
+    if original[-1]=='editor':
+        suffix=['editor',*suffix]
     bindings=initial.get('bindings')
     if not isinstance(bindings,dict):
         return False
@@ -80,6 +85,31 @@ def valid_stage_extensions(initial, routing, kind):
         if suffix[pos:pos+len(review)]!=review: return False
         pos+=len(review)
     return True
+
+
+def valid_stage_cursor(run):
+    """Reject skipped, duplicated and out-of-order completed executable nodes.
+
+    This verifies the structural prefix only; provenance of every response is
+    still checked by the stage-specific evidence before any reuse or promotion.
+    """
+    if not isinstance(run.routing,dict) or not isinstance(run.steps,list): return False
+    seq=run.routing.get('sequence')
+    if not isinstance(seq,list) or type(run.stage) is not int or not 0<=run.stage<=len(seq): return False
+    successes=[0]*len(seq)
+    last=-1
+    for record in run.steps:
+        if not isinstance(record,dict): return False
+        if 'stage_index' not in record:
+            continue  # Final local validation is separately verified.
+        index=record['stage_index']
+        if (type(index) is not int or not 0<=index<len(seq) or index<last
+            or index>run.stage or record.get('role')!=seq[index]): return False
+        last=index
+        if record.get('status') in {'succeeded','reused'}:
+            if index>=run.stage: return False
+            successes[index]+=1
+    return all(value==1 for value in successes[:run.stage])
 
 
 def attach(db: Session, run):
