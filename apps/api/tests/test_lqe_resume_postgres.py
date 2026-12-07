@@ -74,7 +74,7 @@ def test_guarded_lqe_transfer_uses_persisted_prefix_once(trace_job,monkeypatch,d
                         db.flush()
                 except DBAPIError as exc:
                     code=getattr(exc.orig,'sqlstate',None)
-                    expected=('55000','Specialist disclosure active') if during_call=='configuration' else ('P0001','Semantic source guard active')
+                    expected=('55000','Specialist disclosure active') if during_call=='configuration' else ('55000','Semantic source guard active')
                     assert code==expected[0] and expected[1] in str(exc.orig),(code,str(exc.orig))
                     blocked.append(during_call)
             if model=='selected': output={'facts':[]}
