@@ -439,6 +439,7 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
             altered=copy.deepcopy(run.steps);altered[2]['output']['summary']='tampered';run.steps=altered
             assert review_v2_evidence.continuity(s,run) is None
         if failure in {'auto_cache','auto_unknown','auto_unproven'}:
+            monkeypatch.setattr(scene_stage_evidence,'receipt_in_transaction',original_receipt)
             jobs.execute.run(new)
             with factory.begin() as s:
                 current=s.get(jobs.Run,new)
