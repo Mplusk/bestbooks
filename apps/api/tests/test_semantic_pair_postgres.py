@@ -30,7 +30,7 @@ def build(postgres,monkeypatch):
             [('continuity_reviewer','ollama','one'),('style_reviewer','deepseek','two')]}
     monkeypatch.setattr(semantic_pair_tasks,'SessionLocal',postgres)
     monkeypatch.setattr(semantic_pair_tasks,'_routes',lambda *args: routes)
-    monkeypatch.setattr(semantic_pair_tasks,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(semantic_pair_tasks,'get_binding',lambda db,b:(SimpleNamespace(provider=b['provider'],generation=1,managed=False),SimpleNamespace(),b['family']))
     monkeypatch.setattr(semantic_pair_tasks,'require_operation',lambda *args,**kwargs: None)
     monkeypatch.setattr(jobs,'heartbeat',lambda *args,**kwargs:nullcontext())
     monkeypatch.setattr(lqe_regression,'evaluate_pair',lambda *args,**kwargs:{'status':'PASS'})
@@ -154,6 +154,7 @@ def test_fact_review_duplicate_worker_does_not_repeat_delivery(postgres,monkeypa
         return scene_row,old,new,source
     monkeypatch.setattr(semantic_pair_tasks,'_source',fake_source)
     monkeypatch.setattr(semantic_pair_tasks,'SEMANTIC_FACT_REVIEW_ENABLED',True)
+    monkeypatch.setattr(semantic_pair_tasks,'fact_review_barrier_supported',lambda db:True)
     response=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'fact'},json={
         'before_revision_id':before_id,'after_revision_id':scene['revision_id'],
         'before_report_id':'report-a','after_report_id':'report-b'})
@@ -172,6 +173,24 @@ def test_fact_review_duplicate_worker_does_not_repeat_delivery(postgres,monkeypa
         worker=pool.submit(semantic_pair_tasks.execute,task)
         try:
             assert entered.wait(10)
+            # The fact task is committed running while the network is in
+            # flight: both settings mutations must fail before touching a key.
+            from bookfactory import providers
+            from fastapi import HTTPException
+            with postgres() as db:
+                if db.get_bind().dialect.name=='postgresql':
+                    with pytest.raises(HTTPException) as blocked:
+                        providers.disable('not-used',db)
+                    assert blocked.value.status_code==409
+            with postgres() as db:
+                if db.get_bind().dialect.name=='postgresql':
+                    with pytest.raises(HTTPException) as blocked:
+                        providers.rotate('not-used',providers.Rotate(api_key='synthetic-key-123'),db)
+                    assert blocked.value.status_code==409
+                    monkeypatch.setattr(providers,'SessionLocal',postgres)
+                    monkeypatch.setattr(providers,'server_key',lambda name:'synthetic-key' if name=='openai' else None)
+                    providers.configured()
+                    assert db.get(providers.Connection,'env-openai') is None
             pool.submit(semantic_pair_tasks.execute,task).result(timeout=10)
             if edit_during_call:
                 changed=client.put(path,json={'text':'Изменённая версия',
@@ -196,4 +215,35 @@ def test_fact_review_duplicate_worker_does_not_repeat_delivery(postgres,monkeypa
     assert all(item['record']['transport']=='test' for item in result['attempts'])
     assert result['result']['assessment']['items'][0]['status']=='needs_review'
     assert result['can_reuse_checks'] is False
+    client.close()
+
+
+def test_semantic_fact_unknown_blocks_settings_until_attested(postgres,monkeypatch):
+    from fastapi import HTTPException
+    from bookfactory import providers
+    client,path,scene,previous=build(postgres,monkeypatch)
+    with postgres.begin() as db:
+        prior=db.get(semantic_pair_tasks.SemanticPairTask,previous)
+        task=semantic_pair_tasks.SemanticPairTask(id=literature.uid(),project_id=prior.project_id,scene_id=prior.scene_id,
+            request_key='unknown-fact',body_hash='fact-hash',status='running',
+            snapshot={'project_id':prior.project_id,'scene_id':prior.scene_id,'fact_review_source':{}},
+            routes={},configuration={},attempts=[],result=None,error=None,created_at=1,due=0,lease=0,fence=1)
+        db.add(task); task_id=task.id
+    with postgres() as db:
+        with pytest.raises(HTTPException) as blocked:
+            providers.disable('not-used',db)
+        assert blocked.value.status_code==409
+    with postgres.begin() as db:
+        task=db.get(semantic_pair_tasks.SemanticPairTask,task_id)
+        task.status='unknown_remote_outcome'; task.fence=2
+    with postgres() as db:
+        with pytest.raises(HTTPException) as blocked:
+            providers.rotate('not-used',providers.Rotate(api_key='synthetic-key-123'),db)
+        assert blocked.value.status_code==409
+    with postgres.begin() as db:
+        release=semantic_pair_tasks.attest_stopped_worker(db,task_id,'Проверены и остановлены все старые процессы воркеров',True)
+        assert release.fence==2
+    with postgres.begin() as db:
+        providers.lock_model_configuration(db)
+        assert db.get(semantic_pair_tasks.SemanticPairTask,task_id).status=='unknown_remote_outcome'
     client.close()

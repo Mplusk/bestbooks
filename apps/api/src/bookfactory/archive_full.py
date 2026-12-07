@@ -1289,7 +1289,7 @@ def export_archive(
                     raise ValueError('Неполная история аудита')
         except (OperationalError, ValueError, TypeError, KeyError, AttributeError) as exc:
             raise HTTPException(409, 'Нельзя перенести историю аудита главы без потерь') from exc
-    from .semantic_pair_tasks import SemanticPairTask
+    from .semantic_pair_tasks import SemanticPairTask, SemanticPairRelease
     try:
         with db.begin_nested():
             project_scene_ids = set(db.scalars(select(Scene.id).where(Scene.project_id == project_id)).all())
@@ -1298,6 +1298,9 @@ def export_archive(
             )).order_by(SemanticPairTask.id).with_for_update(nowait=True)).all()
             if any(task.project_id != project_id or task.scene_id not in project_scene_ids for task in semantic_tasks):
                 raise ValueError("Сравнение ссылается на другой проект")
+            if db.scalar(select(SemanticPairRelease.id).where(or_(SemanticPairRelease.project_id==project_id,
+                SemanticPairRelease.task_id.in_([task.id for task in semantic_tasks]))).limit(1)):
+                raise ValueError('Перенос операторского подтверждения сравнения пока недоступен')
             if (semantic_tasks or any(h["kind"] == "semantic_pair" for h in history)) and not include_evidence:
                 raise HTTPException(409, "Для истории семантических сравнений необходим архив с доказательствами")
             if semantic_tasks:
@@ -2623,10 +2626,10 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                 if len(parent_runs)!=1 or not isinstance(parent_runs[0].get('steps'),list):
                     raise ValueError('Не найдена история продолженного запуска')
                 completed=[s for s in parent_runs[0]['steps'] if isinstance(s,dict)
-                           and s.get('role') in {'continuity_reviewer','style_reviewer'} and s.get('status')=='succeeded'
+                           and s.get('role') in {'continuity_reviewer','style_reviewer','quality'} and s.get('status')=='succeeded'
                            and s.get('target_revision_id')==bundle['source'].get('scene_revision_id')]
                 review_entries=[e.get('data') for stage in new_stages for e in stage.get('entries',[])
-                                if isinstance(e,dict) and e.get('kind')=='review_result']
+                                if isinstance(e,dict) and e.get('kind') in {'review_result','quality_result'}]
                 for step in completed:
                     if sum(isinstance(entry,dict) and isinstance(entry.get('record'),dict)
                            and all(entry['record'].get(key)==step.get(key) for key in ('role','status','target_revision_id'))

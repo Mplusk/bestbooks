@@ -1540,3 +1540,6 @@ erDiagram
 | `layer` | VARCHAR(24) | нет | — |
 | `plan_id` | VARCHAR(36) | да | literature_planning_documents.id |
 | `pov_id` | VARCHAR(36) | да | world_entities.id |
+# semantic_pair_releases
+
+Неизменяемая операторская аттестация об остановке всех старых исполнителей для проверки различий фактов с неизвестным исходом. Поля `id`, `project_id`, `task_id`, `fence`, `attestation`, `created_at`; одна запись на задачу. Достоверность аттестации приложение не проверяет, статус задачи остаётся `unknown_remote_outcome`. Пока архивный перенос аттестации не реализован, экспорт проекта с такой записью блокируется.

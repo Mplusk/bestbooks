@@ -17,8 +17,10 @@ def verify_writer_review_links(bundle, writer, stages):
              any(isinstance(start,dict) and start.get('role')=='continuity_reviewer' for start in entries(stage,'start'))]
     styles=[stage for stage in stages if entries(stage,'review_result') and
             any(isinstance(start,dict) and start.get('role')=='style_reviewer' for start in entries(stage,'start'))]
+    qualities=[stage for stage in stages if entries(stage,'quality_result') and
+               any(isinstance(start,dict) and start.get('role')=='quality' for start in entries(stage,'start'))]
     if not reviews:
-        if styles: raise ValueError('Не найдена проверка канона перед стилем')
+        if styles or qualities: raise ValueError('Не найдена проверка канона перед стилем')
         return True
     if (len(extracts)!=1 or len(reviews)!=1 or len(writer_starts)!=1
         or not isinstance(writer_starts[0],dict) or not isinstance(author,dict) or not author.get('actual_model')):
@@ -40,6 +42,7 @@ def verify_writer_review_links(bundle, writer, stages):
         or quality_identity_overlap({'model':author['actual_model']},{'model':actual['actual_model']})):
         raise ValueError('Проверку выполнила модель автора')
     if len(styles)>1: raise ValueError('Повторная история проверки стиля')
+    if qualities and len(styles)!=1: raise ValueError('Не найдена проверка стиля перед литературной оценкой')
     if styles:
         style=styles[0]; style_starts=entries(style,'start'); style_receipts=entries(style,'receipt')
         continuity_result=entries(review,'review_result')
@@ -55,6 +58,22 @@ def verify_writer_review_links(bundle, writer, stages):
         if (not isinstance(style_actual,dict) or not style_actual.get('actual_model')
             or quality_identity_overlap({'model':author['actual_model']},{'model':style_actual['actual_model']})):
             raise ValueError('Проверку стиля выполнила модель автора')
+    if len(qualities)>1: raise ValueError('Повторная история литературной оценки')
+    if qualities:
+        quality=qualities[0]; quality_starts=entries(quality,'start'); quality_receipts=entries(quality,'receipt')
+        style_result=entries(styles[0],'review_result')
+        if (len(quality_starts)!=1 or len(quality_receipts)!=1 or len(style_result)!=1
+            or not all(isinstance(x,dict) for x in (quality_starts[0],quality_receipts[0],style_result[0]))
+            or type(quality.get('fence')) is not int or quality['fence']<=styles[0]['fence']
+            or quality_starts[0].get('source')!=bundle['source']
+            or quality_starts[0].get('accepted_revision_id')!=writer_starts[0].get('accepted_revision_id')
+            or not isinstance(quality_starts[0].get('predecessor_snapshot'),list)
+            or sum(step==style_result[0].get('record') for step in quality_starts[0]['predecessor_snapshot'])!=1):
+            raise ValueError('Литературная оценка не связана с проверкой стиля')
+        quality_actual=quality_receipts[0].get('response')
+        if (not isinstance(quality_actual,dict) or not quality_actual.get('actual_model')
+            or quality_identity_overlap({'model':author['actual_model']},{'model':quality_actual['actual_model']})):
+            raise ValueError('Литературную оценку выполнила модель автора')
     return True
 
 

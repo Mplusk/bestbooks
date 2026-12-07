@@ -210,6 +210,27 @@ def test_fact_job_is_disabled_without_explicit_opt_in(site,monkeypatch):
     assert response.status_code==409
 
 
+def test_fact_job_requires_postgres_even_when_enabled(site,monkeypatch):
+    from bookfactory import semantic_pair_tasks
+    from test_semantic_pair_tasks import ready
+    client,_factory,path,body,_routes=ready(site,monkeypatch)
+    monkeypatch.setattr(semantic_pair_tasks,'SEMANTIC_FACT_REVIEW_ENABLED',True)
+    body.update(before_report_id='ra',after_report_id='rb')
+    response=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'sqlite-denied'},json=body)
+    assert response.status_code==409 and 'PostgreSQL' in response.text
+
+
+@pytest.mark.parametrize(('value','expected'),[('false','False'),('true','True')])
+def test_fact_review_opt_in_is_explicit(value,expected):
+    import os,subprocess,sys
+    environment={**os.environ,'BOOKFACTORY_SEMANTIC_FACT_REVIEW_ENABLED':value,
+                 'BOOKFACTORY_BLOCK_GOOGLE_API':'true','DATABASE_URL':'sqlite://'}
+    result=subprocess.run([sys.executable,'-c',
+        'from bookfactory.semantic_pair_tasks import SEMANTIC_FACT_REVIEW_ENABLED; print(SEMANTIC_FACT_REVIEW_ENABLED)'],
+        env=environment,capture_output=True,text=True,timeout=30,check=True)
+    assert result.stdout.strip()==expected
+
+
 def test_fact_job_executes_two_synthetic_calls_without_reuse(site,monkeypatch):
     import copy
     from contextlib import nullcontext
@@ -220,6 +241,7 @@ def test_fact_job_executes_two_synthetic_calls_without_reuse(site,monkeypatch):
     permit_test_identities(monkeypatch)
     client,factory,path,body,_routes=ready(site,monkeypatch)
     monkeypatch.setattr(semantic_pair_tasks,'SEMANTIC_FACT_REVIEW_ENABLED',True)
+    monkeypatch.setattr(semantic_pair_tasks,'fact_review_barrier_supported',lambda db:True)
     original_source=semantic_pair_tasks._source
     def fake_source(db,project,scene,before_id,after_id,branch_id,fact_reports=None):
         scene_row,before,after,source=original_source(db,project,scene,before_id,after_id,branch_id)
@@ -240,7 +262,7 @@ def test_fact_job_executes_two_synthetic_calls_without_reuse(site,monkeypatch):
     response=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'fact-on'},json=body)
     assert response.status_code==202,response.text
     task_id=response.json()['id']
-    monkeypatch.setattr(semantic_pair_tasks,'get_binding',lambda _db,b:(SimpleNamespace(provider=b['provider'],generation=1),SimpleNamespace(),b['family']))
+    monkeypatch.setattr(semantic_pair_tasks,'get_binding',lambda _db,b:(SimpleNamespace(provider=b['provider'],generation=1,managed=False),SimpleNamespace(),b['family']))
     monkeypatch.setattr(semantic_pair_tasks,'require_operation',lambda *_a,**_k:None)
     monkeypatch.setattr(jobs,'heartbeat',lambda *_a,**_k:nullcontext())
     calls=[]
@@ -283,6 +305,55 @@ def test_fact_review_duplicate_worker_sqlite(site,monkeypatch,edit_during_call):
     from test_semantic_pair_postgres import test_fact_review_duplicate_worker_does_not_repeat_delivery
     _,_,factory=site
     test_fact_review_duplicate_worker_does_not_repeat_delivery(factory,monkeypatch,edit_during_call)
+
+
+def test_unknown_semantic_release_requires_explicit_attestation(site):
+    from bookfactory import semantic_pair_tasks
+    from test_private_workspace import login
+    client,mailbox,factory=site
+    login(client,mailbox)
+    project=client.post('/api/v1/projects',json={'title':'Тест'}).json()['id']
+    book=client.post(f'/api/v1/projects/{project}/books',json={'title':'Книга'}).json()['id']
+    scene=client.post(f'/api/v1/projects/{project}/books/{book}/scenes',json={'title':'Сцена','text':'Текст'}).json()['id']
+    task=semantic_pair_tasks.SemanticPairTask(id=literature.uid(),project_id=project,scene_id=scene,
+        request_key='key',body_hash='hash',status='unknown_remote_outcome',
+        snapshot={'project_id':project,'scene_id':scene,'fact_review_source':{}},routes={},configuration={},
+        attempts=[],result=None,error='unknown_remote_outcome',created_at=1,due=0,lease=0,fence=4)
+    with factory.begin() as db: db.add(task)
+    with factory.begin() as db:
+        with pytest.raises(ValueError):
+            semantic_pair_tasks.attest_stopped_worker(db,task.id,'Проверены и остановлены все старые процессы воркеров',False)
+        row=semantic_pair_tasks.attest_stopped_worker(db,task.id,'Проверены и остановлены все старые процессы воркеров',True)
+        assert row.fence==4 and db.get(semantic_pair_tasks.SemanticPairTask,task.id).status=='unknown_remote_outcome'
+    with factory.begin() as db:
+        row=db.get(semantic_pair_tasks.SemanticPairRelease,row.id)
+        with pytest.raises(ValueError):
+            db.delete(row); db.flush()
+
+
+def test_semantic_release_migration_is_immutable(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine
+    from sqlalchemy.exc import DBAPIError
+    path=Path(__file__).parents[1]/'alembic'/'versions'/'0072_semantic_pair_barrier.py'
+    spec=importlib.util.spec_from_file_location('semantic_release_migration',path)
+    migration=importlib.util.module_from_spec(spec); spec.loader.exec_module(migration)
+    engine=create_engine('sqlite://')
+    try:
+        with engine.begin() as conn:
+            conn.exec_driver_sql('CREATE TABLE literature_projects (id varchar(36) primary key)')
+            conn.exec_driver_sql('CREATE TABLE semantic_pair_tasks (id varchar(36) primary key)')
+            monkeypatch.setattr(migration,'op',Operations(MigrationContext.configure(conn)))
+            migration.upgrade()
+            conn.exec_driver_sql("INSERT INTO semantic_pair_releases (id,project_id,task_id,fence,attestation,created_at) VALUES ('r','p','t',1,'confirmed',1)")
+            with pytest.raises(DBAPIError): conn.exec_driver_sql("UPDATE semantic_pair_releases SET fence=2 WHERE id='r'")
+            with pytest.raises(DBAPIError): conn.exec_driver_sql("DELETE FROM semantic_pair_releases WHERE id='r'")
+            with pytest.raises(RuntimeError,match='Cannot discard'): migration.downgrade()
+    finally:
+        engine.dispose()
 
 
 def test_synthetic_fact_job_survives_two_archives_inertly(tmp_path,monkeypatch):
