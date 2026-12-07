@@ -118,6 +118,11 @@ def active_graph(graph,kind,initial,routing):
     return _plan(kind, routing['sequence'], initial['bindings'], graph['version'])
 
 
+def _unknown_outcome(records):
+    return any(record.get('status') == 'unknown_remote_outcome' or record.get('error') == 'unknown_remote_outcome'
+               for record in records)
+
+
 def transition(db,run,graph):
     """Check a graph edge; additional provider/provenance guards still apply."""
     from . import literature
@@ -128,11 +133,13 @@ def transition(db,run,graph):
             or not 0 <= index < len(nodes) or len(nodes) != len(sequence)
             or nodes != nodes_for(sequence,graph['version'])):
             return 'stop'
+        if graph['version'] == VERSION and _unknown_outcome(run.steps):
+            return 'stop'
         if index == 0:
             return 'allow' if nodes[0]['transition']=='source_current' else 'stop'
         attempts=[s for s in run.steps if isinstance(s,dict) and s.get('stage_index')==index-1]
-        if any(s.get('status')=='unknown_remote_outcome' or s.get('error')=='unknown_remote_outcome'
-               for s in attempts): return 'stop'
+        if _unknown_outcome(attempts):
+            return 'stop'
         previous=[s for s in attempts if s.get('status') in {'succeeded','reused'}]
         if len(previous)!=1 or previous[0].get('role')!=sequence[index-1]: return 'stop'
         record=previous[0]; condition=nodes[index]['transition']
@@ -181,8 +188,7 @@ def terminal_allowed(run, intent):
         predecessor_index = len(sequence) - 1
         if terminal['requires'] != [f'{predecessor_index}:{predecessor_role}']:
             return False
-        if any(step.get('status') == 'unknown_remote_outcome' or step.get('error') == 'unknown_remote_outcome'
-               for step in run.steps):
+        if _unknown_outcome(run.steps):
             return False
         predecessor = next(step for step in run.steps if step.get('stage_index') == predecessor_index
                            and step['status'] in {'succeeded', 'reused'})

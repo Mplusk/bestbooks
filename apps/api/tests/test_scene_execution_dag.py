@@ -44,6 +44,9 @@ def test_v2_regular_edges_require_current_predecessor_and_explicit_outcome(monke
     run.stage=5
     run.steps.append(record('quality',4,source,quality={'status':'ISSUES'}))
     assert dag.transition(None,run,graph)=='allow'
+    run.steps[1]['error']='unknown_remote_outcome'
+    assert dag.transition(None,run,graph)=='stop'
+    del run.steps[1]['error']
     run.source={'scene_revision_id':'different','text':'изменено'}
     assert dag.transition(None,run,graph)=='stop'
     run.source=source
