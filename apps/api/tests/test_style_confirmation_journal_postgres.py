@@ -34,7 +34,7 @@ def install(postgres,monkeypatch):
 
 def task(db,project,scene,run):
     obj=journal.StyleConfirmationTask(id=str(uuid4()),project_id=project,scene_id=scene,run_id=run,
-        style_step_hash='a'*64,input={'method':'synthetic'},input_hash='b'*64,status='queued',fence=0)
+        style_step_hash='a'*64,input={'method':'synthetic'},input_hash='b'*64,status='queued',fence=0,lease=0)
     db.add(obj); db.flush(); return obj
 
 
@@ -79,3 +79,52 @@ def test_claim_cannot_race_with_existing_source_write(postgres,monkeypatch):
         writer.rollback()
     with postgres.begin() as db:
         assert db.get(journal.StyleConfirmationTask,task_id).status=='queued'
+
+
+def test_synthetic_worker_persists_ordered_receipts_once(postgres,monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from bookfactory import providers, specialist_source_guard, style_confirmation_runner as runner
+    from bookfactory import style_confirmation_worker as worker, style_confirmation_task as tasks
+    from bookfactory.adapters import Result
+    from test_style_confirmation_contract import example
+    install(postgres,monkeypatch); ids,run=seed(postgres)
+    source,revision,review=example()
+    snapshot=runner.contract.build_input(source,revision,review)
+    binding={'provider':'ollama','model':'deepseek-v4-pro','resolved_model':'deepseek-v4-pro',
+             'family':'responses','fallbacks':[]}
+    producers=[{'role':'writer','status':'succeeded','provider':'ollama','model':'glm-5.3','actual_model':'glm-5.3'},
+               {'role':'extractor','status':'succeeded','provider':'ollama','model':'glm-5.3-flash','actual_model':'glm-5.3-flash'},review]
+    plan=runner.plan_for(snapshot,binding,producers)
+    frozen={'challenge':snapshot,'binding':binding,'producer_steps':producers,'configuration':{},'plan':plan}
+    with postgres.begin() as db:
+        obj=journal.StyleConfirmationTask(id=str(uuid4()),project_id=ids[0][0],scene_id=ids[0][2],run_id=run,
+            style_step_hash=snapshot['style_step_hash'],input=frozen,input_hash=literature.manifest_hash(frozen),
+            status='queued',fence=0,lease=0)
+        db.add(obj); db.flush(); task_id=obj.id
+    monkeypatch.setattr(journal,'ENABLED',True); monkeypatch.setattr(runner,'ENABLED',True)
+    monkeypatch.setattr(specialist_source_guard,'ENABLED',True)
+    monkeypatch.setattr(worker,'SessionLocal',postgres)
+    monkeypatch.setattr(tasks,'current',lambda _db,task,_run:task.input==frozen)
+    monkeypatch.setattr(providers,'get_binding',lambda *_:(SimpleNamespace(provider='ollama'),None,'responses'))
+    calls=[]
+    class Transport:
+        attempt_log=[]
+        def generate(self,model,family,prompt,payload,limit,schema,stream=False):
+            calls.append(model); self.on_semantic_wire('chat_completions',prompt,payload,schema,{'test':True})
+            output={'method':runner.contract.METHOD,'input_hash':literature.manifest_hash(snapshot),'coverage':'COMPLETE',
+                    'findings':[{'finding_id':snapshot['findings'][0]['finding_id'],
+                                 'quote':snapshot['findings'][0]['finding']['quote'],'verdict':'CONFIRMED','reason':'Тест'}],
+                    'omissions':[]}
+            return Result(json.dumps(output,ensure_ascii=False),model,'fixture')
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
+    worker.execute.run(task_id); worker.execute.run(task_id)
+    with postgres() as db:
+        task=db.get(journal.StyleConfirmationTask,task_id)
+        rows=db.scalars(select(journal.StyleConfirmationEvidence).where(journal.StyleConfirmationEvidence.task_id==task_id)).all()
+        assert task.status=='succeeded'
+        assert {row.kind for row in rows}=={'plan','dispatch','wire','raw','result'}
+        assert next(row for row in rows if row.kind=='raw').data['transport']=='test'
+        assert next(row for row in rows if row.kind=='result').data['can_accept'] is False
+    assert calls==['deepseek-v4-pro']

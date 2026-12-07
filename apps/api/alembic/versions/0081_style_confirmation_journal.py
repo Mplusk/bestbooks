@@ -55,7 +55,7 @@ def task_ddl(q):
             IF NEW.status<>'queued' OR NEW.fence<>0 THEN RAISE EXCEPTION 'Invalid style task creation'; END IF;
             RETURN NEW;
         END IF;
-        IF (to_jsonb(OLD)-'status'-'fence'-'error') IS DISTINCT FROM (to_jsonb(NEW)-'status'-'fence'-'error') THEN
+        IF (to_jsonb(OLD)-'status'-'fence'-'error'-'lease') IS DISTINCT FROM (to_jsonb(NEW)-'status'-'fence'-'error'-'lease') THEN
             RAISE EXCEPTION 'Style task input is immutable';
         END IF;
         IF OLD.status='queued' AND NEW.status='running' THEN
@@ -94,7 +94,8 @@ def evidence_ddl(q):
             END IF;
             RETURN NEW;
         END IF;
-        IF task_status<>'running' OR NEW.kind NOT IN ('plan','dispatch','wire','raw','result') THEN
+        IF (task_status<>'running' AND NOT (task_status='unknown_remote_outcome' AND NEW.kind='raw'))
+           OR NEW.kind NOT IN ('plan','dispatch','wire','raw','result') THEN
             RAISE EXCEPTION 'Invalid style confirmation evidence';
         END IF;
         required_kind := CASE NEW.kind WHEN 'dispatch' THEN 'plan' WHEN 'wire' THEN 'dispatch'
@@ -117,7 +118,7 @@ def upgrade():
         sa.Column('style_step_hash',sa.String(64),nullable=False),
         sa.Column('input',sa.JSON(),nullable=False),sa.Column('input_hash',sa.String(64),nullable=False),
         sa.Column('status',sa.String(32),nullable=False),sa.Column('fence',sa.Integer(),nullable=False),
-        sa.Column('error',sa.String(160),nullable=True),
+        sa.Column('error',sa.String(160),nullable=True),sa.Column('lease',sa.Integer(),nullable=False),
         sa.UniqueConstraint('run_id','style_step_hash',name='uq_style_confirmation_source'))
     op.create_table('style_confirmation_evidence',
         sa.Column('id',sa.String(36),primary_key=True),

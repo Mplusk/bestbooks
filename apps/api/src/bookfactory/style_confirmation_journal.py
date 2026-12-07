@@ -22,6 +22,7 @@ class StyleConfirmationTask(Base):
     status:Mapped[str]=mapped_column(String(32))
     fence:Mapped[int]=mapped_column(Integer)
     error:Mapped[str | None]=mapped_column(String(160),nullable=True)
+    lease:Mapped[int]=mapped_column(Integer)
 
 
 class StyleConfirmationEvidence(Base):
