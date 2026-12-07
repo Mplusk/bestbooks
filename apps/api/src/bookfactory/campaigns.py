@@ -975,12 +975,12 @@ def accept_local_step(db: Session, obj: Campaign, run: jobs.Run):
     """Only a current, fully validated branch revision enters working memory."""
     from .branches import Branch, BranchHead, get_branch
     from .literature import Fact, Validation, manifest_hash
-    from .qualification import independent_review_evidence
+    from .qualification import independent_review_evidence_current
 
     from .lqe_edits import unsafe_legacy_revision
     if unsafe_legacy_revision(db, run.project_id, run.scene_id, run.source.get("scene_revision_id")):
         raise HTTPException(409, "Старое сравнение раскрыло сторону; нужна новая проверка")
-    if not independent_review_evidence(run.steps):
+    if not independent_review_evidence_current(db,run):
         raise HTTPException(409, "Нет независимой проверки другой моделью. Проверьте назначения моделей и запустите новую кампанию.")
 
     branch = get_branch(db, obj.project_id, obj.branch_id, True)
