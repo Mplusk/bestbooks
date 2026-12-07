@@ -49,6 +49,11 @@ def shape(value,project_id):
     edited=(sequence==EDIT_SEQUENCE and value['stage']>=8 or sequence==ORIGINAL_SEQUENCE and value['stage']>=9)
     second_style=(sequence==NEXT_SEQUENCE and value['stage']==21 and s['routing'].get('provisional_base') is not None
                   and s['routing'].get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1')
+    if second_style:
+        from types import SimpleNamespace
+        from .scene_resume import delivery_problem
+        if delivery_problem(SimpleNamespace(status='paused_user',error=None,steps=s['steps'])) is not None:
+            raise ValueError('История доставки продолжения не подтверждена')
     pending_editor=sequence==EDIT_SEQUENCE[:8] and value['stage']==7
     pending_original=sequence==ORIGINAL_SEQUENCE[:9] and value['stage']==8
     if (not isinstance(sequence,list) or not (writer or expert_writer or initial or edited or pending_editor or pending_original or second_style)
