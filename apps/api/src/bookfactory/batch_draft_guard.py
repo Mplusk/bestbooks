@@ -304,6 +304,15 @@ def validate_completed_stages(run):
             raise ValueError('Нарушена история выполненных этапов')
         if step.get('role') != sequence[index]: raise ValueError('Нарушена история выполненных этапов')
         role = sequence[index]
+        if role == 'scene_local_preflight':
+            from .scene_pipeline_preflight import build
+            # Local checks have no model identity; reconstruct their full
+            # evidence from the immutable stage source instead of accepting
+            # a fabricated provider response.
+            source = step.get('source_snapshot')
+            if source != run.source or step != build(source, run.project_id, run.scene_id, index):
+                raise ValueError('Не подтверждён локальный этап')
+            continue
         if role == 'quality_verifier': role = routing.get('quality_verifier_role')
         if role == 'quality' and step.get('reviewer_role'): role = step['reviewer_role']
         if role in {'regression_previous','regression_original'}:

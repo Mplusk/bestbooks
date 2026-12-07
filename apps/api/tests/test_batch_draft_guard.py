@@ -283,6 +283,22 @@ def test_batch_completed_prefix_supports_unambiguous_existing_formats(monkeypatc
     else: validate_completed_stages(run)
 
 
+def test_batch_completed_prefix_verifies_local_preflight(monkeypatch):
+    from bookfactory import scene_pipeline_preflight as preflight
+    from bookfactory.batch_draft_guard import validate_completed_stages
+    source={'project_id':'project','scene_id':'scene','scene_revision_id':'rev','text':'Письмо на столе.'}
+    local=preflight.build(source,'project','scene',1)
+    writer={'role':'writer','stage_index':0,'status':'succeeded','transport':'test'}
+    run=Row(project_id='project',scene_id='scene',source=source,stage=2,steps=[writer,local],
+            routing={'sequence':['writer','scene_local_preflight','extractor']})
+    monkeypatch.setattr(literature,'scene_step_identity',lambda *_: {'transport':'test'})
+    validate_completed_stages(run)
+    run.steps[1]=copy.deepcopy(local); run.steps[1]['output']['word_count']+=1
+    with pytest.raises(ValueError): validate_completed_stages(run)
+    run.steps[1]=local; run.source={**source,'text':'Изменённый текст.'}
+    with pytest.raises(ValueError): validate_completed_stages(run)
+
+
 @pytest.mark.parametrize('history_error',[None,'unknown_remote_outcome','attempt_budget_exhausted','retry_after_unrepresentable'])
 def test_batch_resume_preserves_checkpoint_and_rejects_uncertain_history(client,monkeypatch,history_error):
     monkeypatch.setattr(campaigns,'BATCH_DRAFT_AVAILABLE',True)
