@@ -4192,7 +4192,8 @@ def execute(id):
                             plan=scene_stage_evidence._checked_row(db,r.id,fence,'plan')
                             wire=scene_stage_evidence._checked_row(db,r.id,fence,'wire')
                             if (len(deferred_raw)!=1 or not intent or current_run_source(db,r)!=r.source
-                                or not scene_branch_contract.current(db,r,intent.intent.get('branch_ancestry'))):
+                                or not scene_branch_contract.current(db,r,intent.intent.get('branch_ancestry'),
+                                                                     completing_fence_id=branch_writer_guard.id)):
                                 raise HTTPException(409,'CHECKPOINT_INTEGRITY')
                             specialist_source_guard.complete(db,plan,wire)
                             scene_stage_evidence.receipt_in_transaction(db,r.id,fence,deferred_raw[0],wait=False)

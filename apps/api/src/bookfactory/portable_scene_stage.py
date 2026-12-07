@@ -642,7 +642,7 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
         t=transition['data']; after=t.get('after_source')
         if t.get('method') in {'scene-writer-transition-candidate-v1','scene-branch-writer-transition-candidate-v1'}:
             branch_transition=t.get('method')=='scene-branch-writer-transition-candidate-v1'
-            branch_intent=initial.get('branch_ancestry')
+            branch_intent=intent['intent'].get('branch_ancestry')
             if (branch_transition and (not isinstance(branch_intent,dict)
                 or branch_intent.get('method')!='scene-branch-ancestry-v1'
                 or branch_intent.get('branch_id')!=p['source'].get('branch_id')
