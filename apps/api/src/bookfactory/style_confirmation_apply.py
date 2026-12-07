@@ -26,7 +26,7 @@ def _bundle(db,task,revision):
     return value
 
 
-def confirmed_current(db,run,result):
+def confirmed_current(db,run,result,*,completing_guard_id=None):
     """Recheck live journal, exact source and current route at every use."""
     from . import inplace_resume, specialist_source_guard
     from .branches import Branch, BranchHead
@@ -34,7 +34,7 @@ def confirmed_current(db,run,result):
         if (not journal.ENABLED or not runner.ENABLED or not journal.installed(db)
             or not isinstance(result,dict) or result.get('method')!='scene-style-confirmed-result-v2'
             or not isinstance(result.get('confirmation'),dict)
-            or not specialist_source_guard.lock(db,run.project_id)):
+            or not specialist_source_guard.lock(db,run.project_id,completing_fence_id=completing_guard_id)):
             return False
         saved=result['confirmation']
         task=db.scalar(select(journal.StyleConfirmationTask).where(
@@ -49,7 +49,7 @@ def confirmed_current(db,run,result):
         if branch_id:
             from . import scene_branch_contract
             intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
-            scope_ok=bool(intent and scene_branch_contract.current(db,run,intent.intent.get('branch_ancestry')))
+            scope_ok=bool(intent and scene_branch_contract.current(db,run,intent.intent.get('branch_ancestry'),completing_fence_id=completing_guard_id))
         else:
             scope_ok=bool(scene and revision and scene.revision_id==revision.id
                           and head and head.accepted_revision_id==scene.accepted_revision_id)

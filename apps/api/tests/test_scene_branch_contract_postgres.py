@@ -112,8 +112,8 @@ def test_branch_intent_http_archive_is_inert_and_preserves_ancestry(trace_job,mo
 
 
 @pytest.mark.skipif(not __import__('os').getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')
-@pytest.mark.parametrize(('fail_after_receipt','followthrough','fail_extract','follow_continuity','fail_continuity'),[(False,False,False,False,False),(True,False,False,False,False),(False,True,False,False,False),(False,True,True,False,False),(False,True,False,True,False),(False,True,False,True,True)])
-def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_path,fail_after_receipt,followthrough,fail_extract,follow_continuity,fail_continuity):
+@pytest.mark.parametrize(('fail_after_receipt','followthrough','fail_extract','follow_continuity','fail_continuity','follow_quality'),[(False,False,False,False,False,False),(True,False,False,False,False,False),(False,True,False,False,False,False),(False,True,True,False,False,False),(False,True,False,True,False,False),(False,True,False,True,True,False),(False,True,False,True,False,True)])
+def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_path,fail_after_receipt,followthrough,fail_extract,follow_continuity,fail_continuity,follow_quality):
     from contextlib import nullcontext
     from types import SimpleNamespace
     from fastapi import HTTPException
@@ -160,6 +160,9 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
                  'branch_writer_guard_method':scene_branch_contract.WRITER_FENCE_METHOD,
                  'sequence':['writer','scene_local_preflight','extractor','continuity_reviewer','style_reviewer',
                              'quality','quality_verifier'],'bindings':bindings,'configuration':{},'preset':'custom'}
+        if follow_quality:
+            from bookfactory.lqe_independent import BLIND_REVIEW_METHOD
+            routing['quality_verifier_method']=BLIND_REVIEW_METHOD
         run=jobs.Run(id=str(uuid4()),project_id=project,scene_id=scene_id,kind='write',body_hash='a'*64,
                      status='queued',fence=0,stage=0,source=source,routing=routing,steps=[])
         db.add(run); db.flush(); scene_pipeline_intent.attach(db,run)
@@ -191,7 +194,7 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
         attempt_log=[]
         def generate(self,model,family,prompt,payload,limit,schema,stream=False):
             calls.append(model); self.on_semantic_wire('chat_completions',prompt,payload,schema,{'test':True})
-            if followthrough and model in {'glm-5.3-flash','deepseek-v4-pro'}:
+            if followthrough and (model in {'glm-5.3-flash','deepseek-v4-pro'} or follow_quality and model=='kimi-k3.1-pro'):
                 from sqlalchemy import text
                 from sqlalchemy.exc import DBAPIError
                 with factory.begin() as probe:
@@ -205,6 +208,11 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
                     {'findings': [], 'summary': 'Тест',
                      'plan_compliance': {'status':'PASS','reason':'Тест','quote':'Кот у окна.'},
                      'extraction_coverage': {'status':'PASS','reason':'Тест'}})
+            if schema and 'coverage' in schema.get('properties',{}):
+                from bookfactory.lqe_metrics import KEYS
+                output={'spelling':'CLEAR','punctuation':'CLEAR','contradictions':'CLEAR',
+                        'coverage':[{'criterion':k,'status':'CHECKED','quote':'Кот у окна.','reason':'Тест'} for k in KEYS],
+                        'findings':[]}
             return Result(json.dumps(output,ensure_ascii=False) if schema else 'Кот у окна.',model,'fixture')
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
@@ -318,3 +326,10 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
             if fail_continuity:
                 jobs.execute.run(run_id)
                 assert len(calls)==3
+            if follow_quality:
+                for expected_stage in (5,6,7):
+                    jobs.execute.run(run_id)
+                    with factory() as db:
+                        updated=db.get(jobs.Run,run_id)
+                        assert updated.stage==expected_stage,(updated.stage,updated.status,updated.error)
+                assert calls==['glm-5.3','glm-5.3-flash','deepseek-v4-pro','kimi-k3.1-pro','kimi-k3.1-pro','deepseek-v4-pro']
