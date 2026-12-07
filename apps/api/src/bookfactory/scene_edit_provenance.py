@@ -4,9 +4,55 @@ This opt-in only permits a local preflight. It is not a resume permit for
 model calls and cannot promote a revision or a fact into canon.
 """
 from sqlalchemy import select
+from fastapi import HTTPException
 from . import literature, scene_pipeline_intent, scene_stage_evidence
 
 ENABLED = False
+
+
+def valid_editor_before_regression(db,run):
+    """Recheck an editor checkpoint before requeueing a paused regression."""
+    from . import jobs, scene_writer_provenance
+    from .portable_scene_pipeline_intent import capture as capture_intent
+    from .portable_scene_stage import capture as capture_stage
+    try:
+        if (not ENABLED or not scene_stage_evidence.ENABLED or not scene_writer_provenance.ENABLED
+            or not isinstance(run.routing,dict) or not isinstance(run.routing.get('sequence'),list)
+            or type(run.stage) is not int or run.stage<1 or run.stage>=len(run.routing['sequence'])
+            or run.routing['sequence'][run.stage]!='regression_previous'
+            or not scene_pipeline_intent.non_google_routes(run.routing)
+            or not isinstance(run.steps,list)
+            or any(isinstance(s,dict) and (s.get('error')=='unknown_remote_outcome'
+                   or s.get('status')=='unknown_remote_outcome') for s in run.steps)):
+            return False
+        intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+            scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
+        if not intent or not scene_pipeline_intent.valid(db,run,intent): return False
+        source=intent.intent['initial_source']
+        if run.source!=source or jobs.current_run_source(db,run)!=source: return False
+        revision=db.get(literature.Revision,source['scene_revision_id'])
+        rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+            scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
+        edits=[row for row in rows if row.kind=='edit_candidate']
+        if len(edits)!=1 or edits[0].fence>run.fence: return False
+        group=[row for row in rows if row.fence==edits[0].fence]
+        starts=[row for row in group if row.kind=='start']
+        receipts=[row for row in group if row.kind=='receipt']
+        if (len(starts)!=1 or len(receipts)!=1 or starts[0].data.get('role')!='editor'
+            or starts[0].data.get('stage_index')!=run.stage-1
+            or not scene_writer_provenance.provider_receipt(receipts[0].data.get('response'))): return False
+        accepted_id=starts[0].data.get('accepted_revision_id')
+        accepted=db.get(literature.Revision,accepted_id) if accepted_id else None
+        scene=db.get(literature.Scene,run.scene_id)
+        head=scene_stage_evidence._main_head(db,run.project_id,run.scene_id)
+        if (not revision or not scene or not head or scene.project_id!=run.project_id
+            or run.routing.get('provisional_base',revision.id)!=revision.id or scene.revision_id!=revision.id
+            or head.draft_revision_id!=revision.id or scene.accepted_revision_id!=accepted_id
+            or head.accepted_revision_id!=accepted_id): return False
+        capture_stage(group,capture_intent(db,intent,run,revision),revision,accepted_revision=accepted)
+        return True
+    except (ValueError,TypeError,KeyError,AttributeError,HTTPException):
+        return False
 
 
 def valid_single_edit_transition(db, run):

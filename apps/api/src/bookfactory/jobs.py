@@ -1989,6 +1989,13 @@ def action(
             raise HTTPException(409, "Продолжение доступно только до первой отправки при неизменном подтверждённом источнике")
         r.status, r.error, r.due = "queued", None, 0
     elif action == "resume" and status in {"paused_user", "paused_provider"}:
+        if pipeline and isinstance(r.routing,dict):
+            sequence=r.routing.get('sequence')
+            if (isinstance(sequence,list) and type(r.stage) is int and 0<r.stage<len(sequence)
+                and sequence[r.stage]=='regression_previous' and sequence[r.stage-1]=='editor'):
+                from .scene_edit_provenance import valid_editor_before_regression
+                if not valid_editor_before_regression(db,r):
+                    raise HTTPException(409,'Не подтверждена исходная правка для продолжения сравнения')
         # Preserve provider cooldown and consumed attempts after an owner pause.
         if status == "paused_provider" and r.error in {
             "attempt_budget_exhausted",

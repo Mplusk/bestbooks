@@ -722,11 +722,15 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
     monkeypatch.setattr(providers,'require_operation',lambda *_a,**_k:None)
     monkeypatch.setattr(capabilities,'observe',lambda *_a,**_k:None)
     monkeypatch.setattr(jobs,'get_binding',lambda _db,b:(SimpleNamespace(id='synthetic',provider=b['provider'],generation=1),None,'test'))
-    calls=[]
+    calls=[]; fail_regression_once=[False]; failed=[]
     class Transport:
         attempt_log=[]
         def count_tokens(self,*_): return 1
         def generate(self,model,family,instruction,payload,*args,**kwargs):
+            if model!='synthetic' and fail_regression_once[0]:
+                from bookfactory.adapters import ProviderError
+                fail_regression_once[0]=False; failed.append(model)
+                raise ProviderError('auth')
             calls.append(model)
             if model=='synthetic':
                 result='{"edits":[{"original":"свет","replacement":"цвет"}]}'
@@ -761,6 +765,56 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
                 proof.SceneStageEvidence.run_id==run_id)))
             return
         assert run.status=='queued' and run.stage==1,(run.status,run.error)
+    if regression_status=='pass' and not same_verifier_as_editor:
+        # A pause after editor must not invoke editor a second time. Resume
+        # first replays the immutable editor evidence and current scene heads.
+        from bookfactory import scene_edit_provenance, scene_writer_provenance
+        assert client.post(P+f'/jobs/{run_id}/pause').status_code==200
+        with monkeypatch.context() as guards:
+            guards.setattr(scene_edit_provenance,'ENABLED',True)
+            guards.setattr(scene_writer_provenance,'ENABLED',True)
+            guards.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:receipt.get('transport')=='test')
+            with factory() as s:
+                from sqlalchemy.orm.attributes import set_committed_value
+                row=s.get(jobs.Run,run_id)
+                candidate=s.scalar(select(proof.SceneStageEvidence).where(
+                    proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.kind=='edit_candidate'))
+                assert scene_edit_provenance.valid_editor_before_regression(s,row)
+                changed=copy.deepcopy(candidate.data)
+                changed['record']['candidate']='Подменённый фрагмент.'
+                set_committed_value(candidate,'data',changed)
+                set_committed_value(candidate,'data_hash',literature.manifest_hash(changed))
+                with s.no_autoflush: assert not scene_edit_provenance.valid_editor_before_regression(s,row)
+            with factory.begin() as s:
+                row=s.get(literature.Scene,scene_id); row.accepted_revision_id=before
+            assert client.post(P+f'/jobs/{run_id}/resume').status_code==409
+            with factory.begin() as s: s.get(literature.Scene,scene_id).accepted_revision_id=accepted
+            import os
+            if os.getenv('BOOKFACTORY_TEST_POSTGRES'):
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(1) as pool:
+                    with factory.begin() as holder:
+                        literature.project(holder,project,writable=True)
+                        pending=pool.submit(client.post,P+f'/jobs/{run_id}/resume')
+                        assert pending.result(timeout=5).status_code==409
+            with factory.begin() as s:
+                row=s.get(jobs.Run,run_id); saved=copy.deepcopy(row.routing)
+                row.routing={**row.routing,'bindings':{**row.routing['bindings'],
+                    'regression_previous':{**row.routing['bindings']['regression_previous'],
+                        'fallbacks':[{'provider':'gemini','model':'synthetic'}]}}}
+            assert client.post(P+f'/jobs/{run_id}/resume').status_code==409
+            with factory.begin() as s: s.get(jobs.Run,run_id).routing=saved
+            resumed=client.post(P+f'/jobs/{run_id}/resume')
+            assert resumed.status_code==200,resumed.text
+            assert calls==['synthetic']
+            fail_regression_once[0]=True
+            jobs.execute.run(run_id)
+            with factory() as s:
+                run=s.get(jobs.Run,run_id)
+                assert run.stage==1 and run.status=='paused_provider' and run.error=='auth'
+            resumed=client.post(P+f'/jobs/{run_id}/resume')
+            assert resumed.status_code==200,resumed.text
+            assert calls==['synthetic'] and len(failed)==1
     jobs.execute.run(run_id)
     with factory() as s:
         run=s.get(jobs.Run,run_id)
@@ -774,7 +828,10 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
         assert run.status=='queued' and run.stage==2,(run.status,run.error)
         rows=s.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id)).all()
         assert {r.kind for r in rows if r.fence==1}=={'start','plan','dispatch','receipt','edit_candidate'}
-        assert {r.kind for r in rows if r.fence==2}=={'start','plan','dispatch','receipt','regression','transition'}
+        successful_fence=3 if regression_status=='pass' and not same_verifier_as_editor else 2
+        if successful_fence==3:
+            assert {r.kind for r in rows if r.fence==2}=={'start','plan','dispatch'}
+        assert {r.kind for r in rows if r.fence==successful_fence}=={'start','plan','dispatch','receipt','regression','transition'}
         transition=next(r.data for r in rows if r.kind=='transition')
         assert transition['status']=='unverified_candidate' and transition['before_revision_id']==before
         assert s.get(literature.Revision,transition['after_revision_id']).text==edited
@@ -935,7 +992,13 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
         assert again.status_code==200,again.text
         with zipfile.ZipFile(io.BytesIO(again.content)) as z: data=json.loads(z.read('project.json'))
         bundles=[h['data']['archived_scene_stage_evidence'] for h in data['history'] if h['kind']=='scene_stage_evidence']
-        assert len(bundles)==7
+        assert len(bundles)==(8 if regression_status=='pass' and not same_verifier_as_editor else 7)
+        if regression_status=='pass' and not same_verifier_as_editor:
+            failed_bundle=next(b for b in bundles if b['fence']==2)
+            assert {entry['kind'] for entry in failed_bundle['entries']}=={'start','plan','dispatch'}
+            successful_bundle=next(b for b in bundles if b['fence']==3)
+            assert {entry['kind'] for entry in successful_bundle['entries']}=={
+                'start','plan','dispatch','receipt','regression','transition'}
         assert any(row['kind']=='regression' for b in bundles for row in b['entries'])
         assert any(row['kind']=='extract_result' for b in bundles for row in b['entries'])
         assert any(row['kind']=='quality_result' for b in bundles for row in b['entries'])
