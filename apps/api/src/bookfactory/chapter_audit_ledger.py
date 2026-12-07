@@ -183,11 +183,11 @@ def verify_live(db, audit):
 def verify_literary_live(db, audit):
     """Verify a narrow live LQE journal; never grants reuse.
 
-    Old reports, mocked or unknown transports, unresolved aliases, retries,
-    passage identifiers and any retries fail closed. Segments without retries
+    Old reports, mocked or unknown transports, unresolved aliases and retries
+    fail closed. Passage identifiers and segments without retries
     are reconstructed in order. Archived journals cannot satisfy this check.
     """
-    from . import independent_audits, lqe_chapters, lqe_segments
+    from . import chapter_quotes, independent_audits, lqe_chapters, lqe_segments
     from .campaigns import chapter
     from .lqe_quality import InvalidQuote
 
@@ -235,7 +235,14 @@ def verify_literary_live(db, audit):
             raise ValueError('Literary receipt or request does not match')
         try:
             parsed = lqe_chapters.ChapterQuality.model_validate_json(r['response_text']).model_dump()
-            if parsed != {key: value for key, value in raw.items() if not key.startswith('_')}:
+            if raw.get('_passage_method'):
+                if route.get('quote_protocol') != chapter_quotes.METHOD:
+                    raise ValueError('Unexpected literary passage protocol')
+                chapter_quotes.validate_resolved(manifest, raw)
+                response = raw.get('_passage_response')
+            else:
+                response = {key: value for key, value in raw.items() if not key.startswith('_')}
+            if parsed != response:
                 raise ValueError('Literary output differs from receipt')
         except (KeyError, TypeError, InvalidQuote) as exc:
             raise ValueError('Invalid literary audit receipt') from exc
@@ -245,14 +252,23 @@ def verify_literary_live(db, audit):
         ('verification', audit.verification_binding, audit.verification_report, secondary),
     ):
         if (route.get('provider') not in {'openai', 'ollama', 'deepseek', 'gigachat'}
-            or route.get('quote_protocol') or not isinstance(report, dict)
+            or route.get('quote_protocol') not in (None, chapter_quotes.METHOD) or not isinstance(report, dict)
             or 'first_invalid' in report or 'retry_instruction' in report):
             raise ValueError('Unsupported literary audit evidence')
         saved = {key: value for key, value in report.items() if key != 'independent_review_method'}
         try:
             if 'segments' not in report:
                 raw = report.get('output')
-                verify_step(phase, route, raw, expected_model, manifest['system'], expected_payload, expected_schema)
+                instruction, payload = manifest['system'], expected_payload
+                if route.get('quote_protocol') == chapter_quotes.METHOD:
+                    passages = chapter_quotes.catalog(manifest['scenes'])
+                    if not passages or not isinstance(raw, dict) or raw.get('_passage_method') != chapter_quotes.METHOD:
+                        raise ValueError('Missing literary passage evidence')
+                    instruction += chapter_quotes.INSTRUCTION
+                    payload = json.dumps({**expected_body, 'passage_catalog': passages}, ensure_ascii=False, separators=(',', ':'))
+                elif isinstance(raw, dict) and raw.get('_passage_method'):
+                    raise ValueError('Unexpected literary passage evidence')
+                verify_step(phase, route, raw, expected_model, instruction, payload, expected_schema)
                 recomputed = lqe_chapters.assess(manifest, raw)
             else:
                 segments, synthesis = report['segments'], report.get('synthesis')

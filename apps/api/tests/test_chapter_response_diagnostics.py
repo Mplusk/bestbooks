@@ -115,6 +115,37 @@ def test_ollama_glm_chapter_gets_thinking_budget_without_overriding_explicit_lim
         assert audit.verification_binding["reasoning_effort"] == "high"
         from bookfactory import lqe_chapters
         assert lqe_chapters.ensure_current(db, audit)
+        # This is a synthetic adapter; temporarily override only the trust
+        # boundary in this isolated test to exercise passage replay, never to
+        # label this response as a live-provider result in stored data.
+        from sqlalchemy import select
+        from bookfactory import chapter_audit_ledger as ledger, independent_audits, literature
+        with db.no_autoflush, monkeypatch.context() as replay:
+            old_binding = audit.verification_binding
+            audit.verification_binding = {**old_binding, 'primary_resolved_model': 'deepseek-v4-pro',
+                                          'resolved_model': 'glm-5.3'}
+            rows = db.scalars(select(ledger.ChapterAuditEvidence).where(ledger.ChapterAuditEvidence.audit_id == run)).all()
+            assert len(rows) == 4 and all(row.evidence['transport'] == 'unknown' for row in rows)
+            plan = next(row for row in rows if row.kind == 'plan' and row.evidence['phase'] == 'verification')
+            receipt = next(row for row in rows if row.kind == 'receipt' and row.fence == plan.fence)
+            plan.evidence = {**plan.evidence, 'binding': audit.verification_binding}
+            plan.evidence_sha256 = literature.manifest_hash(plan.evidence)
+            receipt.evidence = {**receipt.evidence, 'plan_sha256': plan.evidence_sha256}
+            receipt.evidence_sha256 = literature.manifest_hash(receipt.evidence)
+            replay.setattr(independent_audits, 'verified', lambda *_: True)
+            with pytest.raises(ValueError, match='Literary receipt or request does not match'):
+                ledger.verify_literary_live(db, audit)
+            replay.setattr(ledger, 'provider_transport', lambda label: label == 'unknown')
+            assert ledger.verify_literary_live(db, audit)['can_reuse_checks'] is False
+            saved = audit.verification_report
+            changed = copy.deepcopy(saved)
+            changed['output']['_passage_response']['coverage'][0]['quote'] = 'S999P999'
+            audit.verification_report = changed
+            with pytest.raises(ValueError):
+                ledger.verify_literary_live(db, audit)
+            audit.verification_report = saved
+            db.rollback()
+            audit = db.get(chapter_audits.ChapterAudit, run)
         saved_report = copy.deepcopy(audit.verification_report)
         without_evidence = copy.deepcopy(saved_report)
         without_evidence["output"].pop("_passage_method")
