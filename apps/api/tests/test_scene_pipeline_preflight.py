@@ -38,6 +38,9 @@ def test_local_stage_runs_before_extraction_without_network(trace_job,monkeypatc
     assert visible.status_code == 200
     projected_graph = visible.json()['execution_graph']
     assert projected_graph['plan_version'] == 'scene-execution-dag-v3'
+    assert projected_graph['future_branches_known'] is True
+    assert projected_graph['nodes'][1]['transition'] == 'current_local_preflight'
+    assert projected_graph['terminal_transition'] == 'current_style_result'
     assert projected_graph['nodes'][-1] == {'id': 'final:pending', 'type': 'server_validation',
                                             'index': None, 'phase': 'final', 'state': 'waiting',
                                             'result_recorded': False}

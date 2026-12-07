@@ -55,6 +55,32 @@ def test_final_validation_never_gains_a_guessed_predecessor():
     assert not any(e['to'].startswith('final:') for e in graph['edges'])
 
 
+def test_frozen_edit_cycle_shows_new_gate_even_with_prior_report(monkeypatch):
+    from bookfactory import scene_execution_dag, scene_pipeline_intent
+    from bookfactory.stage_graph import include_frozen_plan
+
+    roles = scene_execution_dag.edit_review_roles({})
+    initial = {'sequence': roles, 'bindings': {}}
+    frozen = scene_execution_dag.compile_graph('write', initial)
+    intent = SimpleNamespace(intent={'execution_graph': frozen, 'initial_routing': initial})
+    db = SimpleNamespace(scalar=lambda _: intent)
+    monkeypatch.setattr(scene_pipeline_intent, 'valid', lambda *_: True)
+    value = run()
+    value.kind = 'write'
+    value.routing = {**initial, 'sequence': [*roles, 'editor', 'regression_previous', *roles]}
+    value.stage = len(roles) + 2
+    value.steps = [{'stage_index': i, 'role': role, 'status': 'succeeded'} for i, role in enumerate(roles)]
+    value.steps += [{'role': 'final_validate', 'status': 'FAIL', 'output': {}},
+                    {'stage_index': len(roles), 'role': 'editor', 'status': 'succeeded'},
+                    {'stage_index': len(roles) + 1, 'role': 'regression_previous', 'status': 'succeeded'}]
+
+    graph = include_frozen_plan(db, value, describe(value))['execution_graph']
+    assert graph['nodes'][value.stage]['transition'] == 'regression_pass_revision_current'
+    assert graph['nodes'][-2]['from_previous_cycle'] is True
+    assert graph['nodes'][-1]['id'] == 'final:pending'
+    assert graph['edges'][-1]['from'] == f"stage:{len(value.routing['sequence']) - 1}"
+
+
 def test_all_configured_specialist_roles_are_recognized():
     from bookfactory.lqe_specialists import ROLES
     value = run(); value.routing['sequence'] = list(ROLES)

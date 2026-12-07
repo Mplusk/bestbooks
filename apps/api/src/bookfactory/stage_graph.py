@@ -147,18 +147,27 @@ def include_frozen_plan(db, run, projection):
     graph = projection['execution_graph']
     graph['plan_version'] = plan['version']
     graph['edit_branch'] = plan['edit_branch']
+    graph['future_branches_known'] = True
+    for node, planned in zip(graph['nodes'], plan['nodes'], strict=False):
+        node['transition'] = planned['transition']
     projection['limitations'] = ['Текущая доступность продолжения проверяется при запуске выбранного этапа.']
-    if any(node['type'] == 'server_validation' for node in graph['nodes']):
-        return projection
+    last_stage = f"stage:{len(run.routing['sequence']) - 1}"
+    gate_predecessors = {edge['to']: edge['from'] for edge in graph['edges'] if edge['kind'] == 'recorded_after'}
+    for node in graph['nodes']:
+        if node['id'] in gate_predecessors:
+            node['from_previous_cycle'] = gate_predecessors[node['id']] != last_stage
     if run.routing['sequence'][-1] not in {'style_reviewer', 'quality_verifier'}:
         return projection  # The latest planned stage belongs to a pending edit.
+    graph['terminal_transition'] = plan['terminal']['transition']
+    if last_stage in gate_predecessors.values():
+        return projection
     final_state = 'waiting'
     if run.stage == len(run.routing['sequence']):
         final_state = ('queued' if run.status == 'queued' else 'paused' if run.status in _PAUSED
                        else 'stopped' if run.status in {'cancelled', 'failed'} else 'unknown')
     graph['nodes'].append({'id': 'final:pending', 'type': 'server_validation', 'index': None,
                            'phase': 'final', 'state': final_state, 'result_recorded': False})
-    graph['edges'].append({'from': f"stage:{len(run.routing['sequence']) - 1}",
+    graph['edges'].append({'from': last_stage,
                            'to': 'final:pending', 'kind': 'execution_order'})
     return projection
 
