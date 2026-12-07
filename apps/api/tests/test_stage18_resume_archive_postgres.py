@@ -4,6 +4,7 @@ import io
 import json
 import os
 import zipfile
+from contextlib import contextmanager
 import pytest
 from sqlalchemy import select
 from bookfactory import inplace_resume, jobs, literature, scene_pipeline_preflight as local
@@ -15,11 +16,25 @@ from test_real_initial_edit_cycle import test_real_existing_scene_reaches_posted
 
 
 @pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')
-def test_stage18_http_worker_archive_and_tamper(trace_job,monkeypatch,tmp_path,request):
+@pytest.mark.parametrize("busy",[False,True])
+def test_stage18_http_worker_archive_and_tamper(trace_job,monkeypatch,tmp_path,request,busy):
     client,factory,project,_,_,_=trace_job
+    if busy:
+        request.node.bookfactory_busy_resume=True
+        original_guard=local._guarded_source
+        blocked=[]
+        @contextmanager
+        def one_busy_source(db,run):
+            if run.stage==18 and run.inplace_resume_fence is not None and not blocked:
+                blocked.append(True)
+                raise local.BusySource()
+            with original_guard(db,run) as source:
+                yield source
+        monkeypatch.setattr(local,'_guarded_source',one_busy_source)
     # Case 146 performs actual HTTP pause, preview, POST/replay and executes the same worker.
     # Its models are explicit synthetic transport, not real provider responses.
     build_second_cycle(trace_job,monkeypatch,tmp_path,146,request)
+    if busy: assert blocked==[True]
     with factory() as db:
         decisions=db.scalars(select(inplace_resume.InplaceResumeDecision).where(
             inplace_resume.InplaceResumeDecision.project_id==project,
