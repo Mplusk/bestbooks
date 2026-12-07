@@ -2,6 +2,7 @@
 import copy
 import io
 import json
+import os
 import zipfile
 
 import pytest
@@ -16,6 +17,21 @@ from test_job_model_trace import trace_job  # noqa:F401
 @pytest.fixture
 def lqe_prefix(trace_job,monkeypatch):
     client,factory,project,connection_id,old_id,bindings=trace_job
+    pg=bool(os.getenv('BOOKFACTORY_TEST_POSTGRES'))
+    if pg:
+        # Install real PostgreSQL trigger bodies; no guard or lock is mocked.
+        from test_specialist_source_guard_postgres import install
+        from test_lqe_resume_link import migration
+        from alembic.operations import Operations
+        from alembic.migration import MigrationContext
+        from bookfactory import lqe_resume_link
+        install(factory,monkeypatch)
+        module=migration()
+        with factory.begin() as db:
+            db.connection().exec_driver_sql('DROP TABLE lqe_resume_links')
+            monkeypatch.setattr(module,'op',Operations(MigrationContext.configure(db.connection())))
+            module.upgrade()
+        monkeypatch.setattr(lqe_resume_link,'ENABLED',True)
     with factory.begin() as db:
         old=db.get(jobs.Run,old_id); book=db.get(literature.Scene,old.scene_id).book_id
         db.add(providers.Catalog(connection_id=connection_id,model='writer',name='writer',raw={},methods=[],probes={
@@ -23,6 +39,9 @@ def lqe_prefix(trace_job,monkeypatch):
             'responses/structured':{'result':'supported','generation':1},'resolved/responses':'version-writer'}))
         route=copy.deepcopy(bindings); route['writer']={'connection_id':connection_id,'model':'writer'}
         db.add(providers.Profile(scope=project,preset='custom',bindings=route))
+        db.flush()
+        for item in db.query(providers.Catalog).filter(providers.Catalog.connection_id==connection_id):
+            item.input_limit=64000
     scene=client.post(P+f'/projects/{project}/books/{book}/scenes',json={
         'title':'Новая','text':'Тим увидел рассвет.'}).json()['id']
     docs=P+f'/projects/{project}/documents'
@@ -35,6 +54,8 @@ def lqe_prefix(trace_job,monkeypatch):
     # Test-only identity shim: all saved receipts retain transport='test'.
     monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:
                         isinstance(receipt,dict) and receipt.get('transport')=='test')
+    from bookfactory import portable_lqe_resume
+    monkeypatch.setattr(portable_lqe_resume,'provider_receipt',scene_writer_provenance.provider_receipt)
     monkeypatch.setattr(scene_resume,'ENABLED',True)
     calls=[]
     class Transport:
@@ -42,6 +63,9 @@ def lqe_prefix(trace_job,monkeypatch):
         def count_tokens(self,*args): return 1
         def generate(self,model,family,*args,**kwargs):
             calls.append(model)
+            if pg:
+                # Exercise the actual wire/receipt hooks with a synthetic adapter.
+                self.on_semantic_wire('openai_responses',args[0],args[1],args[3],{})
             if model=='selected': value=json.dumps({'facts':[]},ensure_ascii=False)
             elif model in {'reviewer','reviewer2'} and len(calls)<=3:
                 value={'findings':[],'summary':'Тест','extraction_span_assessments':[{'span_id':'S1',
@@ -72,3 +96,64 @@ def lqe_prefix(trace_job,monkeypatch):
 def test_synthetic_prefix_fixture(lqe_prefix):
     client,factory,project,origin,calls=lqe_prefix
     assert len(calls)==4
+
+
+@pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='Requires PostgreSQL with actual fencing triggers')
+def test_synthetic_transport_roundtrip_and_tamper(lqe_prefix,tmp_path):
+    client,factory,project,origin,calls=lqe_prefix
+    before=list(calls)
+    created=client.post(P+f'/jobs/{origin}/resume-from/5',headers={'Idempotency-Key':'new-literary-run'})
+    assert created.status_code==202,created.text
+    new=created.json()['id']
+    assert new!=origin and calls==before
+    # A queued or in-flight continuation is never silently exported as complete.
+    pending=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+    assert pending.status_code==409,pending.text
+    jobs.execute.run(new)
+    with factory() as db:
+        run=db.get(jobs.Run,new)
+        assert run.stage==6 and run.steps[5].get('role')=='quality_verifier', (run.stage,run.status,run.error)
+        assert run.steps[5].get('transport')=='test'
+    assert calls[:len(before)]==before and len(calls)==len(before)+1
+    exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+    assert exported.status_code==200,exported.text
+    from bookfactory.archive_full import Archive, validate_archive
+    with zipfile.ZipFile(io.BytesIO(exported.content)) as zipped:
+        archive=Archive.model_validate_json(zipped.read('project.json'))
+    links=[h for h in archive.history if h.kind=='lqe_resume_link']
+    assert len(links)==1 and links[0].data['archived_lqe_resume_link']['run_id']==new
+    verifier=[h.data['archived_scene_stage_evidence'] for h in archive.history if h.kind=='scene_stage_evidence'
+        and h.data['archived_scene_stage_evidence'].get('run_id')==new]
+    assert len(verifier)==1
+    assert any(e.get('kind')=='receipt' and e['data']['response']['transport']=='test' for e in verifier[0]['entries'])
+    for tamper in ('remove_link','remove_origin_bundle','change_source','alter_predecessor','remove_fence'):
+        broken=archive.model_copy(deep=True)
+        link=next(h.data['archived_lqe_resume_link'] for h in broken.history if h.kind=='lqe_resume_link')
+        if tamper=='remove_link': broken.history=[h for h in broken.history if h.kind!='lqe_resume_link']
+        if tamper=='remove_origin_bundle':
+            i=next(i for i,h in enumerate(broken.history) if h.kind=='scene_stage_evidence'
+                   and h.data['archived_scene_stage_evidence'].get('run_id')==origin)
+            broken.history.pop(i)
+        if tamper=='change_source':
+            link['snapshot']['source']['text']='Подмена.'
+            link['snapshot_hash']=literature.manifest_hash(link['snapshot'])
+        if tamper=='alter_predecessor':
+            link['snapshot']['prefix'][4]['actual_model']='Другая модель'
+            link['snapshot_hash']=literature.manifest_hash(link['snapshot'])
+        if tamper=='remove_fence':
+            stage=next(h.data['archived_scene_stage_evidence'] for h in broken.history if h.kind=='scene_stage_evidence'
+                       and h.data['archived_scene_stage_evidence'].get('run_id')==new)
+            stage.pop('source_fence_history')
+        with pytest.raises(ValueError): validate_archive(broken,allow_original_canon=True)
+    from test_restore_original_ids import client_for, post_archive
+    restored,engine=client_for(tmp_path/'lqe-restored.db')
+    try:
+        response=post_archive(restored,exported.content)
+        assert response.status_code==201,response.text
+        again=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+        assert again.status_code==200,again.text
+        with zipfile.ZipFile(io.BytesIO(again.content)) as zipped:
+            after=Archive.model_validate_json(zipped.read('project.json'))
+        assert next(h.data for h in after.history if h.kind=='lqe_resume_link')==links[0].data
+    finally:
+        restored.close(); engine.dispose()
