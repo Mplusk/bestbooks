@@ -469,6 +469,17 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                     assert ready.steps[-1]['role']=='scene_local_preflight'
                                     assert db.get(literature.Scene,scene).revision_id==ready.routing['provisional_base']
                                 assert calls.count('regression')==4
+                                second_archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                                assert second_archive.status_code==200,second_archive.text
+                                from test_restore_original_ids import client_for,post_archive
+                                restored,engine=client_for(tmp_path/'two-editor-preflight.db')
+                                try:
+                                    imported=post_archive(restored,second_archive.content)
+                                    assert imported.status_code==201,imported.text
+                                    repeated=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                                    assert repeated.status_code==200,repeated.text
+                                finally:
+                                    restored.close();engine.dispose()
                 return
             with factory() as db:
                 run=db.get(jobs.Run,run_id)
