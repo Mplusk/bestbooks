@@ -59,7 +59,10 @@ def _review_checkpoint_scope(run, fence, role, binding, deferred_raw=None):
         def capture_raw(raw):
             if (role in {'extractor','continuity_reviewer','style_reviewer'} and run.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'
                 or role in {'writer','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'} and run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'
-                or role=='regression_previous' and run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'):
+                or role=='regression_previous' and run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
+                or role in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
+                   and run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
+                   and run.routing.get('provisional_base') is not None):
                 from .semantic_raw_receipt import MAX_RAW_RESPONSE_BYTES
                 if (deferred_raw is None or deferred_raw or not isinstance(raw,dict)
                     or not isinstance(raw.get('raw_response'),str)
@@ -2242,6 +2245,19 @@ def action(
     elif action == "resume" and status in {"paused_user", "paused_provider"}:
         if pipeline and isinstance(r.routing,dict):
             sequence=r.routing.get('sequence')
+            from . import scene_editor_resume
+            if scene_editor_resume.unsupported_cursor(r):
+                raise HTTPException(409,'Повторный редакторский цикл или сравнение с исходной версией пока не поддерживается')
+            if (scene_editor_resume.ENABLED and r.routing.get('editor_regression_guard_method')!=scene_editor_resume.GUARD_METHOD
+                and (r.routing.get('provisional_base') is not None
+                     or isinstance(sequence,list) and type(r.stage) is int and 0<=r.stage<len(sequence)
+                        and sequence[r.stage] in {'editor','regression_previous','regression_original'})):
+                raise HTTPException(409,'Историческая редактура не имеет защищённого снимка; создайте новый запуск')
+            if (r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
+                and r.routing.get('provisional_base') is not None):
+                from . import inplace_resume
+                if not inplace_resume.current_evidence(db,r,reconstruct=False):
+                    raise HTTPException(409,'Безопасное продолжение после правки недоступно или источник изменился')
             if (isinstance(sequence,list) and type(r.stage) is int and 0<r.stage<len(sequence)
                 and sequence[r.stage]=='regression_previous' and sequence[r.stage-1]=='editor'):
                 from .scene_edit_provenance import valid_editor_before_regression
@@ -3224,24 +3240,24 @@ def execute(id):
                          or (sequence[r.stage]=='extractor' and scene_edit_provenance.ENABLED
                              and scene_edit_provenance.valid_extractor_after_edit(
                                  db,r,r.source,r.stage,r.fence+1,require_current=True))
-                         or (sequence[r.stage] in {PREFLIGHT_ROLE,'extractor'}
+                         or (sequence[r.stage] in {PREFLIGHT_ROLE,'extractor'} and not r.routing.get('provisional_base')
                           and scene_writer_provenance.valid_single_writer_transition(db,r))
-                         or (sequence[r.stage]=='continuity_reviewer'
+                         or (sequence[r.stage]=='continuity_reviewer' and not r.routing.get('provisional_base')
                              and scene_review_provenance.valid_extractor_predecessor(
                                  db,r,r.source,r.stage,r.fence+1,require_current=True))
                          or (sequence[r.stage]=='continuity_reviewer' and scene_edit_provenance.ENABLED
                              and scene_edit_provenance.valid_extraction_predecessor(
                                  db,r,r.source,r.stage,r.fence+1,require_current=True))
-                         or (sequence[r.stage]=='style_reviewer'
+                         or (sequence[r.stage]=='style_reviewer' and not r.routing.get('provisional_base')
                              and scene_review_provenance.valid_continuity_predecessor(
                                  db,r,r.source,r.stage,r.fence+1,require_current=True))
                          or (sequence[r.stage]=='style_reviewer' and scene_edit_provenance.ENABLED
                              and scene_edit_provenance.valid_continuity_predecessor(
                                  db,r,r.source,r.stage,r.fence+1,require_current=True))
-                         or (sequence[r.stage]=='quality' and not r.routing.get('specialists')
+                         or (sequence[r.stage]=='quality' and not r.routing.get('provisional_base') and not r.routing.get('specialists')
                              and scene_review_provenance.valid_style_predecessor(
                                  db,r,r.source,r.stage,r.fence+1,require_current=True))
-                         or (sequence[r.stage]=='quality_verifier' and not r.routing.get('specialists')
+                         or (sequence[r.stage]=='quality_verifier' and not r.routing.get('provisional_base') and not r.routing.get('specialists')
                              and scene_review_provenance.valid_quality_predecessor(
                                  db,r,r.source,r.stage,r.fence+1,require_current=True))
                          or (sequence[r.stage]=='quality' and scene_edit_provenance.ENABLED
@@ -3298,6 +3314,18 @@ def execute(id):
             r.due = now() + 5
             return
         role = r.routing.get("sequence", PIPELINES[r.kind])[r.stage]
+        if pipeline_intent is not None:
+            from . import scene_editor_resume
+            if scene_editor_resume.unsupported_cursor(r):
+                r.status,r.error,r.lease='paused_review','Повторный редакторский цикл или сравнение с исходной версией пока не поддерживается',0
+                log(db,r)
+                return
+            if (scene_editor_resume.ENABLED and r.routing.get('editor_regression_guard_method')!=scene_editor_resume.GUARD_METHOD
+                and (r.routing.get('provisional_base') is not None
+                     or role in {'editor','regression_previous','regression_original'})):
+                r.status,r.error,r.lease='paused_review','Историческая редактура не имеет защищённого снимка; создайте новый запуск',0
+                log(db,r)
+                return
         active_graph=None
         if pipeline_intent is not None:
             from . import scene_execution_dag
@@ -3335,6 +3363,14 @@ def execute(id):
             if (scene_edit_provenance.ENABLED
                 and not scene_edit_provenance.valid_editor_before_regression(db,r)):
                 r.status,r.error,r.lease='paused_stale','Не подтверждён предшествующий этап редактора',0
+                log(db,r)
+                return
+        if (pipeline_intent is not None and r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
+            and r.routing.get('provisional_base') is not None):
+            from . import scene_edit_resume, scene_editor_resume
+            if (not scene_editor_resume.ENABLED or role in scene_edit_resume.POSTEDIT_ROLES
+                and not scene_edit_resume.valid_boundary(db,r)):
+                r.status,r.error,r.lease='paused_stale','Не подтверждены источник и зависимости после правки',0
                 log(db,r)
                 return
         if (resume_intent is not None and isinstance(resume_intent.intent,dict)
@@ -3987,10 +4023,14 @@ def execute(id):
             r.due, r.lease = now() + 5, 0
             log(db, r)
             return
+        postedit_guard=bool(isinstance(r.routing,dict) and r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
+                            and r.routing.get('provisional_base') is not None
+                            and role in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'})
         guarded_review=bool(not error and isinstance(r.routing,dict) and (
             role in {'extractor','continuity_reviewer','style_reviewer'} and r.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'
             or role in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'} and r.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'
-            or role=='regression_previous' and r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'))
+            or role=='regression_previous' and r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
+            or postedit_guard))
         if guarded_review:
             from . import specialist_source_guard, scene_pipeline_preflight
             from sqlalchemy.exc import SQLAlchemyError as ExtractorFenceDBError
@@ -4002,16 +4042,20 @@ def execute(id):
             try:
                 plan=scene_stage_evidence._checked_row(db,r.id,fence,'plan')
                 wire=scene_stage_evidence._checked_row(db,r.id,fence,'wire')
-                if len(deferred_raw)!=1 or current_run_source(db,r)!=r.source:
+                if len(deferred_raw)!=1 or (not postedit_guard and current_run_source(db,r)!=r.source):
                     raise ValueError('Extractor source changed')
                 if role=='regression_previous':
                     from . import scene_editor_resume, inplace_resume
                     if (not scene_editor_resume.ENABLED or not scene_editor_resume.candidate(db,r,active_fence=fence)
                         or not inplace_resume._routing_current(db,r)):
                         raise ValueError('Editor predecessor changed')
-                if role=='extractor' and not scene_pipeline_preflight.extraction_allowed(db,r):
+                if postedit_guard:
+                    from . import scene_edit_resume
+                    if not scene_edit_resume.valid_boundary(db,r,active_fence=fence):
+                        raise ValueError('Post-edit predecessor changed')
+                if not postedit_guard and role=='extractor' and not scene_pipeline_preflight.extraction_allowed(db,r):
                     raise ValueError('Extractor preflight changed')
-                if role=='continuity_reviewer':
+                if not postedit_guard and role=='continuity_reviewer':
                     if r.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1':
                         from . import scene_review_provenance, writer_resume
                         link=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
@@ -4024,7 +4068,7 @@ def execute(id):
                         predecessor=review_v2_evidence.predecessor(db,r,completing_guard_id=guard.id)
                     if not predecessor:
                         raise ValueError('Extractor predecessor changed')
-                if role=='style_reviewer':
+                if not postedit_guard and role=='style_reviewer':
                     if r.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1':
                         from . import scene_review_provenance, writer_resume
                         link=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
@@ -4040,7 +4084,7 @@ def execute(id):
                             else review_v2_evidence.continuity(db,r,completing_guard_id=guard.id))
                     if not predecessor:
                         raise ValueError('Continuity predecessor changed')
-                if role in {'quality','quality_verifier'}:
+                if not postedit_guard and role in {'quality','quality_verifier'}:
                     from . import scene_review_provenance, writer_resume
                     check=(scene_review_provenance.valid_style_predecessor if role=='quality'
                            else scene_review_provenance.valid_quality_predecessor)
@@ -4136,9 +4180,9 @@ def execute(id):
         else:
             rev = r.source["scene_revision_id"]
             try:
-                if r.routing.get("provisional_base") or (role in PAIRS and r.kind != "compare"):
+                if not postedit_guard and (r.routing.get("provisional_base") or (role in PAIRS and r.kind != "compare")):
                     scope.enter_context(lqe_edits.provisional(db, r))
-                with db.begin_nested():
+                with db.begin_nested(), ExitStack() as guarded_scope:
                     if guarded_review:
                         try:
                             specialist_source_guard.complete(db,plan,wire)
@@ -4147,6 +4191,8 @@ def execute(id):
                             if observe(db,c.id,binding['model'],binding['family'],record.get('actual_model')) is False:
                                 raise ValueError('Extractor model observation changed')
                             r.steps=[*r.steps,dict(record)]
+                            if postedit_guard:
+                                guarded_scope.enter_context(lqe_edits.provisional(db,r))
                         except (ValueError,TypeError,KeyError,AttributeError,HTTPException,ExtractorFenceDBError) as exc:
                             raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
                     if private_reuse is not None:
@@ -4467,200 +4513,200 @@ def execute(id):
                         record["reviewed_proposal_hash"] = literature_hash(creator["output"])
                         record["document_id"] = save_proposal(db, r, creator)
                         r.steps = [*r.steps[:-1], dict(record)]
-                r.stage += 1
-                sequence = r.routing.get("sequence", PIPELINES[r.kind])
-                if r.stage == len(sequence):
-                    if pipeline_intent is not None:
-                        from . import scene_execution_dag
-                        if not scene_execution_dag.terminal_allowed(r, pipeline_intent.intent):
-                            raise HTTPException(409, 'Не подтверждены этапы до итоговой проверки')
-                    from . import review_final_stage
-                    if (r.kind=='review' and role=='style_reviewer' and
-                        r.routing.get('review_defer_final_method')==review_final_stage.METHOD):
-                        if not review_final_stage.ENABLED:
-                            raise HTTPException(409,'Итоговый локальный этап отключён')
-                        r.status='paused_user' if pending=='pause_requested' else 'queued'
-                        r.error,r.lease,r.due=None,0,0
-                        log(db,r)
-                        return
-                    if r.kind == "intention_review":
-                        from .intention_review import verify
-                        from .intention_source import build
-                        r.status = "succeeded"
-                        try:
-                            current, args = build(db, r.project_id, r.scene_id, r.source["intention_review_context"])
-                            if current != r.source:
-                                raise HTTPException(409, "Источник намерения изменился")
-                            verify(r, *args)
-                        except HTTPException:
-                            r.status, r.error = "paused_review", "Не подтверждены цитата, сущности, модальность или видимость намерения"
-                        r.lease, r.due = 0, 0
-                        log(db, r)
-                        return
-                    if r.kind == "effect_review":
-                        from .event_effect_review import verify
-                        from .event_effect_source import build
-                        r.status = "succeeded"
-                        try:
-                            current, args = build(db, r.project_id, r.scene_id, r.source["effect_review_context"])
-                            if current != r.source:
-                                raise HTTPException(409, "Изменился контекст")
-                            revision, derivative, proposal, frame, entities, events = args
-                            verify(db, r.project_id, revision, derivative, r, proposal, frame, entities, events)
-                        except HTTPException:
-                            r.status, r.error = "paused_review", effect_review_failure_reason(r.steps)
-                        r.lease, r.due = 0, 0
-                        log(db, r)
-                        return
-                    if r.kind == "correction_review":
-                        r.status = "succeeded"
-                        try:
-                            if r.source.get("corrected_span_method"):
-                                from .corrected_span_coverage import verify
-                                verify(r, r.source["correction_snapshot"], db.get(literature.Revision, rev))
-                            else:
-                                from .correction_snapshot_review import verify
-                                verify(r, r.source["correction_snapshot"], db.get(literature.Revision, rev),
-                                       r.source["correction_snapshot"]["source_manifest_hash"])
-                        except HTTPException:
-                            r.status, r.error = "paused_review", snapshot_review_failure_reason(r.steps)
-                        r.lease, r.due = 0, 0
-                        log(db, r)
-                        return
-                    if r.kind in {"write", "quality"} and role != "quality_verifier":
-                        r.status, r.error, r.lease = "paused_review", "Старый запуск без независимой литературной проверки. Запустите проверку заново.", 0
-                        log(db, r)
-                        return
-                    recent = recent_verified_reviews(db, r)
-                    findings = [f for s in recent for f in s["output"]["findings"]]
-                    plan_reports = [
-                        s["output"]["plan_compliance"]
-                        for s in recent
-                        if "plan_compliance" in s["output"]
-                    ]
-                    plan_blocked = any(p["status"] != "PASS" for p in plan_reports)
-                    unverified_plan = any(
-                        p["status"] == "PASS"
-                        and (not p["quote"] or p["quote"] not in r.source["text"])
-                        for p in plan_reports
-                    )
-                    unverified = unverified_plan or any(
-                        not f["quote"] or f["quote"] not in r.source["text"] for f in findings
-                    )
-                    blockers = plan_blocked or any(
-                        f["severity"] in {"major", "blocker"} for f in findings
-                    )
-                    quality = record.get("quality", {})
-                    if role == "quality_verifier":
-                        from . import lqe_independent
-                        primary, _ = lqe_independent.earlier(r)
-                        quality = primary["quality"]
-                        blockers = blockers or bool(record["verification_quality"].get("blockers"))
-                    blockers = blockers or bool(quality.get("blockers"))
-                    editor = r.routing["bindings"].get("editor", {})
-                    if unverified:
-                        r.status, r.error = "paused_review", "Проверяющий не подтвердил цитату"
-                    elif (
-                        blockers
-                        and r.kind == "write"
-                        and lqe_edits.targets(r)
-                        and not lqe_edits.repeated(r)
-                        and not lqe_edits.repair_limit_reason(r)
-                        and sequence.count("editor") < lqe_edits.repair_limit(r)
-                        and editor.get("provider")
-                    ):
-                        if r.routing["preset"] in {"openai_gemini", "gemini_openai"} and any(
-                            s["provider"] == editor["provider"] for s in recent
-                        ):
-                            r.status, r.error = (
-                                "paused_review",
-                                "Редактор нарушил бы независимость проверки",
-                            )
-                        else:
-                            r.routing = {
-                                **r.routing,
-                                "sequence": [
-                                    *sequence,
-                                    "editor",
-                                ],
-                            }
-                            r.status = "paused_user" if pending == "pause_requested" else "queued"
-                    elif blockers:
-                        r.status, r.error = "paused_review", (lqe_edits.repeated_reason(r)
-                            or (lqe_edits.repair_limit_reason(r) if r.kind == "write" else None)
-                            or "Остаются замечания или не достигнуты пороги качества")
-                    else:
-                        r.status = "succeeded"
-                    if r.status == "succeeded" and r.routing.get("provisional_base"):
-                        # The project lock held by provisional serializes promotion.
-                        # Another scene may have spent the remaining chapter budget
-                        # while independent reviewers were running.
-                        from .lqe_chapter_limits import measure
-
-                        try:
-                            budget = measure(db, r)
-                        except ValueError as exc:
-                            budget = {"reasons": [str(exc)]}
-                        if budget:
-                            # Keep local evidence on the quality step. Qualification
-                            # expects each model step to have an actual provider.
-                            r.steps = [*r.steps[:-1], {**r.steps[-1], "chapter_limits": budget}]
-                            if budget["reasons"]:
-                                notice = "План переработки в разделе «Главы». " if budget.get("chapter_id") else ""
-                                r.status, r.error = "paused_review", (notice + " ".join(budget["reasons"]))[:160]
-                                r.lease = 0
-                                log(db, r)
-                                return
-                    independent_clear = (r.kind != "write" or
-                                         (role == "quality_verifier" and not record["verification_quality"].get("blockers")))
-                    if r.status in {"succeeded", "paused_review"} and r.kind in {"write", "review"} and not quality.get("blockers") and independent_clear:
-                        # The report and its local checkpoint are one unit: a
-                        # failed checkpoint must not leave a Validation behind.
-                        from sqlalchemy.exc import SQLAlchemyError as FinalEvidenceDBError
-                        try:
-                            with db.begin_nested():
-                                report = literature.final_validate(
-                                    db, r.project_id, r.scene_id, r.source["scene_revision_id"],
-                                    r.source, r.steps, run=r,
-                                )
-                                method=(pipeline_intent.intent.get('final_checkpoint_method')
-                                        if pipeline_intent and isinstance(pipeline_intent.intent,dict) else None)
-                                if method is not None:
-                                    from . import scene_final_checkpoint
-                                    if method!=scene_final_checkpoint.METHOD or not scene_stage_evidence.ENABLED:
-                                        raise ValueError('Unknown or disabled final checkpoint')
-                                    scene_final_checkpoint.capture(db,r,report)
-                                if role=='quality_verifier' and (resumed_writer or same_writer or initial_writer
-                                    or (r.routing.get('provisional_base') and scene_edit_provenance.ENABLED)):
-                                    scene_stage_evidence.capture_final_result(db,r,fence,report)
-                        except (ValueError,TypeError,KeyError,AttributeError,FinalEvidenceDBError) as exc:
-                            raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
-                        r.steps = [
-                            *r.steps,
-                            {
-                                "role": "final_validate",
-                                "status": report["status"],
-                                "output": jsonable_encoder(report),
-                            },
-                        ]
-                        if report["status"] == "PASS" and r.status == "succeeded":
-                            # Capture only at this original validation. Older
-                            # jobs are never backfilled from mutable context.
-                            from .semantic_guard_bundle import record_if_available
-                            from sqlalchemy.exc import SQLAlchemyError as EvidenceDBError
+                    r.stage += 1
+                    sequence = r.routing.get("sequence", PIPELINES[r.kind])
+                    if r.stage == len(sequence):
+                        if pipeline_intent is not None:
+                            from . import scene_execution_dag
+                            if not scene_execution_dag.terminal_allowed(r, pipeline_intent.intent):
+                                raise HTTPException(409, 'Не подтверждены этапы до итоговой проверки')
+                        from . import review_final_stage
+                        if (r.kind=='review' and role=='style_reviewer' and
+                            r.routing.get('review_defer_final_method')==review_final_stage.METHOD):
+                            if not review_final_stage.ENABLED:
+                                raise HTTPException(409,'Итоговый локальный этап отключён')
+                            r.status='paused_user' if pending=='pause_requested' else 'queued'
+                            r.error,r.lease,r.due=None,0,0
+                            log(db,r)
+                            return
+                        if r.kind == "intention_review":
+                            from .intention_review import verify
+                            from .intention_source import build
+                            r.status = "succeeded"
                             try:
-                                record_if_available(db, r, report["id"])
-                            except (ValueError, TypeError, KeyError, AttributeError, HTTPException, EvidenceDBError):
-                                # Unsupported or nonportable evidence simply
-                                # leaves the semantic guard stale.
-                                pass
-                        if report["status"] != "PASS":
-                            r.status, r.error = (
-                                "paused_review",
-                                "Нужна проверка автора: " + report["status"],
-                            )
-                else:
-                    r.status = "paused_user" if pending == "pause_requested" else "queued"
+                                current, args = build(db, r.project_id, r.scene_id, r.source["intention_review_context"])
+                                if current != r.source:
+                                    raise HTTPException(409, "Источник намерения изменился")
+                                verify(r, *args)
+                            except HTTPException:
+                                r.status, r.error = "paused_review", "Не подтверждены цитата, сущности, модальность или видимость намерения"
+                            r.lease, r.due = 0, 0
+                            log(db, r)
+                            return
+                        if r.kind == "effect_review":
+                            from .event_effect_review import verify
+                            from .event_effect_source import build
+                            r.status = "succeeded"
+                            try:
+                                current, args = build(db, r.project_id, r.scene_id, r.source["effect_review_context"])
+                                if current != r.source:
+                                    raise HTTPException(409, "Изменился контекст")
+                                revision, derivative, proposal, frame, entities, events = args
+                                verify(db, r.project_id, revision, derivative, r, proposal, frame, entities, events)
+                            except HTTPException:
+                                r.status, r.error = "paused_review", effect_review_failure_reason(r.steps)
+                            r.lease, r.due = 0, 0
+                            log(db, r)
+                            return
+                        if r.kind == "correction_review":
+                            r.status = "succeeded"
+                            try:
+                                if r.source.get("corrected_span_method"):
+                                    from .corrected_span_coverage import verify
+                                    verify(r, r.source["correction_snapshot"], db.get(literature.Revision, rev))
+                                else:
+                                    from .correction_snapshot_review import verify
+                                    verify(r, r.source["correction_snapshot"], db.get(literature.Revision, rev),
+                                           r.source["correction_snapshot"]["source_manifest_hash"])
+                            except HTTPException:
+                                r.status, r.error = "paused_review", snapshot_review_failure_reason(r.steps)
+                            r.lease, r.due = 0, 0
+                            log(db, r)
+                            return
+                        if r.kind in {"write", "quality"} and role != "quality_verifier":
+                            r.status, r.error, r.lease = "paused_review", "Старый запуск без независимой литературной проверки. Запустите проверку заново.", 0
+                            log(db, r)
+                            return
+                        recent = recent_verified_reviews(db, r)
+                        findings = [f for s in recent for f in s["output"]["findings"]]
+                        plan_reports = [
+                            s["output"]["plan_compliance"]
+                            for s in recent
+                            if "plan_compliance" in s["output"]
+                        ]
+                        plan_blocked = any(p["status"] != "PASS" for p in plan_reports)
+                        unverified_plan = any(
+                            p["status"] == "PASS"
+                            and (not p["quote"] or p["quote"] not in r.source["text"])
+                            for p in plan_reports
+                        )
+                        unverified = unverified_plan or any(
+                            not f["quote"] or f["quote"] not in r.source["text"] for f in findings
+                        )
+                        blockers = plan_blocked or any(
+                            f["severity"] in {"major", "blocker"} for f in findings
+                        )
+                        quality = record.get("quality", {})
+                        if role == "quality_verifier":
+                            from . import lqe_independent
+                            primary, _ = lqe_independent.earlier(r)
+                            quality = primary["quality"]
+                            blockers = blockers or bool(record["verification_quality"].get("blockers"))
+                        blockers = blockers or bool(quality.get("blockers"))
+                        editor = r.routing["bindings"].get("editor", {})
+                        if unverified:
+                            r.status, r.error = "paused_review", "Проверяющий не подтвердил цитату"
+                        elif (
+                            blockers
+                            and r.kind == "write"
+                            and lqe_edits.targets(r)
+                            and not lqe_edits.repeated(r)
+                            and not lqe_edits.repair_limit_reason(r)
+                            and sequence.count("editor") < lqe_edits.repair_limit(r)
+                            and editor.get("provider")
+                        ):
+                            if r.routing["preset"] in {"openai_gemini", "gemini_openai"} and any(
+                                s["provider"] == editor["provider"] for s in recent
+                            ):
+                                r.status, r.error = (
+                                    "paused_review",
+                                    "Редактор нарушил бы независимость проверки",
+                                )
+                            else:
+                                r.routing = {
+                                    **r.routing,
+                                    "sequence": [
+                                        *sequence,
+                                        "editor",
+                                    ],
+                                }
+                                r.status = "paused_user" if pending == "pause_requested" else "queued"
+                        elif blockers:
+                            r.status, r.error = "paused_review", (lqe_edits.repeated_reason(r)
+                                or (lqe_edits.repair_limit_reason(r) if r.kind == "write" else None)
+                                or "Остаются замечания или не достигнуты пороги качества")
+                        else:
+                            r.status = "succeeded"
+                        if r.status == "succeeded" and r.routing.get("provisional_base"):
+                            # The project lock held by provisional serializes promotion.
+                            # Another scene may have spent the remaining chapter budget
+                            # while independent reviewers were running.
+                            from .lqe_chapter_limits import measure
+
+                            try:
+                                budget = measure(db, r)
+                            except ValueError as exc:
+                                budget = {"reasons": [str(exc)]}
+                            if budget:
+                                # Keep local evidence on the quality step. Qualification
+                                # expects each model step to have an actual provider.
+                                r.steps = [*r.steps[:-1], {**r.steps[-1], "chapter_limits": budget}]
+                                if budget["reasons"]:
+                                    notice = "План переработки в разделе «Главы». " if budget.get("chapter_id") else ""
+                                    r.status, r.error = "paused_review", (notice + " ".join(budget["reasons"]))[:160]
+                                    r.lease = 0
+                                    log(db, r)
+                                    return
+                        independent_clear = (r.kind != "write" or
+                                             (role == "quality_verifier" and not record["verification_quality"].get("blockers")))
+                        if r.status in {"succeeded", "paused_review"} and r.kind in {"write", "review"} and not quality.get("blockers") and independent_clear:
+                            # The report and its local checkpoint are one unit: a
+                            # failed checkpoint must not leave a Validation behind.
+                            from sqlalchemy.exc import SQLAlchemyError as FinalEvidenceDBError
+                            try:
+                                with db.begin_nested():
+                                    report = literature.final_validate(
+                                        db, r.project_id, r.scene_id, r.source["scene_revision_id"],
+                                        r.source, r.steps, run=r,
+                                    )
+                                    method=(pipeline_intent.intent.get('final_checkpoint_method')
+                                            if pipeline_intent and isinstance(pipeline_intent.intent,dict) else None)
+                                    if method is not None:
+                                        from . import scene_final_checkpoint
+                                        if method!=scene_final_checkpoint.METHOD or not scene_stage_evidence.ENABLED:
+                                            raise ValueError('Unknown or disabled final checkpoint')
+                                        scene_final_checkpoint.capture(db,r,report)
+                                    if role=='quality_verifier' and (resumed_writer or same_writer or initial_writer
+                                        or (r.routing.get('provisional_base') and scene_edit_provenance.ENABLED)):
+                                        scene_stage_evidence.capture_final_result(db,r,fence,report)
+                            except (ValueError,TypeError,KeyError,AttributeError,FinalEvidenceDBError) as exc:
+                                raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
+                            r.steps = [
+                                *r.steps,
+                                {
+                                    "role": "final_validate",
+                                    "status": report["status"],
+                                    "output": jsonable_encoder(report),
+                                },
+                            ]
+                            if report["status"] == "PASS" and r.status == "succeeded":
+                                # Capture only at this original validation. Older
+                                # jobs are never backfilled from mutable context.
+                                from .semantic_guard_bundle import record_if_available
+                                from sqlalchemy.exc import SQLAlchemyError as EvidenceDBError
+                                try:
+                                    record_if_available(db, r, report["id"])
+                                except (ValueError, TypeError, KeyError, AttributeError, HTTPException, EvidenceDBError):
+                                    # Unsupported or nonportable evidence simply
+                                    # leaves the semantic guard stale.
+                                    pass
+                            if report["status"] != "PASS":
+                                r.status, r.error = (
+                                    "paused_review",
+                                    "Нужна проверка автора: " + report["status"],
+                                )
+                    else:
+                        r.status = "paused_user" if pending == "pause_requested" else "queued"
             except HTTPException as exc:
                 if guarded_review:
                     guard.status='unknown_remote_outcome'

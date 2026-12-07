@@ -41,6 +41,9 @@ def required(routing,role):
     return (bool(routing.get('specialists')) and role in {*lqe_specialists.ROLES,'quality','quality_verifier'}
             or routing.get('lqe_resume_guard_method')=='lqe-resume-source-fence-v1' and role=='quality_verifier'
             or routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1' and role=='regression_previous'
+            or routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
+               and routing.get('provisional_base') is not None
+               and role in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
             or routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1' and role in {'writer','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
             or routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1' and role in {'extractor','continuity_reviewer','style_reviewer'})
 

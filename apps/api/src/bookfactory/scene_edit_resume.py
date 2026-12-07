@@ -10,9 +10,40 @@ from . import literature, scene_edit_provenance, scene_initial_provenance, scene
 
 INITIAL=list(scene_initial_provenance.SEQUENCE)
 SEQUENCE=[*INITIAL,'editor','regression_previous',*INITIAL]
+POSTEDIT_ROLES={'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
 
 
-def valid(db,run,*,reconstruct=True):
+def valid_boundary(db, run, *, active_fence=None, reconstruct=False):
+    """Narrow post-edit call boundary; an ambiguous prior send is never retried."""
+    from . import scene_editor_resume, specialist_source_guard
+    try:
+        guard=None
+        if active_fence is not None:
+            guard=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
+                specialist_source_guard.SpecialistSourceFence.run_id==run.id,
+                specialist_source_guard.SpecialistSourceFence.fence==active_fence))
+            if guard is not None and (guard.project_id!=run.project_id or guard.status!='running'):
+                return False
+        if (not scene_editor_resume.ENABLED or not isinstance(run.routing,dict)
+            or run.routing.get('editor_regression_guard_method')!=scene_editor_resume.GUARD_METHOD
+            or not run.routing.get('provisional_base') or run.routing.get('sequence')!=SEQUENCE
+            or type(run.stage) is not int or not 9<=run.stage<=13
+            or SEQUENCE[run.stage] not in POSTEDIT_ROLES
+            or run.status not in ({'running','pause_requested'} if active_fence is not None else {'paused_user','queued'})
+            or not valid(db,run,reconstruct=reconstruct,completing_fence_id=guard.id if guard else None)):
+            return False
+        starts=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+            scene_stage_evidence.SceneStageEvidence.run_id==run.id,
+            scene_stage_evidence.SceneStageEvidence.kind=='start')).all()
+        attempts=[row for row in starts if isinstance(row.data,dict)
+                  and row.data.get('stage_index')==run.stage]
+        return (not attempts if active_fence is None else
+                type(active_fence) is int and len(attempts)==1 and attempts[0].fence==active_fence)
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return False
+
+
+def valid(db,run,*,reconstruct=True,completing_fence_id=None):
     from . import jobs, lqe_edits, providers
     try:
         if (not scene_edit_provenance.ENABLED or run.kind!='write' or run.routing.get('sequence')!=SEQUENCE
@@ -60,7 +91,7 @@ def valid(db,run,*,reconstruct=True):
         checks=((11,scene_edit_provenance.valid_continuity_predecessor),
                 (12,scene_edit_provenance.valid_style_predecessor),(13,scene_edit_provenance.valid_quality_predecessor))
         if any(run.stage>=stage and not check(db,run,run.source,run.stage,run.fence+1,require_current=True) for stage,check in checks): return False
-        if not providers.try_lock_model_configuration(db): return False
+        if not providers.try_lock_model_configuration(db,completing_specialist_fence=completing_fence_id): return False
         if not reconstruct:
             from .inplace_resume import _routing_current
             # Build the candidate context without moving either database head.
