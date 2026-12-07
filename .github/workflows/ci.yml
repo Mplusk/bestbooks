@@ -3,6 +3,7 @@ on:
   push:
     branches-ignore:
       - deploy-ready
+      - codex/migration-compat-ci
   pull_request:
   workflow_dispatch:
 permissions:
