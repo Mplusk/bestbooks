@@ -117,6 +117,8 @@ def test_postgres_migration_freezes_json_and_allows_status(postgres,monkeypatch)
         assert re.fullmatch(r'bf_test_[0-9a-f]{32}',schema or '')
         assert 'semantic_pair_tasks' in sa.inspect(conn).get_table_names(schema=schema)
         # Exact checked disposable schema, never an unqualified DROP against public.
+        assert 'semantic_pair_releases' in sa.inspect(conn).get_table_names(schema=schema)
+        conn.execute(sa.text('DROP TABLE "'+schema+'"."semantic_pair_releases"'))
         conn.execute(sa.text('DROP TABLE "'+schema+'"."semantic_pair_tasks"'))
         load_migration(monkeypatch,conn).upgrade(); insert(conn,project,scene)
         conn.execute(sa.text("UPDATE semantic_pair_tasks SET status='running', fence=1 WHERE id='test-task'"))
@@ -138,6 +140,8 @@ def test_postgres_downgrade_never_falls_through_to_another_schema(postgres, monk
         sibling=schema+'_other'
         conn.execute(sa.text('CREATE SCHEMA "'+sibling+'"'))
         conn.execute(sa.text('CREATE TABLE "'+sibling+'".semantic_pair_tasks (id VARCHAR PRIMARY KEY)'))
+        assert 'semantic_pair_releases' in sa.inspect(conn).get_table_names(schema=schema)
+        conn.execute(sa.text('DROP TABLE "'+schema+'"."semantic_pair_releases"'))
         conn.execute(sa.text('DROP TABLE "'+schema+'".semantic_pair_tasks'))
     try:
         with pytest.raises(DBAPIError):

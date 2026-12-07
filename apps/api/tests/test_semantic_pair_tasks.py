@@ -592,5 +592,13 @@ def test_empty_downgrade_succeeds(site,monkeypatch):
     with factory.kw['bind'].begin() as connection:
         schema=migration_test_schema(connection)
         assert 'semantic_pair_tasks' in inspect(connection).get_table_names(schema=schema)
+        # This test exercises the older task migration in isolation. Remove
+        # its newer, empty dependent table in the same disposable schema.
+        assert 'semantic_pair_releases' in inspect(connection).get_table_names(schema=schema)
+        if schema is None:
+            connection.exec_driver_sql('DROP TABLE semantic_pair_releases')
+        else:
+            quoted=connection.dialect.identifier_preparer.quote_schema(schema)
+            connection.exec_driver_sql(f'DROP TABLE {quoted}.semantic_pair_releases')
         migration(monkeypatch,connection).downgrade()
         assert 'semantic_pair_tasks' not in inspect(connection).get_table_names(schema=schema)

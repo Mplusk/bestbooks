@@ -1952,6 +1952,10 @@ def action(
     pipeline_intent = db.scalar(select(scene_pipeline_intent.ScenePipelineIntent.id).where(scene_pipeline_intent.ScenePipelineIntent.run_id == id))
     pipeline = pipeline_intent is not None or (isinstance(r.routing,dict) and 'scene_pipeline' in r.routing)
     status = r.status
+    if action == 'resume' and status in {'paused_user', 'paused_provider'}:
+        from .campaigns import uncertain_campaign_run
+        if uncertain_campaign_run(r):
+            raise HTTPException(409, 'История запуска содержит неизвестный исход или исчерпанный лимит попыток')
     batch = isinstance(r.routing,dict) and 'batch_draft' in r.routing
     if batch and action == 'retry':
         raise HTTPException(409, 'Пакетный запуск нельзя повторить как новую задачу; проверьте историю кампании')
@@ -2796,17 +2800,24 @@ def execute(id):
         r = locked(db, id)
         if not r or r.status != "queued":
             return
+        from .campaigns import uncertain_campaign_run
+        if uncertain_campaign_run(r):
+            unknown = r.error == 'unknown_remote_outcome' or any(
+                isinstance(step,dict) and (step.get('status') == 'unknown_remote_outcome'
+                                          or step.get('error') == 'unknown_remote_outcome')
+                for step in (r.steps if isinstance(r.steps,list) else []))
+            batch = isinstance(r.routing,dict) and 'batch_draft' in r.routing
+            r.status = 'unknown_remote_outcome' if unknown else ('paused_review' if batch else 'paused_provider')
+            unsafe = ('attempt_budget_exhausted', 'retry_after_unrepresentable')
+            exhausted = next((value for step in (r.steps if isinstance(r.steps,list) else [])
+                              if isinstance(step,dict) for value in (step.get('error'),step.get('status'))
+                              if value in unsafe), None)
+            r.error = ('unknown_remote_outcome' if unknown else
+                       (r.error if r.error in unsafe else exhausted or 'История запуска не допускает повтор'))
+            r.lease = 0
+            log(db,r)
+            return
         if isinstance(r.routing,dict) and 'batch_draft' in r.routing:
-            from .campaigns import uncertain_campaign_run
-            if uncertain_campaign_run(r):
-                unknown = r.error == 'unknown_remote_outcome' or any(
-                    isinstance(step,dict) and (step.get('status') == 'unknown_remote_outcome'
-                                                or step.get('error') == 'unknown_remote_outcome')
-                    for step in (r.steps if isinstance(r.steps,list) else []))
-                r.status,r.error,r.lease = ('unknown_remote_outcome' if unknown else 'paused_review'), \
-                    ('unknown_remote_outcome' if unknown else 'История запуска не допускает повтор'),0
-                log(db,r)
-                return
             from .batch_draft_guard import validate_completed_stages
             try: validate_completed_stages(r)
             except (ValueError,TypeError,KeyError,AttributeError):
