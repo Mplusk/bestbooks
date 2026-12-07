@@ -10,9 +10,9 @@ const roles=['extractor','continuity_reviewer','style_reviewer','final_validate'
 function parse(value:unknown,runId:string):Option[] | null {
   if(!object(value) || value.run_id!==runId || value.executable_graph!==false || !Array.isArray(value.options)) return null;
   if(value.method==='review-resume-v2-options-v1'){
-    if(value.options.length!==3)return null;
+    if(![3,4].includes(value.options.length))return null;
     if(!value.options.every((item:unknown,i:number)=>object(item) && item.stage_index===i
-       && item.role===['scene_local_preflight','extractor','continuity_reviewer'][i] && typeof item.candidate==='boolean'
+       && item.role===['scene_local_preflight','extractor','continuity_reviewer','style_reviewer'][i] && typeof item.candidate==='boolean'
        && typeof item.completed_result_recorded==='boolean' && typeof item.reason==='string'
        && (!item.candidate || item.completed_result_recorded)))return null;
     return value.options as Option[];
@@ -102,7 +102,7 @@ export function ReviewStageSelection({runId}:{runId:string}) {
       (pending.taskId ? <Link to={'/runs?run='+encodeURIComponent(pending.taskId)+'#task-details'}>Открыть созданную задачу</Link>
         : <button type="button" className="button" disabled={busy||storageError} onClick={()=>void submit(pending.stage)}>
           {busy?'Отправляем…':'Проверить отправку с прежним ключом'}</button>)}
-    {options && <ol>{options.map(option=><li key={option.stage_index}><strong>{option.role==='scene_local_preflight'?'Локальная проверка текста':option.role==='extractor'?'Извлечение фактов':option.role==='continuity_reviewer'?'Проверка канона':option.stage_index===5?'Независимая литературная проверка':names[option.stage_index]}</strong> · {option.completed_result_recorded?(option.stage_index===5?'Предыдущие этапы записаны':'Результат записан'):'Предыдущие результаты не найдены'}
+    {options && <ol>{options.map(option=><li key={option.stage_index}><strong>{option.role==='scene_local_preflight'?'Локальная проверка текста':option.role==='extractor'?'Извлечение фактов':option.role==='continuity_reviewer'?'Проверка канона':option.role==='style_reviewer'?'Проверка стиля':option.stage_index===5?'Независимая литературная проверка':names[option.stage_index]}</strong> · {option.completed_result_recorded?(option.stage_index===5?'Предыдущие этапы записаны':'Результат записан'):'Предыдущие результаты не найдены'}
       <p>{option.reason}</p>
       {pending?.taskId && pending.stage===option.stage_index ? <Link to={'/runs?run='+encodeURIComponent(pending.taskId)+'#task-details'}>Открыть созданную задачу</Link> :
         ((option.candidate && !pending) || (pending?.stage===option.stage_index && !pending.taskId)) &&
