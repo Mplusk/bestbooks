@@ -413,6 +413,18 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                         forged,next_regression=portable_proof['regression'],next_editor=portable_proof['previous']['editor'],
                                         after_revision=db.get(literature.Revision,continued.source['scene_revision_id']),**first)
                             assert calls.count('regression')==4
+                            if case==109:
+                                archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                                assert archive.status_code==200,archive.text
+                                from test_restore_original_ids import client_for,post_archive
+                                restored,engine=client_for(tmp_path/'two-editor-cycles.db')
+                                try:
+                                    imported=post_archive(restored,archive.content)
+                                    assert imported.status_code==201,imported.text
+                                    repeated=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                                    assert repeated.status_code==200,repeated.text
+                                finally:
+                                    restored.close();engine.dispose()
                             if case==110:
                                 with factory() as db:
                                     ready=db.get(jobs.Run,run_id)

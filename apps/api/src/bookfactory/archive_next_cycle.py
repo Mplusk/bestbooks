@@ -1,0 +1,42 @@
+"""Portable verification for a second editorial attempt; never grants execution."""
+from .portable_scene_stage import (verify_editor_after_verifier, verify_regression_after_next_editor,
+                                   verify_original_after_next_regression)
+
+def verify(bundle,intent,revision,after_revision,accepted_revision,history,revisions):
+    def attr(h,key): return h.get(key) if isinstance(h,dict) else getattr(h,key,None)
+    groups=[attr(h,'data').get('archived_scene_stage_evidence') for h in history
+            if attr(h,'kind')=='scene_stage_evidence' and isinstance(attr(h,'data'),dict)
+            and isinstance(attr(h,'data').get('archived_scene_stage_evidence'),dict)
+            and attr(h,'data')['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']]
+    def start(group):
+        found=[e.get('data') for e in group.get('entries',[]) if isinstance(e,dict) and e.get('kind')=='start']
+        if len(found)!=1 or not isinstance(found[0],dict): raise ValueError('Не найден старт этапа')
+        return found[0]
+    current=start(bundle); role=current.get('role'); index=current.get('stage_index')
+    if type(index) is not int or role not in {'editor','regression_previous','regression_original'}: raise ValueError('Неизвестный второй этап')
+    editor_index=index-{'editor':0,'regression_previous':1,'regression_original':2}[role]
+    def stage(idx,expected):
+        found=[g for g in groups if start(g).get('stage_index')==idx and start(g).get('role')==expected]
+        if len(found)!=1 or found[0]['fence']>=bundle['fence']: raise ValueError('Не найдена зависимость второго этапа')
+        return found[0]
+    verifier=stage(editor_index-1,'quality_verifier'); quality=stage(editor_index-2,'quality')
+    style=stage(editor_index-3,'style_reviewer'); continuity=stage(editor_index-4,'continuity_reviewer')
+    extractor=stage(editor_index-5,'extractor')
+    transitions=[g for g in groups if g['fence']<bundle['fence'] and any(isinstance(e,dict) and e.get('kind')=='transition'
+        and isinstance(e.get('data'),dict) and e['data'].get('after_revision_id')==revision.id for e in g.get('entries',[]))]
+    if len(transitions)!=1: raise ValueError('Не найден переход к исходнику второй правки')
+    regression=transitions[0]
+    records=[e for e in regression['entries'] if e.get('kind')=='regression']
+    if len(records)!=1: raise ValueError('Не найдено сравнение первой правки')
+    editor_id=records[0].get('data',{}).get('editor_id')
+    editors=[g for g in groups if any(isinstance(e,dict) and e.get('id')==editor_id and e.get('kind')=='edit_candidate' for e in g.get('entries',[]))]
+    if len(editors)!=1: raise ValueError('Не найдена первая правка')
+    original_id=intent.get('intent',{}).get('initial_source',{}).get('scene_revision_id')
+    original=revisions.get(original_id)
+    if not original: raise ValueError('Не найдена исходная ревизия')
+    args=(intent,revision,verifier,quality,style,continuity,extractor,regression,editors[0],original,accepted_revision)
+    if role=='editor': return verify_editor_after_verifier(bundle,*args)
+    second_editor=stage(editor_index,'editor')
+    if role=='regression_previous': return verify_regression_after_next_editor(bundle,intent,revision,second_editor,*args[2:])
+    second_regression=stage(editor_index+1,'regression_previous')
+    return verify_original_after_next_regression(bundle,intent,revision,second_regression,second_editor,*args[2:],after_revision=after_revision)
