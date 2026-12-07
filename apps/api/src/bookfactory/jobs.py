@@ -4099,7 +4099,7 @@ def execute(id):
                         or not scene_editor_resume.original_candidate(db,r,active_fence=fence)
                         or not inplace_resume._routing_current(db,r)):
                         raise ValueError('Previous regression or baseline changed')
-                if postedit_guard:
+                if postedit_guard and role!='editor':
                     from . import scene_edit_resume
                     if not scene_edit_resume.valid_boundary(db,r,active_fence=fence):
                         raise ValueError('Post-edit predecessor changed')
