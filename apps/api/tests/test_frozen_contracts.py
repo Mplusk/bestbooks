@@ -1,5 +1,6 @@
 """Frozen instructions, structured responses and conservative context preflight."""
 
+import copy
 import hashlib
 import json
 import os
@@ -101,14 +102,18 @@ def test_durable_prompt_version_and_schema_are_used_after_settings_change(
         )
     monkeypatch.setitem(jobs.PROMPTS, "extractor", "Новая версия базового шаблона")
     original_template = frozen["prompts"]["base_templates"]["extractor"]
+    original_schema = copy.deepcopy(frozen['output_schemas']['Extraction'])
     transport = Transport(85, '{"facts":[]}')
     record = invoke("extractor", transport, frozen, monkeypatch)
     model, instruction, schema = transport.requests[0]
     assert original_template in instruction and instruction.endswith("Первое указание")
-    assert schema == frozen["output_schemas"]["Extraction"]
+    assert frozen['output_schemas']['Extraction'] == original_schema
+    original_schema['$defs']['Assertion']['properties']['basis_event_id'] = {'type':'null'}
+    assert schema == original_schema
     assert record["prompt_version"] == frozen["prompts"]["version"]
     assert record["prompt_sha256"] == hashlib.sha256(instruction.encode()).hexdigest()
-    assert record["schema_sha256"] and record["output"] == {"facts": []}
+    assert record['schema_sha256'] == hashlib.sha256(json.dumps(original_schema, sort_keys=True).encode()).hexdigest()
+    assert record['output'] == {'facts': []}
 
 
 def test_model_counts_and_malformed_structured_output(monkeypatch):
