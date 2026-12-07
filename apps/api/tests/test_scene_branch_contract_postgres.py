@@ -163,7 +163,21 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
         assert scene_pipeline_intent.valid(db,run)
         assert scene_pipeline_intent.valid_stage_cursor(run,run.routing)
         run_id=run.id; branch_id=branch.id; original=scene.revision_id
-    calls=[]
+    calls=[]; phases=[]
+    def trace_call(module,name):
+        original=getattr(module,name)
+        def traced(*args,**kwargs):
+            try:
+                result=original(*args,**kwargs)
+            except Exception as exc:
+                phases.append((name,type(exc).__name__,str(exc)))
+                raise
+            phases.append((name,'ok'))
+            return result
+        monkeypatch.setattr(module,name,traced)
+    for module,name in ((specialist_source_guard,'complete'),(evidence,'receipt_in_transaction'),
+                        (literature,'save_ai_draft'),(evidence,'capture_writer_transition')):
+        trace_call(module,name)
     class Transport:
         attempt_log=[]
         def generate(self,model,family,prompt,payload,limit,schema,stream=False):
@@ -172,7 +186,10 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
     if fail_after_receipt:
-        monkeypatch.setattr(literature,'save_ai_draft',lambda *_a,**_k:(_ for _ in ()).throw(HTTPException(409,'synthetic failure')))
+        def fail_after_saved_receipt(*_a,**_k):
+            phases.append(('save_ai_draft','injected'))
+            raise HTTPException(409,'synthetic failure')
+        monkeypatch.setattr(literature,'save_ai_draft',fail_after_saved_receipt)
     jobs.execute.run(run_id)
     with factory() as db:
         run=db.get(jobs.Run,run_id); head=db.get(BranchHead,(branch_id,scene_id))
@@ -180,13 +197,14 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
             specialist_source_guard.SpecialistSourceFence.run_id==run_id))
         rows=db.scalars(select(evidence.SceneStageEvidence).where(evidence.SceneStageEvidence.run_id==run_id)).all()
         kinds={row.kind for row in rows}
-        assert run.status!='paused_stale',(run.error,calls,sorted(kinds),run.steps)
+        assert run.status!='paused_stale',(run.error,calls,sorted(kinds),run.steps,phases)
         assert db.get(literature.Scene,scene_id).revision_id==original
         if fail_after_receipt:
-            assert run.status=='unknown_remote_outcome' and guard.status=='unknown_remote_outcome'
+            assert run.status=='unknown_remote_outcome' and guard.status=='unknown_remote_outcome',phases
+            assert ('receipt_in_transaction','ok') in phases and ('save_ai_draft','injected') in phases,phases
             assert head.draft_revision_id==original and 'receipt' not in kinds and 'transition' not in kinds
         else:
-            assert run.status=='queued' and run.stage==1 and guard.status=='completed'
+            assert run.status=='queued' and run.stage==1 and guard.status=='completed',(run.error,calls,sorted(kinds),phases)
             assert head.draft_revision_id!=original and {'wire','receipt','transition'}<=kinds
             assert next(row for row in rows if row.kind=='receipt').data['response']['transport']=='test'
     assert calls==['glm-5.3']
