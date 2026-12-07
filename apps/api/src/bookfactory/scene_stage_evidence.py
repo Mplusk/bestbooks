@@ -180,6 +180,10 @@ def _checked_origin(db, plan, delivery):
                 db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)
             or role=='style_reviewer' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_continuity_predecessor(
                 db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)
+            or role=='quality' and scene_review_provenance.valid_style_predecessor(
+                db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)
+            or role=='quality_verifier' and scene_review_provenance.valid_quality_predecessor(
+                db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)
             or role=='quality' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_style_predecessor(
                 db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)
             or role=='quality_verifier' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_quality_predecessor(
@@ -234,6 +238,10 @@ def start_attempt(db,run,fence,role,binding):
                 db,run,run.source,run.stage,fence,require_current=True)
             or role=='style_reviewer' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_continuity_predecessor(
                 db,run,run.source,run.stage,fence,require_current=True,provisional_scope=True)
+            or role=='quality' and scene_review_provenance.valid_style_predecessor(
+                db,run,run.source,run.stage,fence,require_current=True)
+            or role=='quality_verifier' and scene_review_provenance.valid_quality_predecessor(
+                db,run,run.source,run.stage,fence,require_current=True)
             or role=='quality' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_style_predecessor(
                 db,run,run.source,run.stage,fence,require_current=True,provisional_scope=True)
             or role=='quality_verifier' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_quality_predecessor(
@@ -287,6 +295,10 @@ def prepare(run_id, fence, role, binding, payload, prompt, schema):
             or role=='style_reviewer' and scene_review_provenance.valid_continuity_predecessor(
                 db,run,run.source,run.stage,fence,require_current=True)
             or role=='style_reviewer' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_continuity_predecessor(
+                db,run,run.source,run.stage,fence,require_current=True)
+            or role=='quality' and scene_review_provenance.valid_style_predecessor(
+                db,run,run.source,run.stage,fence,require_current=True)
+            or role=='quality_verifier' and scene_review_provenance.valid_quality_predecessor(
                 db,run,run.source,run.stage,fence,require_current=True)
             or role=='quality' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_style_predecessor(
                 db,run,run.source,run.stage,fence,require_current=True)
@@ -616,7 +628,9 @@ def capture_quality_result(db,run,fence,record,*,writer_origin=None):
         raise ValueError('Literary receipt does not match request')
     if writer_origin is not None:
         from . import writer_resume, scene_review_provenance
-        if (not writer_resume.style_predecessor(db,run,writer_origin)
+        predecessor=(scene_review_provenance.valid_style_predecessor(db,run,run.source,run.stage,fence,require_current=True)
+                     if writer_origin.id==run.id else writer_resume.style_predecessor(db,run,writer_origin))
+        if (not predecessor
             or not scene_review_provenance.different_writer_model(db,writer_origin,{'model':record.get('actual_model')})):
             raise ValueError('Literary predecessor or independent author changed')
     else:
@@ -644,7 +658,9 @@ def capture_quality_verifier_result(db,run,fence,record,*,writer_origin=None):
         raise ValueError('Independent literary receipt does not match request')
     if writer_origin is not None:
         from . import writer_resume, scene_review_provenance
-        if (not writer_resume.quality_predecessor(db,run,writer_origin)
+        predecessor=(scene_review_provenance.valid_quality_predecessor(db,run,run.source,run.stage,fence,require_current=True)
+                     if writer_origin.id==run.id else writer_resume.quality_predecessor(db,run,writer_origin))
+        if (not predecessor
             or not scene_review_provenance.different_writer_model(db,writer_origin,{'model':record.get('actual_model')})):
             raise ValueError('Literary primary predecessor or author changed')
     else:
