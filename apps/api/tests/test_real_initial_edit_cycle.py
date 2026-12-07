@@ -454,7 +454,9 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                         assert db.get(literature.Scene,scene).revision_id==ready.routing['provisional_base']
                                         extracted=db.scalars(select(proof.SceneStageEvidence).where(
                                             proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.kind=='extract_result')).all()
-                                        assert len(extracted)==2
+                                        assert len(extracted)==3
+                                        current=[row for row in extracted if row.fence==ready.fence]
+                                        assert len(current)==1 and current[0].data['record']['revision_id']==ready.source['scene_revision_id']
                                     assert calls.count('selected')==3
                 return
             with factory() as db:
