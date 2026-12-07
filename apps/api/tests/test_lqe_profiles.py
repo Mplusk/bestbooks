@@ -32,6 +32,9 @@ def test_presets(mode, minimum, style, plot):
 def test_profile_snapshot_and_legacy_compatibility():
     engine = create_engine("sqlite://")
     settings.ConfigRevision.__table__.create(engine)
+    from bookfactory.batch_disclosure import BatchDisclosureTask, BatchDisclosureRelease
+    BatchDisclosureTask.__table__.create(engine)
+    BatchDisclosureRelease.__table__.create(engine)
     with Session(engine) as db:
         settings.save(db, "policies", {"repair_rounds": 1, "lqe_minimum": 88})
         before = settings.snapshot(db)

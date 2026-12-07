@@ -11,6 +11,7 @@ from test_postgres_integration import postgres  # noqa:F401
 @pytest.mark.parametrize('unknown',[False,True])
 def test_batch_resume_is_single_transition_and_unknown_never_requeues(postgres,monkeypatch,unknown):
     monkeypatch.setattr(campaigns,'BATCH_DRAFT_AVAILABLE',True)
+    monkeypatch.setattr(literature,'scene_step_identity',lambda _run,_role,step: step if step.get('transport') == 'test' else None)
     calls=[]; monkeypatch.setattr(jobs,'call',lambda *_a,**_k: calls.append('network'))
     with postgres() as db:
         project=literature.create_project(literature.ProjectCreate(title='Тест'),db)['id']
@@ -25,9 +26,12 @@ def test_batch_resume_is_single_transition_and_unknown_never_requeues(postgres,m
             request_key='concurrency',body_hash='test',scene_ids=[scene['id']],kind='write',
             config_snapshot={'campaign_workflow_mode':'batch_draft','batch_pins':[]},cursor=0,
             job_id=run_id,status='paused_user'))
+        steps=[{'role':'writer','stage_index':0,'status':'succeeded','transport':'test'},
+               {'role':'extractor','stage_index':1,'status':'succeeded','transport':'test'}]
+        if unknown: steps.append({'role':'continuity_reviewer','stage_index':2,'status':'unknown_remote_outcome','transport':'test'})
         db.add(jobs.Run(id=run_id,project_id=project,scene_id=scene['id'],kind='write',body_hash='test',
-            status='paused_user',stage=2,error=None,source={},routing={'batch_draft':{}},
-            steps=[{'role':'writer','status':'unknown_remote_outcome' if unknown else 'succeeded','transport':'test'}]))
+            status='paused_user',stage=2,error=None,source={},routing={'batch_draft':{},
+                'sequence':['writer','extractor','continuity_reviewer']},steps=steps))
     ready=Barrier(2,timeout=10)
     def resume():
         with postgres() as db:

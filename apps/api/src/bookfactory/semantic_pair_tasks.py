@@ -11,6 +11,8 @@ from .db import Base, SessionLocal, get_db
 from .providers import effective, get_binding, require_operation
 
 router = APIRouter(tags=['semantic-pair'])
+# Disabled until PostgreSQL contention and portable evidence are verified.
+SEMANTIC_FACT_REVIEW_ENABLED = False
 
 
 class SemanticPairTask(Base):
@@ -57,6 +59,8 @@ class Start(BaseModel):
     before_revision_id: str = Field(min_length=1, max_length=36)
     after_revision_id: str = Field(min_length=1, max_length=36)
     branch_id: str | None = Field(default=None, max_length=36)
+    before_report_id: str | None = Field(default=None,min_length=1,max_length=36)
+    after_report_id: str | None = Field(default=None,min_length=1,max_length=36)
 
 
 def _routes(db, project_id, book_id):
@@ -85,7 +89,7 @@ def _routes(db, project_id, book_id):
     return routes
 
 
-def _source(db, project_id, scene_id, before_id, after_id, branch_id):
+def _source(db, project_id, scene_id, before_id, after_id, branch_id, fact_reports=None):
     scene = literature.scene(db, project_id, scene_id)
     old, new = db.get(literature.Revision, before_id), db.get(literature.Revision, after_id)
     if not old or not new or old.scene_id != scene_id or new.scene_id != scene_id:
@@ -94,9 +98,27 @@ def _source(db, project_id, scene_id, before_id, after_id, branch_id):
     try:
         from .semantic_diff_evidence import build_source
         source = build_source(project_id, scene_id, branch_id, old, new, context['scene_revision_id'], context)
+        if fact_reports is not None:
+            if branch_id is not None or len(fact_reports)!=2:
+                raise ValueError('Reviewed facts require main-branch reports')
+            from .semantic_diff_guard import assess_semantic_changes, _review
+            from .semantic_fact_review import build_source as build_fact_source
+            from .semantic_guard_bundle import capture
+            assessment=assess_semantic_changes(db,project_id,scene_id,old,new,*fact_reports)
+            source['fact_review_source']=build_fact_source(old,new,assessment)
+            rows=[_review(db,project_id,scene_id,revision,report_id)[0]
+                  for revision,report_id in zip((old,new),fact_reports)]
+            reports=[db.get(literature.Validation,report_id) for report_id in fact_reports]
+            if any(report is None for report in reports): raise ValueError('Missing report')
+            source['fact_review_bundles']=[capture(db,run,report) for run,report in zip(rows,reports)]
     except (ValueError, KeyError) as exc:
         raise HTTPException(409, 'Версии или контекст изменились') from exc
     return scene, old, new, source
+
+
+def _fact_reports(snapshot):
+    fact=snapshot.get('fact_review_source') if isinstance(snapshot,dict) else None
+    return (fact.get('before_report_id'),fact.get('after_report_id')) if isinstance(fact,dict) else None
 
 
 def _view(row, *, current=True):
@@ -115,8 +137,10 @@ def _view(row, *, current=True):
 def _current_view(db, row):
     """Use the same freshness checks for retrieval and idempotent submission."""
     try:
+        if _fact_reports(row.snapshot) is not None and not SEMANTIC_FACT_REVIEW_ENABLED:
+            return _view(row,current=False)
         scene, _, _, source = _source(db,row.project_id,row.scene_id,row.snapshot['before_revision_id'],
-                                      row.snapshot['after_revision_id'],row.snapshot['branch_id'])
+                                      row.snapshot['after_revision_id'],row.snapshot['branch_id'],_fact_reports(row.snapshot))
         if 'blind_label' in row.snapshot: source['blind_label']=row.snapshot['blind_label']
         config=settings.snapshot(db)
         config['limits']['values']['network_attempts']=1
@@ -128,7 +152,14 @@ def _current_view(db, row):
 @router.post('/projects/{project_id}/scenes/{scene_id}/semantic-pair', status_code=202)
 def start(project_id:str, scene_id:str, body:Start, idempotency_key:str=Header(min_length=1,max_length=128), db:Session=Depends(get_db)):
     literature.project(db, project_id, True)
-    key = literature.manifest_hash(body.model_dump())
+    if bool(body.before_report_id)!=bool(body.after_report_id):
+        raise HTTPException(422,'Нужны оба отчёта проверенных фактов')
+    if body.before_report_id and not SEMANTIC_FACT_REVIEW_ENABLED:
+        raise HTTPException(409,'Независимая проверка различий пока недоступна')
+    body_data=body.model_dump()
+    if body.before_report_id is None and body.after_report_id is None:
+        body_data.pop('before_report_id'); body_data.pop('after_report_id')
+    key = literature.manifest_hash(body_data)
     prior = db.scalar(select(SemanticPairTask).where(SemanticPairTask.project_id==project_id,
                                                       SemanticPairTask.request_key==idempotency_key))
     if prior:
@@ -162,7 +193,8 @@ def start(project_id:str, scene_id:str, body:Start, idempotency_key:str=Header(m
     completed=next((item for item in previous if item.status=='succeeded'),None)
     if completed:
         return _current_view(db,completed)
-    scene, _, _, source = _source(db, project_id, scene_id, body.before_revision_id, body.after_revision_id, body.branch_id)
+    fact_reports=(body.before_report_id,body.after_report_id) if body.before_report_id else None
+    scene, _, _, source = _source(db, project_id, scene_id, body.before_revision_id, body.after_revision_id, body.branch_id,fact_reports)
     source['blind_label']=secrets.choice(('A','B'))
     routes = _routes(db, project_id, scene.book_id)
     config = settings.snapshot(db)
@@ -193,6 +225,9 @@ def execute(task_id):
         except ValueError:
             row.status='failed'; row.error='Исходный снимок сравнения повреждён'; row.lease=0
             return
+        if _fact_reports(row.snapshot) is not None and not SEMANTIC_FACT_REVIEW_ENABLED:
+            row.status='stale'; row.error='Независимая проверка различий пока недоступна'; row.lease=0
+            return
         row.status='running'; row.fence+=1; row.lease=jobs.now()+99
         fence=row.fence
         snapshot, routes, config=copy.deepcopy(row.snapshot),copy.deepcopy(row.routes),copy.deepcopy(row.configuration)
@@ -205,7 +240,7 @@ def execute(task_id):
         try: verify(row)
         except ValueError: return False
         try:
-            scene, _, _, current=_source(db,project_id,scene_id,snapshot['before_revision_id'],snapshot['after_revision_id'],snapshot['branch_id'])
+            scene, _, _, current=_source(db,project_id,scene_id,snapshot['before_revision_id'],snapshot['after_revision_id'],snapshot['branch_id'],_fact_reports(snapshot))
             if 'blind_label' in snapshot: current['blind_label']=snapshot['blind_label']
             latest = settings.snapshot(db)
             latest['limits']['values']['network_attempts'] = 1
@@ -327,7 +362,7 @@ def execute(task_id):
             return True
     try:
         with SessionLocal() as db:
-            _, old, new, _ = _source(db,project_id,scene_id,snapshot['before_revision_id'],snapshot['after_revision_id'],snapshot['branch_id'])
+            _, old, new, _ = _source(db,project_id,scene_id,snapshot['before_revision_id'],snapshot['after_revision_id'],snapshot['branch_id'],_fact_reports(snapshot))
             connections=[]
             for binding in (routes['continuity_reviewer'], routes['style_reviewer']):
                 c, model, family = get_binding(db,binding)
@@ -336,10 +371,14 @@ def execute(task_id):
                 require_operation(c,model,family,'regression_reviewer',operation='structured')
                 connections.append((binding,c))
         with jobs.heartbeat(task_id,fence,model=SemanticPairTask):
-            result=semantic_pair_runner.run(old,new,{'project_id':project_id,'scene_id':scene_id,
-                'branch_id':snapshot['branch_id'],'head_revision_id':snapshot['after_revision_id']},snapshot['context'],connections,
-                current=current,prepare=prepare,capture=capture,capture_raw=capture_raw,capture_wire=capture_wire,finish=finish,config=config,
-                blind_label=snapshot.get('blind_label'))
+            if 'fact_review_source' in snapshot:
+                result=semantic_pair_runner.run_fact_reviews(snapshot,connections,current=current,prepare=prepare,
+                    capture=capture,capture_raw=capture_raw,capture_wire=capture_wire,finish=finish,config=config)
+            else:
+                result=semantic_pair_runner.run(old,new,{'project_id':project_id,'scene_id':scene_id,
+                    'branch_id':snapshot['branch_id'],'head_revision_id':snapshot['after_revision_id']},snapshot['context'],connections,
+                    current=current,prepare=prepare,capture=capture,capture_raw=capture_raw,capture_wire=capture_wire,finish=finish,config=config,
+                    blind_label=snapshot.get('blind_label'))
         with SessionLocal.begin() as db:
             row=db.scalar(select(SemanticPairTask).where(SemanticPairTask.id==task_id).with_for_update(skip_locked=True))
             if row and valid(db) and len(row.attempts)==2 and all(x.get('state')=='completed' for x in row.attempts):

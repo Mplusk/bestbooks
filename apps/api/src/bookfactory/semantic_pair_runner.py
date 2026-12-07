@@ -128,3 +128,86 @@ def run(before, after, scope, context, reviewers, *, current, prepare, capture, 
         raise Stale("Input changed after comparison")
     return {"method": "semantic-pair-advisory-v1", "status": "needs_review", "source": source,
             "evidence": [item for _, item in evidence], "can_reuse_checks": False, "canonical": False}
+
+
+def _fact_manifest(request):
+    """The exact jobs.call payload, prompt and schema for one fact-review call."""
+    from .semantic_fact_review import INSTRUCTION, ReviewOutput
+    schema=jobs.strict_schema(ReviewOutput)
+    payload=json.dumps(request,ensure_ascii=False)
+    return {'source_hash':_sha(payload),'prompt_sha256':_sha(INSTRUCTION),
+            'schema_sha256':_sha(json.dumps(schema,sort_keys=True))}
+
+
+def _fact_agreement(source,evidence):
+    from .semantic_fact_review import combine
+    result=combine(source,evidence[0]['comparison'],evidence[1]['comparison'])
+    if all(item.get('record',{}).get('transport')=='provider' for item in evidence):
+        # Only the transactional caller may use this result: it requires and
+        # verifies durable wire and raw receipts before finishing each call.
+        for row in result['items']:
+            if row['agreement']=='both_supported_unverified':
+                row['agreement']='supported_by_two_models'
+    return result
+
+
+def run_fact_reviews(snapshot,reviewers,*,current,prepare,capture,finish,config=None,capture_raw=None,capture_wire=None):
+    """Two calls over frozen reviewed facts, without authorizing reuse or canon."""
+    from . import semantic_fact_review
+    from .lqe_independent import model_name
+    if not all(callable(cb) for cb in (current,prepare,capture,finish,capture_raw,capture_wire)):
+        raise ValueError('Durable evidence callbacks required')
+    if not isinstance(snapshot,dict) or not isinstance(snapshot.get('fact_review_source'),dict):
+        raise ValueError('Missing frozen reviewed facts')
+    fact_source=copy.deepcopy(snapshot['fact_review_source'])
+    if (fact_source.get('before_revision_id')!=snapshot.get('before_revision_id')
+        or fact_source.get('after_revision_id')!=snapshot.get('after_revision_id')
+        or fact_source.get('before_text')!=snapshot.get('before_text')
+        or fact_source.get('after_text')!=snapshot.get('after_text')):
+        raise ValueError('Reviewed facts do not match frozen revisions')
+    if not isinstance(reviewers,(tuple,list)) or len(reviewers)!=2: raise ValueError('Two reviewers required')
+    routes=[]
+    for binding,connection in reviewers:
+        if (not isinstance(binding,dict) or binding.get('provider') not in ALLOWED_PROVIDERS
+            or getattr(connection,'provider',None)!=binding.get('provider') or not binding.get('model')
+            or not binding.get('family') or binding.get('fallbacks')):
+            raise ValueError('Invalid reviewer')
+        routes.append((copy.deepcopy(binding),connection))
+    names=[{model_name(route.get(k)) for k in ('model','resolved_model')}-{''} for route,_ in routes]
+    if jobs.known_identity_overlap(routes[0][0],routes[1][0]) or names[0]&names[1]:
+        raise ValueError('Reviewer routes must be independent')
+    configuration=copy.deepcopy(config or {})
+    configuration['semantic_fact_review_method']=semantic_fact_review.METHOD
+    evidence=[]; previous=None
+    for index,(binding,connection) in enumerate(routes):
+        if current(snapshot) is not True: raise Stale('Input is stale')
+        request={'source':fact_source,'source_hash':literature.manifest_hash(fact_source),
+                 'prior_assessment':previous,
+                 'reviewed_output_hash':literature.manifest_hash(previous) if previous is not None else None}
+        hashes=_fact_manifest(request)
+        plan={'index':index,'source_manifest_hash':literature.manifest_hash(snapshot),**hashes,
+              'route':binding,'method':'semantic-fact-advisory-v1'}
+        if prepare(copy.deepcopy(plan)) is not True: raise ValueError('Attempt not durably reserved')
+        with jobs.semantic_raw_response_scope(lambda raw:capture_raw(copy.deepcopy(plan),raw),
+                                               lambda wire:capture_wire(copy.deepcopy(plan),wire)):
+            record=jobs.call(binding,connection,ROLE,copy.deepcopy(request),'',[],configuration)
+        if not isinstance(record,dict) or capture(copy.deepcopy(plan),copy.deepcopy(record)) is not True:
+            raise ValueError('Response could not be preserved')
+        if current(snapshot) is not True: raise Stale('Input changed during call')
+        if (any(record.get(k)!=v for k,v in hashes.items()) or record.get('role')!=ROLE
+            or record.get('provider')!=binding['provider'] or record.get('model')!=binding['model']):
+            raise ValueError('Request or route does not match reservation')
+        identity=literature.scene_step_identity(SimpleNamespace(routing={'bindings':{ROLE:binding}}),ROLE,record)
+        expected_model=model_name(binding.get('resolved_model') or binding.get('model'))
+        if not identity or not expected_model or model_name(record.get('actual_model'))!=expected_model:
+            raise ValueError('Model identity or transport unconfirmed')
+        output=semantic_fact_review.validate_output(fact_source,record.get('output'),previous)
+        item={'plan':plan,'record':copy.deepcopy(record),'comparison':output}
+        if finish(copy.deepcopy(item)) is not True: raise ValueError('Assessment not persisted')
+        evidence.append((identity,item)); previous=output
+    if not literature.distinct_scene_reviewers(evidence[0][0],evidence[1][0]):
+        raise ValueError('Actual models are not independent')
+    if current(snapshot) is not True: raise Stale('Input changed after comparison')
+    combined=_fact_agreement(fact_source,[item for _,item in evidence])
+    return {'method':'semantic-fact-advisory-v1','status':'needs_review','source':copy.deepcopy(snapshot),
+            'evidence':[item for _,item in evidence],'assessment':combined,'can_reuse_checks':False,'canonical':False}

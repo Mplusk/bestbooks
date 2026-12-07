@@ -4,6 +4,40 @@ from . import archive_evidence, literature, scene_resume
 from .jobs import Run
 
 
+def verify_writer_review_links(bundle, writer, stages):
+    """Bind applied review to the original author and verified extraction."""
+    from .jobs import quality_identity_overlap
+    def entries(group,kind):
+        return [entry.get('data') for entry in group.get('entries',[])
+                if isinstance(entry,dict) and entry.get('kind')==kind]
+    writer_receipts=entries(writer,'receipt'); writer_starts=entries(writer,'start')
+    author=writer_receipts[0].get('response') if len(writer_receipts)==1 and isinstance(writer_receipts[0],dict) else None
+    extracts=[stage for stage in stages if entries(stage,'extract_result')]
+    reviews=[stage for stage in stages if entries(stage,'review_result') and
+             any(isinstance(start,dict) and start.get('role')=='continuity_reviewer' for start in entries(stage,'start'))]
+    if not reviews: return True
+    if (len(extracts)!=1 or len(reviews)!=1 or len(writer_starts)!=1
+        or not isinstance(writer_starts[0],dict) or not isinstance(author,dict) or not author.get('actual_model')):
+        raise ValueError('Не найдены зависимости независимой проверки')
+    extractor,review=extracts[0],reviews[0]
+    previous=entries(extractor,'extract_result'); extract_starts=entries(extractor,'start')
+    starts=entries(review,'start'); receipts=entries(review,'receipt')
+    if (len(previous)!=1 or len(extract_starts)!=1 or len(starts)!=1 or len(receipts)!=1
+        or not all(isinstance(x,dict) for x in (previous[0],extract_starts[0],starts[0],receipts[0]))
+        or type(extractor.get('fence')) is not int or type(review.get('fence')) is not int or extractor['fence']>=review['fence']
+        or extract_starts[0].get('source')!=bundle['source'] or starts[0].get('source')!=bundle['source']
+        or extract_starts[0].get('accepted_revision_id')!=writer_starts[0].get('accepted_revision_id')
+        or starts[0].get('accepted_revision_id')!=writer_starts[0].get('accepted_revision_id')
+        or not isinstance(starts[0].get('predecessor_snapshot'),list)
+        or sum(step==previous[0].get('record') for step in starts[0]['predecessor_snapshot'])!=1):
+        raise ValueError('Проверка не связана с извлечением')
+    actual=receipts[0].get('response')
+    if (not isinstance(actual,dict) or not actual.get('actual_model')
+        or quality_identity_overlap({'model':author['actual_model']},{'model':actual['actual_model']})):
+        raise ValueError('Проверку выполнила модель автора')
+    return True
+
+
 def build(db,row):
     current=db.get(Run,row.run_id)
     if not current or not scene_resume.valid(db,current,row,require_enabled=False,require_current_config=False):

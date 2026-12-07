@@ -1940,6 +1940,10 @@ def action(
         from .campaigns import uncertain_campaign_run
         if uncertain_campaign_run(r):
             raise HTTPException(409, 'История запуска содержит неизвестный исход или исчерпанный лимит попыток')
+        from .batch_draft_guard import validate_completed_stages
+        try: validate_completed_stages(r)
+        except (ValueError,TypeError,KeyError,AttributeError) as exc:
+            raise HTTPException(409, 'История выполненных этапов не подтверждена') from exc
     if reuse or pipeline:
         if (r.fence, r.status, r.routing) != original:
             raise HTTPException(409, "Задание изменилось; повторите команду позже")
@@ -2346,6 +2350,12 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     if state_review:
         cls = FactStateContinuityReport if role == 'continuity_reviewer' else FactStateStyleReport
     cls = LQE_MODELS.get(role, cls)
+    fact_review = role in PAIRS and configuration.get('semantic_fact_review_method') is not None
+    if fact_review:
+        from .semantic_fact_review import METHOD as FACT_REVIEW_METHOD, ReviewOutput
+        if configuration.get('semantic_fact_review_method')!=FACT_REVIEW_METHOD:
+            raise ProviderError('semantic_fact_review_contract_invalid')
+        cls=ReviewOutput
     if role == "proposal_reviewer":
         cls = ProposalReview
     if role in SNAPSHOT_ROLES:
@@ -2371,6 +2381,9 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     sys_prompt += "\n" + instructions_snapshot.get("values", {}).get(prompt_role, "")
     from .lqe_profiles import policy_instructions
     sys_prompt += policy_instructions("quality" if role in specialists.ROLES else role, configuration)
+    if fact_review:
+        from .semantic_fact_review import INSTRUCTION as FACT_REVIEW_INSTRUCTION
+        sys_prompt=FACT_REVIEW_INSTRUCTION
     if span_review:
         sys_prompt += "\n" + contract["instruction"]
     if state_review:
@@ -2460,6 +2473,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     schema = None
     if cls:
         schema = configuration.get("output_schemas", {}).get(cls.__name__) or strict_schema(cls)
+        if fact_review:
+            schema=strict_schema(cls)
         if cls is specialists.FocusReview:
             schema = specialist["schema"]
     transport = "provider" if type(api) in {OpenAIAdapter, GeminiAdapter, GigaChatAdapter, DeepSeekAdapter, OllamaAdapter} else "test"
@@ -2766,6 +2781,12 @@ def execute(id):
                     ('unknown_remote_outcome' if unknown else 'История запуска не допускает повтор'),0
                 log(db,r)
                 return
+            from .batch_draft_guard import validate_completed_stages
+            try: validate_completed_stages(r)
+            except (ValueError,TypeError,KeyError,AttributeError):
+                r.status,r.error,r.lease = 'paused_review','История выполненных этапов не подтверждена',0
+                log(db,r)
+                return
         from . import scene_resume
         resume_intent=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
         if resume_intent is not None:
@@ -2878,9 +2899,9 @@ def execute(id):
         role = r.routing.get("sequence", PIPELINES[r.kind])[r.stage]
         if (resume_intent is not None and isinstance(resume_intent.intent,dict)
             and resume_intent.intent.get('version')=='writer-resume-v1'
-            and role!='scene_local_preflight'):
+            and role not in {'scene_local_preflight','extractor','continuity_reviewer'}):
             # The author belongs to another Run. Until every downstream model
-            # checks that portable identity, do not send a provider request.
+            # checks that portable identity, do not send a reviewer request.
             r.status,r.error,r.lease='paused_review','Независимость модели от исходного автора ещё не подтверждена',0
             log(db,r)
             return
@@ -2929,6 +2950,15 @@ def execute(id):
             if (len(prior_quality)!=1 or not scene_edit_provenance.different_editor_model(db,r,binding)
                 or quality_identity_overlap({'model':prior_quality[0].get('actual_model')},binding)):
                 r.status,r.error,r.lease='paused_review','Для независимой оценки нужна третья модель',0
+                log(db,r)
+                return
+        if (role=='continuity_reviewer' and resume_intent is not None and isinstance(resume_intent.intent,dict)
+            and resume_intent.intent.get('version')=='writer-resume-v1'):
+            from . import writer_resume, scene_review_provenance
+            origin=db.get(Run,resume_intent.origin_run_id)
+            if (not origin or not writer_resume.extractor_predecessor(db,r)
+                or not scene_review_provenance.different_writer_model(db,origin,binding)):
+                r.status,r.error,r.lease='paused_review','Не подтверждены извлечение и независимая модель',0
                 log(db,r)
                 return
         if (role in {'continuity_reviewer','style_reviewer'} and pipeline_intent is not None
@@ -3216,6 +3246,18 @@ def execute(id):
                 r.lease = 0
                 log(db,r)
                 return
+            resume_row=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
+            if (not error and role=='continuity_reviewer' and resume_row is not None
+                and isinstance(resume_row.intent,dict) and resume_row.intent.get('version')=='writer-resume-v1'):
+                from . import writer_resume, scene_review_provenance
+                origin=db.get(Run,resume_row.origin_run_id)
+                identity={'model':record.get('actual_model')}
+                if (not origin or not scene_resume.valid(db,r,resume_row)
+                    or not writer_resume.extractor_predecessor(db,r)
+                    or not scene_review_provenance.different_writer_model(db,origin,identity)):
+                    r.status,r.error,r.lease='paused_stale','Не подтверждены извлечение и фактическая модель',0
+                    log(db,r)
+                    return
             if role in {'writer', *PAIRS} or (r.routing.get('provisional_base') and role in {'extractor','continuity_reviewer','style_reviewer'}):
                 # save_ai_draft/provisional otherwise wait for scene/head
                 # under Run+Project while an author path can hold those rows

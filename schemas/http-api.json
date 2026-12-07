@@ -3586,11 +3586,37 @@
       "Start": {
         "additionalProperties": false,
         "properties": {
+          "after_report_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After Report Id"
+          },
           "after_revision_id": {
             "maxLength": 36,
             "minLength": 1,
             "title": "After Revision Id",
             "type": "string"
+          },
+          "before_report_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before Report Id"
           },
           "before_revision_id": {
             "maxLength": 36,

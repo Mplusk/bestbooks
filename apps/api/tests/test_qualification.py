@@ -105,6 +105,9 @@ def test_tied_historical_qualification_is_unverified_and_new_attempt_orders_afte
     from sqlalchemy.orm import Session
     engine=create_engine('sqlite://')
     q.Qualification.__table__.create(engine)
+    from bookfactory.batch_disclosure import BatchDisclosureTask, BatchDisclosureRelease
+    BatchDisclosureTask.__table__.create(engine)
+    BatchDisclosureRelease.__table__.create(engine)
     configuration={'synthetic':'configuration'}; key=q.manifest_hash(configuration)
     monkeypatch.setattr(q,'configuration',lambda *_:configuration)
     monkeypatch.setattr(q,'now',lambda:1000)

@@ -237,9 +237,74 @@ def test_batch_preflight_never_calls_model_for_unqualified_or_edited_scene(clien
     assert campaign['status'] == 'paused_provider' and not calls
 
 
+@pytest.mark.parametrize('damage',['missing','duplicate','wrong_role','current_already_done','test_transport'])
+def test_batch_completed_prefix_rejects_missing_or_unproven_evidence(monkeypatch,damage):
+    from bookfactory.batch_draft_guard import validate_completed_stages
+    steps=[{'role':'writer','stage_index':0,'status':'succeeded','transport':'test'},
+           {'role':'extractor','stage_index':1,'status':'succeeded','transport':'test'}]
+    run=Row(stage=2,steps=steps,routing={'sequence':['writer','extractor','continuity_reviewer']})
+    if damage != 'test_transport':
+        monkeypatch.setattr(literature,'scene_step_identity',lambda _run,_role,step: step if step.get('transport') == 'test' else None)
+    if damage=='missing': run.steps.pop()
+    if damage=='duplicate': run.steps.append(copy.deepcopy(run.steps[0]))
+    if damage=='wrong_role': run.steps[1]['role']='style_reviewer'
+    if damage=='current_already_done': run.steps.append({'role':'continuity_reviewer','stage_index':2,'status':'succeeded','transport':'test'})
+    with pytest.raises(ValueError): validate_completed_stages(run)
+
+
+@pytest.mark.parametrize('case',['indexed','legacy','fallback','retry','deferred','local_report','mixed','bad_index'])
+def test_batch_completed_prefix_supports_unambiguous_existing_formats(monkeypatch,case):
+    from bookfactory.batch_draft_guard import validate_completed_stages
+    bindings={'writer':{'provider':'ollama','model':'writer','fallbacks':[]},
+              'extractor':{'provider':'ollama','model':'extractor','fallbacks':[
+                  {'provider':'deepseek','model':'extractor-fallback'}]}}
+    steps=[{'role':'writer','stage_index':0,'status':'succeeded','transport':'test',
+            'provider':'ollama','model':'writer','actual_model':'writer'},
+           {'role':'extractor','stage_index':1,'status':'succeeded','transport':'test',
+            'provider':'ollama','model':'extractor','actual_model':'extractor'}]
+    if case=='legacy':
+        for step in steps: step.pop('stage_index')
+    if case=='mixed': steps[0].pop('stage_index')
+    if case=='bad_index': steps[1]['stage_index']=0
+    if case=='fallback': steps[1].update(fallback_index=0,provider='deepseek',model='extractor-fallback')
+    if case=='retry': steps.insert(1,{'role':'extractor','stage_index':1,'status':'failed','transport':'test'})
+    if case=='deferred': steps.insert(1,{'role':'extractor','stage_index':1,'status':'deferred','transport':'test'})
+    if case=='local_report': steps.append({'role':'final_validate','status':'PASS','output':{}})
+    run=Row(stage=2,steps=steps,routing={'sequence':['writer','extractor','continuity_reviewer'],'bindings':bindings})
+    # Explicitly test-only transport: reproduce route/fallback identity checks
+    # without presenting these records as real provider responses.
+    def test_identity(current,role,step):
+        route=current.routing['bindings'][role]
+        if step.get('fallback_index') is not None: route=route['fallbacks'][step['fallback_index']]
+        return step if step.get('transport')=='test' and all(step.get(k)==route.get(k) for k in ('provider','model')) else None
+    monkeypatch.setattr(literature,'scene_step_identity',test_identity)
+    if case=='bad_index':
+        with pytest.raises(ValueError): validate_completed_stages(run)
+    else: validate_completed_stages(run)
+
+
+def test_batch_completed_prefix_verifies_local_preflight(monkeypatch):
+    from bookfactory import scene_pipeline_preflight as preflight
+    from bookfactory.batch_draft_guard import validate_completed_stages
+    source={'project_id':'project','scene_id':'scene','scene_revision_id':'rev','text':'Письмо на столе.'}
+    local=preflight.build(source,'project','scene',1)
+    writer={'role':'writer','stage_index':0,'status':'succeeded','transport':'test'}
+    run=Row(project_id='project',scene_id='scene',source=source,stage=2,steps=[writer,local],
+            routing={'sequence':['writer','scene_local_preflight','extractor']})
+    monkeypatch.setattr(literature,'scene_step_identity',lambda *_: {'transport':'test'})
+    validate_completed_stages(run)
+    run.steps[1]=copy.deepcopy(local); run.steps[1]['output']['word_count']+=1
+    with pytest.raises(ValueError): validate_completed_stages(run)
+    run.steps[1]=local; run.source={**source,'text':'Изменённый текст.'}
+    with pytest.raises(ValueError): validate_completed_stages(run)
+
+
 @pytest.mark.parametrize('history_error',[None,'unknown_remote_outcome','attempt_budget_exhausted','retry_after_unrepresentable'])
 def test_batch_resume_preserves_checkpoint_and_rejects_uncertain_history(client,monkeypatch,history_error):
     monkeypatch.setattr(campaigns,'BATCH_DRAFT_AVAILABLE',True)
+    # This fixture uses test-labelled historical calls; it cannot establish
+    # real provider provenance.
+    monkeypatch.setattr(literature,'scene_step_identity',lambda _run,_role,step: step if step.get('transport') == 'test' else None)
     project=client.post('/api/v1/projects',json={'title':'Тест'}).json()
     base='/api/v1/projects/'+project['id']
     book=client.post(base+'/books',json={'title':'Книга'}).json()
@@ -252,9 +317,12 @@ def test_batch_resume_preserves_checkpoint_and_rejects_uncertain_history(client,
             branch_id=branch['id'],request_key='uncertain',body_hash='test',scene_ids=[scene['id']],kind='write',
             config_snapshot={'campaign_workflow_mode':'batch_draft','batch_pins':[]},cursor=0,
             job_id=run_id,status='paused_user'))
+        steps=[{'role':'writer','stage_index':0,'status':'succeeded','transport':'test'},
+               {'role':'extractor','stage_index':1,'status':'succeeded','transport':'test'}]
+        if history_error: steps.append({'role':'continuity_reviewer','stage_index':2,'status':history_error,'transport':'test'})
         db.add(jobs.Run(id=run_id,project_id=project['id'],scene_id=scene['id'],kind='write',body_hash='test',
-            status='paused_user',stage=2,error=None,source={},routing={'batch_draft':{}},
-            steps=[{'role':'writer','status':history_error or 'succeeded','transport':'test'}]))
+            status='paused_user',stage=2,error=None,source={},routing={'batch_draft':{},
+                'sequence':['writer','extractor','continuity_reviewer']},steps=steps))
     called=[]; monkeypatch.setattr(jobs,'call',lambda *_args,**_kwargs: called.append('network'))
     client.app.include_router(jobs.router,prefix='/api/v1')
     assert client.post('/api/v1/jobs/'+run_id+'/retry').status_code == 409
@@ -265,7 +333,7 @@ def test_batch_resume_preserves_checkpoint_and_rejects_uncertain_history(client,
         run=db.get(jobs.Run,run_id); campaign=db.get(campaigns.Campaign,campaign_id)
         assert run.status == ('paused_user' if history_error else 'queued') and run.stage == 2
         assert campaign.status == ('paused_user' if history_error else 'running') and campaign.cursor == 0 and campaign.job_id == run_id
-        assert run.steps[0]['status'] == (history_error or 'succeeded')
+        assert run.steps[0]['status'] == 'succeeded' and run.steps[1]['status'] == 'succeeded'
     assert not called
     if history_error:
         with client.factory.begin() as db: db.get(jobs.Run,run_id).status='queued'

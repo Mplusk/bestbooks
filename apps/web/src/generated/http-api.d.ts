@@ -3828,8 +3828,12 @@ export interface components {
         };
         /** Start */
         Start: {
+            /** After Report Id */
+            after_report_id?: string | null;
             /** After Revision Id */
             after_revision_id: string;
+            /** Before Report Id */
+            before_report_id?: string | null;
             /** Before Revision Id */
             before_revision_id: string;
             /** Branch Id */

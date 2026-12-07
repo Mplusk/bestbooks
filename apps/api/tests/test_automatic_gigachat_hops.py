@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from bookfactory import adapters, automatic_consensus, chapter_audits, permits
+from bookfactory.batch_disclosure import BatchDisclosureTask
 
 
 @pytest.mark.parametrize('operation',['count','generate'])
@@ -32,6 +33,7 @@ def test_automatic_result_not_committed_when_live_source_becomes_stale(monkeypat
         def get_bind(self): return SimpleNamespace(dialect=SimpleNamespace(name='sqlite'))
         def scalar(self,query):
             col=query.column_descriptions[0]
+            if col['entity'] is BatchDisclosureTask: return None
             return 'p' if col['name']=='project_id' else SimpleNamespace() if col['entity'].__name__=='Project' else row
     def stale(*_): raise adapters.ProviderError('source changed')
     monkeypatch.setattr(chapter_audits,'require_automatic_state',stale)
@@ -190,7 +192,9 @@ def test_live_source_change_after_oauth_stops_next_hop(monkeypatch,change):
         def __enter__(self): return self
         def __exit__(self,*_): return False
         def get_bind(self): return ns(dialect=ns(name='sqlite'))
-        def scalar(self,_): return ns(status='active',restored_unverified=False)
+        def scalar(self,query):
+            if query.column_descriptions[0]['entity'] is BatchDisclosureTask: return None
+            return ns(status='active',restored_unverified=False)
         def get(self,cls,key):
             if cls is chapter_audits.ChapterAudit: return audit
             if cls is campaigns.Campaign: return campaign
