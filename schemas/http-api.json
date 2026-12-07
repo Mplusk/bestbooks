@@ -3037,6 +3037,79 @@
         "title": "RestoreConfirmation",
         "type": "object"
       },
+      "ReviewInputMatch": {
+        "properties": {
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "stage_index": {
+            "title": "Stage Index",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id",
+          "stage_index",
+          "role"
+        ],
+        "title": "ReviewInputMatch",
+        "type": "object"
+      },
+      "ReviewInputMatches": {
+        "properties": {
+          "input_hash": {
+            "title": "Input Hash",
+            "type": "string"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Limitations",
+            "type": "array"
+          },
+          "matches": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewInputMatch"
+            },
+            "title": "Matches",
+            "type": "array"
+          },
+          "method": {
+            "const": "review-input-matches-v1",
+            "title": "Method",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "stage_index": {
+            "title": "Stage Index",
+            "type": "integer"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "method",
+          "run_id",
+          "stage_index",
+          "input_hash",
+          "matches",
+          "truncated",
+          "limitations"
+        ],
+        "title": "ReviewInputMatches",
+        "type": "object"
+      },
       "RevisionView": {
         "properties": {
           "created_at": {
@@ -3266,6 +3339,70 @@
           "scene_id"
         ],
         "title": "SceneInput",
+        "type": "object"
+      },
+      "SceneInputIndex": {
+        "properties": {
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/SceneInputItem"
+            },
+            "title": "Inputs",
+            "type": "array"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Limitations",
+            "type": "array"
+          },
+          "method": {
+            "const": "scene-input-index-v1",
+            "title": "Method",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "method",
+          "run_id",
+          "inputs",
+          "limitations"
+        ],
+        "title": "SceneInputIndex",
+        "type": "object"
+      },
+      "SceneInputItem": {
+        "properties": {
+          "input_hash": {
+            "title": "Input Hash",
+            "type": "string"
+          },
+          "reusable": {
+            "const": false,
+            "title": "Reusable",
+            "type": "boolean"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "stage_index": {
+            "title": "Stage Index",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "stage_index",
+          "role",
+          "input_hash",
+          "reusable"
+        ],
+        "title": "SceneInputItem",
         "type": "object"
       },
       "SceneProgress": {
@@ -6119,6 +6256,101 @@
         "summary": "Resume Review",
         "tags": [
           "review-reuse"
+        ]
+      }
+    },
+    "/api/v1/jobs/{run_id}/review-input-matches/{stage_index}": {
+      "get": {
+        "description": "Find same-input, already guarded review checkpoints within one scene.",
+        "operationId": "review_input_matches_api_v1_jobs__run_id__review_input_matches__stage_index__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stage_index",
+            "required": true,
+            "schema": {
+              "title": "Stage Index",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewInputMatches"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Review Input Matches",
+        "tags": [
+          "stage checkpoints"
+        ]
+      }
+    },
+    "/api/v1/jobs/{run_id}/scene-checkpoint-inputs": {
+      "get": {
+        "description": "List verifiable attempt inputs; this read-only index cannot authorize reuse.",
+        "operationId": "scene_checkpoint_inputs_api_v1_jobs__run_id__scene_checkpoint_inputs_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SceneInputIndex"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Scene Checkpoint Inputs",
+        "tags": [
+          "stage checkpoints"
         ]
       }
     },

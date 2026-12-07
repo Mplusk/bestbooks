@@ -392,6 +392,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/{run_id}/review-input-matches/{stage_index}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Review Input Matches
+         * @description Find same-input, already guarded review checkpoints within one scene.
+         */
+        get: operations["review_input_matches_api_v1_jobs__run_id__review_input_matches__stage_index__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{run_id}/scene-checkpoint-inputs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Scene Checkpoint Inputs
+         * @description List verifiable attempt inputs; this read-only index cannot authorize reuse.
+         */
+        get: operations["scene_checkpoint_inputs_api_v1_jobs__run_id__scene_checkpoint_inputs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs/{run_id}/shadow-dag": {
         parameters: {
             query?: never;
@@ -3806,6 +3846,35 @@ export interface components {
             /** Content Sha256 */
             content_sha256: string;
         };
+        /** ReviewInputMatch */
+        ReviewInputMatch: {
+            /** Role */
+            role: string;
+            /** Run Id */
+            run_id: string;
+            /** Stage Index */
+            stage_index: number;
+        };
+        /** ReviewInputMatches */
+        ReviewInputMatches: {
+            /** Input Hash */
+            input_hash: string;
+            /** Limitations */
+            limitations: string[];
+            /** Matches */
+            matches: components["schemas"]["ReviewInputMatch"][];
+            /**
+             * Method
+             * @constant
+             */
+            method: "review-input-matches-v1";
+            /** Run Id */
+            run_id: string;
+            /** Stage Index */
+            stage_index: number;
+            /** Truncated */
+            truncated: boolean;
+        };
         /** RevisionView */
         RevisionView: {
             /**
@@ -3899,6 +3968,34 @@ export interface components {
             order: number;
             /** Scene Id */
             scene_id: string;
+        };
+        /** SceneInputIndex */
+        SceneInputIndex: {
+            /** Inputs */
+            inputs: components["schemas"]["SceneInputItem"][];
+            /** Limitations */
+            limitations: string[];
+            /**
+             * Method
+             * @constant
+             */
+            method: "scene-input-index-v1";
+            /** Run Id */
+            run_id: string;
+        };
+        /** SceneInputItem */
+        SceneInputItem: {
+            /** Input Hash */
+            input_hash: string;
+            /**
+             * Reusable
+             * @constant
+             */
+            reusable: false;
+            /** Role */
+            role: string;
+            /** Stage Index */
+            stage_index: number;
         };
         /** SceneProgress */
         SceneProgress: {
@@ -5237,6 +5334,69 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    review_input_matches_api_v1_jobs__run_id__review_input_matches__stage_index__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                stage_index: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewInputMatches"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    scene_checkpoint_inputs_api_v1_jobs__run_id__scene_checkpoint_inputs_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SceneInputIndex"];
                 };
             };
             /** @description Validation Error */
