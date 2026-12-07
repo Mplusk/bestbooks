@@ -13,13 +13,17 @@ from bookfactory.lqe_metrics import KEYS
 from test_campaigns import client  # noqa: F401
 
 
-@pytest.mark.parametrize('scenario', ['clean', 'many', 'continuity_many', 'soft', 'hard', 'stale', 'tampered', 'quality_soft',
+@pytest.mark.parametrize('scenario', ['clean', 'many', 'continuity_many', 'continuity_disabled_between', 'soft', 'hard', 'stale', 'tampered', 'quality_soft',
                                      'quality_unsafe', 'resume_review', 'resume_user', 'resume_process', 'resume_provider',
                                      'archive_cancel', 'archive_cancel_pending', 'archive_stale',
                                      'archive_cancel_inflight', 'archive_cancel_unknown', 'archive_cancel_lease',
                                          'archive_disclosure', 'continuity', 'continuity_soft', 'continuity_hard'])
 def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkeypatch, tmp_path, scenario, real_pg_guard=False):
     monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', True)
+    if scenario in {'continuity','continuity_many','continuity_soft','continuity_hard','continuity_disabled_between'}:
+        from bookfactory import batch_disclosure
+        monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',True)
+        monkeypatch.setattr(batch_disclosure,'CONTEXT_TRANSFER_AVAILABLE',True)
     monkeypatch.setattr(jobs, 'SessionLocal', client.factory)
     monkeypatch.setattr(jobs, 'heartbeat', lambda *_: nullcontext())
     monkeypatch.setattr(permits, 'permit', lambda *_: nullcontext())
@@ -121,7 +125,7 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
         db.add(providers.Profile(scope='workspace', preset='custom', bindings={
             role: {k: v for k, v in binding.items() if k != 'provider'} for role, binding in bindings.items()}))
         pov = None
-        if scenario in {'archive_disclosure','continuity','continuity_many','continuity_soft','continuity_hard'}:
+        if scenario in {'archive_disclosure','continuity','continuity_many','continuity_soft','continuity_hard','continuity_disabled_between'}:
             pov = semantic.Entity(id=literature.uid(),project_id=project['id'],kind='character',name='Кот',aliases=[])
             db.add(pov); db.flush()
         for i, scene in enumerate(scenes):
@@ -261,10 +265,21 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
     from bookfactory import scene_disclosure
     real_scene_validate=scene_disclosure.validate_result
     for index in range(scene_count):
+        if scenario == 'continuity_disabled_between' and index == 1:
+            monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',False)
+            monkeypatch.setattr(batch_disclosure,'CONTEXT_TRANSFER_AVAILABLE',False)
         with client.factory() as db:
             campaigns.tick_campaigns(db)
         campaign = client.get('/api/v1/campaigns/' + response.json()['id']).json()
         assert campaign['status'] == 'running', campaign
+        if scenario == 'continuity_disabled_between' and index == 1:
+            before_calls=len(calls)
+            jobs.execute.run(campaign['job_id'])
+            with client.factory() as db:
+                run=db.get(jobs.Run,campaign['job_id'])
+                assert run.status=='paused_review' and 'отключена' in run.error
+            assert len(calls)==before_calls
+            return
         if scenario in {'continuity','continuity_many','continuity_soft','continuity_hard'} and index > 0:
             from bookfactory import batch_disclosure, batch_disclosure_worker, scene_disclosure, dispatcher, db as db_module
             from bookfactory import batch_source_guard
