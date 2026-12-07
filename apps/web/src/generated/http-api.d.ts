@@ -1969,6 +1969,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/semantic-fact-availability": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fact Availability
+         * @description Report availability without creating a task or contacting a model.
+         */
+        get: operations["fact_availability_api_v1_projects__project_id__scenes__scene_id__semantic_fact_availability_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/scenes/{scene_id}/semantic-guard-evidence-compare": {
         parameters: {
             query?: never;
@@ -9093,6 +9113,38 @@ export interface operations {
                 before_report_id: string;
                 after_report_id: string;
             };
+            header?: never;
+            path: {
+                project_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    fact_availability_api_v1_projects__project_id__scenes__scene_id__semantic_fact_availability_get: {
+        parameters: {
+            query?: never;
             header?: never;
             path: {
                 project_id: string;

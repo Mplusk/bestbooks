@@ -90,6 +90,27 @@ def test_unchanged_review_requires_a_bounded_unique_edit_excerpt():
         review._edit_excerpt('a'*10000,5000,5001)
 
 
+def test_fact_review_availability_is_read_only_and_respects_guard(site,monkeypatch):
+    from sqlalchemy import func,select
+    from bookfactory import semantic_pair_tasks
+    from test_private_workspace import login
+    client,mailbox,factory=site
+    login(client,mailbox)
+    project=client.post('/api/v1/projects',json={'title':'Тест'}).json()['id']
+    book=client.post(f'/api/v1/projects/{project}/books',json={'title':'Книга'}).json()['id']
+    scene=client.post(f'/api/v1/projects/{project}/books/{book}/scenes',json={'title':'Сцена','text':'Текст'}).json()['id']
+    path=f'/api/v1/projects/{project}/scenes/{scene}/semantic-fact-availability'
+    monkeypatch.setattr(semantic_pair_tasks,'SEMANTIC_FACT_REVIEW_ENABLED',False)
+    assert client.get(path).json()['available'] is False
+    monkeypatch.setattr(semantic_pair_tasks,'SEMANTIC_FACT_REVIEW_ENABLED',True)
+    monkeypatch.setattr(semantic_pair_tasks,'fact_review_barrier_supported',lambda _db:False)
+    assert client.get(path).json()['available'] is False
+    monkeypatch.setattr(semantic_pair_tasks,'fact_review_barrier_supported',lambda _db:True)
+    assert client.get(path).json()['available'] is True  # synthetic guard, no model call
+    with factory() as db:
+        assert db.scalar(select(func.count()).select_from(semantic_pair_tasks.SemanticPairTask))==0
+
+
 def test_invalidation_plan_distinguishes_confirmed_and_unverified():
     from bookfactory.semantic_pair_runner import _fact_agreement
     before,after,assessment=data(); source=review.build_source(before,after,assessment)

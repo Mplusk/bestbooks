@@ -152,6 +152,7 @@
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/scope` | Scope |
 | PUT | `/api/v1/projects/{project_id}/scenes/{scene_id}/scope` | Set Scope |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/semantic-diff-guard` | Preview |
+| GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/semantic-fact-availability` | Fact Availability |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/semantic-guard-evidence-compare` | Compare Recorded |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/semantic-pair` | Start |
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/semantic-pair/{task_id}` | Get Task |
