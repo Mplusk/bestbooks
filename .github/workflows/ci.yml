@@ -3,6 +3,7 @@ on:
   push:
     branches-ignore:
       - deploy-ready
+      - codex/branch-style-combined-ci
   pull_request:
   workflow_dispatch:
 permissions:
