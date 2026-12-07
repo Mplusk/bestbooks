@@ -45,7 +45,14 @@ def known_terminal_attempt(rows):
     try:
         primary=[r for r in rows if r.kind=='quality_result' and isinstance(r.data,dict)
                  and r.data.get('method')=='scene-quality-result-v1']
+        starts=[r for r in rows if r.kind=='start' and isinstance(r.data,dict)]
+        expected=['extractor','continuity_reviewer','style_reviewer','quality']
+        starts.sort(key=lambda row:row.fence)
         return bool(len(primary)==1 and type(primary[0].fence) is int
+                    and len(starts)==4 and [r.data.get('role') for r in starts]==expected
+                    and len({r.fence for r in starts})==4
+                    and {r.fence for r in rows}=={r.fence for r in starts}
+                    and starts[-1].fence==primary[0].fence
                     and all(type(r.fence) is int and r.fence<=primary[0].fence for r in rows))
     except (TypeError,AttributeError):
         return False

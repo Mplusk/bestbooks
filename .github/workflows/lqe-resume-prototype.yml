@@ -36,4 +36,4 @@ jobs:
         working-directory: apps/api
         run: |
           .venv/bin/python -c 'import psycopg; psycopg.connect("postgresql://bookfactory:local-test-only@localhost:5432/bookfactory", autocommit=True).execute("CREATE EXTENSION IF NOT EXISTS vector")'
-          timeout -s INT -k 10s 240s .venv/bin/python -m pytest -vv -s tests/test_lqe_resume_link.py tests/test_portable_lqe_resume.py 'tests/test_lqe_resume_archive_roundtrip.py::test_synthetic_transport_roundtrip_and_tamper'
+          timeout -s INT -k 10s 240s .venv/bin/python -m pytest -vv -s tests/test_lqe_resume_link.py 'tests/test_lqe_resume_postgres.py::test_guarded_lqe_transfer_uses_persisted_prefix_once[source]' tests/test_portable_lqe_resume.py 'tests/test_lqe_resume_archive_roundtrip.py::test_synthetic_transport_roundtrip_and_tamper'

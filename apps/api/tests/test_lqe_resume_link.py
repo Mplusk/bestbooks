@@ -62,12 +62,14 @@ def test_versioned_fence_is_required_only_for_the_continuation_verifier():
 
 
 def test_unknown_later_attempt_blocks_a_second_delivery():
+    roles=['extractor','continuity_reviewer','style_reviewer','quality']
+    starts=[SimpleNamespace(kind='start',fence=i+1,data={'role':role}) for i,role in enumerate(roles)]
     result=SimpleNamespace(kind='quality_result',fence=4,data={'method':'scene-quality-result-v1'})
     wire=SimpleNamespace(kind='wire',fence=5,data={'wire':'possibly delivered'})
-    assert lqe_resume_link.known_terminal_attempt([result])
-    assert not lqe_resume_link.known_terminal_attempt([result,wire])
+    assert lqe_resume_link.known_terminal_attempt([*starts,result])
+    assert not lqe_resume_link.known_terminal_attempt([*starts,result,wire])
     assert not lqe_resume_link.known_terminal_attempt([wire])
-    assert not lqe_resume_link.known_terminal_attempt([result,result])
+    assert not lqe_resume_link.known_terminal_attempt([*starts,result,result])
 
 
 def test_route_comparison_uses_persisted_json_without_discarding_changes():

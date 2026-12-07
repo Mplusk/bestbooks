@@ -15,7 +15,7 @@ from test_job_model_trace import trace_job  # noqa:F401
 
 
 @pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='Disposable PostgreSQL required')
-@pytest.mark.parametrize('during_call',['stable','source','configuration'])
+@pytest.mark.parametrize('during_call',['stable','source','configuration','accepted_head','before_dispatch','after_receipt'])
 def test_guarded_lqe_transfer_uses_persisted_prefix_once(trace_job,monkeypatch,during_call):
     from test_specialist_source_guard_postgres import install
     from test_lqe_resume_link import migration
@@ -60,10 +60,12 @@ def test_guarded_lqe_transfer_uses_persisted_prefix_once(trace_job,monkeypatch,d
         def generate(self,model,family,*args,**kwargs):
             calls.append(model)
             self.on_semantic_wire('openai_responses',args[0],args[1],args[3],{})
-            if len(calls)==5 and during_call!='stable':
+            if len(calls)==5 and during_call in {'source','configuration','accepted_head'}:
                 try:
                     with factory.begin() as db:
                         if during_call=='source': db.get(literature.Project,project).title='Concurrent change'
+                        elif during_call=='accepted_head':
+                            db.get(literature.Scene,scene).accepted_revision_id=db.get(literature.Scene,scene).revision_id
                         else: db.get(providers.Connection,connection_id).generation+=1
                         db.flush()
                 except DBAPIError: blocked.append(during_call)
@@ -76,7 +78,17 @@ def test_guarded_lqe_transfer_uses_persisted_prefix_once(trace_job,monkeypatch,d
             else:
                 output={'coverage':[{'criterion':key,'status':'CHECKED','quote':'Рассвет.','reason':'Тест'} for key in KEYS],
                         'findings':[],'spelling':'CLEAR','punctuation':'CLEAR','contradictions':'CLEAR'}
-            return Result(json.dumps(output,ensure_ascii=False),'version-'+model,'fixture',{})
+            result=Result(json.dumps(output,ensure_ascii=False),'version-'+model,'fixture',{})
+            if len(calls)==5 and during_call=='after_receipt':
+                # The actual receipt hook has completed its fence. A later
+                # author change must be noticed before applying the response.
+                self.on_semantic_raw_response(result)
+                from bookfactory.branches import BranchHead, main_branch
+                with factory.begin() as db:
+                    current=db.get(literature.Scene,scene); branch=main_branch(db,project)
+                    current.accepted_revision_id=current.revision_id
+                    db.get(BranchHead,(branch.id,scene)).accepted_revision_id=current.revision_id
+            return result
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
     response=client.post(P+'/jobs',json={'project_id':project,'scene_id':scene,'kind':'write',
@@ -94,10 +106,21 @@ def test_guarded_lqe_transfer_uses_persisted_prefix_once(trace_job,monkeypatch,d
     new_id=response.json()['id']; assert new_id!=origin_id
     assert len(calls)==4
     assert client.post(P+f'/jobs/{origin_id}/resume-from/5',headers={'Idempotency-Key':'lqe-linked'}).json()['id']==new_id
+    if during_call=='before_dispatch':
+        from bookfactory.branches import BranchHead, main_branch
+        with factory.begin() as db:
+            current=db.get(literature.Scene,scene); branch=main_branch(db,project)
+            current.accepted_revision_id=current.revision_id
+            db.get(BranchHead,(branch.id,scene)).accepted_revision_id=current.revision_id
     jobs.execute.run(new_id)
     with factory() as db:
         run=db.get(jobs.Run,new_id); origin=db.get(jobs.Run,origin_id)
         assert origin.status=='cancelled' and run.steps[:5]==prefix
+        if during_call in {'before_dispatch','after_receipt'}:
+            assert run.status in {'paused_review','paused_stale'} and run.stage==5,(run.status,run.error)
+            assert not any(step.get('role')=='quality_verifier' and step.get('status')=='succeeded' for step in run.steps)
+            assert len(calls)==(4 if during_call=='before_dispatch' else 5)
+            return
         assert any(step.get('role')=='quality_verifier' and step.get('transport')=='test' for step in run.steps),(run.status,run.error,run.steps)
         fence=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(specialist_source_guard.SpecialistSourceFence.run_id==new_id))
         assert fence and fence.status=='completed'
