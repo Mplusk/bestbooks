@@ -92,11 +92,12 @@ def test_worker_rejects_cursor_past_last_node():
     assert not scene_pipeline_intent.valid_stage_cursor(run)
 
 
-def test_unrecordable_specialist_is_stopped_before_model(trace_job,monkeypatch):
+@pytest.mark.parametrize('ledger_enabled',[False,True])
+def test_unrecordable_specialist_is_stopped_before_model(trace_job,monkeypatch,ledger_enabled):
     from bookfactory import jobs, scene_stage_evidence as proof
     _,factory,project,_,old_id,_=trace_job
     monkeypatch.setattr(jobs,'SessionLocal',factory)
-    monkeypatch.setattr(proof,'ENABLED',True)
+    monkeypatch.setattr(proof,'ENABLED',ledger_enabled)
     with factory.begin() as s:
         old=s.get(jobs.Run,old_id)
         route={'scene_pipeline':scene_pipeline_intent.METHOD,'sequence':['linguist'],

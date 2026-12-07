@@ -1,0 +1,113 @@
+"""Synthetic transport; tests do not attest real model execution."""
+import copy
+import io
+import json
+import zipfile
+import pytest
+from sqlalchemy import select
+from bookfactory import jobs, literature, providers, scene_specialist_provenance as specialist
+from bookfactory import scene_stage_evidence as proof, scene_writer_provenance
+from bookfactory.adapters import Result
+from test_private_workspace import P, site  # noqa:F401
+from test_job_model_trace import trace_job  # noqa:F401
+from test_restore_original_ids import client_for, post_archive
+
+
+def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_path):
+    client,factory,project,connection_id,old_id,bindings=trace_job
+    with factory.begin() as db:
+        old=db.get(jobs.Run,old_id); scene=old.scene_id
+        db.add(providers.Catalog(connection_id=connection_id,model='ling',name='ling',raw={},methods=[],probes={
+            'responses/structured':{'result':'supported','generation':1},'resolved/responses':'version-ling'}))
+        db.add(providers.Catalog(connection_id=connection_id,model='aud',name='aud',raw={},methods=[],probes={
+            'responses/structured':{'result':'supported','generation':1},'resolved/responses':'version-aud'}))
+        db.add(providers.Catalog(connection_id=connection_id,model='writer',name='writer',raw={},methods=[],probes={
+            'responses/stream':{'result':'supported','generation':1},'resolved/responses':'version-writer'}))
+        routed=copy.deepcopy(bindings); routed['linguist']={'connection_id':connection_id,'model':'ling'}
+        routed['audience_expert']={'connection_id':connection_id,'model':'aud'}
+        routed['writer']={'connection_id':connection_id,'model':'writer'}
+        db.add(providers.Profile(scope=project,preset='custom',bindings=routed))
+    docs=P+f'/projects/{project}/documents'
+    for kind in ('style','plan'):
+        document=client.post(docs,json={'kind':kind,'title':kind,'content':'Тест'}).json()
+        assert client.post(docs+'/'+document['id']+'/approve').status_code==200
+    assert client.put(P+f'/projects/{project}/scenes/{scene}/scope',json={'plan_id':document['id']}).status_code==200
+    monkeypatch.setattr(proof,'ENABLED',True)
+    monkeypatch.setattr(scene_writer_provenance,'ENABLED',True)
+    monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:isinstance(receipt,dict) and receipt.get('transport')=='test')
+    monkeypatch.setattr(specialist,'ENABLED',True)
+    class Transport:
+        attempt_log=[]
+        def count_tokens(self,*args): return 1
+        def generate(self,model,family,*args,**kwargs):
+            if model=='selected': output={'facts':[]}
+            elif model=='ling': output={'coverage':{'criterion':'vocabulary','status':'CHECKED','quote':'Рассвет.','reason':'Тест'},
+                'checks':[{'name':'spelling','status':'CLEAR'},{'name':'punctuation','status':'CLEAR'}], 'findings':[]}
+            elif model=='aud': output={'coverage':{'criterion':'audience','status':'CHECKED','quote':'Рассвет.','reason':'Тест'},
+                'checks':[], 'findings':[]}
+            else:
+                output={'findings':[],'summary':'Тест','extraction_span_assessments':[{'span_id':'S1',
+                    'status':'NO_SIGNIFICANT_FACTS','reason':'Тест','extracted_quotes':[],'omissions':[]}]}
+                if model=='reviewer': output.update(extraction_coverage={'status':'PASS','reason':'Тест'},
+                    plan_compliance={'status':'PASS','reason':'Тест','quote':'Рассвет.'})
+            return Result(json.dumps(output,ensure_ascii=False),'version-'+model,'fixture',{})
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
+    created=client.post(P+'/jobs',json={'project_id':project,'scene_id':scene,'kind':'write',
+                        'scene_pipeline':'local-preflight-v1'},headers={'Idempotency-Key':'specialist-core'})
+    assert created.status_code==202,created.text
+    run_id=created.json()['id']
+    for _ in range(4): jobs.execute.run(run_id)
+    with factory() as db:
+        run=db.get(jobs.Run,run_id)
+        assert run.stage==4 and run.routing['sequence'][4]=='linguist', (run.status,run.error)
+        assert specialist.valid_predecessors(db,run,run.fence+1,require_current=True)
+    # Execute through the ordinary worker with a synthetic transport. A later
+    # specialist or quality node must verify the whole persisted receipt.
+    jobs.execute.run(run_id)
+    with factory() as db:
+        run=db.get(jobs.Run,run_id)
+        assert run.stage==5 and run.status=='queued', (run.status,run.error)
+        row=db.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                            proof.SceneStageEvidence.kind=='special_result'))
+        assert row and row.data['record']['transport']=='test'
+        assert specialist.valid_predecessors(db,run,run.fence+1,require_current=True)
+    jobs.execute.run(run_id)
+    with factory() as db:
+        run=db.get(jobs.Run,run_id)
+        assert run.stage==6 and run.status=='queued', (run.status,run.error)
+        rows=db.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                        proof.SceneStageEvidence.kind=='special_result')).all()
+        assert len(rows)==2 and all(row.data['record']['transport']=='test' for row in rows)
+        assert specialist.valid_predecessors(db,run,run.fence+1,require_current=True)
+    exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+    assert exported.status_code==200,exported.text
+    from bookfactory.archive_full import Archive, validate_archive
+    with zipfile.ZipFile(io.BytesIO(exported.content)) as zipped:
+        altered=Archive.model_validate_json(zipped.read('project.json'))
+    bundle=next(h.data['archived_scene_stage_evidence'] for h in altered.history if h.kind=='scene_stage_evidence'
+                and any(e['kind']=='special_result' for e in h.data['archived_scene_stage_evidence']['entries']))
+    bundle['entries']=[entry for entry in bundle['entries'] if entry['kind']!='special_result']
+    with pytest.raises(ValueError): validate_archive(altered,allow_original_canon=True)
+    restored,engine=client_for(tmp_path/'specialist-full.db')
+    try:
+        response=post_archive(restored,exported.content)
+        assert response.status_code==201,response.text
+        assert restored.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
+    finally:
+        restored.close(); engine.dispose()
+    # Test-only direct SQL simulates missing evidence in a disposable SQLite
+    # database. The predicate must fail closed even if history is tampered.
+    from sqlalchemy import delete
+    with factory() as db:
+        run=db.get(jobs.Run,run_id)
+        db.execute(delete(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                   proof.SceneStageEvidence.kind=='special_result'))
+        assert not specialist.valid_predecessors(db,run,run.fence+1,require_current=True)
+        db.rollback()
+    with factory.begin() as db:
+        run=db.get(jobs.Run,run_id); report_id=run.steps[2]['validation_id']
+        db.get(literature.Validation,report_id).coverage={'tampered':True}
+    with factory() as db:
+        run=db.get(jobs.Run,run_id)
+        assert not specialist.valid_predecessors(db,run,run.fence+1,require_current=True)

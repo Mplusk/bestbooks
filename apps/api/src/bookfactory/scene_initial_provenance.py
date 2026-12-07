@@ -6,7 +6,7 @@ from . import literature, scene_pipeline_intent, scene_pipeline_preflight, scene
 SEQUENCE=('scene_local_preflight','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier')
 
 
-def valid(db,run,stage,fence,*,require_current):
+def valid(db,run,stage,fence,*,require_current,specialist_core=False):
     from .portable_scene_pipeline_intent import capture as capture_intent
     from .portable_scene_stage import capture as capture_stage
     from .portable_story_event import FACT_FIELDS
@@ -15,9 +15,14 @@ def valid(db,run,stage,fence,*,require_current):
         intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
         if (not intent or not scene_pipeline_intent.valid(db,run,intent) or run.source!=intent.intent.get('initial_source')
             or not run.source.get('text','').strip() or run.source.get('branch_id') is not None
-            or run.routing.get('provisional_base') or run.routing.get('specialists')
-            or run.routing.get('sequence')!=list(SEQUENCE) or type(stage) is not int or not 1<=stage<=6
-            or len(run.steps) not in {stage,stage+1} or type(fence) is not int): return False
+            or run.routing.get('provisional_base') or type(stage) is not int or not 1<=stage<=6
+            or type(fence) is not int): return False
+        if specialist_core:
+            sequence=run.routing.get('sequence')
+            if (stage!=4 or not isinstance(sequence,list) or sequence[:4]!=list(SEQUENCE[:4])
+                or not run.routing.get('specialists') or len(run.steps)<4): return False
+        elif (run.routing.get('specialists') or run.routing.get('sequence')!=list(SEQUENCE)
+              or len(run.steps) not in {stage,stage+1}): return False
         revision=db.get(literature.Revision,run.source.get('scene_revision_id'))
         if not scene_pipeline_preflight.verify(run.steps[0],run.source,run.project_id,run.scene_id,0,revision): return False
         scene=db.get(literature.Scene,run.scene_id); head=scene_stage_evidence._main_head(db,run.project_id,run.scene_id)
