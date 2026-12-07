@@ -375,6 +375,8 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
     jobs.execute.run(origin);jobs.execute.run(origin)
     with factory() as s:
         run=s.get(jobs.Run,origin);assert run.stage==2,(run.status,run.error)
+        from bookfactory.auto_review_reuse import _unresolved_delivery
+        assert not _unresolved_delivery(s,[run])
     assert client.post(P+f'/jobs/{origin}/pause').status_code==200
     options=client.get(P+f'/jobs/{origin}/resume-options').json()['options']
     assert options[2]['candidate'],options
