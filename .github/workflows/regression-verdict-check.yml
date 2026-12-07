@@ -1,7 +1,7 @@
 name: Editor resume evidence PostgreSQL
 on:
   push:
-    branches: [codex/regression-verdict-check]
+    branches: [codex/editor-ancestry-fix-check]
 permissions: {contents: read}
 jobs:
   postgres:
