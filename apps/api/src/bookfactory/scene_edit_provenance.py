@@ -542,13 +542,20 @@ def valid_second_extractor_boundary(db,run,*,active_fence=None,provisional_scope
         return False
 
 
-def valid_second_extraction_predecessor(db,run,*,active_fence=None,provisional_scope=False,return_proof=False):
+def valid_second_extraction_predecessor(db,run,*,active_fence=None,provisional_scope=False,allow_result=False,return_proof=False):
     """Verify saved extraction and its citation-backed facts before continuity."""
     from types import SimpleNamespace
     from . import scene_writer_provenance, specialist_source_guard
     from .portable_scene_stage import capture_extractor_after_second_edit
     from .portable_story_event import FACT_FIELDS
     try:
+        if (allow_result and active_fence is not None and isinstance(run.steps,list)
+            and type(run.stage) is int and len(run.steps)==run.stage+1):
+            record=run.steps[-1]
+            if (not isinstance(record,dict) or record.get('role')!='continuity_reviewer'
+                or record.get('stage_index')!=run.stage or record.get('status')!='succeeded'): return False
+            names=('id','kind','project_id','scene_id','body_hash','status','error','fence','source','routing','stage')
+            run=SimpleNamespace(**{key:getattr(run,key) for key in names},steps=run.steps[:-1])
         sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
         if (run.error is not None or run.status not in ({'running','pause_requested'} if active_fence is not None else {'queued','paused_user'})
             or active_fence is not None and (type(active_fence) is not int or active_fence!=run.fence)
@@ -598,3 +605,17 @@ def valid_second_extraction_predecessor(db,run,*,active_fence=None,provisional_s
         return {'previous':evidence,'extractor':bundle} if return_proof else True
     except (HTTPException,ValueError,TypeError,KeyError,AttributeError):
         return False
+
+
+def different_second_cycle_editors(db,run,identity):
+    """Require a reviewer different from both proven editorial model receipts."""
+    from .jobs import quality_identity_overlap
+    if not isinstance(identity,dict) or not any(isinstance(identity.get(k),str) and identity[k].strip()
+                                                for k in ('model','resolved_model')): return False
+    rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+        scene_stage_evidence.SceneStageEvidence.run_id==run.id,
+        scene_stage_evidence.SceneStageEvidence.kind=='edit_candidate')).all()
+    if len(rows)!=2: return False
+    actual=[row.data.get('record',{}).get('actual_model') if isinstance(row.data,dict) else None for row in rows]
+    return all(isinstance(model,str) and model.strip() and not quality_identity_overlap({'model':model},identity)
+               for model in actual)

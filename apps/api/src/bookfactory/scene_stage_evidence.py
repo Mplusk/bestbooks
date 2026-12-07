@@ -724,12 +724,17 @@ def capture_continuity_result(db,run,fence,record):
         scene_pipeline_intent.ScenePipelineIntent.run_id==run.id)).intent.get('initial_source'):
         from . import scene_edit_provenance
         writer=scene_review_provenance.valid_extractor_predecessor(db,run,run.source,run.stage,fence,require_current=True)
+        second=(run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                and run.routing.get('sequence',[])[:run.stage].count('editor')==2)
         edit=(scene_edit_provenance.ENABLED and scene_edit_provenance.valid_extraction_predecessor(
-            db,run,run.source,run.stage,fence,require_current=True,provisional_scope=True))
+            db,run,run.source,run.stage,fence,require_current=True,provisional_scope=True)) if not second else (
+            scene_edit_provenance.ENABLED and scene_edit_provenance.valid_second_extraction_predecessor(
+                db,run,active_fence=fence,provisional_scope=True,allow_result=True))
         if not writer and not edit: raise ValueError('Review extractor predecessor changed after dispatch')
         identity={'model':record.get('actual_model')}
         if not ((writer and scene_review_provenance.different_writer_model(db,run,identity)) or
-                (edit and scene_edit_provenance.different_editor_model(db,run,identity))):
+                (edit and (scene_edit_provenance.different_second_cycle_editors(db,run,identity) if second
+                           else scene_edit_provenance.different_editor_model(db,run,identity)))):
             raise ValueError('Review model is not independent from author')
     validation=db.get(literature.Validation,record.get('validation_id'))
     if not validation: raise ValueError('Missing review validation')
