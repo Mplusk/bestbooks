@@ -21,6 +21,11 @@ GROUPS = {
         "tests/test_editor_style.py",
         "tests/test_lqe_regression.py",
     ),
+    "editor-archive": (
+        "tests/test_second_style_archive_postgres.py",
+        "tests/test_second_quality_archive_postgres.py",
+        "tests/test_second_verifier_archive_postgres.py",
+    ),
 }
 
 

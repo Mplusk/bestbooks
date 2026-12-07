@@ -172,7 +172,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [writer-branch, editor]
+        group: [writer-branch, editor, editor-archive]
     services:
       postgres:
         image: pgvector/pgvector:0.8.2-pg17@sha256:feb68f4f15446397d8cac7f4fe48fe4586de83160d1fc48b46283312d1a33966
@@ -212,6 +212,10 @@ jobs:
               -e BOOKFACTORY_BLOCK_GOOGLE_API=true \
               bestbooks-test python /ci-scripts/tests/test_ci_test_partition.py /app --collect
           fi
+          diagnostic_timeout=300
+          if [ "$TEST_GROUP" = editor ] || [ "$TEST_GROUP" = editor-archive ]; then
+            diagnostic_timeout=600
+          fi
           sudo install -d -o 10001 -g 10001 -m 0755 "$RUNNER_TEMP/bookfactory-reports"
           docker run --rm --network host \
             -v "$RUNNER_TEMP/bookfactory-reports:/reports" \
@@ -219,7 +223,7 @@ jobs:
             -e BOOKFACTORY_TEST_POSTGRES=postgresql+psycopg://bestbooks:ci-test-only-not-for-production@127.0.0.1:5432/bestbooks \
             -e BOOKFACTORY_TEST_REDIS=redis://127.0.0.1:6379/0 \
             -e BOOKFACTORY_BLOCK_GOOGLE_API=true \
-            bestbooks-test python -m pytest -v -o faulthandler_timeout=300 --junitxml="/reports/$TEST_GROUP.xml" "${pytest_args[@]}"
+            bestbooks-test python -m pytest -v -o "faulthandler_timeout=$diagnostic_timeout" --junitxml="/reports/$TEST_GROUP.xml" "${pytest_args[@]}"
       - name: Save backend partition report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
