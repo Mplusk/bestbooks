@@ -213,8 +213,19 @@ def test_fact_job_is_disabled_without_explicit_opt_in(site,monkeypatch):
 def test_fact_job_requires_postgres_even_when_enabled(site,monkeypatch):
     from bookfactory import semantic_pair_tasks
     from test_semantic_pair_tasks import ready
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    engine=create_engine('sqlite://')
+    try:
+        with Session(engine) as db:
+            assert semantic_pair_tasks.fact_review_barrier_supported(db) is False
+    finally:
+        engine.dispose()
     client,_factory,path,body,_routes=ready(site,monkeypatch)
     monkeypatch.setattr(semantic_pair_tasks,'SEMANTIC_FACT_REVIEW_ENABLED',True)
+    # The shared site fixture may itself use PostgreSQL in CI. Exercise the
+    # unsupported-database HTTP path deterministically on either backend.
+    monkeypatch.setattr(semantic_pair_tasks,'fact_review_barrier_supported',lambda db:False)
     body.update(before_report_id='ra',after_report_id='rb')
     response=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'sqlite-denied'},json=body)
     assert response.status_code==409 and 'PostgreSQL' in response.text
