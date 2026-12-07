@@ -19,7 +19,8 @@ def specialist_sequence(route):
         return None
     passes = lqe_specialists.passes(bindings)
     sequence = [*SEQUENCE[:-2], *passes, *SEQUENCE[-2:]]
-    if passes and lqe_specialists.terminal(bindings) == 'literary_critic' and route.get('sequence') == sequence:
+    from . import branch_observations
+    if passes and (lqe_specialists.terminal(bindings) == 'literary_critic' or branch_observations.valid(route)) and route.get('sequence') == sequence:
         return sequence
     return None
 

@@ -1646,6 +1646,11 @@ def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origi
             from . import scene_branch_contract
             routing['scene_branch_pipeline']=scene_branch_contract.METHOD
             routing['branch_writer_guard_method']=scene_branch_contract.WRITER_FENCE_METHOD
+            if routing.get('specialists') and specialists.terminal(routing['bindings'])=='final_reviewer':
+                from . import branch_observations
+                routing['branch_observations_method']=branch_observations.METHOD
+                if not branch_observations.valid(routing):
+                    raise HTTPException(409,'Не подтверждён независимый маршрут наблюдений')
             if campaign_marker is not None:
                 import copy
                 routing['batch_draft']=copy.deepcopy(campaign_marker)
@@ -3367,7 +3372,8 @@ def execute(id):
             branch=bool(r.routing.get('scene_branch_pipeline') and r.routing.get('specialists'))
             previous=(scene_branch_specialist_provenance.valid_predecessors(db,r,r.fence+1,require_current=True)
                       if branch else scene_specialist_provenance.valid_predecessors(db,r,r.fence+1,require_current=True))
-            if not previous or (branch and not scene_review_provenance.different_writer_model(db,r,r.routing['bindings'].get(role))):
+            from . import branch_observations
+            if not previous or (branch and not branch_observations.valid(r.routing) and not scene_review_provenance.different_writer_model(db,r,r.routing['bindings'].get(role))):
                 r.status,r.error,r.lease='paused_review','Не подтверждены предыдущие этапы литературного специалиста',0
                 log(db,r)
                 return
@@ -3450,8 +3456,9 @@ def execute(id):
             from .lqe_independent import independent_source_author
             if r.routing.get('scene_branch_pipeline') and r.routing.get('specialists'):
                 from . import scene_review_provenance, scene_branch_specialist_provenance
+                from . import branch_observations
                 independent=(scene_branch_specialist_provenance.valid_predecessors(db,r,r.fence+1,require_current=True)
-                             and scene_review_provenance.different_writer_model(db,r,binding))
+                             and (branch_observations.valid(r.routing) or scene_review_provenance.different_writer_model(db,r,binding)))
             else:
                 independent=independent_source_author(r.source,binding,actual=False)
             if not independent:
@@ -3765,7 +3772,8 @@ def execute(id):
                                 atom["atom_hash"] = literature.manifest_hash(atom)
                     call_source["extraction_decisions"] = decision_rows
                 instructions = r.instructions
-                if role == "quality" and r.routing.get("specialists"):
+                from . import branch_observations
+                if role == "quality" and r.routing.get("specialists") and not branch_observations.valid(r.routing):
                     call_source = {**r.source, "specialist_reports": [
                         {"role": s["role"], "output": s["output"]} for s in specialists.previous(r)
                     ]}
@@ -4110,10 +4118,10 @@ def execute(id):
                     if not predecessor:
                         raise ValueError('Extractor predecessor changed')
                 if role in specialists.ROLES and r.routing.get('scene_branch_pipeline') and r.routing.get('specialists'):
-                    from . import scene_branch_specialist_provenance, scene_review_provenance
+                    from . import scene_branch_specialist_provenance, scene_review_provenance, branch_observations
                     if (not scene_branch_specialist_provenance.valid_predecessors(
                             db,r,fence,require_current=True,completing_guard_id=guard.id)
-                        or not scene_review_provenance.different_writer_model(db,r,{'model':record.get('actual_model')})):
+                        or not (branch_observations.valid(r.routing) or scene_review_provenance.different_writer_model(db,r,{'model':record.get('actual_model')}))):
                         raise ValueError('Specialist predecessor or author changed')
                 if not postedit_guard and role=='style_reviewer':
                     if r.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1':
@@ -4278,6 +4286,9 @@ def execute(id):
                                 text, policy = r.source["text"], lqe_edits.policy(r)
                                 if role in specialists.ROLES:
                                     specialists.validate(role, text, record["output"], policy)
+                                    from . import branch_observations
+                                    if branch_observations.valid(r.routing):
+                                        record['advisory'] = True
                                     if scene_stage_evidence.ENABLED and pipeline_intent is not None:
                                         try:
                                             scene_stage_evidence.capture_specialist_result(db,r,fence,record)
@@ -4316,7 +4327,9 @@ def execute(id):
                                         record["reviewer_output"] = record["output"]
                                         record["reviewer_role"] = specialists.terminal(r.routing["bindings"])
                                         record["specialist_hashes"] = [literature.manifest_hash(s) for s in prior]
-                                        record["output"] = specialists.combine(text, record["output"], prior, policy)
+                                        from . import branch_observations
+                                        if not branch_observations.valid(r.routing):
+                                            record["output"] = specialists.combine(text, record["output"], prior, policy)
                                     elif (r.routing.get('scene_branch_pipeline') and not specialists.passes(r.routing['bindings'])
                                           and specialists.terminal(r.routing['bindings']) == 'literary_critic'):
                                         # A terminal-only route has no specialist passes, but its
