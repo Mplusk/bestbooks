@@ -36,4 +36,4 @@ jobs:
         run: |
           .venv/bin/python -c 'import psycopg; psycopg.connect("postgresql://bookfactory:local-test-only@localhost:5432/bookfactory", autocommit=True).execute("CREATE EXTENSION IF NOT EXISTS vector")'
           .venv/bin/python -c 'import subprocess; out=subprocess.check_output([".venv/bin/alembic","heads"],text=True).splitlines(); assert out == ["0082_semantic_auto_carry (head)"], out'
-          timeout -s INT -k 10s 120s .venv/bin/python -m pytest -vv -s tests/test_scene_branch_contract_postgres.py
+          timeout -s INT -k 10s 120s .venv/bin/python -m pytest -vv -s tests/test_scene_branch_contract_postgres.py tests/test_branch_style_confirmation_postgres.py
