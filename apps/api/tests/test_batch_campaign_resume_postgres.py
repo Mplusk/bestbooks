@@ -20,11 +20,12 @@ def test_batch_resume_is_single_transition_and_unknown_never_requeues(postgres,m
         branch=branches.main_branch(db,project).id
     campaign_id,run_id=literature.uid(),literature.uid()
     with postgres.begin() as db:
+        routing=campaigns._campaign_route_snapshot(db,project,book)
         chapter=campaigns.Chapter(id=literature.uid(),project_id=project,book_id=book,title='Глава',order=0)
         db.add(chapter); db.flush()
         db.add(campaigns.Campaign(id=campaign_id,project_id=project,chapter_id=chapter.id,branch_id=branch,
             request_key='concurrency',body_hash='test',scene_ids=[scene['id']],kind='write',
-            config_snapshot={'campaign_workflow_mode':'batch_draft','batch_pins':[]},cursor=0,
+            config_snapshot={'campaign_workflow_mode':'batch_draft','batch_pins':[],'book_routing':routing},cursor=0,
             job_id=run_id,status='paused_user'))
         steps=[{'role':'writer','stage_index':0,'status':'succeeded','transport':'test'},
                {'role':'extractor','stage_index':1,'status':'succeeded','transport':'test'}]
@@ -62,6 +63,7 @@ def test_campaign_and_direct_resume_race_never_requeues_unknown(postgres,monkeyp
         scene=literature.create_scene(project,book,literature.SceneCreate(title='Сцена',text='Текст'),db)
     campaign_id,run_id=literature.uid(),literature.uid()
     with postgres.begin() as db:
+        routing=campaigns._campaign_route_snapshot(db,project,book)
         chapter=campaigns.Chapter(id=literature.uid(),project_id=project,book_id=book,title='Глава',order=0)
         db.add(chapter); db.flush()
         db.add(jobs.Run(id=run_id,project_id=project,scene_id=scene['id'],kind='review',body_hash='test',
@@ -69,7 +71,7 @@ def test_campaign_and_direct_resume_race_never_requeues_unknown(postgres,monkeyp
             instructions='',steps=[{'role':'extractor','status':'failed','error':'unknown_remote_outcome','transport':'test'}]))
         db.add(campaigns.Campaign(id=campaign_id,project_id=project,chapter_id=chapter.id,request_key='race',
             body_hash='test',scene_ids=[scene['id']],kind='review',job_id=run_id,status='paused_provider',cursor=0,
-            config_snapshot={'campaign_workflow_mode':mode}))
+            config_snapshot={'campaign_workflow_mode':mode,'book_routing':routing}))
     ready=Barrier(2,timeout=10)
     def resume(kind):
         with postgres() as db:

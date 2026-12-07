@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Literal
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, UniqueConstraint, select
+from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, UniqueConstraint, select, text
 from sqlalchemy.orm import Mapped, Session, mapped_column
 from .db import Base, get_db
 from .literature import Scene, book, now, project, uid
@@ -95,6 +95,71 @@ def chapter(db, project_id, chapter_id):
     if obj is None or obj.project_id != project_id:
         raise HTTPException(404, "Глава не найдена")
     return obj
+
+
+def _lock_campaign_configuration(db):
+    """Never wait for configuration after locking campaign/project rows."""
+    if db.get_bind().dialect.name == 'postgresql' and not db.scalar(
+        text('SELECT pg_try_advisory_xact_lock(:key)'), {'key': 18695673560544068}
+    ):
+        raise HTTPException(409, 'Настройки моделей изменяются; повторите позже')
+
+
+def _campaign_route_snapshot(db, project_id, book_id):
+    """Capture the effective book route and public credential generations."""
+    from . import providers
+    if any(isinstance(item,(providers.Profile,providers.Connection))
+           for collection in (db.dirty,db.new,db.deleted) for item in collection):
+        raise HTTPException(409,'Маршрут или подключение модели изменяются')
+    # SessionLocal may retain a clean but stale Profile object across commits.
+    # Refresh the currently selected revisions before effective() uses them;
+    # never silently fall back to an older row when a PostgreSQL lock is busy.
+    with db.no_autoflush:
+        for scope in ('workspace',project_id,'book:'+book_id):
+            profile_id=db.scalar(select(providers.Profile.id).where(providers.Profile.scope==scope)
+                                 .order_by(providers.Profile.id.desc()).limit(1))
+            if profile_id is None: continue
+            query=select(providers.Profile).where(providers.Profile.id==profile_id).execution_options(populate_existing=True)
+            if db.get_bind().dialect.name == 'postgresql': query=query.with_for_update(skip_locked=True)
+            if not db.scalar(query): raise HTTPException(409,'Маршрут моделей изменяется')
+    route=providers.effective(db,project_id,book_id)
+    bindings=route.get('bindings')
+    if not isinstance(bindings,dict):
+        raise HTTPException(409,'Маршрут моделей повреждён')
+    ids=set()
+    for binding in bindings.values():
+        if not isinstance(binding,dict) or not isinstance(binding.get('fallbacks',[]),list):
+            raise HTTPException(409,'Маршрут моделей повреждён')
+        for target in [binding,*binding.get('fallbacks',[])]:
+            if not isinstance(target,dict) or not isinstance(target.get('connection_id'),str):
+                raise HTTPException(409,'Маршрут моделей повреждён')
+            ids.add(target['connection_id'])
+    connections={}
+    for connection_id in sorted(ids):
+        query=select(providers.Connection).where(providers.Connection.id==connection_id).execution_options(populate_existing=True)
+        if db.get_bind().dialect.name == 'postgresql': query=query.with_for_update(skip_locked=True)
+        connection=db.scalar(query)
+        if not connection:
+            raise HTTPException(409,'Подключение модели недоступно или изменяется')
+        # An environment key can be changed outside the application without
+        # updating generation; do not pretend its identity is frozen.
+        if connection.managed:
+            raise HTTPException(409,'Для кампании используйте подключение с ключом, сохранённым в настройках')
+        connections[connection_id]={'provider':connection.provider,'generation':connection.generation,
+                                    'enabled':connection.enabled,'managed':connection.managed}
+    return {'method':'campaign-book-routing-v1','book_id':book_id,
+            'route':{key:route.get(key) for key in ('version','preset','sources','bindings')},
+            'connections':connections}
+
+
+def _require_campaign_route(db, obj):
+    frozen=obj.config_snapshot.get('book_routing') if isinstance(obj.config_snapshot,dict) else None
+    if not isinstance(frozen,dict) or frozen.get('method')!='campaign-book-routing-v1':
+        raise HTTPException(409,'У кампании нет снимка настроек книги; создайте новую кампанию')
+    _lock_campaign_configuration(db)
+    book_id=chapter(db,obj.project_id,obj.chapter_id).book_id
+    if frozen!=_campaign_route_snapshot(db,obj.project_id,book_id):
+        raise HTTPException(409,'Маршрут книги или подключение модели изменились; создайте новую кампанию')
 
 
 def chapter_json(db, obj):
@@ -593,8 +658,11 @@ def create_campaign(
     from .settings import snapshot
     from .providers import effective
 
+    _lock_campaign_configuration(db)
     config = snapshot(db)
-    config["routing"] = effective(db, body.project_id)
+    book_id=chapter(db,body.project_id,body.chapter_id).book_id
+    config["routing"] = effective(db, body.project_id, book_id)
+    config['book_routing'] = _campaign_route_snapshot(db,body.project_id,book_id)
     if body.workflow_mode is not None:
         config["campaign_workflow_mode"] = body.workflow_mode
     if body.workflow_mode == "batch_draft":
@@ -678,6 +746,7 @@ def campaign_action(
     if action == "pause" and obj.status in ("queued", "running"):
         obj.status = "pause_requested" if obj.job_id else "paused_user"
     elif action == "resume" and obj.status in ("paused_user", "paused_provider", "paused_review"):
+        _require_campaign_route(db,obj)
         if obj.config_snapshot.get("campaign_workflow_mode") == "batch_draft" and not BATCH_DRAFT_AVAILABLE:
             raise HTTPException(409, "Пакетный режим отключён до проверки безопасности")
         if obj.config_snapshot.get("campaign_workflow_mode") == "batch_draft" and obj.job_id:
@@ -1197,8 +1266,18 @@ def tick_campaigns(db: Session):
             from .settings import snapshot
             from .providers import effective
 
+            try:
+                _require_campaign_route(db,obj)
+            except HTTPException as exc:
+                if str(exc.detail) == 'Настройки моделей изменяются; повторите позже':
+                    obj.reason = str(exc.detail)
+                else:
+                    obj.status = 'paused_stale'
+                    obj.reason = str(exc.detail)
+                db.commit()
+                continue
             current = snapshot(db)
-            current["routing"] = effective(db, obj.project_id)
+            current["routing"] = effective(db, obj.project_id, chapter(db,obj.project_id,obj.chapter_id).book_id)
             if any(
                 current[k]["version"] != obj.config_snapshot.get(k, {}).get("version")
                 for k in ("policies", "limits", "prompts", "routing")
