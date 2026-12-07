@@ -165,6 +165,62 @@ def test_review_resume_options_are_owner_scoped_read_only_and_only_candidates(si
         assert len(s.scalars(select(jobs.Run.id)).all())==1
 
 
+def test_literary_resume_options_are_advisory_read_only_and_reject_unknown(site,monkeypatch):
+    from sqlalchemy import event
+    from bookfactory import lqe_resume_link, scene_initial_provenance, scene_pipeline_intent, scene_pipeline_preflight, scene_stage_evidence, scene_writer_provenance, specialist_source_guard
+    client,mailbox,factory=site
+    assert client.get(P+'/jobs/missing/resume-options').status_code==401
+    login(client,mailbox)
+    project=client.post(P+'/projects',json={'title':'Проект'}).json()['id']
+    book=client.post(P+f'/projects/{project}/books',json={'title':'Книга'}).json()['id']
+    scene=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Сцена','text':'Текст.'}).json()['id']
+    seq=list(scene_initial_provenance.SEQUENCE)
+    steps=[{'role':role,'stage_index':index,'status':'succeeded'} for index,role in enumerate(seq[:5])]
+    with factory.begin() as s:
+        run=jobs.Run(id='lqe-origin',project_id=project,scene_id=scene,kind='write',body_hash='a'*64,
+            status='paused_user',stage=5,source={'branch_id':None},routing={'sequence':seq,
+                'bindings':{r:{'provider':'ollama','model':r} for r in seq[1:]}},steps=steps)
+        s.add(run);s.flush()
+        s.add(scene_pipeline_intent.ScenePipelineIntent(project_id=project,run_id=run.id,intent={},intent_hash='test'))
+        s.add(scene_pipeline_preflight.SceneLocalCheckpoint(project_id=project,run_id=run.id,stage_index=0,record={},record_hash='test'))
+        for fence,role in enumerate(seq[1:5],1):
+            for kind,data in [('start',{'role':role}),('receipt',{'response':{'transport':'test'}})]:
+                s.add(scene_stage_evidence.SceneStageEvidence(project_id=project,run_id=run.id,fence=fence,
+                    kind=kind,data=data,data_hash='test'))
+        s.add(scene_stage_evidence.SceneStageEvidence(project_id=project,run_id=run.id,fence=4,
+            kind='quality_result',data={'method':'scene-quality-result-v1'},data_hash='test'))
+    for module in (scene_resume,lqe_resume_link,scene_stage_evidence,scene_writer_provenance):
+        monkeypatch.setattr(module,'ENABLED',True)
+    # Test-only identity shim: fabricated test rows are never provider proof.
+    monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:receipt.get('transport')=='test')
+    monkeypatch.setattr(lqe_resume_link,'storage_installed',lambda _db:True)
+    monkeypatch.setattr(specialist_source_guard,'installed',lambda _db:True)
+    monkeypatch.setattr(jobs,'start',lambda *_a,**_k:pytest.fail('GET must not start a run'))
+    monkeypatch.setattr(jobs,'call',lambda *_a,**_k:pytest.fail('GET must not call a model'))
+    writes=[]; engine=factory.kw['bind']
+    def observe(_conn,_cursor,statement,_parameters,_context,_executemany):
+        # Authentication refreshes its own session timestamp on normal HTTP GET.
+        normalized=statement.lstrip().upper()
+        if normalized.split(None,1)[0] in {'INSERT','UPDATE','DELETE'} and not normalized.startswith('UPDATE LOGIN_CREDENTIALS SET TOUCHED='):
+            writes.append(statement)
+    event.listen(engine,'before_cursor_execute',observe)
+    try: response=client.get(P+'/jobs/lqe-origin/resume-options')
+    finally: event.remove(engine,'before_cursor_execute',observe)
+    assert response.status_code==200,response.text
+    body=response.json(); assert body['method']=='lqe-resume-options-v1' and body['executable_graph'] is False
+    assert len(body['options'])==1 and body['options'][0]['stage_index']==5 and body['options'][0]['candidate']
+    assert not writes
+    # An advisory candidate is not authority, and POST still enforces CSRF.
+    response=client.post(P+'/jobs/lqe-origin/resume-from/5',headers={'X-CSRF-Token':'invalid','Idempotency-Key':'a'})
+    assert response.status_code==403
+    with factory.begin() as s:
+        s.add(scene_stage_evidence.SceneStageEvidence(project_id=project,run_id='lqe-origin',fence=5,
+            kind='wire',data={},data_hash='test'))
+    response=client.get(P+'/jobs/lqe-origin/resume-options')
+    assert not response.json()['options'][0]['candidate']
+    assert 'неизвестная' in response.json()['options'][0]['reason']
+
+
 def test_resume_migration_prevents_modification_and_downgrade(site,monkeypatch):
     import importlib.util
     from pathlib import Path

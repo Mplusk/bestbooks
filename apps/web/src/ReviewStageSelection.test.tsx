@@ -3,13 +3,14 @@ import {afterEach,expect,it,vi} from 'vitest';
 import {cleanup,fireEvent,render,screen,within} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
 import {ReviewStageSelection} from './ReviewStageSelection';
+import {setCsrf} from './api';
 
 const options=()=>({method:'review-resume-options-v1',run_id:'old',executable_graph:false,
   options:['extractor','continuity_reviewer','style_reviewer','final_validate'].map((role,stage_index)=>({
     stage_index,role,candidate:stage_index<2,completed_result_recorded:true,reason:'Сервер проверит зависимости.'}))});
 const show=()=>render(<MemoryRouter><ReviewStageSelection runId="old"/></MemoryRouter>);
-const open=()=>fireEvent.click(screen.getByText('Выбрать этап завершённой проверки'));
-afterEach(()=>{cleanup();sessionStorage.clear();vi.restoreAllMocks();vi.unstubAllGlobals();});
+const open=()=>fireEvent.click(screen.getByText('Выбрать этап продолжения'));
+afterEach(()=>{cleanup();sessionStorage.clear();setCsrf('');vi.restoreAllMocks();vi.unstubAllGlobals();});
 
 it('selects only a supported stage and links the resulting task',async()=>{
   vi.spyOn(crypto,'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000001');
@@ -43,6 +44,22 @@ it('holds other stages and retries the same key after a lost response and confli
   expect(keys).toHaveLength(3);expect(new Set(keys).size).toBe(1);expect(keys[0]).toBeTruthy();
 });
 
+it.each([408,429])('keeps the original key after uncertain HTTP %s',async(status)=>{
+  vi.spyOn(crypto,'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000001');
+  let posts=0;const keys:string[]=[];
+  vi.stubGlobal('fetch',vi.fn(async (url:string,init?:RequestInit)=>{
+    if(url.endsWith('/resume-options'))return Response.json(literary());
+    keys.push(new Headers(init?.headers).get('Idempotency-Key')||'');
+    return ++posts===1 ? Response.json({detail:'Проверяем исход'},{status})
+      : Response.json({id:'new',retry_of:'old',kind:'write'});
+  }));
+  show();open();const node=(await screen.findAllByRole('listitem'))[0];
+  fireEvent.click(within(node).getByRole('button',{name:'Начать с этого этапа'}));
+  fireEvent.click(await screen.findByRole('button',{name:'Проверить отправку с прежним ключом'}));
+  await screen.findByRole('link',{name:'Открыть созданную задачу'});
+  expect(keys).toHaveLength(2);expect(keys[0]).toBeTruthy();expect(keys[1]).toBe(keys[0]);
+});
+
 it('never offers an action for malformed or untrusted options',async()=>{
   const bad=options();bad.options[1].role='other';
   vi.stubGlobal('fetch',vi.fn(async()=>Response.json(bad)));show();open();
@@ -59,4 +76,66 @@ it('can resolve a saved unknown response even when the options endpoint is unava
   fireEvent.click(await screen.findByRole('button',{name:'Проверить отправку с прежним ключом'}));
   await screen.findByRole('link',{name:'Открыть созданную задачу'});
   expect(fetcher.mock.calls[1][0]).toBe('/api/v1/jobs/old/resume-from/2');
+});
+
+const literary=()=>({method:'lqe-resume-options-v1',run_id:'old',executable_graph:false,
+  options:[{stage_index:5,role:'quality_verifier',candidate:true,completed_result_recorded:true,
+    reason:'Предварительно: сервер проверит зависимости.'}]});
+
+it('offers only independent LQE and uses CSRF with a write continuation',async()=>{
+  setCsrf('csrf-test');
+  vi.spyOn(crypto,'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000001');
+  const fetcher=vi.fn(async (url:string,_init?:RequestInit)=>Response.json(url.endsWith('/resume-options')?literary():{id:'new',retry_of:'old',kind:'write'}));
+  vi.stubGlobal('fetch',fetcher);show();open();
+  const nodes=await screen.findAllByRole('listitem');expect(nodes).toHaveLength(1);
+  expect(nodes[0].textContent).toContain('Независимая литературная проверка');
+  fireEvent.click(within(nodes[0]).getByRole('button',{name:'Начать с этого этапа'}));
+  await screen.findByRole('link',{name:'Открыть созданную задачу'});
+  expect(fetcher.mock.calls[1][0]).toBe('/api/v1/jobs/old/resume-from/5');
+  expect(new Headers(fetcher.mock.calls[1][1]?.headers).get('X-CSRF-Token')).toBe('csrf-test');
+});
+
+it('recovers LQE with the same key even after the advisory list becomes unavailable',async()=>{
+  sessionStorage.setItem('bookfactory.review-stage-selection.v1:old',JSON.stringify({
+    stage:5,key:'00000000-0000-4000-8000-000000000001',taskId:null}));
+  const fetcher=vi.fn(async (url:string,_init?:RequestInit)=>url.endsWith('/resume-options')
+    ? Response.json({detail:'unavailable'},{status:503}) : Response.json({id:'new',retry_of:'old',kind:'write'}));
+  vi.stubGlobal('fetch',fetcher);show();open();
+  fireEvent.click(await screen.findByRole('button',{name:'Проверить отправку с прежним ключом'}));
+  await screen.findByRole('link',{name:'Открыть созданную задачу'});
+  expect(fetcher.mock.calls[1][0]).toBe('/api/v1/jobs/old/resume-from/5');
+  expect(new Headers(fetcher.mock.calls[1][1]?.headers).get('Idempotency-Key')).toBe('00000000-0000-4000-8000-000000000001');
+});
+
+it('can recover while advisory loading is still pending',async()=>{
+  sessionStorage.setItem('bookfactory.review-stage-selection.v1:old',JSON.stringify({
+    stage:5,key:'00000000-0000-4000-8000-000000000001',taskId:null}));
+  const pending=new Promise<Response>(()=>{});
+  const fetcher=vi.fn((url:string)=>url.endsWith('/resume-options') ? pending
+    : Promise.resolve(Response.json({id:'new',retry_of:'old',kind:'write'})));
+  vi.stubGlobal('fetch',fetcher);show();open();
+  fireEvent.click(await screen.findByRole('button',{name:'Проверить отправку с прежним ключом'}));
+  await screen.findByRole('link',{name:'Открыть созданную задачу'});
+});
+
+it('keeps recovery available when a changed advisory response omits the pending stage',async()=>{
+  sessionStorage.setItem('bookfactory.review-stage-selection.v1:old',JSON.stringify({
+    stage:5,key:'00000000-0000-4000-8000-000000000001',taskId:null}));
+  const fetcher=vi.fn(async (url:string)=>url.endsWith('/resume-options') ? Response.json(options())
+    : Response.json({id:'new',retry_of:'old',kind:'write'}));
+  vi.stubGlobal('fetch',fetcher);show();open();await screen.findAllByRole('listitem');
+  fireEvent.click(screen.getByRole('button',{name:'Проверить отправку с прежним ключом'}));
+  await screen.findByRole('link',{name:'Открыть созданную задачу'});
+  expect(fetcher.mock.calls[1][0]).toBe('/api/v1/jobs/old/resume-from/5');
+});
+
+it('does not send an unavailable LQE stage or accept unsupported LQE stages',async()=>{
+  const value=literary();value.options[0].candidate=false;
+  const fetcher=vi.fn(async()=>Response.json(value));vi.stubGlobal('fetch',fetcher);show();open();
+  const nodes=await screen.findAllByRole('listitem');
+  expect(within(nodes[0]).queryByRole('button')).toBeNull();
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  cleanup();value.options[0].stage_index=4;show();open();
+  expect((await screen.findByRole('alert')).textContent).toContain('Не удалось проверить');
+  expect(screen.queryByRole('button',{name:'Начать с этого этапа'})).toBeNull();
 });
