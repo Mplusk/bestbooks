@@ -1,5 +1,6 @@
 """Fail-closed readiness and exclusive source fence for batch disclosure."""
 import importlib.util
+import re
 from pathlib import Path
 from sqlalchemy import text
 
@@ -30,6 +31,32 @@ def installed(db):
         if any(not isinstance(body,str) or body.strip()!=bodies[name] or cfg!=['search_path=pg_catalog'] or sec
                for name,body,cfg,sec in rows):
             return False
+        # A disclosure proof is only trustworthy while its original intent,
+        # results, wire receipts and operator releases remain append-only.
+        old_definitions=(
+            ('0067_batch_disclosure_intents.py','protect_batch_disclosure_intent','batch_disclosure_intent_immutable','batch_disclosure_intents'),
+            ('0069_batch_disclosure_results.py','protect_batch_disclosure_result','batch_disclosure_result_immutable','batch_disclosure_results'),
+            ('0070_batch_disclosure_dispatch.py','protect_batch_disclosure_wire','batch_disclosure_wire_immutable','batch_disclosure_wires'),
+            ('0071_batch_disclosure_releases.py','protect_batch_disclosure_release','batch_disclosure_release_immutable','batch_disclosure_releases'),
+        )
+        old_expected={}
+        for filename,function,trigger,table in old_definitions:
+            content=(path.parent/filename).read_text(encoding='utf-8')
+            match=re.search(re.escape(function)+r'\(\) RETURNS trigger AS \$\$(.*?)\$\$',content,re.DOTALL)
+            if not match: return False
+            old_expected[trigger]=(table,function,match.group(1).strip())
+        old_rows=db.execute(text('''SELECT c.relname,t.tgname,p.proname,p.prosrc,t.tgtype,t.tgargs,p.prosecdef,p.proconfig
+            FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
+            JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid
+            JOIN pg_catalog.pg_namespace pn ON pn.oid=p.pronamespace
+            WHERE n.nspname=current_schema() AND pn.nspname=current_schema() AND NOT t.tgisinternal
+              AND t.tgenabled IN ('O','A') AND t.tgqual IS NULL AND p.pronargs=0
+              AND t.tgname IN ('batch_disclosure_intent_immutable','batch_disclosure_result_immutable',
+                               'batch_disclosure_wire_immutable','batch_disclosure_release_immutable')''')).all()
+        if len(old_rows)!=len(old_expected): return False
+        for table,trigger,function,body,event,args,security,config in old_rows:
+            if (trigger not in old_expected or (table,function,body.strip())!=old_expected[trigger]
+                or event!=27 or bytes(args)!=b'' or security or config is not None): return False
         guards = db.execute(text('''SELECT c.relname,t.tgname,p.proname,t.tgargs
             FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
             JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
