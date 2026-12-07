@@ -14,6 +14,15 @@ def test_guard_manifest_matches_versioned_migration():
     assert all(tuple(migration._arguments(table))==guard.arguments(table) for table in guard.GUARD_TABLES)
 
 
+def test_runtime_image_contains_all_verified_migration_bodies():
+    # Docker's test image inherits the runtime image, so CI exercises the same
+    # files that an API or worker needs before permitting network dispatch.
+    bodies=guard.expected_function_bodies('public')
+    assert set(bodies)=={'semantic_source_write_guard','protect_semantic_pair_frozen_input',
+                         'protect_semantic_pair_release'}
+    assert all(body.strip() for body in bodies.values())
+
+
 def test_runtime_guard_fails_closed_on_missing_or_altered_trigger():
     class Rows:
         def __init__(self,rows): self.rows=rows
@@ -115,6 +124,21 @@ def test_runtime_guard_rejects_old_schema_before_dispatch(postgres,monkeypatch):
         conn=db.connection()
         conn.exec_driver_sql('CREATE TRIGGER semantic_pair_release_immutable BEFORE UPDATE OR DELETE ON semantic_pair_releases FOR EACH ROW EXECUTE FUNCTION protect_semantic_pair_release()')
         assert guard.installed(db) is True
+        schema=conn.exec_driver_sql('SELECT current_schema()').scalar_one()
+        quoted=conn.dialect.identifier_preparer.quote_schema(schema)
+    bodies=guard.expected_function_bodies(quoted)
+    for function in ('protect_semantic_pair_frozen_input','protect_semantic_pair_release'):
+        with postgres.begin() as db:
+            conn=db.connection()
+            conn.exec_driver_sql(f'CREATE OR REPLACE FUNCTION {quoted}.{function}() RETURNS trigger AS $$ BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql')
+            assert guard.installed(db) is False
+        assert client.post(route+'/semantic-pair',headers={'Idempotency-Key':'fake-'+function},json=body).status_code==409
+        with postgres.begin() as db:
+            conn=db.connection()
+            conn.exec_driver_sql(f'CREATE OR REPLACE FUNCTION {quoted}.{function}() RETURNS trigger AS $body${bodies[function]}$body$ LANGUAGE plpgsql')
+            assert guard.installed(db) is True
+    with postgres.begin() as db:
+        conn=db.connection()
         schema=conn.exec_driver_sql('SELECT current_schema()').scalar_one()
         quoted=conn.dialect.identifier_preparer.quote_schema(schema)
         conn.exec_driver_sql(f'CREATE OR REPLACE FUNCTION {quoted}.semantic_source_write_guard() RETURNS trigger AS $$ BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql SET search_path = pg_catalog')
