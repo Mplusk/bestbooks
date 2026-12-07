@@ -56,8 +56,17 @@ def verify(value,project_id,revisions,history,reports=None):
         local_revision=revisions.get(snapshot['steps'][index].get('revision_id'))
         if len(matches)!=1 or not local_revision: raise ValueError('Не найдена локальная проверка')
         portable_scene_preflight.verify(matches[0],project_id,local_revision)
-    if stage==18 and any(item.get('record',{}).get('stage_index')==18 for item in preflights):
-        raise ValueError('Не доказан порядок локальной проверки относительно решения')
+    if stage==18:
+        later=[item for item in preflights if item.get('record',{}).get('stage_index')==18]
+        if len(later)>1: raise ValueError('Найдены повторные локальные проверки')
+        if later:
+            point=later[0].get('checkpoint',{})
+            expected={'method':'scene-local-preflight-inplace-v1','id':value['id'],
+                      'snapshot_hash':value['snapshot_hash'],'fence':value['fence']}
+            if (not isinstance(point,dict) or point.get('resume_ref')!=expected
+                or later[0]['record'].get('source_snapshot')!=source):
+                raise ValueError('Не доказан порядок локальной проверки относительно решения')
+            portable_scene_preflight.verify(later[0],project_id,revision)
     # These reports belong to the first reviewed candidate, which can differ
     # from the current source after the second original comparison.
     first_continuity=group(11,'continuity_reviewer'); first_style=group(12,'style_reviewer')

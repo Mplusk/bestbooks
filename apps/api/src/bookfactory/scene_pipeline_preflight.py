@@ -14,6 +14,8 @@ from .archive_evidence import check_sensitive
 
 METHOD = 'scene-local-preflight-v1'
 ROLE = 'scene_local_preflight'
+RESUME_ENVELOPE = 'scene-local-resume-checkpoint-v2'
+RESUME_LINK = 'scene-local-preflight-inplace-v1'
 
 
 class SceneLocalCheckpoint(Base):
@@ -33,21 +35,58 @@ def _immutable(*_args):
     raise ValueError('Local scene checkpoint is immutable')
 
 
-def checkpoint(db,run,record):
+def resume_reference(decision, run, record):
+    """Bind only a validated stage-18 decision to this exact local source."""
+    from .inplace_resume import InplaceResumeDecision
+    if (not isinstance(decision, InplaceResumeDecision) or not decision.id
+        or decision.project_id != run.project_id or decision.run_id != run.id
+        or decision.stage != 18 or run.stage != 18 or record.get('stage_index') != 18
+        or type(decision.fence) is not int or decision.fence < 0
+        or not isinstance(decision.snapshot, dict)
+        or decision.snapshot.get('stage') != 18 or decision.snapshot.get('fence') != decision.fence
+        or decision.snapshot.get('run_id') != run.id or decision.snapshot.get('project_id') != run.project_id
+        or decision.snapshot.get('source') != record.get('source_snapshot')
+        or decision.snapshot.get('source_hash') != record.get('source_manifest_hash')
+        or literature.manifest_hash(decision.snapshot) != decision.snapshot_hash):
+        raise ValueError('Invalid local continuation decision')
+    return {'method':RESUME_LINK,'id':decision.id,'snapshot_hash':decision.snapshot_hash,'fence':decision.fence}
+
+
+def valid_resume_envelope(envelope, record):
+    if not isinstance(envelope,dict) or set(envelope)!={'method','record','resume_ref'}:
+        return False
+    ref=envelope.get('resume_ref')
+    return bool(envelope.get('method')==RESUME_ENVELOPE and envelope.get('record')==record
+        and record.get('stage_index')==18 and isinstance(ref,dict)
+        and set(ref)=={'method','id','snapshot_hash','fence'} and ref.get('method')==RESUME_LINK
+        and isinstance(ref.get('id'),str) and ref['id']
+        and isinstance(ref.get('snapshot_hash'),str) and re.fullmatch('[0-9a-f]{64}',ref['snapshot_hash'])
+        and type(ref.get('fence')) is int and ref['fence']>=0)
+
+
+def checkpoint(db,run,record,resume_decision=None):
     """Persist the complete local result in the Run transaction, once."""
     from .archive_evidence import check_sensitive
     if not isinstance(record,dict) or record.get('stage_index')!=run.stage:
         raise ValueError('Invalid local checkpoint stage')
-    check_sensitive(record)
+    stored=record
+    if resume_decision is not None:
+        from .inplace_resume import InplaceResumeDecision
+        persisted=db.get(InplaceResumeDecision,resume_decision.id)
+        if persisted is not resume_decision:
+            raise ValueError('Local continuation decision is not persisted')
+        ref=resume_reference(persisted,run,record)
+        stored={'method':RESUME_ENVELOPE,'record':copy.deepcopy(record),'resume_ref':ref}
+    check_sensitive(stored)
     existing=db.scalar(select(SceneLocalCheckpoint).where(SceneLocalCheckpoint.run_id==run.id,
                         SceneLocalCheckpoint.stage_index==run.stage))
     if existing is not None:
-        if (existing.project_id!=run.project_id or existing.record!=record
-            or existing.record_hash!=literature.manifest_hash(record)):
+        if (existing.project_id!=run.project_id or existing.record!=stored
+            or existing.record_hash!=literature.manifest_hash(stored)):
             raise ValueError('Local checkpoint already belongs to a different result')
         return existing
     row=SceneLocalCheckpoint(project_id=run.project_id,run_id=run.id,stage_index=run.stage,
-                             record=copy.deepcopy(record),record_hash=literature.manifest_hash(record))
+                             record=copy.deepcopy(stored),record_hash=literature.manifest_hash(stored))
     db.add(row); db.flush()
     return row
 
@@ -57,8 +96,20 @@ def checkpoint_matches(db,run,record):
     if type(index) is not int: return False
     rows=db.scalars(select(SceneLocalCheckpoint).where(SceneLocalCheckpoint.run_id==run.id,
         SceneLocalCheckpoint.stage_index==index)).all()
-    return bool(len(rows)==1 and rows[0].project_id==run.project_id and rows[0].record==record
-                and rows[0].record_hash==literature.manifest_hash(record))
+    if len(rows)!=1 or rows[0].project_id!=run.project_id: return False
+    stored=rows[0].record
+    if rows[0].record_hash!=literature.manifest_hash(stored): return False
+    if stored==record: return True
+    if not valid_resume_envelope(stored,record): return False
+    from .inplace_resume import InplaceResumeDecision
+    decision=db.get(InplaceResumeDecision,stored['resume_ref']['id'])
+    try:
+        # The Run may have advanced since the immutable local checkpoint.
+        from types import SimpleNamespace
+        at_stage=SimpleNamespace(project_id=run.project_id,id=run.id,stage=index)
+        return decision is not None and resume_reference(decision,at_stage,record)==stored['resume_ref']
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return False
 
 
 class BusySource(Exception):
@@ -162,12 +213,14 @@ def verified_for_automatic_acceptance(db, run, record):
         return False
 
 
-def run_local(db, run):
+def run_local(db, run, resume_decision=None):
     """Complete one local node atomically while the Run is locked."""
     from . import jobs
     try:
         from . import scene_stage_evidence
         method=run.routing.get('local_checkpoint_method')
+        if resume_decision is not None and method!='scene-local-checkpoint-v1':
+            raise ValueError('Local continuation requires immutable checkpoint')
         if method is not None and (method!='scene-local-checkpoint-v1' or not scene_stage_evidence.ENABLED):
             raise ValueError('Local checkpoint disabled or unknown')
         with _guarded_source(db,run) as source:
@@ -186,7 +239,7 @@ def run_local(db, run):
     if method=='scene-local-checkpoint-v1':
         try:
             with db.begin_nested():
-                checkpoint(db,run,record)
+                checkpoint(db,run,record,resume_decision=resume_decision)
         except (SQLAlchemyError,ValueError,TypeError,KeyError,AttributeError):
             run.status,run.error,run.lease='paused_stale','Не удалось подтвердить контрольную точку локальной проверки',0
             jobs.log(db,run); return

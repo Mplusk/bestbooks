@@ -3626,6 +3626,17 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                         and isinstance(h.data['archived_scene_preflight'].get('checkpoint'),dict)
                         and h.data['archived_scene_preflight']['checkpoint'].get('id')==checkpoint_id]
                 if len(owners)!=1: raise ValueError('Повторная контрольная точка локального этапа')
+                ref=bundle['checkpoint'].get('resume_ref')
+                if ref is not None:
+                    decisions=[h.data.get('archived_scene_inplace_resume') for h in data.history
+                        if h.kind=='scene_inplace_resume' and isinstance(h.data.get('archived_scene_inplace_resume'),dict)
+                        and h.data['archived_scene_inplace_resume'].get('id')==ref['id']]
+                    if (len(decisions)!=1 or decisions[0].get('run_id')!=bundle['run_id']
+                        or decisions[0].get('stage')!=record.get('stage_index')
+                        or decisions[0].get('fence')!=ref['fence']
+                        or decisions[0].get('snapshot_hash')!=ref['snapshot_hash']
+                        or decisions[0].get('snapshot',{}).get('source')!=record.get('source_snapshot')):
+                        raise ValueError('Не найдено решение о продолжении локальной проверки')
             initial=intents[0].get('intent',{}).get('initial_source')
             if record.get('source_snapshot') != initial:
                 # A preflight for a generated revision must be tied to the
