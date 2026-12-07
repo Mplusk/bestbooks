@@ -4,6 +4,8 @@ No provider request is made; any transport evidence in other tests is marked tes
 """
 import os
 import json
+import io
+import zipfile
 import pytest
 from sqlalchemy import select
 from bookfactory import jobs, literature, providers, scene_branch_contract
@@ -15,8 +17,8 @@ from test_style_confirmation_journal_postgres import install
 
 
 @pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'), reason='PostgreSQL required')
-@pytest.mark.parametrize('extra', [False, True])
-def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, monkeypatch, extra):
+@pytest.mark.parametrize('scenario', ['complete', 'extra', 'cancel'])
+def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, monkeypatch, tmp_path, scenario):
     client, factory, project, _, old_id, _ = trace_job
     install(factory, monkeypatch)
     for module in (scene_branch_contract, scene_stage_evidence, scene_writer_provenance,
@@ -57,7 +59,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         roles = {'writer': 'glm-5.3', 'extractor': 'glm-5.3-flash',
                  'continuity_reviewer': 'deepseek-v4-pro', 'style_reviewer': 'glm-5.3',
                  'literary_critic': 'kimi-k3.1-pro'}
-        if extra:
+        if scenario == 'extra':
             roles['plot_expert'] = 'extra-expert'
         db.add(providers.Profile(scope='book:' + book, preset='custom',
             bindings={role: {'connection_id': connection_id, 'model': model} for role, model in roles.items()}))
@@ -76,10 +78,18 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
     monkeypatch.setattr(providers, 'get_binding', binding)
     response = client.post(P + '/jobs', json={'project_id': project, 'scene_id': scene,
         'kind': 'write', 'branch_id': branch_id, 'scene_pipeline': 'local-preflight-v1'})
-    if extra:
+    if scenario == 'extra':
         assert response.status_code == 409 and 'Экспертные проходы' in response.text, response.text
         return
     assert response.status_code == 202, response.text
+    if scenario == 'cancel':
+        run_id = response.json()['id']
+        assert client.post(P + f'/jobs/{run_id}/cancel').json()['status'] == 'cancelled'
+        monkeypatch.setattr(jobs, 'adapter', lambda *_: pytest.fail('A cancelled task called a provider'))
+        jobs.execute.run(run_id)
+        with factory() as db:
+            assert db.get(jobs.Run, run_id).status == 'cancelled'
+        return
     with factory() as db:
         run = db.get(jobs.Run, response.json()['id'])
         assert run.routing['bindings']['quality']['model'] == 'kimi-k3.1-pro'
@@ -154,3 +164,19 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         assert next(row for row in rows if row.kind == 'raw').data['transport'] == 'test'
         assert db.get(jobs.Run, run_id).status == 'paused_review'
     assert calls.count('kimi-k3.1-pro') == 1
+    archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
+    assert archive.status_code == 200, archive.text
+    from test_restore_original_ids import client_for, post_archive
+    restored, engine = client_for(tmp_path / 'branch-api-archive.db')
+    try:
+        result = post_archive(restored, archive.content)
+        assert result.status_code == 201, result.text
+        exported = restored.get(P + f'/projects/{project}/archive-export?include_evidence=true')
+        assert exported.status_code == 200, exported.text
+        with zipfile.ZipFile(io.BytesIO(exported.content)) as zipped:
+            payload = json.loads(zipped.read('project.json'))
+        assert any(row['kind'] == 'style_confirmation' for row in payload['history'])
+        with factory() as db:
+            assert db.get(literature.Scene, scene).accepted_revision_id is None
+    finally:
+        restored.close(); engine.dispose()
