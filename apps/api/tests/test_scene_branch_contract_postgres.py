@@ -1,11 +1,17 @@
 """Disposable PostgreSQL branch ancestry checks; no provider requests."""
 from uuid import uuid4
+import io
+import json
+import zipfile
 import pytest
 from bookfactory import jobs, literature, scene_branch_contract, scene_pipeline_intent, specialist_source_guard
 from bookfactory.branches import Branch, BranchHead
 from test_postgres_integration import postgres  # noqa:F401
 from test_semantic_source_guard_postgres import seed
 from test_style_confirmation_journal_postgres import install
+from test_private_workspace import P, site  # noqa:F401
+from test_job_model_trace import trace_job  # noqa:F401
+from test_restore_original_ids import client_for, post_archive
 
 
 def test_branch_snapshot_tracks_ancestry_parent_and_current_head(postgres,monkeypatch):
@@ -61,3 +67,45 @@ def test_branch_snapshot_tracks_ancestry_parent_and_current_head(postgres,monkey
         head.draft_revision_id=root_id; db.flush()
         head=db.get(BranchHead,(branch_id,scene_id)); head.accepted_revision_id=draft_id; db.flush()
         assert not scene_branch_contract.current(db,db.get(jobs.Run,run_id),saved)
+
+
+@pytest.mark.skipif(not __import__('os').getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')
+def test_branch_intent_http_archive_is_inert_and_preserves_ancestry(trace_job,monkeypatch,tmp_path):
+    client,factory,project,_,old_id,_=trace_job
+    install(factory,monkeypatch)
+    monkeypatch.setattr(specialist_source_guard,'ENABLED',True)
+    with factory.begin() as db:
+        old=db.get(jobs.Run,old_id); scene=db.get(literature.Scene,old.scene_id)
+        parent=db.query(Branch).filter_by(project_id=project,is_main=True).one()
+        heads=db.query(BranchHead).filter_by(branch_id=parent.id).all()
+        snapshot={h.scene_id:{'draft_revision_id':h.draft_revision_id,'accepted_revision_id':h.accepted_revision_id}
+                  for h in heads}
+        branch=Branch(id=str(uuid4()),project_id=project,title='synthetic',is_main=False,parent_id=parent.id,
+                      parent_snapshot=snapshot,canon_head_id=parent.canon_head_id)
+        db.add(branch); db.flush()
+        db.add(BranchHead(branch_id=branch.id,scene_id=scene.id,draft_revision_id=scene.revision_id,
+                          accepted_revision_id=scene.accepted_revision_id)); db.flush()
+        source=jobs.scene_context(db,project,scene.id,branch.id)
+        routing={'scene_pipeline':scene_pipeline_intent.METHOD,'scene_branch_pipeline':scene_branch_contract.METHOD,
+                 'sequence':[],'bindings':{},'configuration':{}}
+        run=jobs.Run(id=str(uuid4()),project_id=project,scene_id=scene.id,kind='review',body_hash='a'*64,
+                     status='paused_user',fence=0,stage=0,source=source,routing=routing,steps=[])
+        db.add(run); db.flush(); scene_pipeline_intent.attach(db,run); run_id=run.id; branch_id=branch.id
+    response=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+    assert response.status_code==200,response.text
+    with zipfile.ZipFile(io.BytesIO(response.content)) as zipped:
+        payload=json.loads(zipped.read('project.json'))
+    history=next(h['data']['archived_scene_pipeline_intent'] for h in payload['history']
+                 if h['kind']=='scene_pipeline_intent' and h['data']['archived_scene_pipeline_intent']['run_id']==run_id)
+    assert history['intent']['branch_ancestry']['branch_id']==branch_id
+    restored,engine=client_for(tmp_path/'branch-intent.db')
+    try:
+        result=post_archive(restored,response.content)
+        assert result.status_code==201,result.text
+        again=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+        assert again.status_code==200,again.text
+        from sqlalchemy.orm import Session
+        with Session(engine) as db:
+            assert db.get(jobs.Run,run_id) is None
+    finally:
+        restored.close(); engine.dispose()
