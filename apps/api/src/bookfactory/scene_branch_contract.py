@@ -28,12 +28,24 @@ def _chain(db,scene_id,start_id,ancestor_id):
     return result
 
 
-def capture(db,run):
+def capture(db,run,*,completing_fence_id=None):
     """Capture only a current child of main, with an unchanged parent snapshot."""
     source=run.source if run else None
+    if completing_fence_id is not None:
+        fence=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
+            specialist_source_guard.SpecialistSourceFence.id==completing_fence_id,
+            specialist_source_guard.SpecialistSourceFence.project_id==run.project_id,
+            specialist_source_guard.SpecialistSourceFence.run_id==run.id,
+            specialist_source_guard.SpecialistSourceFence.fence==run.fence,
+            specialist_source_guard.SpecialistSourceFence.status=='running')
+            .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        if (not fence or run.status not in ('running','pause_requested','cancel_requested')
+            or db.scalar(select(specialist_source_guard.SpecialistSourceFenceRelease.id).where(
+                specialist_source_guard.SpecialistSourceFenceRelease.fence_id==fence.id))):
+            raise ValueError('Не подтверждена защита вызова ветки')
     if (not isinstance(source,dict) or not source.get('branch_id') or not source.get('scene_revision_id')
         or source.get('project_id')!=run.project_id or source.get('scene_id')!=run.scene_id
-        or not specialist_source_guard.lock(db,run.project_id)):
+        or not specialist_source_guard.lock(db,run.project_id,completing_fence_id=completing_fence_id)):
         raise ValueError('Ветка или блокировка исходных данных недоступна')
     scene=db.get(literature.Scene,run.scene_id)
     if not scene or scene.project_id!=run.project_id:
@@ -63,14 +75,14 @@ def capture(db,run):
             'initial_ancestry':chain}
 
 
-def current(db,run,frozen):
+def current(db,run,frozen,*,completing_fence_id=None):
     """Require unchanged ancestry and a current descendant of the initial head."""
     try:
         if (not isinstance(frozen,dict) or frozen.get('method')!=METHOD
             or frozen.get('project_id')!=run.project_id or frozen.get('scene_id')!=run.scene_id
             or frozen.get('branch_id')!=run.source.get('branch_id')):
             return False
-        now=capture(db,run)
+        now=capture(db,run,completing_fence_id=completing_fence_id)
         if any(now.get(k)!=frozen.get(k) for k in ('project_id','scene_id','branch_id','parent_id','canon_head_id',
                                                    'parent_snapshot','accepted_revision_id')):
             return False

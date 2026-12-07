@@ -163,7 +163,27 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
         assert scene_pipeline_intent.valid(db,run)
         assert scene_pipeline_intent.valid_stage_cursor(run,run.routing)
         run_id=run.id; branch_id=branch.id; original=scene.revision_id
-    calls=[]
+    calls=[]; phases=[]
+    def trace_call(module,name):
+        original=getattr(module,name)
+        def traced(*args,**kwargs):
+            try:
+                result=original(*args,**kwargs)
+            except Exception as exc:
+                phases.append((name,type(exc).__name__,str(exc)))
+                raise
+            phases.append((name,'ok'))
+            return result
+        monkeypatch.setattr(module,name,traced)
+    for module,name in ((jobs,'call'),(specialist_source_guard,'complete'),(evidence,'receipt_in_transaction'),
+                        (literature,'save_ai_draft'),(evidence,'capture_writer_transition')):
+        trace_call(module,name)
+    original_current=scene_branch_contract.current
+    def checked_current(db,run,frozen,*,completing_fence_id=None):
+        if completing_fence_id is not None:
+            assert not original_current(db,run,frozen,completing_fence_id=str(uuid4()))
+        return original_current(db,run,frozen,completing_fence_id=completing_fence_id)
+    monkeypatch.setattr(scene_branch_contract,'current',checked_current)
     class Transport:
         attempt_log=[]
         def generate(self,model,family,prompt,payload,limit,schema,stream=False):
@@ -172,27 +192,62 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
     if fail_after_receipt:
-        monkeypatch.setattr(literature,'save_ai_draft',lambda *_a,**_k:(_ for _ in ()).throw(HTTPException(409,'synthetic failure')))
-    jobs.execute.run(run_id)
+        def fail_after_saved_receipt(*_a,**_k):
+            phases.append(('save_ai_draft','injected'))
+            raise HTTPException(409,'synthetic failure')
+        monkeypatch.setattr(literature,'save_ai_draft',fail_after_saved_receipt)
+    import sys
+    previous_trace=sys.gettrace()
+    def trace_exception(frame,event,arg):
+        if event=='exception' and frame.f_code.co_filename.endswith('jobs.py'):
+            kind,exc,_=arg
+            if isinstance(exc,Exception):
+                phases.append(('jobs-exception',frame.f_lineno,kind.__name__,str(exc)))
+        return trace_exception
+    sys.settrace(trace_exception)
+    try:
+        jobs.execute.run(run_id)
+    finally:
+        sys.settrace(previous_trace)
     with factory() as db:
         run=db.get(jobs.Run,run_id); head=db.get(BranchHead,(branch_id,scene_id))
         guard=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
             specialist_source_guard.SpecialistSourceFence.run_id==run_id))
         rows=db.scalars(select(evidence.SceneStageEvidence).where(evidence.SceneStageEvidence.run_id==run_id)).all()
         kinds={row.kind for row in rows}
+        assert run.status!='paused_stale',(run.error,calls,sorted(kinds),run.steps,phases)
         assert db.get(literature.Scene,scene_id).revision_id==original
         if fail_after_receipt:
-            assert run.status=='unknown_remote_outcome' and guard.status=='unknown_remote_outcome'
+            assert run.status=='unknown_remote_outcome' and guard.status=='unknown_remote_outcome',phases
+            assert ('receipt_in_transaction','ok') in phases and ('save_ai_draft','injected') in phases,phases
             assert head.draft_revision_id==original and 'receipt' not in kinds and 'transition' not in kinds
         else:
-            assert run.status=='queued' and run.stage==1 and guard.status=='completed'
+            assert run.status=='queued' and run.stage==1 and guard.status=='completed',(run.error,calls,sorted(kinds),phases)
             assert head.draft_revision_id!=original and {'wire','receipt','transition'}<=kinds
             assert next(row for row in rows if row.kind=='receipt').data['response']['transport']=='test'
     assert calls==['glm-5.3']
     jobs.execute.run(run_id) if fail_after_receipt else None
     assert calls==['glm-5.3']
+    from bookfactory import portable_scene_pipeline_intent,portable_scene_stage,portable_scene_preflight
+    for module,name in ((portable_scene_pipeline_intent,'capture'),(portable_scene_stage,'capture'),
+                        (portable_scene_preflight,'capture')):
+        trace_call(module,name)
+    import copy
+    original_capture=portable_scene_stage.capture
+    def capture_with_branch_tamper(rows,intent,revision,after_revision=None,editor_entry=None,
+                                   accepted_revision=None,*,verified_author=None):
+        bundle=original_capture(rows,intent,revision,after_revision,editor_entry,accepted_revision,
+                                verified_author=verified_author)
+        if any(e.get('kind')=='transition' for e in bundle['entries']):
+            damaged=copy.deepcopy(intent)
+            damaged['intent']['branch_ancestry']['branch_id']=str(uuid4())
+            with pytest.raises(ValueError):
+                portable_scene_stage.verify(bundle,damaged,revision,after_revision,editor_entry,
+                                            accepted_revision,verified_author=verified_author)
+        return bundle
+    monkeypatch.setattr(portable_scene_stage,'capture',capture_with_branch_tamper)
     archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
-    assert archive.status_code==200,archive.text
+    assert archive.status_code==200,(archive.text,phases)
     restored,engine=client_for(tmp_path/('failed.db' if fail_after_receipt else 'success.db'))
     try:
         response=post_archive(restored,archive.content)
