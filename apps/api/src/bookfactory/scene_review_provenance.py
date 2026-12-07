@@ -161,7 +161,7 @@ def _writer_quality_chain(db,run,source,stage_index,fence,*,require_current,qual
         if not isinstance(record,dict) or not isinstance(saved,dict): return False
         if style.data.get('method')=='scene-style-confirmed-result-v2':
             from .style_confirmation_apply import confirmed_current
-            if not require_current or not confirmed_current(db,run,style.data): return False
+            if not confirmed_current(db,run,style.data): return False
         if require_current:
             validation=db.get(literature.Validation,saved.get('id'))
             if (not validation or sum(s==record for s in run.steps)!=1
