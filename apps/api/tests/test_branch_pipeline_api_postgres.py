@@ -17,7 +17,7 @@ from test_style_confirmation_journal_postgres import install
 
 
 @pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'), reason='PostgreSQL required')
-@pytest.mark.parametrize('scenario', ['complete', 'extra', 'cancel'])
+@pytest.mark.parametrize('scenario', ['complete', 'extra', 'cancel', 'guided', 'semi_auto'])
 def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, monkeypatch, tmp_path, scenario):
     client, factory, project, _, old_id, _ = trace_job
     install(factory, monkeypatch)
@@ -28,6 +28,10 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         book = db.get(literature.Scene, db.get(jobs.Run, old_id).scene_id).book_id
     scene = client.post(P + f'/projects/{project}/books/{book}/scenes',
                         json={'title': 'Тестовая сцена', 'text': ''}).json()['id']
+    chapter = client.post(P + f'/projects/{project}/books/{book}/chapters',
+                          json={'title': 'Тестовая глава'}).json()['id']
+    assert client.post(P + f'/projects/{project}/chapters/{chapter}/scenes',
+                       json={'scene_id': scene, 'order': 0}).status_code == 201
     path = P + f'/projects/{project}/documents'
     for kind in ('style', 'plan'):
         response = client.post(path, json={'kind': kind, 'title': kind, 'content': 'Тестовые указания'})
@@ -35,7 +39,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         document = response.json()['id']
         assert client.post(path + '/' + document + '/approve').status_code == 200
     assert client.put(P + f'/projects/{project}/scenes/{scene}/scope',
-                      json={'plan_id': document}).status_code == 200
+                      json={'plan_id': document, 'at': 0, 'reading_order': 0}).status_code == 200
     with factory.begin() as db:
         from bookfactory.branches import Branch, BranchHead
         parent = db.query(Branch).filter_by(project_id=project, is_main=True).one()
@@ -45,9 +49,9 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         branch = Branch(id=literature.uid(), project_id=project, title='Тест', is_main=False,
                         parent_id=parent.id, parent_snapshot=snapshot, canon_head_id=parent.canon_head_id)
         db.add(branch); db.flush()
-        original = db.get(literature.Scene, scene)
-        db.add(BranchHead(branch_id=branch.id, scene_id=scene, draft_revision_id=original.revision_id,
-                          accepted_revision_id=original.accepted_revision_id))
+        for head in heads:
+            db.add(BranchHead(branch_id=branch.id, scene_id=head.scene_id, draft_revision_id=head.draft_revision_id,
+                              accepted_revision_id=head.accepted_revision_id))
         connection_id = providers.uid()
         db.add(providers.Connection(id=connection_id, provider='ollama', name='Synthetic', generation=1))
         db.flush()
@@ -76,12 +80,26 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                                 probes={'resolved/chatCompletions': model}), 'chatCompletions')
     monkeypatch.setattr(jobs, 'get_binding', binding)
     monkeypatch.setattr(providers, 'get_binding', binding)
-    response = client.post(P + '/jobs', json={'project_id': project, 'scene_id': scene,
-        'kind': 'write', 'branch_id': branch_id, 'scene_pipeline': 'local-preflight-v1'})
+    if scenario in ('guided', 'semi_auto'):
+        from bookfactory import campaigns
+        response = client.post(P + '/campaigns', headers={'Idempotency-Key': 'synthetic-campaign'},
+            json={'project_id': project, 'chapter_id': chapter, 'scene_ids': [scene], 'kind': 'write',
+                  'branch_id': branch_id, 'workflow_mode': scenario})
+        assert response.status_code == 202, response.text
+        campaign_id = response.json()['id']
+        with factory() as db:
+            campaigns.tick_campaigns(db)
+        response = client.get(P + f'/campaigns/{campaign_id}')
+        assert response.json()['status'] == 'running', response.text
+        campaign_run_id = response.json()['job_id']
+        response = client.get(P + f'/jobs/{campaign_run_id}')
+    else:
+        response = client.post(P + '/jobs', json={'project_id': project, 'scene_id': scene,
+            'kind': 'write', 'branch_id': branch_id, 'scene_pipeline': 'local-preflight-v1'})
     if scenario == 'extra':
         assert response.status_code == 409 and 'Экспертные проходы' in response.text, response.text
         return
-    assert response.status_code == 202, response.text
+    assert response.status_code == (200 if scenario in ('guided', 'semi_auto') else 202), response.text
     if scenario == 'cancel':
         run_id = response.json()['id']
         assert client.post(P + f'/jobs/{run_id}/cancel').json()['status'] == 'cancelled'
@@ -164,6 +182,8 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         assert next(row for row in rows if row.kind == 'raw').data['transport'] == 'test'
         assert db.get(jobs.Run, run_id).status == 'paused_review'
     assert calls.count('kimi-k3.1-pro') == 1
+    if scenario in ('guided', 'semi_auto'):
+        return  # The intentionally paused campaign has no completed warning archive yet.
     archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
     assert archive.status_code == 200, archive.text
     from test_restore_original_ids import client_for, post_archive
