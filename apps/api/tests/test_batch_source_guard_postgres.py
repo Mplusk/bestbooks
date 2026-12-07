@@ -16,6 +16,24 @@ from test_postgres_integration import postgres  # noqa:F401
 from test_semantic_source_guard_postgres import install, seed
 
 
+def test_sqlite_migration_never_discards_writer_history(monkeypatch):
+    path=Path(__file__).parents[1] / 'alembic' / 'versions' / '0076_batch_source_guard.py'
+    spec=importlib.util.spec_from_file_location('bf_batch_guard_sqlite',path)
+    migration=importlib.util.module_from_spec(spec); spec.loader.exec_module(migration)
+    engine=sa.create_engine('sqlite://')
+    with engine.begin() as conn:
+        conn.exec_driver_sql('CREATE TABLE literature_projects (id VARCHAR(36) PRIMARY KEY)')
+        conn.exec_driver_sql('CREATE TABLE editorial_runs (id VARCHAR(36) PRIMARY KEY)')
+        monkeypatch.setattr(migration,'op',Operations(MigrationContext.configure(conn)))
+        migration.upgrade()
+        conn.exec_driver_sql("INSERT INTO batch_writer_fences(id,project_id,run_id,fence,status) VALUES ('f','p','r',1,'running')")
+        with pytest.raises(RuntimeError,match='Cannot discard'):
+            migration.downgrade()
+        conn.exec_driver_sql('DELETE FROM batch_writer_fences')
+        migration.downgrade()
+    engine.dispose()
+
+
 def install_batch_guard(postgres, monkeypatch):
     install(postgres, monkeypatch)
     path = Path(__file__).parents[1] / 'alembic' / 'versions' / '0076_batch_source_guard.py'
