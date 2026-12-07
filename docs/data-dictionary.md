@@ -78,6 +78,7 @@ erDiagram
     routing_revisions
     scene_disclosure_tasks
     scene_inplace_resume_decisions
+    scene_local_checkpoints
     scene_pipeline_intents
     scene_resume_intents
     scene_stage_evidence
@@ -290,6 +291,8 @@ erDiagram
     literature_scenes ||--o{ scene_disclosure_tasks : "target_scene_id"
     literature_projects ||--o{ scene_inplace_resume_decisions : "project_id"
     editorial_runs ||--o{ scene_inplace_resume_decisions : "run_id"
+    literature_projects ||--o{ scene_local_checkpoints : "project_id"
+    editorial_runs ||--o{ scene_local_checkpoints : "run_id"
     literature_projects ||--o{ scene_pipeline_intents : "project_id"
     editorial_runs ||--o{ scene_pipeline_intents : "run_id"
     editorial_runs ||--o{ scene_resume_intents : "origin_run_id"
@@ -1312,6 +1315,17 @@ erDiagram
 | `fence` | INTEGER | нет | — |
 | `snapshot` | JSON | нет | — |
 | `snapshot_hash` | VARCHAR(64) | нет | — |
+
+## scene_local_checkpoints
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `stage_index` | INTEGER | нет | — |
+| `record` | JSON | нет | — |
+| `record_hash` | VARCHAR(64) | нет | — |
 
 ## scene_pipeline_intents
 

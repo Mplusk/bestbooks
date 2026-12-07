@@ -135,6 +135,9 @@ def valid_stage_cursor(run, initial_routing=None):
 def attach(db: Session, run):
     if run.routing.get('scene_pipeline') != METHOD or not non_google_routes(run.routing):
         raise ValueError('Некорректный конвейер')
+    from . import scene_stage_evidence
+    if scene_stage_evidence.ENABLED:
+        run.routing={**run.routing,'local_checkpoint_method':'scene-local-checkpoint-v1'}
     value={'method':METHOD,'project_id':run.project_id,'scene_id':run.scene_id,'run_id':run.id,
            'body_hash':run.body_hash,'initial_source':copy.deepcopy(run.source),
            'initial_routing':copy.deepcopy(run.routing), 'source_hash':literature.manifest_hash(run.source),
@@ -159,7 +162,7 @@ def valid(db: Session, run, intent=None):
             or initial.get('scene_pipeline') != METHOD or run.routing.get('scene_pipeline') != METHOD
             or not isinstance(initial.get('sequence'),list) or not isinstance(run.routing.get('sequence'),list)
             or not valid_stage_extensions(initial,run.routing,run.kind)
-            or any(initial.get(key) != run.routing.get(key) for key in ('bindings','configuration','preset','sources','software_version'))
+            or any(initial.get(key) != run.routing.get(key) for key in ('bindings','configuration','preset','sources','software_version','local_checkpoint_method'))
             or not non_google_routes(run.routing)):
             return False
         return True

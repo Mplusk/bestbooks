@@ -5,11 +5,60 @@ import re
 from contextlib import contextmanager, nullcontext
 
 from fastapi import HTTPException
+from sqlalchemy import JSON, ForeignKey, Integer, String, UniqueConstraint, event, select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Mapped, mapped_column
+from .db import Base
 from . import literature, voice_signals
 from .archive_evidence import check_sensitive
 
 METHOD = 'scene-local-preflight-v1'
 ROLE = 'scene_local_preflight'
+
+
+class SceneLocalCheckpoint(Base):
+    __tablename__='scene_local_checkpoints'
+    __table_args__=(UniqueConstraint('run_id','stage_index',name='uq_scene_local_checkpoint_stage'),)
+    id: Mapped[str]=mapped_column(String(36),primary_key=True,default=literature.uid)
+    project_id: Mapped[str]=mapped_column(ForeignKey('literature_projects.id'),index=True)
+    run_id: Mapped[str]=mapped_column(ForeignKey('editorial_runs.id'),index=True)
+    stage_index: Mapped[int]=mapped_column(Integer)
+    record: Mapped[dict]=mapped_column(JSON)
+    record_hash: Mapped[str]=mapped_column(String(64))
+
+
+@event.listens_for(SceneLocalCheckpoint,'before_update')
+@event.listens_for(SceneLocalCheckpoint,'before_delete')
+def _immutable(*_args):
+    raise ValueError('Local scene checkpoint is immutable')
+
+
+def checkpoint(db,run,record):
+    """Persist the complete local result in the Run transaction, once."""
+    from .archive_evidence import check_sensitive
+    if not isinstance(record,dict) or record.get('stage_index')!=run.stage:
+        raise ValueError('Invalid local checkpoint stage')
+    check_sensitive(record)
+    existing=db.scalar(select(SceneLocalCheckpoint).where(SceneLocalCheckpoint.run_id==run.id,
+                        SceneLocalCheckpoint.stage_index==run.stage))
+    if existing is not None:
+        if (existing.project_id!=run.project_id or existing.record!=record
+            or existing.record_hash!=literature.manifest_hash(record)):
+            raise ValueError('Local checkpoint already belongs to a different result')
+        return existing
+    row=SceneLocalCheckpoint(project_id=run.project_id,run_id=run.id,stage_index=run.stage,
+                             record=copy.deepcopy(record),record_hash=literature.manifest_hash(record))
+    db.add(row); db.flush()
+    return row
+
+
+def checkpoint_matches(db,run,record):
+    index=record.get('stage_index') if isinstance(record,dict) else None
+    if type(index) is not int: return False
+    rows=db.scalars(select(SceneLocalCheckpoint).where(SceneLocalCheckpoint.run_id==run.id,
+        SceneLocalCheckpoint.stage_index==index)).all()
+    return bool(len(rows)==1 and rows[0].project_id==run.project_id and rows[0].record==record
+                and rows[0].record_hash==literature.manifest_hash(record))
 
 
 class BusySource(Exception):
@@ -88,6 +137,10 @@ def run_local(db, run):
     """Complete one local node atomically while the Run is locked."""
     from . import jobs
     try:
+        from . import scene_stage_evidence
+        method=run.routing.get('local_checkpoint_method')
+        if method is not None and (method!='scene-local-checkpoint-v1' or not scene_stage_evidence.ENABLED):
+            raise ValueError('Local checkpoint disabled or unknown')
         with _guarded_source(db,run) as source:
             if source != run.source:
                 raise ValueError('Источник изменился')
@@ -101,6 +154,13 @@ def run_local(db, run):
     except (HTTPException,ValueError,TypeError,KeyError,AttributeError,UnicodeError):
         run.status,run.error,run.lease = 'paused_stale','Не подтверждён источник локальной проверки',0
         jobs.log(db,run); return
+    if method=='scene-local-checkpoint-v1':
+        try:
+            with db.begin_nested():
+                checkpoint(db,run,record)
+        except (SQLAlchemyError,ValueError,TypeError,KeyError,AttributeError):
+            run.status,run.error,run.lease='paused_stale','Не удалось подтвердить контрольную точку локальной проверки',0
+            jobs.log(db,run); return
     run.steps = [*run.steps,record]
     if record['status'] != 'succeeded':
         run.status,run.error,run.lease = 'paused_review','Защищённый фрагмент отсутствует или встречается неоднократно',0
@@ -119,6 +179,11 @@ def extraction_allowed(db, run):
     records = [s for s in run.steps if isinstance(s,dict) and s.get('role') == ROLE and s.get('stage_index') == run.stage - 1]
     if len(records) != 1 or records[0].get('status') != 'succeeded':
         return False
+    method=run.routing.get('local_checkpoint_method')
+    if method is not None:
+        from . import scene_stage_evidence
+        if (method!='scene-local-checkpoint-v1' or not scene_stage_evidence.ENABLED
+            or not checkpoint_matches(db,run,records[0])): return False
     try:
         with _guarded_source(db,run) as source:
             revision = db.get(literature.Revision,source.get('scene_revision_id'))
