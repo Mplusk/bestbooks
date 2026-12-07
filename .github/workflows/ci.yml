@@ -3,6 +3,7 @@ on:
   push:
     branches-ignore:
       - deploy-ready
+      - codex/second-cycle-archive-check
       - codex/editor-next-cycle-check
   pull_request:
   workflow_dispatch:
