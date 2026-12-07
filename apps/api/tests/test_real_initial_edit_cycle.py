@@ -17,17 +17,21 @@ from test_scene_resume import v2_real_migrations  # noqa:F401
 from test_lqe_regression import passing_review
 
 
-@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,8,9,10,11,12,13])
+@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,8,9,10,11,12,13])
 def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target,request):
     case=target
-    guarded=70<=target<=79
+    guarded=70<=target<=95
     if guarded:
-        target=7
+        target=7 if case<=79 or case==94 else 13 if case==95 else 12 if case>=86 else case-72
         if trace_job[1].kw['bind'].dialect.name!='postgresql': pytest.skip('requires PostgreSQL triggers')
-    if target==7:
+    if target==7 or guarded:
         request.getfixturevalue('v2_real_migrations')
     client,factory,project,connection_id,old_id,bindings=trace_job
     with factory.begin() as db:
+        if guarded:
+            # Explicit synthetic capability; no provider limits are inferred.
+            for catalog in db.scalars(select(providers.Catalog)).all():
+                catalog.input_limit=64000
         book=db.get(literature.Scene,db.get(jobs.Run,old_id).scene_id).book_id
         for model in ('writer','editor','regression'):
             db.add(providers.Catalog(connection_id=connection_id,model=model,name=model,input_limit=64000 if guarded else None,raw={},methods=[],probes={
@@ -53,26 +57,53 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
     monkeypatch.setattr(scene_resume,'ENABLED',True)
     if guarded:
         from bookfactory import scene_editor_resume
-        monkeypatch.setattr(scene_editor_resume,'ENABLED',True)
+        monkeypatch.setattr(scene_editor_resume,'ENABLED',case!=94)
+    if case>=80:
+        # Diagnostic names and exception types only; all transport is synthetic.
+        from bookfactory import scene_edit_resume, scene_review_provenance, specialist_source_guard
+        for name in ('valid_style_predecessor','valid_quality_predecessor'):
+            original_check=getattr(scene_review_provenance,name)
+            def no_wrong_chain(db,run,*args,_f=original_check,**kwargs):
+                if isinstance(run.routing,dict) and run.routing.get('provisional_base'):
+                    raise AssertionError('writer provenance used on an editor revision')
+                return _f(db,run,*args,**kwargs)
+            monkeypatch.setattr(scene_review_provenance,name,no_wrong_chain)
+        for module,name in ((scene_edit_resume,'valid_boundary'),(specialist_source_guard,'complete'),
+                            (jobs,'call'),
+                            (proof,'receipt_in_transaction'),(proof,'capture_extractor_result'),
+                            (proof,'capture_continuity_result'),(proof,'capture_style_result'),
+                            (proof,'capture_quality_result'),(proof,'capture_quality_verifier_result')):
+            original=getattr(module,name)
+            def diagnostic(*args,_f=original,_name=name,**kwargs):
+                try:
+                    result=_f(*args,**kwargs)
+                    if _name=='valid_boundary': print('synthetic fence boundary:',bool(result))
+                    return result
+                except Exception as exc:
+                    import traceback
+                    print('synthetic fence exception:',_name,type(exc).__name__)
+                    traceback.print_exc()
+                    raise
+            monkeypatch.setattr(module,name,diagnostic)
     calls=[]
     class Transport:
         attempt_log=[]
         def count_tokens(self,*args): return 1
         def generate(self,model,family,instruction,payload,*args,**kwargs):
             calls.append(model)
-            if guarded and model=='regression':
+            if guarded and (model=='regression' or case>=80 and len(calls)>=8):
                 self.on_semantic_wire('openai_responses',instruction,payload,args[1],{})
-                if case==77:
+                if case==77 or case==88 and len(calls)==11:
                     import sqlalchemy as sa
                     with factory.begin() as s:
                         for sql,params in [('UPDATE literature_projects SET title=:v WHERE id=:id',{'v':'blocked','id':project}),
                                            ('UPDATE provider_connections SET generation=generation+1 WHERE id=:id',{'id':connection_id})]:
                             with pytest.raises(sa.exc.DBAPIError):
                                 with s.begin_nested(): s.execute(sa.text(sql),params)
-                if case==79:
+                if case==79 or case==90 and len(calls)==11:
                     from bookfactory import scene_editor_resume
                     monkeypatch.setattr(scene_editor_resume,'ENABLED',False)
-                if case==76:
+                if case==76 or case==91 and len(calls)==11:
                     from bookfactory.adapters import ProviderError
                     raise ProviderError('unknown_remote_outcome')
             if model=='selected': output={'facts':[]}
@@ -117,6 +148,39 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
         assert client.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
         return
     assert client.post(P+f'/jobs/{run_id}/pause').status_code==200
+    if case==94:
+        from bookfactory import scene_editor_resume
+        before_calls=list(calls)
+        monkeypatch.setattr(scene_editor_resume,'ENABLED',True)
+        assert client.post(P+f'/jobs/{run_id}/resume').status_code==409
+        with factory.begin() as db: db.get(jobs.Run,run_id).status='queued'
+        jobs.execute.run(run_id)
+        with factory() as db:
+            run=db.get(jobs.Run,run_id)
+            assert run.status=='paused_review' and 'Историческая редактура' in run.error
+        assert calls==before_calls
+        return
+    if case in {86,87,92}:
+        before_calls=list(calls)
+        with factory.begin() as db:
+            run=db.get(jobs.Run,run_id)
+            if case==86:
+                run.routing={**run.routing,'editor_regression_guard_method':'forged'}
+            elif case==87:
+                run.source={**run.source,'branch_id':'forged'}
+            else:
+                changed=copy.deepcopy(run.steps)
+                changed[11]['output']['summary']='forged review'
+                run.steps=changed
+        assert not client.get(P+f'/jobs/{run_id}/resume-here').json()['available']
+        resumed=client.post(P+f'/jobs/{run_id}/resume')
+        if resumed.status_code==200:
+            jobs.execute.run(run_id)
+        with factory() as db:
+            run=db.get(jobs.Run,run_id)
+            assert run.status in {'paused_stale','paused_user','paused_review'}
+        assert calls==before_calls
+        return
     if target==7:
         from bookfactory import scene_editor_resume
         with factory.begin() as db:
@@ -261,18 +325,66 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             with factory.begin() as db: db.get(providers.Connection,connection_id).generation-=1
     result=client.post(P+f'/jobs/{run_id}/resume-here/{target}',headers={'Idempotency-Key':'resume-edit'})
     assert result.status_code==202,result.text
+    if case==95:
+        # This synthetic gate is only a transaction probe, not publication evidence.
+        actual_final_validate=literature.final_validate
+        def synthetic_pass(db,*args,**kwargs):
+            report=actual_final_validate(db,*args,**kwargs)
+            validation=db.get(literature.Validation,report['id'])
+            validation.status='PASS'; report['status']='PASS'
+            db.flush()
+            return report
+        monkeypatch.setattr(literature,'final_validate',synthetic_pass)
+    if case in {89,93}:
+        name='receipt_in_transaction' if case==89 else 'capture_quality_result'
+        original=getattr(proof,name)
+        def fail_after_write(*args,**kwargs):
+            original(*args,**kwargs)
+            raise ValueError('Synthetic post-edit rollback after write')
+        monkeypatch.setattr(proof,name,fail_after_write)
     jobs.execute.run(run_id)
     with factory() as db:
         run=db.get(jobs.Run,run_id)
-        assert run.stage==target+1 and run.steps[:target]==prefix,(run.stage,run.status,run.error,calls)
+        if case in {89,90,91,93}:
+            from bookfactory import specialist_source_guard
+            fence=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
+                specialist_source_guard.SpecialistSourceFence.run_id==run_id,
+                specialist_source_guard.SpecialistSourceFence.fence==run.fence))
+            assert run.status=='unknown_remote_outcome' and fence and fence.status=='unknown_remote_outcome'
+            assert not db.scalar(select(proof.SceneStageEvidence.id).where(
+                proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.fence==run.fence,
+                proof.SceneStageEvidence.kind=='receipt'))
+            scene_row=db.get(literature.Scene,scene)
+            assert scene_row.revision_id==run.routing['provisional_base']
+        else:
+            fence=None
+        budgets=[row.data.get('wire',{}) for row in db.scalars(select(proof.SceneStageEvidence).where(
+            proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.kind=='wire')).all()]
+        if guarded and case>=80:
+            print('synthetic post-edit wire budgets:',[(v.get('requested_model'),v.get('input_bound_bytes'),
+                  v.get('effective_input_cap'),v.get('reserved_output_tokens')) for v in budgets])
+        if case not in {89,90,91,93}:
+            assert run.stage==target+1 and run.steps[:target]==prefix,(run.stage,run.status,run.error,calls,budgets)
         if target==13:
             assert run.steps[-1]['role']=='final_validate',(run.status,run.error,run.steps[-1])
-            assert run.steps[-1]['status']=='INCONCLUSIVE'
-            assert run.status=='paused_review'
+            assert run.steps[-1]['status']==('PASS' if case==95 else 'INCONCLUSIVE')
+            assert run.status==('succeeded' if case==95 else 'paused_review')
+            if case==95:
+                from bookfactory.branches import BranchHead,main_branch
+                scene_row=db.get(literature.Scene,scene)
+                head=db.get(BranchHead,(main_branch(db,project).id,scene))
+                assert scene_row.revision_id==head.draft_revision_id==run.source['scene_revision_id']
+                assert scene_row.accepted_revision_id is None and head.accepted_revision_id is None
             from bookfactory.scene_pipeline_preflight import SceneLocalCheckpoint
             point=db.scalar(select(SceneLocalCheckpoint).where(SceneLocalCheckpoint.run_id==run.id,
                             SceneLocalCheckpoint.stage_index==run.stage))
             assert point and point.record['result']==run.steps[-1]['output']
+    if case in {89,90,91,93}:
+        before_calls=list(calls)
+        assert client.post(P+f'/jobs/{run_id}/resume').status_code==409
+        jobs.execute.run(run_id)
+        assert calls==before_calls
+        return
     assert calls.count('editor')==1 and calls.count('regression')==1
     archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert archive.status_code==200,archive.text

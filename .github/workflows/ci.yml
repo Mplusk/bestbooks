@@ -58,6 +58,8 @@ jobs:
           BOOKFACTORY_REVIEW_FINAL_DEFER_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-review-final-compose.py true
           docker compose --env-file .env.ci config --format json | python3 scripts/check-branch-pipeline-compose.py false
           BOOKFACTORY_BRANCH_PIPELINE_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-branch-pipeline-compose.py true
+          docker compose --env-file .env.ci config --format json | python3 scripts/check-editor-pipeline-compose.py false
+          BOOKFACTORY_EDITOR_PIPELINE_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-editor-pipeline-compose.py true
           BOOKFACTORY_SEMANTIC_AUTOCOMPARE_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-lqe-resume-compose.py false true
           docker compose --env-file .env.ci config --format json | python3 scripts/check-batch-context-compose.py false
           BOOKFACTORY_BATCH_CONTEXT_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-batch-context-compose.py true
@@ -74,6 +76,7 @@ jobs:
           python3 scripts/tests/test_lqe_resume_compose.py
           python3 scripts/tests/test_review_final_compose.py
           python3 scripts/tests/test_style_confirmation_compose.py
+          python3 scripts/tests/test_editor_pipeline_compose.py
       - name: Build application images
         run: docker compose --env-file .env.ci build api web
       - name: Run backend tests

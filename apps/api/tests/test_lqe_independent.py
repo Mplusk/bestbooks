@@ -52,7 +52,7 @@ def test_comparison_requires_another_model_for_ai_edit_but_accepts_author_edit(m
     monkeypatch.setattr(lqe_edits, "editor_step", lambda run: edit)
     monkeypatch.setattr(lqe_edits, "policy", lambda run: {})
     monkeypatch.setattr(lqe_edits, "lineage", lambda db, run: {"a": "old"})
-    monkeypatch.setattr(lqe_edits, "evaluate_pair", lambda *a, **k: {"status": "PASS", "reasons": []})
+    monkeypatch.setattr(lqe_edits, "evaluate_pinned_pair", lambda *a, **k: {"status": "PASS", "reasons": []})
     run = SimpleNamespace(steps=[], source={"text": "old"})
     record = {"role": "regression_previous", "provider": "openai", "model": "m", "actual_model": "m", "output": {"targets": []}}
     assert lqe_edits.compare(None, run, record)["status"] == "PASS"

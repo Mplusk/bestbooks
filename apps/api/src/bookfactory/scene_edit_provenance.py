@@ -3,11 +3,12 @@
 This opt-in only permits a local preflight. It is not a resume permit for
 model calls and cannot promote a revision or a fact into canon.
 """
+import os
 from sqlalchemy import select
 from fastapi import HTTPException
 from . import literature, scene_pipeline_intent, scene_stage_evidence
 
-ENABLED = False
+ENABLED = os.getenv('BOOKFACTORY_EDITOR_PIPELINE_ENABLED','false').strip().casefold()=='true'
 
 
 def valid_editor_before_regression(db,run):

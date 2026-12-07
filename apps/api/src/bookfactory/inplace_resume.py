@@ -55,6 +55,9 @@ def current_evidence(db,run,*,reconstruct=True):
     try:
         from .scene_resume import known_origin_history
         if not known_origin_history(run): return False
+        if isinstance(run.source,dict) and run.source.get('branch_id') is not None:
+            from . import scene_branch_inplace_resume
+            return scene_branch_inplace_resume.current_evidence(db,run,reconstruct=reconstruct)
         sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
         if isinstance(run.routing,dict) and run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1' and run.stage==7:
             from . import scene_editor_resume, specialist_source_guard
@@ -69,7 +72,11 @@ def current_evidence(db,run,*,reconstruct=True):
                        for step in run.steps if isinstance(step,dict) and step.get('role')==scene_pipeline_preflight.ROLE)):
                 return False
         if isinstance(run.routing,dict) and run.routing.get('provisional_base'):
-            from . import scene_edit_resume
+            from . import scene_edit_resume, scene_editor_resume
+            if run.routing.get('editor_regression_guard_method')==scene_editor_resume.GUARD_METHOD:
+                if not scene_editor_resume.ENABLED: return False
+                if type(run.stage) is int and 9<=run.stage<=13:
+                    return scene_edit_resume.valid_boundary(db,run,reconstruct=reconstruct)
             return bool(scene_stage_evidence.ENABLED and scene_writer_provenance.ENABLED
                         and scene_edit_resume.valid(db,run,reconstruct=reconstruct))
         from . import scene_initial_provenance
