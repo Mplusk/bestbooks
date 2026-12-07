@@ -46,9 +46,22 @@ def test_source_guard_tables_and_sqlite_noop(monkeypatch):
 def install(postgres,monkeypatch):
     migration=load_migration()
     with postgres.begin() as db:
+        install_baseline_guards(db.connection())
         monkeypatch.setattr(migration,'op',Operations(MigrationContext.configure(db.connection())))
         migration.upgrade()
     return migration
+
+
+def install_baseline_guards(conn):
+    """create_all omits migration DDL; install the real versioned bodies."""
+    from bookfactory.semantic_source_guard import expected_function_bodies
+    schema=conn.exec_driver_sql('SELECT current_schema()').scalar_one()
+    q=conn.dialect.identifier_preparer.quote_schema(schema)
+    bodies=expected_function_bodies(q)
+    for name in ('protect_semantic_pair_frozen_input','protect_semantic_pair_release'):
+        conn.exec_driver_sql(f'CREATE FUNCTION {q}.{name}() RETURNS trigger AS $body${bodies[name]}$body$ LANGUAGE plpgsql')
+    conn.exec_driver_sql(f'CREATE TRIGGER semantic_pair_frozen_input BEFORE UPDATE ON {q}.semantic_pair_tasks FOR EACH ROW EXECUTE FUNCTION {q}.protect_semantic_pair_frozen_input()')
+    conn.exec_driver_sql(f'CREATE TRIGGER semantic_pair_release_immutable BEFORE UPDATE OR DELETE ON {q}.semantic_pair_releases FOR EACH ROW EXECUTE FUNCTION {q}.protect_semantic_pair_release()')
 
 
 def seed(postgres):

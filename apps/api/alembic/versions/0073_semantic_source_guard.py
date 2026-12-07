@@ -57,14 +57,8 @@ def _arguments(table):
     return args
 
 
-def upgrade():
-    bind=op.get_bind()
-    if bind.dialect.name!='postgresql':
-        return
-    schema=bind.exec_driver_sql('SELECT current_schema()').scalar_one()
-    if not schema: raise RuntimeError('No current schema for semantic source guard')
-    q=bind.dialect.identifier_preparer.quote_schema(schema)
-    op.execute(f'''CREATE FUNCTION {q}.{FUNCTION_NAME}() RETURNS trigger AS $$
+def function_ddl(q):
+    return f'''CREATE FUNCTION {q}.{FUNCTION_NAME}() RETURNS trigger AS $$
     DECLARE payload jsonb; spec text; part text; kind text; field_name text;
             ref text; project_ref text; i integer;
     BEGIN
@@ -123,7 +117,17 @@ def upgrade():
         END LOOP;
         IF TG_OP='DELETE' THEN RETURN OLD; END IF;
         RETURN NEW;
-    END; $$ LANGUAGE plpgsql SET search_path = pg_catalog''')
+    END; $$ LANGUAGE plpgsql SET search_path = pg_catalog'''
+
+
+def upgrade():
+    bind=op.get_bind()
+    if bind.dialect.name!='postgresql':
+        return
+    schema=bind.exec_driver_sql('SELECT current_schema()').scalar_one()
+    if not schema: raise RuntimeError('No current schema for semantic source guard')
+    q=bind.dialect.identifier_preparer.quote_schema(schema)
+    op.execute(function_ddl(q))
     for table in GUARD_TABLES:
         trigger='semantic_source_guard_'+table
         if len(trigger)>63: raise RuntimeError('Semantic source trigger name exceeds PostgreSQL limit')
