@@ -6,6 +6,7 @@ from fastapi import HTTPException
 
 from bookfactory import automatic_consensus as gate, literature, portable_story_event
 from bookfactory.fact_span_coverage import METHOD
+from bookfactory.batch_disclosure import BatchDisclosureTask
 
 
 class Result:
@@ -209,6 +210,7 @@ def test_old_queued_automatic_audit_does_not_dispatch(monkeypatch):
         def get_bind(self): return NS(dialect=NS(name='sqlite'))
         def scalar(self, query):
             col=query.column_descriptions[0]
+            if col['entity'] is BatchDisclosureTask: return None
             return row.project_id if col['name']=='project_id' else NS(status='active') if col['entity'] is literature.Project else row
         def get(self, cls, key): return NS(status='active', restored_unverified=False)
         def scalars(self, query):
@@ -242,6 +244,7 @@ def test_restored_unverified_project_blocks_claim(monkeypatch):
         def get_bind(self): return NS(dialect=NS(name='sqlite'))
         def scalar(self, query):
             col=query.column_descriptions[0]
+            if col['entity'] is BatchDisclosureTask: return None
             return row.project_id if col['name']=='project_id' else NS(status='active') if col['entity'] is literature.Project else row
         def get(self, cls, key): return NS(status='active', restored_unverified=True)
         def scalars(self, query):
@@ -267,7 +270,9 @@ def test_restored_unverified_project_blocks_running_audit_before_delivery(monkey
         def __enter__(self): return self
         def __exit__(self, *args): return False
         def get_bind(self): return NS(dialect=NS(name='sqlite'))
-        def scalar(self, _): return NS(status='active', restored_unverified=True)
+        def scalar(self, query):
+            if query.column_descriptions[0]['entity'] is BatchDisclosureTask: return None
+            return NS(status='active', restored_unverified=True)
         def get(self, cls, key):
             if cls is chapter_audits.ChapterAudit: return audit
             if cls is campaigns.Campaign: return campaign
@@ -303,6 +308,7 @@ def test_linked_guided_audit_still_claims_without_network(monkeypatch):
         def get_bind(self): return NS(dialect=NS(name='sqlite'))
         def scalar(self, query):
             col=query.column_descriptions[0]
+            if col['entity'] is BatchDisclosureTask: return None
             return row.project_id if col['name']=='project_id' else NS(status='active') if col['entity'] is literature.Project else row
         def scalars(self, query):
             return Result([NS(id='campaign', config_snapshot={'campaign_workflow_mode': 'guided'})])
@@ -336,7 +342,9 @@ def test_automatic_audit_rechecks_gate_between_count_and_generate(monkeypatch):
         def __enter__(self): return self
         def __exit__(self, *args): return False
         def get_bind(self): return NS(dialect=NS(name='sqlite'))
-        def scalar(self, _): return NS(status='active', restored_unverified=False)
+        def scalar(self, query):
+            if query.column_descriptions[0]['entity'] is BatchDisclosureTask: return None
+            return NS(status='active', restored_unverified=False)
         def get(self, cls, key):
             if cls is chapter_audits.ChapterAudit: return audit
             if cls is campaigns.Campaign: return campaign
@@ -394,7 +402,9 @@ def test_rate_limit_does_not_repeat_automatic_audit(automatic, monkeypatch):
         def __enter__(self): return self
         def __exit__(self, *args): return False
         def get_bind(self): return NS(dialect=NS(name='sqlite'))
-        def scalar(self, _): return NS(status='active', restored_unverified=False)
+        def scalar(self, query):
+            if query.column_descriptions[0]['entity'] is BatchDisclosureTask: return None
+            return NS(status='active', restored_unverified=False)
         def get(self, cls, key):
             if cls is chapter_audits.ChapterAudit: return audit
             if cls is campaigns.Campaign: return campaign
