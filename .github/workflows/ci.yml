@@ -3,6 +3,7 @@ on:
   push:
     branches-ignore:
       - deploy-ready
+      - codex/archive-scanner-check-ci
   pull_request:
   workflow_dispatch:
 permissions:
