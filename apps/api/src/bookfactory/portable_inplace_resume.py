@@ -93,9 +93,14 @@ def verify(value,project_id,revisions,history):
             starts=[entry.get('data') for entry in matches[0]['entries'] if entry.get('kind')=='start']
             if len(starts)!=1 or starts[0].get('predecessor_snapshot')!=s['steps'][:index]:
                 raise ValueError('Этап правки не связан с предыдущими результатами')
-        if any(isinstance(entry.get('data'),dict) and entry['data'].get('role')=='regression_previous'
-               for entry in entries('start')):
-            raise ValueError('Сравнение правки уже начиналось')
+        # A later archive may also contain the continuation's own attempt.
+        # It is historical and cannot make an earlier delivery retryable.
+        for group in groups:
+            starts=[entry for entry in group.get('entries',[]) if isinstance(entry,dict)
+                    and entry.get('kind')=='start' and isinstance(entry.get('data'),dict)
+                    and entry['data'].get('role')=='regression_previous']
+            if starts and (type(group.get('fence')) is not int or group['fence']<=value['fence']):
+                raise ValueError('Сравнение правки начиналось до решения')
         runs=[h.data for h in history if h.kind=='run' and h.data.get('origin_ref')==run_id]
         brief=[{key:step.get(key) for key in ('role','status','target_revision_id')} for step in s['steps']]
         if len(runs)!=1 or not isinstance(runs[0].get('steps'),list) or runs[0]['steps'][:stage]!=brief:

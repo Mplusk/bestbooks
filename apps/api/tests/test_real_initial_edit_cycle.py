@@ -136,6 +136,15 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             with Session(engine) as db: assert db.scalar(select(jobs.Run.id)) is None
         finally:
             restored.close(); engine.dispose()
+        # A later archive may contain the first comparison after the saved
+        # decision; its later fence must not invalidate prior history.
+        assert client.post(P+f'/jobs/{run_id}/resume').status_code==200
+        jobs.execute.run(run_id)
+        with factory() as db:
+            continued=db.get(jobs.Run,run_id)
+            assert continued.stage==8 and calls.count('regression')==1,(continued.status,continued.error)
+        later=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+        assert later.status_code==200,later.text
         return
     if target in (8,9,10,11,12,13):
         from sqlalchemy import event
