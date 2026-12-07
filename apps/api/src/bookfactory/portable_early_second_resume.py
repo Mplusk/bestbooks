@@ -58,6 +58,13 @@ def verify(value,project_id,revisions,history,reports=None):
         portable_scene_preflight.verify(matches[0],project_id,local_revision)
     if stage==18 and any(item.get('record',{}).get('stage_index')==18 for item in preflights):
         raise ValueError('Не доказан порядок локальной проверки относительно решения')
+    # These reports belong to the first reviewed candidate, which can differ
+    # from the current source after the second original comparison.
+    first_continuity=group(11,'continuity_reviewer'); first_style=group(12,'style_reviewer')
+    first_source=_entry(first_continuity,'start').get('source')
+    if not isinstance(first_source,dict): raise ValueError('Не найден источник первой проверки')
+    for item in (first_continuity,first_style):
+        portable_second_review._report(_entry(item,'review_result'),reports,first_source)
     prior_index=14 if stage==15 else 15 if stage==16 else 16 if stage==17 else 17 if stage in (18,19) else 19
     prior_role={14:'quality_verifier',15:'editor',16:'regression_previous',17:'regression_original',19:'extractor'}[prior_index]
     prior=group(prior_index,prior_role); start=_entry(prior,'start')
@@ -83,7 +90,6 @@ def verify(value,project_id,revisions,history,reports=None):
         for item in (regression,extractor,continuity,style,quality): _completed(item)
         portable_scene_stage.verify_quality_verifier_after_edit(
             prior,intent,revision,quality,style,continuity,extractor,regression,editor,original,accepted)
-        for item in (continuity,style): portable_second_review._report(_entry(item,'review_result'),reports,source)
     elif stage in (16,17):
         archive_next_cycle.verify(prior,intent,revision,None,accepted,history,revisions)
     elif stage in (18,19):
