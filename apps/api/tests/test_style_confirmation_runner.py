@@ -63,9 +63,50 @@ def test_unknown_delivery_is_not_retried_or_finished(monkeypatch):
     assert events==['reserve','prepare','dispatch','wire']
 
 
+def test_failed_raw_persistence_is_unknown_and_never_finishes(monkeypatch):
+    snapshot,binding,producers,events,args=scenario(monkeypatch)
+    def reject_raw(*_args): events.append('raw_failed'); return False
+    args['capture_raw']=reject_raw
+    with pytest.raises(ProviderError,match='unknown_remote_outcome'):
+        runner.run(snapshot,binding,SimpleNamespace(provider='ollama'),producers,{},**args)
+    assert events==['reserve','prepare','dispatch','wire','raw_failed']
+
+
 def test_route_cannot_use_google_or_same_underlying_model(monkeypatch):
     snapshot,binding,producers,_,_=scenario(monkeypatch)
     for changed in ({**binding,'provider':'gemini'}, {**binding,'model':'glm-5.3','resolved_model':'glm-5.3'}):
         with pytest.raises(ValueError): runner.plan_for(snapshot,changed,producers)
     changed=copy.deepcopy(binding); changed.pop('resolved_model')
     with pytest.raises(ValueError): runner.plan_for(snapshot,changed,producers)
+
+
+def test_replay_checks_each_receipt_and_never_grants_live_authority(monkeypatch):
+    from bookfactory import style_confirmation_evidence as evidence
+    snapshot,binding,producers,_,args=scenario(monkeypatch)
+    rows={}
+    def row(kind,value):
+        value=copy.deepcopy(value)
+        rows[kind]={'kind':kind,'data':value,'data_hash':literature.manifest_hash(value)}
+    def reserve(plan): row('plan',plan); return True
+    def dispatch(plan,*_args):
+        row('dispatch',{'method':'style-confirmation-dispatch-v1','plan_hash':rows['plan']['data_hash'],
+            **{key:plan[key] for key in ('source_hash','prompt_sha256','schema_sha256')}})
+        return True
+    def wire(_plan,value): row('wire',value); return True
+    def raw(_plan,value): row('raw',value); return True
+    def finish(_plan,record,_assessment): rows['record']=record; return True
+    args.update(reserve=reserve,dispatch=dispatch,capture_wire=wire,capture_raw=raw,finish=finish)
+    runner.run(snapshot,binding,SimpleNamespace(provider='ollama'),producers,{},**args)
+    def verify(data,source=snapshot,steps=producers):
+        return evidence.verify(source,steps,data['plan'],data['dispatch'],data['wire'],data['raw'],data['record'])
+    assert verify(rows)=={'assessment':'CONSISTENT','transport':'test','can_accept':False,'provenance':'unverified-journal'}
+    for kind in ('plan','dispatch','wire','raw'):
+        tampered=copy.deepcopy(rows); tampered[kind]['data_hash']='0'*64
+        with pytest.raises(ValueError): verify(tampered)
+    tampered=copy.deepcopy(rows); tampered['raw']['data']['actual_model']='glm-5.3'
+    tampered['raw']['data_hash']=literature.manifest_hash(tampered['raw']['data'])
+    with pytest.raises(ValueError): verify(tampered)
+    changed=copy.deepcopy(snapshot); changed['text']+=' Изменение.'
+    with pytest.raises(ValueError): verify(rows,source=changed)
+    changed_steps=copy.deepcopy(producers); changed_steps[0]['actual_model']='deepseek-v4-pro'
+    with pytest.raises(ValueError): verify(rows,steps=changed_steps)
