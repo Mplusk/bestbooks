@@ -26,8 +26,9 @@ def seed(factory):
         branch=Branch(id=str(uuid4()),project_id=project.id,title='main',is_main=True,parent_snapshot={})
         db.add(branch);db.flush()
         db.add(BranchHead(branch_id=branch.id,scene_id=scene.id,draft_revision_id=after.id,accepted_revision_id=before.id))
-        old=literature.Validation(id=str(uuid4()),project_id=project.id,scene_id=scene.id,revision_id=before.id,status='PASS',coverage={},issues=[])
-        new=literature.Validation(id=str(uuid4()),project_id=project.id,scene_id=scene.id,revision_id=after.id,status='PASS',coverage={},issues=[])
+        final_coverage={'kind':'final_validation','branch_id':None}
+        old=literature.Validation(id=str(uuid4()),project_id=project.id,scene_id=scene.id,revision_id=before.id,status='PASS',coverage=final_coverage,issues=[])
+        new=literature.Validation(id=str(uuid4()),project_id=project.id,scene_id=scene.id,revision_id=after.id,status='PASS',coverage=final_coverage,issues=[])
         db.add_all([old,new]);db.flush()
         commit=CanonCommit(id=str(uuid4()),project_id=project.id,branch_id=branch.id,scene_id=scene.id,
             revision_id=before.id,validation_id=old.id,snapshot={},fact_ids=[],literary_provenance_v=1)
@@ -37,6 +38,9 @@ def seed(factory):
         db.add(ChapterAudit(id=str(uuid4()),project_id=project.id,chapter_id=chapter.id,branch_id=branch.id,
             status='PASS',binding={},manifest={'kind':KIND,'canon_head_id':commit.id,'scenes':[{'scene_id':'different'}]},
             manifest_sha256='test',report={}))
+        for role in ('continuity_reviewer','style_reviewer'):
+            db.add(literature.Validation(id=str(uuid4()),project_id=project.id,scene_id=scene.id,
+                revision_id=after.id,status='INCONCLUSIVE',coverage={'role':role,'branch_id':None},issues=[]))
         return {'project':project.id,'scene':scene.id,'before':before.id,'after':after.id,
                 'old_report':old.id,'new_report':new.id,'branch':branch.id}
 
@@ -57,10 +61,11 @@ def test_selects_only_direct_small_revision_and_existing_neighbor(site,monkeypat
 @pytest.mark.parametrize('status',['PASS','FAIL','INCONCLUSIVE'])
 def test_candidate_rejects_competing_reports_and_unknown_pair(site,status,monkeypatch):
     _,_,factory=site; ids=seed(factory)
-    monkeypatch.setattr(auto,'_potential_audit',lambda *_:True)
+    _install_synthetic_routes(monkeypatch)
+    with factory() as db: assert auto._candidate(db,ids['scene'],ids['after']) is not None
     with factory.begin() as db:
         db.add(literature.Validation(id=str(uuid4()),project_id=ids['project'],scene_id=ids['scene'],
-            revision_id=ids['after'],status=status,coverage={},issues=[]))
+            revision_id=ids['after'],status=status,coverage={'kind':'final_validation','branch_id':None},issues=[]))
     with factory() as db: assert auto._candidate(db,ids['scene'],ids['after']) is None
     with factory.begin() as db:
         for row in db.scalars(select(literature.Validation).where(literature.Validation.revision_id==ids['after'])):

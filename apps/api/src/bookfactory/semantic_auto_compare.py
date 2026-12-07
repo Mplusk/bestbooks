@@ -84,15 +84,17 @@ def _candidate(db,scene_id,after_id):
     head=db.get(BranchHead,(branch.id,scene.id))
     if not head or head.accepted_revision_id!=before.id or head.draft_revision_id!=after.id: return None
     commit=_previous_commit(db,branch,scene)
-    if not commit or not _potential_audit(db,scene,branch): return None
+    if not commit: return None
     before_report=db.get(literature.Validation,commit.validation_id)
     if (not before_report or before_report.project_id!=project.id or before_report.scene_id!=scene.id
         or before_report.revision_id!=before.id or before_report.status!='PASS'): return None
     reports=db.scalars(select(literature.Validation).where(literature.Validation.project_id==project.id,
-        literature.Validation.scene_id==scene.id,literature.Validation.revision_id==after.id)
+        literature.Validation.scene_id==scene.id,literature.Validation.revision_id==after.id,
+        literature.Validation.coverage['kind'].as_string()=='final_validation',
+        literature.Validation.coverage['branch_id'].as_string().is_(None))
         .order_by(literature.Validation.id).limit(2)).all()
-    # Do not silently select a PASS while a competing failed/inconclusive
-    # report exists for the same version, regardless of timestamp.
+    # Stage reports accompany every final report. Only competing final reports
+    # for the same main-branch revision can make its outcome ambiguous.
     if len(reports)!=1 or reports[0].status!='PASS': return None
     # Never automatically reissue any comparison for this revision pair, even
     # when another pair of reports is selected or the former outcome is unknown.
@@ -101,7 +103,7 @@ def _candidate(db,scene_id,after_id):
         semantic_pair_tasks.SemanticPairTask.scene_id==scene.id,
         semantic_pair_tasks.SemanticPairTask.snapshot['before_revision_id'].as_string()==before.id,
         semantic_pair_tasks.SemanticPairTask.snapshot['after_revision_id'].as_string()==after.id).limit(1))
-    if prior: return None
+    if prior or not _potential_audit(db,scene,branch): return None
     # Do not pay for automatic semantic comparison if reviewed extractions
     # already show changes. The ordinary source builder checks both reports,
     # quotes and current context again; the queued task repeats these checks.
