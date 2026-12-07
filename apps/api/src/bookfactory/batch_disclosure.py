@@ -326,7 +326,8 @@ def assert_current(db, run, intent):
     verify_snapshot(snapshot)
     if (intent.snapshot_sha256 != literature.manifest_hash(snapshot)
         or intent.project_id != run.project_id or intent.run_id != run.id
-        or snapshot['target_source'] != run.source or run.stage != 0):
+        or snapshot['target_source'] != run.source or run.stage != 0
+        or run.status not in {'queued','waiting_disclosure','running','pause_requested'}):
         raise ValueError('Исходные данные раскрытия изменились')
     batch_draft_guard.validate_campaign_pins(db, run)
     marker = run.routing.get('batch_draft') or {}

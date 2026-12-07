@@ -2031,7 +2031,7 @@ def action(
             ),
             True,
         )
-    if action == "pause" and status in {"queued", "running", "waiting_retry"}:
+    if action == "pause" and status in {"queued", "running", "waiting_retry", "waiting_disclosure"}:
         r.status = "pause_requested" if status == "running" else "paused_user"
     elif action == "resume" and reuse and status == "paused_review":
         from .review_reuse import safe_initial_resume
@@ -2823,6 +2823,7 @@ def execute(id):
     import copy
     provisional_accepted = None
     campaign_call_snapshot = None
+    batch_call_context = None
     with SessionLocal.begin() as db, ExitStack() as scope:
         if db.get_bind().dialect.name == "postgresql":
             db.execute(sql_text("SELECT pg_advisory_xact_lock(681654112)"))
@@ -2890,6 +2891,31 @@ def execute(id):
                 r.status,r.error,r.lease = 'paused_review','История выполненных этапов не подтверждена',0
                 log(db,r)
                 return
+            from . import batch_disclosure
+            marker = r.routing['batch_draft']
+            if (batch_disclosure.WORKER_AVAILABLE and batch_disclosure.CONTEXT_TRANSFER_AVAILABLE
+                and r.stage == 0 and isinstance(marker,dict) and marker.get('cursor',0) > 0):
+                try:
+                    intent = db.scalar(select(batch_disclosure.BatchDisclosureIntent).where(
+                        batch_disclosure.BatchDisclosureIntent.run_id == r.id))
+                    task = (db.scalar(select(batch_disclosure.BatchDisclosureTask).where(
+                        batch_disclosure.BatchDisclosureTask.intent_id == intent.id)) if intent else None)
+                    if intent is None:
+                        intent, task = batch_disclosure.prepare_review(db,r)
+                    if not task:
+                        raise ValueError('Не найдена проверка предыдущего черновика')
+                    if task.status in ('queued','running'):
+                        r.status,r.error,r.lease = 'waiting_disclosure','Проверяется контекст предыдущей сцены',0
+                        log(db,r)
+                        return
+                    if task.status != 'checked':
+                        raise ValueError('Проверка предыдущего черновика не подтверждена')
+                    batch_call_context = batch_disclosure.prepare_limited_context(db,r)
+                    r.routing = {**r.routing,'batch_limited_context':copy.deepcopy(batch_call_context)}
+                except (ValueError,TypeError,KeyError,AttributeError,HTTPException):
+                    r.status,r.error,r.lease = 'paused_stale','Не подтверждён контекст предыдущего черновика',0
+                    log(db,r)
+                    return
         from . import scene_resume
         resume_intent=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
         if resume_intent is not None:
@@ -3271,6 +3297,16 @@ def execute(id):
                 call_source = pair_source if role in PAIRS else r.source
                 if role == "writer" and "writer_context" in r.routing:
                     call_source = {**r.source, "writer_context": r.routing["writer_context"]}
+                    if batch_call_context is not None:
+                        context = copy.deepcopy(call_source['writer_context'])
+                        context['previous_scene'] = {
+                            'scene_id': batch_call_context['source_scene_id'],
+                            'revision_id': batch_call_context['source_revision_id'],
+                            'text': ''.join(part['text'] for part in batch_call_context['sections']),
+                            'disclosure_proof': {key: batch_call_context[key] for key in ('method','task_id','snapshot_sha256')},
+                            'complete': batch_call_context['complete'],
+                        }
+                        call_source = {**call_source, 'writer_context': context}
                 if role == "quality_verifier":
                     from .lqe_independent import BLIND_REVIEW_METHOD
 
@@ -3341,6 +3377,19 @@ def execute(id):
         r = locked(db, id)
         if r.fence != fence or r.status not in {"running", "pause_requested", "cancel_requested"}:
             return
+        if batch_call_context is not None:
+            from . import batch_disclosure
+            try:
+                fresh = batch_disclosure.prepare_limited_context(db,r)
+                if fresh != batch_call_context or r.routing.get('batch_limited_context') != batch_call_context:
+                    raise ValueError('Контекст изменился во время вызова')
+            except (ValueError,TypeError,KeyError,AttributeError,HTTPException):
+                if error == 'unknown_remote_outcome':
+                    r.status,r.error,r.lease='unknown_remote_outcome','unknown_remote_outcome',0
+                else:
+                    r.status,r.error,r.lease='paused_stale','Контекст предыдущей сцены изменился; ответ не применён',0
+                log(db,r)
+                return
         if campaign_call_snapshot is not None:
             from .campaigns import Campaign, _require_campaign_route, _require_campaign_run_route
             campaign_id, original_config = campaign_call_snapshot

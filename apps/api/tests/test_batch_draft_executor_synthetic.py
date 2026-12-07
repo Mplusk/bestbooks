@@ -17,7 +17,7 @@ from test_campaigns import client  # noqa: F401
                                      'quality_unsafe', 'resume_review', 'resume_user', 'resume_process', 'resume_provider',
                                      'archive_cancel', 'archive_cancel_pending', 'archive_stale',
                                      'archive_cancel_inflight', 'archive_cancel_unknown', 'archive_cancel_lease',
-                                     'archive_disclosure'])
+                                         'archive_disclosure', 'continuity'])
 def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkeypatch, tmp_path, scenario):
     monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', True)
     monkeypatch.setattr(jobs, 'SessionLocal', client.factory)
@@ -78,6 +78,10 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
                 result = json.dumps({'spelling': 'CLEAR', 'punctuation': 'CLEAR', 'contradictions': 'CLEAR',
                     'coverage': [{'criterion': k, 'status': 'CHECKED', 'quote': text, 'reason': 'Тест'} for k in KEYS],
                     'findings': findings}, ensure_ascii=False)
+            elif 'sections' in schema['properties']:
+                sections=json.loads(payload)['sections']
+                result=json.dumps({'status':'PASS','sections':[{'id':item['id'],'status':'PASS','reason':'Тест'}
+                                                              for item in sections]},ensure_ascii=False)
             else:
                 value = {'findings': [], 'summary': 'Тест'}
                 if model == 'synthetic-style_reviewer' and scenario in {'soft', 'hard', 'stale', 'tampered'}:
@@ -115,7 +119,7 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
         db.add(providers.Profile(scope='workspace', preset='custom', bindings={
             role: {k: v for k, v in binding.items() if k != 'provider'} for role, binding in bindings.items()}))
         pov = None
-        if scenario == 'archive_disclosure':
+        if scenario in {'archive_disclosure','continuity'}:
             pov = semantic.Entity(id=literature.uid(),project_id=project['id'],kind='character',name='Кот',aliases=[])
             db.add(pov); db.flush()
         for i, scene in enumerate(scenes):
@@ -256,6 +260,48 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
             campaigns.tick_campaigns(db)
         campaign = client.get('/api/v1/campaigns/' + response.json()['id']).json()
         assert campaign['status'] == 'running', campaign
+        if scenario == 'continuity' and index == 1:
+            from bookfactory import batch_disclosure, batch_disclosure_worker, scene_disclosure, dispatcher, db as db_module
+            monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',True)
+            monkeypatch.setattr(batch_disclosure,'CONTEXT_TRANSFER_AVAILABLE',True)
+            route=[{'connection_id':bindings[role]['connection_id'],'provider':bindings[role]['provider'],
+                    'model':bindings[role]['model'],'family':'test','credential_generation':1}
+                   for role in ('continuity_reviewer','style_reviewer')]
+            monkeypatch.setattr(scene_disclosure,'freeze_routes',lambda *_: route)
+            monkeypatch.setattr(providers,'lock_model_catalogs',lambda *_: None)
+            monkeypatch.setattr(providers,'get_binding',lambda _db,b: (
+                SimpleNamespace(id=b['connection_id'],provider=b['provider'],generation=1,managed=False),
+                SimpleNamespace(model=b['model']), 'test'))
+            monkeypatch.setattr(providers,'adapter',lambda _connection: Transport())
+            monkeypatch.setattr(capabilities,'generation_limits',lambda *args,**kwargs:(64000,8000))
+            real_validate=scene_disclosure.validate_result
+            def validate_test_transport(s,b,r):
+                assert r['transport']=='test'
+                return real_validate(s,b,{**r,'transport':'provider'})
+            monkeypatch.setattr(scene_disclosure,'validate_result',validate_test_transport)
+            monkeypatch.setattr(dispatcher,'SessionLocal',client.factory)
+            monkeypatch.setattr(db_module,'SessionLocal',client.factory)
+            monkeypatch.setattr(jobs.execute,'apply_async',lambda **_kwargs: None)
+            monkeypatch.setattr(batch_disclosure_worker.run,'apply_async',lambda **_kwargs: None)
+            observed=[]; actual_call=jobs.call
+            def observe(binding,connection,role,source,*args,**kwargs):
+                if role=='writer': observed.append(copy.deepcopy(source.get('writer_context')))
+                return actual_call(binding,connection,role,source,*args,**kwargs)
+            monkeypatch.setattr(jobs,'call',observe)
+            jobs.execute.run(campaign['job_id'])
+            with client.factory() as db:
+                run=db.get(jobs.Run,campaign['job_id'])
+                assert run.status=='waiting_disclosure',run.error
+                task=db.scalar(select(batch_disclosure.BatchDisclosureTask))
+                assert task and task.status=='queued'
+                task_id=task.id
+            batch_disclosure_worker.run(task_id)
+            batch_disclosure_worker.run(task_id)
+            with client.factory() as db:
+                assert db.get(batch_disclosure.BatchDisclosureTask,task_id).status=='checked'
+                assert len(db.scalars(select(batch_disclosure.BatchDisclosureWire)).all())==4
+            dispatcher.dispatch()
+            with client.factory() as db: assert db.get(jobs.Run,campaign['job_id']).status=='queued'
         if scenario == 'archive_disclosure' and index == 1:
             from bookfactory import batch_disclosure, scene_disclosure
             with client.factory.begin() as db:
@@ -380,6 +426,10 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
                 break
             assert run.status == 'succeeded', (run.status, run.error, [(s.get('role'), s.get('status')) for s in run.steps])
             assert all(s.get('transport') in (None, 'test') for s in run.steps)
+            if scenario=='continuity' and index==1:
+                assert len(observed)==1
+                assert observed[0]['previous_scene']['text']==text
+                assert observed[0]['previous_scene']['disclosure_proof']['task_id']==task_id
             from bookfactory.batch_draft_guard import completed_draft_pin
             with monkeypatch.context() as original_gate:
                 original_gate.setattr(literature, 'scene_step_identity', actual_identity)
