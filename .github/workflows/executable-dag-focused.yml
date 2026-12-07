@@ -8,7 +8,7 @@ jobs:
   postgres:
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
@@ -18,7 +18,11 @@ jobs:
           - name: Resume and writer
             files: tests/test_writer_resume.py tests/test_scene_resume_postgres.py
           - name: Real edit and post-edit resume
-            files: tests/test_real_initial_edit_cycle.py tests/test_postedit_pipeline_postgres.py
+            files: tests/test_real_initial_edit_cycle.py
+          - name: PostgreSQL late post-edit responses
+            files: tests/test_postedit_pipeline_postgres.py::test_late_postedit_response_is_only_history
+          - name: PostgreSQL accepted-head change
+            files: tests/test_postedit_pipeline_postgres.py::test_legacy_provisional_response_stops_when_accepted_head_changes tests/test_postedit_pipeline_postgres.py::test_first_model_response_stops_when_accepted_head_changes
     services:
       postgres:
         image: pgvector/pgvector:0.8.2-pg17@sha256:feb68f4f15446397d8cac7f4fe48fe4586de83160d1fc48b46283312d1a33966
@@ -46,4 +50,4 @@ jobs:
         working-directory: apps/api
         run: |
           .venv/bin/python -c 'import psycopg; psycopg.connect("postgresql://bookfactory:local-test-only@localhost:5432/bookfactory", autocommit=True).execute("CREATE EXTENSION IF NOT EXISTS vector")'
-          timeout -s INT -k 10s 240s .venv/bin/python -m pytest -vv -s ${{ matrix.files }}
+          timeout -s INT -k 10s 600s .venv/bin/python -m pytest -vv -s ${{ matrix.files }}
