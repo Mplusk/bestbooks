@@ -220,7 +220,16 @@ def system_status():
         except (OSError, ValueError, TypeError):
             return {"status": "not_recorded"}
 
+    from . import db, pipeline_diagnostics
+    try:
+        with db.SessionLocal() as session:
+            pipeline = pipeline_diagnostics.inspect(session)
+    except Exception:
+        # Do not expose SQL, paths, credentials, or other exception data.
+        pipeline = {"scope": "api_process_only", "state": "unknown", "worker": "not_checked",
+                    "scheduler": "not_checked", "providers": "not_checked"}
     return {
+        "pipeline": pipeline,
         "disk_free": free,
         "disk_total": total,
         "health": "/health/ready",
