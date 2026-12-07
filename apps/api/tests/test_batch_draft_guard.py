@@ -126,6 +126,26 @@ def test_terminal_quality_identity_is_frozen_and_test_transport_stays_unqualifie
     assert literature.scene_step_identity(Row(routing=routing), 'quality', record) is None
 
 
+def test_normalized_terminal_never_skips_specialists_or_trusts_test_transport():
+    def binding(model):
+        return {'provider': 'ollama', 'model': model, 'resolved_model': model, 'fallbacks': []}
+    bindings = {'writer': binding('glm-5.3'), 'style_reviewer': binding('glm-5.3'),
+                'literary_critic': binding('kimi-k3.1-pro'), 'quality': binding('kimi-k3.1-pro')}
+    routing = {'scene_branch_pipeline': 'scene-branch-ancestry-v1', 'bindings': bindings}
+    profile = {'literary_critic': {'model': 'kimi-k3.1-pro'}}
+    record = {'reviewer_role': 'literary_critic', 'provider': 'ollama', 'model': 'kimi-k3.1-pro',
+              'actual_model': 'kimi-k3.1-pro', 'transport': 'test'}
+    assert not jobs.normalized_terminal_quality(routing, profile, record)
+    # Pure synthetic record: no response is persisted or attributed to a provider.
+    record['transport'] = 'provider'
+    assert jobs.normalized_terminal_quality(routing, profile, record)
+    profile['plot_expert'] = {'model': 'other'}
+    assert not jobs.normalized_terminal_quality(routing, profile, record)
+    profile.pop('plot_expert')
+    record['actual_model'] = 'different-version'
+    assert not jobs.normalized_terminal_quality(routing, profile, record)
+
+
 def test_working_branch_only_uses_confirmed_main_facts(client):
     project = client.post('/api/v1/projects', json={'title': 'Мир'}).json()
     base = '/api/v1/projects/' + project['id']

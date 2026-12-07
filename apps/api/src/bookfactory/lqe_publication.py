@@ -119,10 +119,11 @@ def _quality(db, result, source, config, profile):
         return
     bindings = profile["bindings"]
     contract = specialists.contract(bindings, jobs.strict_schema)
-    if run.routing.get("specialists") != contract:
+    normalized = jobs.normalized_terminal_quality(run.routing, bindings, step)
+    if not normalized and run.routing.get("specialists") != contract:
         result.blockers.append("Изменились назначения или инструкции специалистов")
         return
-    if contract:
+    if contract and not normalized:
         prior = specialists.previous(run)
         if (
             step.get("reviewer_role") != specialists.terminal(bindings)

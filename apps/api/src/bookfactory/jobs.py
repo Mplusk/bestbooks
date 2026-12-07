@@ -225,6 +225,17 @@ def verified_terminal_quality_route(routing, record):
         return False
 
 
+def normalized_terminal_quality(routing, profile_bindings, record):
+    """Recognize only the frozen, provider-backed branch terminal without passes."""
+    try:
+        return bool(isinstance(profile_bindings, dict) and not specialists.passes(profile_bindings)
+            and specialists.terminal(profile_bindings) == 'literary_critic'
+            and routing.get('specialists') is None and record.get('reviewer_role') == 'literary_critic'
+            and record.get('transport') == 'provider' and verified_terminal_quality_route(routing, record))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def recent_verified_reviews(db, run):
     """Use reused findings only after revalidating their materialised origin."""
     from .review_reuse import valid_materialized
