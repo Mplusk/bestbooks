@@ -193,6 +193,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/{id}/batch-disclosure-recovery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Batch Disclosure Recovery */
+        get: operations["batch_disclosure_recovery_api_v1_jobs__id__batch_disclosure_recovery_get"];
+        put?: never;
+        /** Batch Disclosure Attestation */
+        post: operations["batch_disclosure_attestation_api_v1_jobs__id__batch_disclosure_recovery_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs/{id}/batch-writer-recovery": {
         parameters: {
             query?: never;
@@ -2775,6 +2793,15 @@ export interface components {
             /** Snapshot */
             snapshot: string;
         };
+        /** BatchDisclosureAttestation */
+        BatchDisclosureAttestation: {
+            /** Attestation */
+            attestation: string;
+            /** Confirmed Stopped */
+            confirmed_stopped: boolean;
+            /** Task Id */
+            task_id: string;
+        };
         /** BatchWriterAttestation */
         BatchWriterAttestation: {
             /** Attestation */
@@ -4686,6 +4713,72 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    batch_disclosure_recovery_api_v1_jobs__id__batch_disclosure_recovery_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    batch_disclosure_attestation_api_v1_jobs__id__batch_disclosure_recovery_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchDisclosureAttestation"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

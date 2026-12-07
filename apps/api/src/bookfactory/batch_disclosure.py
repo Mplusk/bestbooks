@@ -131,7 +131,7 @@ def _immutable(*_args):
     raise ValueError('Batch disclosure intent is immutable')
 
 
-def attest_stopped_worker(db, task_id, attestation, confirmed_stopped):
+def attest_stopped_worker(db, task_id, attestation, confirmed_stopped, *, expected_run_id=None, expected_project_id=None):
     """Record an operator's explicit external-process attestation; never retry.
 
     The application cannot independently prove this attestation. Operators
@@ -148,9 +148,15 @@ def attest_stopped_worker(db, task_id, attestation, confirmed_stopped):
                      .with_for_update().execution_options(populate_existing=True))
     if not task or task.status != 'unknown_remote_outcome':
         raise ValueError('Не найдено задание с неизвестным исходом')
+    intent = db.get(BatchDisclosureIntent,task.intent_id)
+    if (not intent or intent.project_id != task.project_id
+        or (expected_project_id is not None and task.project_id != expected_project_id)
+        or (expected_run_id is not None and intent.run_id != expected_run_id)):
+        raise ValueError('Задание раскрытия относится к другому запуску')
     wire = db.scalar(select(BatchDisclosureWire).where(BatchDisclosureWire.task_id == task.id,
         BatchDisclosureWire.ordinal == task.ordinal,BatchDisclosureWire.kind == 'dispatch'))
-    if not wire or wire.fence not in (task.fence, task.fence-1):
+    if (not wire or wire.project_id != task.project_id or wire.fence not in (task.fence, task.fence-1)
+        or wire.data_sha256 != literature.manifest_hash(wire.data)):
         raise ValueError('Не подтверждена исходная отправка')
     existing = db.scalar(select(BatchDisclosureRelease).where(BatchDisclosureRelease.task_id == task.id))
     if existing:

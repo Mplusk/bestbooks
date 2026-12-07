@@ -1,0 +1,47 @@
+import {useEffect, useState} from 'react';
+import {api, json} from './api';
+
+type State={available:false}|{available:true; task_id:string; attested:boolean};
+const object=(value:unknown):value is Record<string,unknown>=>!!value && typeof value==='object' && !Array.isArray(value);
+
+export function BatchDisclosureRecovery({runId}:{runId:string}) {
+  const [state,setState]=useState<State|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const [confirmed,setConfirmed]=useState(false),[attestation,setAttestation]=useState('');
+  const path='/jobs/'+encodeURIComponent(runId)+'/batch-disclosure-recovery';
+  useEffect(()=>{
+    let active=true;
+    api<unknown>(path).then(value=>{
+      if (!object(value) || typeof value.available!=='boolean') throw new Error('Некорректный ответ');
+      if (value.available && (typeof value.task_id!=='string' || !value.task_id || typeof value.attested!=='boolean'))
+        throw new Error('Некорректный ответ');
+      if(active)setState(value as State);
+    }).catch(()=>{if(active)setError('Не удалось проверить блокировку проверки контекста.');});
+    return ()=>{active=false;};
+  },[path]);
+  async function submit(){
+    if (!state?.available || state.attested || busy || !confirmed || attestation.trim().length<30) return;
+    setBusy(true);setError('');
+    try {
+      const value=await api<unknown>(path,json({task_id:state.task_id,confirmed_stopped:true,attestation:attestation.trim()}));
+      if(!object(value) || value.task_id!==state.task_id || value.status!=='unknown_remote_outcome' || value.retried!==false)
+        throw new Error('Сервер не подтвердил запись');
+      setState({...state,attested:true});setAttestation('');setConfirmed(false);
+    } catch(e){setError(e instanceof Error?e.message:'Не удалось сохранить подтверждение.');}
+    finally{setBusy(false);}
+  }
+  if (!state?.available) return error ? <p role="alert">{error}</p> : null;
+  return <section aria-label="Неизвестный исход проверки контекста">
+    <h3>Исход проверки контекста неизвестен</h3>
+    <p>Перед снятием блокировки самостоятельно остановите все старые исполнители и проверьте, что они больше не могут отправить запрос или обработать ответ. Время ожидания не подтверждает остановку.</p>
+    <p>Подтверждение снимет блокировку данных. Исход проверки останется неизвестным, повторная отправка не произойдёт.</p>
+    {state.attested ? <p role="status">Подтверждение остановки сохранено. Результат проверки по-прежнему неизвестен.</p> : <>
+      <label><input type="checkbox" checked={confirmed} onChange={event=>setConfirmed(event.target.checked)} /> Я остановил все старые исполнители и проверил их остановку.</label>
+      <label>Как проверена остановка <textarea value={attestation} maxLength={2000} onChange={event=>setAttestation(event.target.value)} /></label>
+      <p>Опишите проверку не менее чем 30 символами.</p>
+      <button type="button" className="button" disabled={busy || !confirmed || attestation.trim().length<30} onClick={()=>void submit()}>
+        {busy?'Сохраняем…':'Подтвердить остановку'}
+      </button>
+    </>}
+    {error && <p role="alert">{error}</p>}
+  </section>;
+}
