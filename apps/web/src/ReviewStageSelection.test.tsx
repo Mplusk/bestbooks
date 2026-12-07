@@ -95,6 +95,37 @@ it('selects only a supported stage and links the resulting task',async()=>{
   expect(fetcher.mock.calls[1][0]).toBe('/api/v1/jobs/old/resume-from/1');
 });
 
+it('refreshes available stages before choosing another one after a confirmed launch',async()=>{
+  const firstKey='00000000-0000-4000-8000-000000000001';
+  const secondKey='00000000-0000-4000-8000-000000000002';
+  vi.spyOn(crypto,'randomUUID').mockReturnValueOnce(firstKey).mockReturnValueOnce(secondKey);
+  let reads=0;
+  const posts:Array<{url:string;key:string|null}>=[];
+  vi.stubGlobal('fetch',vi.fn(async (url:string,init?:RequestInit)=>{
+    if(url.endsWith('/resume-options')){
+      const value=options();
+      if(++reads===2) value.options[0].candidate=false;
+      return Response.json(value);
+    }
+    posts.push({url,key:new Headers(init?.headers).get('Idempotency-Key')});
+    return Response.json({id:'new-'+posts.length,retry_of:'old',kind:'review'});
+  }));
+  show();open();
+  const firstOptions=await screen.findAllByRole('listitem');
+  fireEvent.click(within(firstOptions[0]).getByRole('button',{name:'Начать с этого этапа'}));
+  await screen.findByRole('link',{name:'Открыть созданную задачу'});
+  fireEvent.click(screen.getByRole('button',{name:'Выбрать другой этап'}));
+  const updatedOptions=await screen.findAllByRole('listitem');
+  expect(reads).toBe(2);
+  expect(within(updatedOptions[0]).queryByRole('button')).toBeNull();
+  fireEvent.click(within(updatedOptions[1]).getByRole('button',{name:'Начать с этого этапа'}));
+  expect((await screen.findByRole('link',{name:'Открыть созданную задачу'})).getAttribute('href')).toBe('/runs?run=new-2#task-details');
+  expect(posts).toEqual([
+    {url:'/api/v1/jobs/old/resume-from/0',key:firstKey},
+    {url:'/api/v1/jobs/old/resume-from/1',key:secondKey},
+  ]);
+});
+
 it('holds other stages and retries the same key after a lost response and conflict',async()=>{
   vi.spyOn(crypto,'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000001');
   let posts=0;const keys:string[]=[];
@@ -110,6 +141,7 @@ it('holds other stages and retries the same key after a lost response and confli
   fireEvent.click(await screen.findByRole('button',{name:'Проверить отправку с прежним ключом'}));
   expect((await screen.findByRole('alert')).textContent).toContain('Задача занята');
   expect(within(nodes[1]).queryByRole('button')).toBeNull();
+  expect(screen.queryByRole('button',{name:'Выбрать другой этап'})).toBeNull();
   fireEvent.click(screen.getByRole('button',{name:'Проверить отправку с прежним ключом'}));
   await screen.findByRole('link',{name:'Открыть созданную задачу'});
   expect(keys).toHaveLength(3);expect(new Set(keys).size).toBe(1);expect(keys[0]).toBeTruthy();

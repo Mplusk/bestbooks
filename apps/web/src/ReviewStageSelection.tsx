@@ -46,6 +46,7 @@ export function ReviewStageSelection({runId}:{runId:string}) {
   const [opened,setOpened]=useState(false),[options,setOptions]=useState<Option[]|null>(null);
   const [error,setError]=useState(''),[busy,setBusy]=useState(false),[pending,setPending]=useState<Pending|null>(null);
   const [storageError,setStorageError]=useState(false);
+  const [refreshVersion,setRefreshVersion]=useState(0);
   const alive=useRef(true), generation=useRef(0), pendingRef=useRef<Pending|null>(null), busyRef=useRef(false);
   const storageKey='bookfactory.review-stage-selection.v1:'+runId;
   useEffect(()=>{
@@ -73,7 +74,22 @@ export function ReviewStageSelection({runId}:{runId:string}) {
       if(active)setOptions(parsed);
     }).catch(()=>{if(active)setError('Не удалось проверить этапы для продолжения.');});
     return ()=>{active=false;};
-  },[opened,runId]);
+  },[opened,runId,refreshVersion]);
+  function chooseAnotherStage(){
+    if(busyRef.current || storageError || !pendingRef.current?.taskId) return;
+    try {
+      sessionStorage.removeItem(storageKey);
+    } catch {
+      setStorageError(true);
+      setError('Не удалось сохранить выбор этапа.');
+      return;
+    }
+    pendingRef.current=null;
+    setPending(null);
+    setOptions(null);
+    setError('');
+    setRefreshVersion(version=>version+1);
+  }
   async function submit(stage:number){
     if(busyRef.current || storageError || (pendingRef.current && pendingRef.current.stage!==stage)
        || (!pendingRef.current && !options?.find(option=>option.stage_index===stage)?.candidate)) return;
@@ -124,6 +140,10 @@ export function ReviewStageSelection({runId}:{runId:string}) {
           {busy?'Отправляем…':pending?'Проверить отправку с прежним ключом':'Начать с этого этапа'}
         </button>}
     </li>)}</ol>}
+    {pending?.taskId && options?.some(option=>option.candidate && option.stage_index!==pending.stage) &&
+      <button type="button" className="button" disabled={busy||storageError} onClick={chooseAnotherStage}>
+        Выбрать другой этап
+      </button>}
     {pending && !pending.taskId && <p>Исход отправки не подтверждён. Повтор использует прежний ключ; другие этапы временно заблокированы.</p>}
     {error && <p role="alert">{error}</p>}
   </details>;
