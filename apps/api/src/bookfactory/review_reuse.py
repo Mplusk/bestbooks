@@ -155,14 +155,20 @@ def resume_review(run_id: str, stage_index: int, idempotency_key: str = Header(m
     return _resume_review(run_id, stage_index, idempotency_key, db)
 
 
-def _resume_review(run_id, stage_index, idempotency_key, db, *, commit=True):
+def _resume_review(run_id, stage_index, idempotency_key, db, *, commit=True, external_body_hash=None):
     from . import jobs
     old = db.get(Run, run_id)
     if not old:
         raise HTTPException(404, 'Задание не найдено')
+    if not isinstance(old.source,dict) or not old.source.get('scene_revision_id'):
+        raise HTTPException(409, 'Не подтверждена исходная версия')
+    identity_body=jobs.TaskInput(project_id=old.project_id, scene_id=old.scene_id, kind='review',
+        instructions=old.instructions, reuse_extraction_run_id=old.id,
+        reuse_expected_revision_id=old.source['scene_revision_id'])
+    expected_body_hash=external_body_hash or hashlib.sha256(identity_body.model_dump_json(exclude_none=True).encode()).hexdigest()
     existing_run = db.scalar(select(Run).where(Run.project_id == old.project_id, Run.request_key == idempotency_key))
     if existing_run:
-        if not valid_existing_lookup(db,existing_run,run_id,stage_index):
+        if existing_run.body_hash!=expected_body_hash or not valid_existing_lookup(db,existing_run,run_id,stage_index):
             raise HTTPException(409, 'Ключ запроса уже связан с другой задачей')
         return jobs.show(existing_run, True)
     if not REVIEW_REUSE_ENABLED:
@@ -217,7 +223,7 @@ def _resume_review(run_id, stage_index, idempotency_key, db, *, commit=True):
         reuse_expected_revision_id=old.source.get('scene_revision_id'))
     marker = {'origin_run_id':old.id, 'plan_id':plan.id, 'stage_index':1,
               **({'target_stage':2} if stage_index == 2 else {})}
-    body_hash = hashlib.sha256(body.model_dump_json(exclude_none=True).encode()).hexdigest()
+    body_hash = expected_body_hash
     existing_run = db.scalar(select(Run).where(Run.project_id == old.project_id, Run.request_key == idempotency_key))
     if existing_run:
         if (existing_run.body_hash != body_hash or existing_run.retry_of != old.id
@@ -237,6 +243,9 @@ def _resume_review(run_id, stage_index, idempotency_key, db, *, commit=True):
         if isinstance(other.routing,dict) and other.routing.get('review_reuse') == marker:
             raise HTTPException(409, 'Повтор этой проверки уже создан; откройте задачу ' + other.id)
     current = jobs.start(db, body, key=idempotency_key, retry_of=old.id, commit=False)
+    if external_body_hash is not None:
+        # Pin the caller's opt-in request before the immutable reuse intent is written.
+        current.body_hash=external_body_hash
     if not non_google_routes(current.routing):
         raise HTTPException(409, 'Для повторной проверки назначьте только модели без Google, включая резервные')
     existing = current.routing.get('review_reuse') if isinstance(current.routing,dict) else None

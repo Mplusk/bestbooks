@@ -640,6 +640,8 @@ class TaskInput(BaseModel):
     expected_book_id: str | None = Field(default=None, min_length=1, max_length=36)
     expected_revision_id: str | None = Field(default=None, min_length=1, max_length=36)
     scene_pipeline: Literal['local-preflight-v1'] | None = None
+    review_cache: Literal['reuse_only', 'reuse_or_fresh'] | None = Field(default=None,
+        description='Только для review основной ветки с книгой, ревизией и ключом: reuse_only запрещает новую полную проверку при отсутствии совпадения; reuse_or_fresh разрешает её. После успешного reuse проверка стиля всё равно может вызвать модель.')
 
 
 class SnapshotReviewItem(BaseModel):
@@ -1736,6 +1738,9 @@ def queue(
     idempotency_key: str | None = Header(default=None, max_length=128),
     db: Session = Depends(get_db),
 ):
+    if data.review_cache is not None:
+        from .auto_review_reuse import queue_auto_review
+        return queue_auto_review(db,data,idempotency_key)
     return show(start(db, data, idempotency_key), True)
 
 
