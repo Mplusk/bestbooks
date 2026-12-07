@@ -16,7 +16,8 @@ from test_private_workspace import P, site  # noqa:F401
 from test_scene_resume import v2_real_migrations  # noqa:F401
 
 
-@pytest.mark.parametrize('case',['success','rotated','unknown','late_unknown','prior_attempt','fact_changed','storage'])
+@pytest.mark.parametrize('case',['success','rotated','stale_source','late_fact','unknown','late_unknown',
+                                 'prior_attempt','fact_changed','storage','late_storage'])
 def test_review_resume_after_extraction(trace_job,monkeypatch,v2_real_migrations,tmp_path,case):
     if not os.getenv('BOOKFACTORY_TEST_POSTGRES'): pytest.skip('Требуется PostgreSQL')
     from bookfactory import inplace_resume, review_inplace_resume
@@ -98,6 +99,12 @@ def test_review_resume_after_extraction(trace_job,monkeypatch,v2_real_migrations
         late_unknown=None
         if case=='rotated':
             with factory.begin() as s: s.get(providers.Connection,connection).generation+=1
+        elif case=='stale_source':
+            with factory.begin() as s: s.get(literature.Project,project).title='Изменённый проект'
+        elif case=='late_fact':
+            with factory.begin() as s: s.get(literature.Fact,fact_id).value='Подмена'
+        elif case=='late_storage':
+            with factory.begin() as s: s.execute(sa.text('ALTER TABLE scene_inplace_resume_decisions DISABLE TRIGGER inplace_resume_immutable'))
         elif case=='late_unknown':
             with factory.begin() as s:
                 current=s.get(jobs.Run,run_id)
@@ -108,7 +115,7 @@ def test_review_resume_after_extraction(trace_job,monkeypatch,v2_real_migrations
         jobs.execute.run(run_id)
         with factory() as s:
             run=s.get(jobs.Run,run_id)
-            if case in {'rotated','late_unknown'}:
+            if case in {'rotated','stale_source','late_fact','late_storage','late_unknown'}:
                 assert run.status=='paused_stale' and run.stage==2 and run.steps==prefix,(run.status,run.error)
                 assert calls==['selected']
                 return
@@ -140,5 +147,5 @@ def test_review_resume_after_extraction(trace_job,monkeypatch,v2_real_migrations
         finally:
             restored.close();engine.dispose()
     finally:
-        if case=='storage':
+        if case in {'storage','late_storage'}:
             with factory.begin() as s: s.execute(sa.text('ALTER TABLE scene_inplace_resume_decisions ENABLE TRIGGER inplace_resume_immutable'))
