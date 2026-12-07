@@ -1,0 +1,106 @@
+"""Conservative live proof for a neighboring chapter; never authorizes reuse."""
+
+from sqlalchemy import select
+
+from . import literature
+
+
+def manifest_delta(before, after, changed_scene_id):
+    """Allow only the canon-head ID to change, including full source hashes."""
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        raise ValueError('Missing literary snapshots')
+    if not before.get('canon_head_id') or not after.get('canon_head_id'):
+        raise ValueError('Missing literary canon head')
+    if before['canon_head_id'] == after['canon_head_id']:
+        raise ValueError('No canon transition')
+    if {k: v for k, v in before.items() if k != 'canon_head_id'} != {
+        k: v for k, v in after.items() if k != 'canon_head_id'
+    }:
+        raise ValueError('Literary input changed')
+    scenes = before.get('scenes')
+    if (not isinstance(scenes, list) or not scenes
+        or any(not isinstance(scene, dict) or not scene.get('scene_id') for scene in scenes)
+        or changed_scene_id in {scene['scene_id'] for scene in scenes}):
+        raise ValueError('Changed scene belongs to the audited chapter')
+
+
+def inspect_live(db, audit):
+    """Reconstruct all evidence without writing or granting a publication pass.
+
+    A stored/archived hash or matching extraction alone cannot satisfy this
+    check. Restored projects remain rejected until their own live reviews.
+    """
+    from . import chapter_audit_ledger, lqe_chapters, revalidation, semantic_diff_guard, semantic_guard_bundle
+    from .branches import CanonCommit, main_branch
+    from .canon_fact_link import CanonFactLink, checked_facts
+
+    project = literature.project(db, audit.project_id, True)
+    if project.restored_unverified:
+        raise ValueError('Restored evidence is not live')
+    live_audit = chapter_audit_ledger.verify_literary_live(db, audit)
+    before_manifest = audit.manifest
+    current_manifest = lqe_chapters.current_manifest(db, audit)
+    branch = main_branch(db, audit.project_id)
+    old = db.get(CanonCommit, before_manifest.get('canon_head_id'))
+    new = db.get(CanonCommit, current_manifest.get('canon_head_id'))
+    if (not old or not new or branch.canon_head_id != new.id or new.parent_id != old.id
+        or old.project_id != audit.project_id or new.project_id != audit.project_id
+        or old.branch_id != branch.id or new.branch_id != branch.id):
+        raise ValueError('Canon transition is not the immediate main-branch successor')
+    manifest_delta(before_manifest, current_manifest, new.scene_id)
+    changed = literature.scene(db, audit.project_id, new.scene_id)
+    after = db.get(literature.Revision, new.revision_id)
+    if (not after or after.scene_id != changed.id or changed.revision_id != after.id
+        or changed.accepted_revision_id != after.id or not after.parent_id):
+        raise ValueError('Changed scene is not the current accepted revision')
+    before = db.get(literature.Revision, after.parent_id)
+    if not before or before.scene_id != changed.id:
+        raise ValueError('Changed scene is not a direct revision')
+    cursor, visited, source = old.id, set(), None
+    while cursor:
+        if cursor in visited or len(visited) >= 10000:
+            raise ValueError('Invalid canon history')
+        visited.add(cursor)
+        node = db.get(CanonCommit, cursor)
+        if not node or node.project_id != audit.project_id or node.branch_id != branch.id:
+            raise ValueError('Invalid canon history')
+        if node.scene_id == changed.id:
+            source = node
+            break
+        cursor = node.parent_id
+    if not source or source.revision_id != before.id:
+        raise ValueError('Prior accepted scene is not established')
+    links = db.scalars(select(CanonFactLink).where(
+        CanonFactLink.project_id == audit.project_id, CanonFactLink.scene_id == changed.id,
+        CanonFactLink.before_revision_id == before.id, CanonFactLink.after_revision_id == after.id,
+        CanonFactLink.before_report_id == source.validation_id, CanonFactLink.after_report_id == new.validation_id,
+    )).all()
+    if len(links) != 1:
+        raise ValueError('No unique reviewed fact correspondence')
+    link = links[0]
+    if (not isinstance(link.evidence, dict) or link.evidence.get('source_commit_id') != source.id
+        or not isinstance(source.fact_ids, list) or not isinstance(new.fact_ids, list)
+        or len(set(source.fact_ids)) != len(source.fact_ids)
+        or len(set(new.fact_ids)) != len(new.fact_ids) or set(source.fact_ids) != set(new.fact_ids)):
+        raise ValueError('Accepted canonical facts changed')
+    facts = checked_facts(db, link)
+    if len(facts) != len(new.fact_ids) or {fact.id for fact in facts} != set(new.fact_ids):
+        raise ValueError('Accepted fact evidence changed')
+    comparison = semantic_diff_guard.assess(db, audit.project_id, changed.id, before, after,
+                                             link.before_report_id, link.after_report_id)
+    if comparison.get('observation') != 'matching_reviewed_extractions':
+        raise ValueError('Scene reviews are no longer current')
+    for rev, report_id, key in ((before, link.before_report_id, 'before_review'),
+                                 (after, link.after_report_id, 'after_review')):
+        run, _ = semantic_diff_guard._review(db, audit.project_id, changed.id, rev, report_id)
+        report = db.get(literature.Validation, report_id)
+        if (not revalidation._routing_is_current(db, audit.project_id, changed, run, run.source)
+            or semantic_guard_bundle.capture(db, run, report) != link.evidence.get(key)):
+            raise ValueError('Scene review route or captured evidence changed')
+    return {'version': 'live-neighbor-literary-proof-v1', 'project_id': audit.project_id,
+            'audit_id': audit.id, 'chapter_id': audit.chapter_id, 'changed_scene_id': changed.id,
+            'old_canon_head_id': old.id, 'new_canon_head_id': new.id, 'source_commit_id': source.id,
+            'before_revision_id': before.id, 'after_revision_id': after.id, 'fact_link_id': link.id,
+            'old_manifest_sha256': literature.manifest_hash(before_manifest),
+            'new_manifest_sha256': literature.manifest_hash(current_manifest),
+            'live_audit': live_audit, 'can_reuse_checks': False}
