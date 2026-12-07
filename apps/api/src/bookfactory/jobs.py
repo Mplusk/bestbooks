@@ -1077,12 +1077,13 @@ def accepted_scene_anchor_evidence(db, project_id, scene_id, revision_id):
     return sorted(evidence, key=lambda item: item["anchor_id"])
 
 
-def scene_context(db, project_id, scene_id, branch_id=None, *, include_disclosure=True):
+def scene_context(db, project_id, scene_id, branch_id=None, *, include_disclosure=True, revision_override=None):
     if scene_id is None:
         from .planning import outline_context
 
         return outline_context(db, project_id)
-    snapshot = literature.build_scene_context(db, project_id, scene_id, branch_id)
+    snapshot = (literature.build_scene_context(db, project_id, scene_id, branch_id) if revision_override is None
+                else literature.build_scene_context(db, project_id, scene_id, branch_id, revision_override=revision_override))
     if snapshot.get("provider") == "ollama":
         from .lqe_independent import ollama_author
 
