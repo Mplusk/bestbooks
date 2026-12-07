@@ -620,7 +620,7 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
             or value['plan_id']!=plan['id'] or value['plan_hash']!=plan['data_hash']
             or value['receipt_id']!=kinds['receipt']['id'] or value['receipt_hash']!=kinds['receipt']['data_hash']):
             raise ValueError('История правки не соответствует ответу')
-        scene_stage_evidence.verify_edit_candidate(p,raw,value['record'])
+        scene_stage_evidence.verify_edit_candidate(p,raw,value['record'],ancestry=intent['intent'].get('editor_ancestry'))
     regression=kinds.get('regression')
     if regression:
         value=regression['data']

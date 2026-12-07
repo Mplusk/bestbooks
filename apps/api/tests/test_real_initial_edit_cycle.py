@@ -17,12 +17,12 @@ from test_scene_resume import v2_real_migrations  # noqa:F401
 from test_lqe_regression import passing_review
 
 
-@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,8,9,10,11,12,13])
+@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,8,9,10,11,12,13])
 def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target,request):
     case=target
-    guarded=70<=target<=95
+    guarded=70<=target<=96
     if guarded:
-        target=7 if case<=79 or case==94 else 13 if case==95 else 12 if case>=86 else case-72
+        target=7 if case<=79 or case in {94,96} else 13 if case==95 else 12 if case>=86 else case-72
         if trace_job[1].kw['bind'].dialect.name!='postgresql': pytest.skip('requires PostgreSQL triggers')
     if target==7 or guarded:
         request.getfixturevalue('v2_real_migrations')
@@ -45,7 +45,12 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
               'За окном медленно просыпался сад, и солнечный луч скользнул по старой дорожке. '
               'Почтальон поправил сумку и прислушался к тихому шороху листьев у ворот.')
     candidate=original.replace('маленький фонарь','фонарь')
-    scene=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Правка','text':original}).json()['id']
+    initial=original.replace('старой дорожке','узкой дорожке') if case==96 else original
+    created=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Правка','text':initial}).json()
+    scene=created['id']
+    if case==96:
+        with factory.begin() as db:
+            literature.save_ai_draft(db,project,scene,created['revision_id'],original,'openai')
     for kind in ('style','plan'):
         doc=client.post(P+f'/projects/{project}/documents',json={'kind':kind,'title':kind,'content':'Для теста'}).json()
         assert client.post(P+f'/projects/{project}/documents/{doc["id"]}/approve').status_code==200
@@ -148,6 +153,27 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
         assert client.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
         return
     assert client.post(P+f'/jobs/{run_id}/pause').status_code==200
+    if case==96:
+        from bookfactory import scene_editor_resume
+        with factory() as db:
+            run=db.get(jobs.Run,run_id)
+            edits=db.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                            proof.SceneStageEvidence.kind=='edit_candidate')).all()
+            assert len(edits)==1 and edits[0].data['record']['regression']['baseline_revision_id']==created['revision_id']
+            assert not scene_editor_resume.candidate(db,run)
+        assert client.post(P+f'/jobs/{run_id}/resume').status_code==409
+        assert calls.count('regression')==0
+        archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+        assert archive.status_code==200,archive.text
+        from test_restore_original_ids import client_for,post_archive
+        restored,engine=client_for(tmp_path/'ancestor-candidate.db')
+        try:
+            imported=post_archive(restored,archive.content)
+            assert imported.status_code==201,imported.text
+            assert restored.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
+        finally:
+            restored.close();engine.dispose()
+        return
     if case==94:
         from bookfactory import scene_editor_resume
         before_calls=list(calls)

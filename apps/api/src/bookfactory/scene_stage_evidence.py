@@ -934,7 +934,7 @@ def capture_writer_transition(db, run, fence, record, before_source, before_acce
     return _append(db,run.project_id,run.id,fence,'transition',value)
 
 
-def verify_edit_candidate(plan, raw, record):
+def verify_edit_candidate(plan, raw, record, *, ancestry=None):
     """Reconstruct a local edit from the frozen predecessor and exact reply."""
     from types import SimpleNamespace
     from . import lqe_edits
@@ -943,6 +943,19 @@ def verify_edit_candidate(plan, raw, record):
     source=plan.get('source'); prior=plan.get('predecessor_snapshot')
     if not isinstance(source,dict) or not isinstance(prior,list) or not isinstance(source.get('protected'),list):
         raise ValueError('Invalid editor source')
+    baseline_id=source.get('scene_revision_id'); baseline_text=source.get('text')
+    if ancestry is not None:
+        revisions=ancestry.get('revisions') if isinstance(ancestry,dict) else None
+        pinned_text=(ancestry.get('baseline_text') if isinstance(ancestry,dict) else None)
+        if pinned_text is None and isinstance(ancestry,dict) and ancestry.get('baseline_id')==source.get('scene_revision_id'):
+            pinned_text=source.get('text')
+        if (not isinstance(revisions,list) or not revisions or not isinstance(revisions[-1],dict)
+            or ancestry.get('project_id')!=source.get('project_id') or ancestry.get('scene_id')!=source.get('scene_id')
+            or ancestry.get('head_id')!=source.get('scene_revision_id') or ancestry.get('baseline_id')!=revisions[-1].get('id')
+            or not isinstance(pinned_text,str)
+            or literature.digest(pinned_text)!=revisions[-1].get('sha256')):
+            raise ValueError('Editor baseline is not pinned to its ancestry')
+        baseline_id=ancestry['baseline_id']; baseline_text=pinned_text
     response=lqe_edits.Edits.model_validate_json(raw.get('raw_response','')).model_dump()
     frozen=SimpleNamespace(source=source,steps=prior,routing=plan.get('routing') or {})
     issues=lqe_edits.targets(frozen)
@@ -961,22 +974,23 @@ def verify_edit_candidate(plan, raw, record):
         or any(value not in {'A','B'} for value in labels.values())
         or not isinstance(report,dict) or report.get('status')!='PENDING'
         or report.get('previous_revision_id')!=source.get('scene_revision_id')
-        or report.get('baseline_revision_id')!=source.get('scene_revision_id')
+        or report.get('baseline_revision_id')!=baseline_id
         or report.get('reasons')!=[] or report.get('comparisons')!=[]):
         raise ValueError('Editor candidate does not match frozen evidence')
-    old_words=lqe_edits.words(source['text']); new_words=lqe_edits.words(candidate)
-    if not old_words or not new_words:
+    old_words=lqe_edits.words(source['text']); baseline_words=lqe_edits.words(baseline_text); new_words=lqe_edits.words(candidate)
+    if not old_words or not baseline_words or not new_words:
         raise ValueError('Editor candidate has no comparable text')
     change=100*lqe_edits.distance(old_words,new_words)/len(old_words)
+    cumulative=100*lqe_edits.distance(baseline_words,new_words)/len(baseline_words)
     values=plan.get('routing',{}).get('configuration',{}).get('policies',{}).get('values',{})
-    if (report.get('step_percent')!=change or report.get('cumulative_percent')!=change
-        or change>values.get('lqe_step_percent',15) or change>values.get('lqe_total_percent',30)):
+    if (report.get('step_percent')!=change or report.get('cumulative_percent')!=cumulative
+        or change>values.get('lqe_step_percent',15) or cumulative>values.get('lqe_total_percent',30)):
         raise ValueError('Editor change bounds do not match the candidate')
     statistics={key:lqe_edits.analyze_text(text) for key,text in
-                (('previous',source['text']),('original',source['text']),('candidate',candidate))}
+                (('previous',source['text']),('original',baseline_text),('candidate',candidate))}
     from .voice_signals import METHOD as VOICE_METHOD, observations
     if plan.get('routing',{}).get('voice_precheck_method')==VOICE_METHOD:
-        for key,text in (('previous',source['text']),('original',source['text']),('candidate',candidate)):
+        for key,text in (('previous',source['text']),('original',baseline_text),('candidate',candidate)):
             statistics[key]['voice_observations']=observations(text)
     if report.get('statistics')!=statistics:
         raise ValueError('Editor statistics do not match the candidate')
@@ -987,12 +1001,16 @@ def capture_edit_candidate(db, run, fence, record):
     plan=_checked_row(db,run.id,fence,'plan')
     delivery=_checked_row(db,run.id,fence,'dispatch')
     response=_checked_row(db,run.id,fence,'receipt')
-    _checked_origin(db,plan,delivery)
+    _,intent=_checked_origin(db,plan,delivery)
     if (response.project_id!=run.project_id or response.data.get('plan_id')!=plan.id
         or response.data.get('plan_hash')!=plan.data_hash or response.data.get('dispatch_id')!=delivery.id
         or response.data.get('dispatch_hash')!=delivery.data_hash):
         raise ValueError('Editor receipt does not match plan')
-    verify_edit_candidate(plan.data,response.data.get('response'),record)
+    from .portable_scene_pipeline_intent import capture as capture_intent
+    ancestry=intent.intent.get('editor_ancestry')
+    if ancestry is not None:
+        capture_intent(db,intent,run,db.get(literature.Revision,intent.intent['initial_source']['scene_revision_id']))
+    verify_edit_candidate(plan.data,response.data.get('response'),record,ancestry=ancestry)
     return _append(db,run.project_id,run.id,fence,'edit_candidate',{
         'method':'scene-editor-candidate-v1','status':'unverified_candidate',
         'plan_id':plan.id,'plan_hash':plan.data_hash,'receipt_id':response.id,
@@ -1065,7 +1083,7 @@ def capture_first_regression(db,run,fence,record):
     editor_plan=_checked_row(db,run.id,editor.fence,'plan')
     editor_delivery=_checked_row(db,run.id,editor.fence,'dispatch')
     editor_receipt=_checked_row(db,run.id,editor.fence,'receipt')
-    _checked_origin(db,editor_plan,editor_delivery)
+    _,intent=_checked_origin(db,editor_plan,editor_delivery)
     if (editor.data.get('plan_id')!=editor_plan.id or editor.data.get('plan_hash')!=editor_plan.data_hash
         or editor.data.get('receipt_id')!=editor_receipt.id or editor.data.get('receipt_hash')!=editor_receipt.data_hash
         or editor_receipt.data.get('plan_id')!=editor_plan.id
@@ -1073,7 +1091,7 @@ def capture_first_regression(db,run,fence,record):
         or editor_receipt.data.get('dispatch_hash')!=editor_delivery.data_hash
         or current not in plan.data.get('predecessor_snapshot',[])):
         raise ValueError('Editor provenance does not match regression input')
-    verify_edit_candidate(editor_plan.data,editor_receipt.data.get('response'),current)
+    verify_edit_candidate(editor_plan.data,editor_receipt.data.get('response'),current,ancestry=intent.intent.get('editor_ancestry'))
     verify_first_regression(plan.data,response.data.get('response'),editor.data,record)
     return _append(db,run.project_id,run.id,fence,'regression',{
         'method':'scene-regression-candidate-v1','status':'unverified_candidate',

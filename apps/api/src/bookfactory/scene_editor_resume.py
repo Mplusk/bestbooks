@@ -41,6 +41,11 @@ def candidate(db, run, *, active_fence=None):
             scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
         if not intent or not scene_pipeline_intent.valid(db,run,intent): return False
         source=intent.intent['initial_source']; routing=intent.intent['initial_routing']
+        ancestry=intent.intent.get('editor_ancestry')
+        if ancestry is not None and (not isinstance(ancestry,dict)
+            or ancestry.get('baseline_id')!=source.get('scene_revision_id')):
+            # A second baseline comparison is not yet a protected call path.
+            return False
         if (run.source!=source or routing.get('sequence')!=initial
             or run.routing.get('provisional_base') is not None
             or {k:v for k,v in run.routing.items() if k!='sequence'}!=
