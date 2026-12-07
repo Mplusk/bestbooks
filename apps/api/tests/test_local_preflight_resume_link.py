@@ -56,3 +56,11 @@ def test_read_only_checkpoint_input_unwraps_only_verified_envelope(monkeypatch):
     assert stage_checkpoints._local_input(db,run,intent,point)==(local.ROLE,record['input_hash'])
     point.record['resume_ref']['fence']=-1
     with pytest.raises(ValueError): stage_checkpoints._local_input(db,run,intent,point)
+
+
+def test_checkpoint_rejects_stale_resume_fence():
+    source,record,run,decision,point,revision,intent=fixture()
+    run.fence=decision.fence+1
+    db=SimpleNamespace(get=lambda *_: decision)
+    with pytest.raises(ValueError,match='not current'):
+        local.checkpoint(db,run,record,resume_decision=decision)
