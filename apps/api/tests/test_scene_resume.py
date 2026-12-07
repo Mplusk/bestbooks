@@ -319,26 +319,37 @@ def test_v2_paused_origin_with_prior_attempt_is_not_transferred(trace_job,monkey
         assert not s.scalar(select(scene_resume.SceneResumeIntent.id))
 
 
-def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatch,v2_real_migrations):
+@pytest.mark.parametrize('failure',[None,'receipt','apply'])
+def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatch,v2_real_migrations,failure):
     if not os.getenv('BOOKFACTORY_TEST_POSTGRES'): pytest.skip('Требуется PostgreSQL с защитой 0079')
     import io,json,zipfile
-    from bookfactory import scene_resume,scene_stage_evidence,scene_writer_provenance,providers
+    import sqlalchemy as sa
+    from bookfactory import scene_resume,scene_stage_evidence,scene_writer_provenance,providers,specialist_source_guard as guard
     from bookfactory.adapters import Result
     from bookfactory.archive_full import Archive,validate_archive
     from test_scene_pipeline_preflight import start_local
-    client,factory,project,_,old_id,_=trace_job
+    client,factory,project,connection,old_id,_=trace_job
     monkeypatch.setattr(scene_resume,'ENABLED',True);monkeypatch.setattr(scene_stage_evidence,'ENABLED',True)
     # Test-only identity shim; receipts and visible steps remain transport=test.
     monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda value:isinstance(value,dict) and value.get('transport')=='test')
     with factory.begin() as s:
         for model in s.scalars(select(providers.Catalog)).all(): model.input_limit=64000
-    calls=[]
+    calls=[];checks=[]
     class Transport:
         attempt_log=[]
         def count_tokens(self,*args): return 1
         def generate(self,model,family,*args,**kwargs):
             self.on_semantic_wire('openai_responses',args[0],args[1],args[3],{})
             calls.append(model)
+            if model=='reviewer':
+                with factory.begin() as s:
+                    row=s.scalar(select(guard.SpecialistSourceFence).where(guard.SpecialistSourceFence.run_id==new))
+                    assert row and row.status=='running'
+                    for sql,params in [('UPDATE literature_projects SET title=:v WHERE id=:id',{'v':'blocked','id':project}),
+                                       ('UPDATE provider_connections SET generation=generation+1 WHERE id=:id',{'id':connection})]:
+                        with pytest.raises(sa.exc.DBAPIError):
+                            with s.begin_nested(): s.execute(sa.text(sql),params)
+                        checks.append(sql)
             if model=='selected': output={'facts':[]}
             else: output={'findings':[],'summary':'Тест','extraction_span_assessments':[{'span_id':'S1',
                 'status':'NO_SIGNIFICANT_FACTS','reason':'Тест','extracted_quotes':[],'omissions':[]}],
@@ -372,11 +383,62 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
     assert source
     broken.history.remove(source[0])
     with pytest.raises(ValueError): validate_archive(broken,allow_original_canon=True)
+    original_receipt=scene_stage_evidence.receipt_in_transaction
+    def receipt_then_check(*args,**kwargs):
+        result=original_receipt(*args,**kwargs)
+        with factory.begin() as s:
+            row=s.scalar(select(guard.SpecialistSourceFence).where(guard.SpecialistSourceFence.run_id==new))
+            assert row and row.status=='running'
+            with pytest.raises(sa.exc.DBAPIError):
+                with s.begin_nested(): s.execute(sa.text('UPDATE provider_connections SET generation=generation+1 WHERE id=:id'),{'id':connection})
+        checks.append('after receipt')
+        if failure=='receipt': raise ValueError('Synthetic failed receipt')
+        return result
+    monkeypatch.setattr(scene_stage_evidence,'receipt_in_transaction',receipt_then_check)
+    if failure=='apply':
+        from fastapi import HTTPException
+        def fail_apply(*_args,**_kwargs): raise HTTPException(409,'synthetic review application failure')
+        monkeypatch.setattr(literature,'save_ai_review',fail_apply)
     jobs.execute.run(new)
+    assert len(checks)==3
     with factory() as s:
-        run=s.get(jobs.Run,new);assert run.stage==3,(run.status,run.error)
-        assert run.steps[-1]['role']=='continuity_reviewer' and run.steps[-1]['transport']=='test'
+        run=s.get(jobs.Run,new)
+        fence=s.scalar(select(guard.SpecialistSourceFence).where(guard.SpecialistSourceFence.run_id==new))
+        if failure:
+            assert run.stage==2 and run.status=='unknown_remote_outcome' and fence.status=='unknown_remote_outcome'
+            assert not s.scalar(select(scene_stage_evidence.SceneStageEvidence.id).where(
+                scene_stage_evidence.SceneStageEvidence.run_id==new,scene_stage_evidence.SceneStageEvidence.kind=='receipt'))
+        else:
+            assert run.stage==3,(run.status,run.error)
+            assert run.steps[-1]['role']=='continuity_reviewer' and run.steps[-1]['transport']=='test'
+            assert fence.status=='completed'
     assert calls==['selected','reviewer']
+    archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+    assert archive.status_code==200,archive.text
+    from test_restore_original_ids import post_archive
+    from uuid import uuid4
+    from sqlalchemy.orm import sessionmaker
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from bookfactory.db import Base,get_db
+    admin=sa.create_engine(os.environ['BOOKFACTORY_TEST_POSTGRES']);schema='bf_restore_'+uuid4().hex
+    with admin.begin() as conn: conn.execute(sa.schema.CreateSchema(schema))
+    engine=sa.create_engine(os.environ['BOOKFACTORY_TEST_POSTGRES'],connect_args={'options':'-csearch_path='+schema+',public'})
+    Base.metadata.create_all(engine,checkfirst=False);target=sessionmaker(engine,expire_on_commit=False)
+    app=FastAPI();app.include_router(literature.router,prefix='/api/v1')
+    def db_override():
+        with target() as db: yield db
+    app.dependency_overrides[get_db]=db_override
+    restored=TestClient(app)
+    try:
+        restored_result=post_archive(restored,archive.content)
+        assert restored_result.status_code==201,restored_result.text
+        again=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+        assert again.status_code==200,again.text
+    finally:
+        restored.close();engine.dispose()
+        with admin.begin() as conn: conn.execute(sa.schema.DropSchema(schema,cascade=True))
+        admin.dispose()
 
 
 @pytest.mark.parametrize('failure',[None,'transport','receipt','apply'])
