@@ -52,7 +52,7 @@ def valid_single_writer_history(db,run,source,stage_index,fence,*,require_curren
         transition=transitions[0]
         data=transition.data
         if (transition.project_id!=run.project_id or not isinstance(data,dict)
-            or data.get('method')!='scene-writer-transition-candidate-v1'
+            or data.get('method') not in {'scene-writer-transition-candidate-v1','scene-branch-writer-transition-candidate-v1'}
             or data.get('after_source')!=source or type(fence) is not int or transition.fence>fence
             or type(stage_index) is not int or (require_current and run.source!=source)):
             return False
@@ -67,10 +67,17 @@ def valid_single_writer_history(db,run,source,stage_index,fence,*,require_curren
         accepted_id=starts[0].data.get('accepted_revision_id')
         accepted=db.get(literature.Revision,accepted_id) if accepted_id else None
         scene=db.get(literature.Scene,run.scene_id)
-        head=scene_stage_evidence._main_head(db,run.project_id,run.scene_id)
-        if (not after or not scene or scene.project_id!=run.project_id or not head
-            or (require_current and (scene.revision_id!=after.id or head.draft_revision_id!=after.id
-                or scene.accepted_revision_id!=accepted_id or head.accepted_revision_id!=accepted_id))):
+        branch=data.get('method')=='scene-branch-writer-transition-candidate-v1'
+        if branch:
+            from .branches import BranchHead
+            from . import scene_branch_contract
+            head=db.get(BranchHead,(source.get('branch_id'),run.scene_id))
+            scope_ok=(not require_current or scene_branch_contract.current(db,run,intent.intent.get('branch_ancestry')))
+        else:
+            head=scene_stage_evidence._main_head(db,run.project_id,run.scene_id)
+            scope_ok=(not require_current or bool(scene and scene.revision_id==after.id and scene.accepted_revision_id==accepted_id))
+        if (not after or not scene or scene.project_id!=run.project_id or not head or not scope_ok
+            or (require_current and (head.draft_revision_id!=after.id or head.accepted_revision_id!=accepted_id))):
             return False
         portable=capture_intent(db,intent,run,before)
         capture_stage(group,portable,before,after,accepted_revision=accepted)

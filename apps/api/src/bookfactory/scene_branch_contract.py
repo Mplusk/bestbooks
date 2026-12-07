@@ -9,6 +9,7 @@ from . import literature, specialist_source_guard
 from .branches import Branch, BranchHead
 
 METHOD='scene-branch-ancestry-v1'
+WRITER_FENCE_METHOD='scene-branch-writer-source-fence-v1'
 MAX_ANCESTRY=2048
 
 
