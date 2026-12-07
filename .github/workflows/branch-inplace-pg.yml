@@ -35,7 +35,7 @@ jobs:
         working-directory: apps/api
         run: |
           .venv/bin/python -c 'import psycopg; psycopg.connect("postgresql://bookfactory:local-test-only@localhost:5432/bookfactory", autocommit=True).execute("CREATE EXTENSION IF NOT EXISTS vector")'
-          timeout -s INT -k 10s 600s .venv/bin/python -m pytest -vv -s tests/test_branch_pipeline_api_postgres.py -k inplace_1
+          timeout -s INT -k 10s 600s .venv/bin/python -m pytest -vv -s tests/test_branch_pipeline_api_postgres.py -k inplace_
 
 
 
