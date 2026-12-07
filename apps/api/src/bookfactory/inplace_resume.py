@@ -55,6 +55,9 @@ def current_evidence(db,run,*,reconstruct=True):
     try:
         from .scene_resume import known_origin_history
         if not known_origin_history(run): return False
+        if isinstance(run.source,dict) and run.source.get('branch_id') is not None:
+            from . import scene_branch_inplace_resume
+            return scene_branch_inplace_resume.current_evidence(db,run,reconstruct=reconstruct)
         sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
         if isinstance(run.routing,dict) and run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1' and run.stage==7:
             from . import scene_editor_resume, specialist_source_guard
