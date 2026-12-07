@@ -289,7 +289,22 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
             monkeypatch.setattr(batch_disclosure_worker.run,'apply_async',lambda **_kwargs: None)
             observed=[]; actual_call=jobs.call
             def observe(binding,connection,role,source,*args,**kwargs):
-                if role=='writer': observed.append(copy.deepcopy(source.get('writer_context')))
+                if role=='writer':
+                    observed.append(copy.deepcopy(source.get('writer_context')))
+                    if real_pg_guard:
+                        from sqlalchemy import text as sql_text
+                        from sqlalchemy.exc import DBAPIError
+                        with client.factory.begin() as probe:
+                            # The marker is committed before the fake network
+                            # call. Both competing writes must be rejected.
+                            with pytest.raises(DBAPIError):
+                                with probe.begin_nested():
+                                    probe.execute(sql_text('UPDATE literature_projects SET title=:x WHERE id=:id'),
+                                                  {'x':'forbidden-in-flight','id':project['id']})
+                            with pytest.raises(DBAPIError):
+                                with probe.begin_nested():
+                                    probe.execute(sql_text('UPDATE provider_connections SET generation=generation+1 WHERE id=:id'),
+                                                  {'id':binding['connection_id']})
                 return actual_call(binding,connection,role,source,*args,**kwargs)
             monkeypatch.setattr(jobs,'call',observe)
             jobs.execute.run(campaign['job_id'])
