@@ -3250,6 +3250,8 @@ def execute(id):
                           and scene_editor_resume.next_candidate(db,r))
                          or (sequence[r.stage]=='editor' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
                           and scene_edit_provenance.valid_first_verifier_before_next_edit(db,r))
+                         or (sequence[r.stage]==PREFLIGHT_ROLE and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                          and scene_edit_provenance.valid_second_edit_transition(db,r))
                          or (sequence[r.stage]==PREFLIGHT_ROLE and scene_edit_provenance.ENABLED
                           and scene_edit_provenance.valid_single_edit_transition(db,r))
                          or (sequence[r.stage]=='extractor' and scene_edit_provenance.ENABLED

@@ -77,7 +77,8 @@ def valid_single_edit_history(db,run,source,stage_index,fence,*,require_current,
             scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
         if not intent or not scene_pipeline_intent.valid(db,run,intent): return False
         rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
-            scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
+            scene_stage_evidence.SceneStageEvidence.run_id==run.id,
+            scene_stage_evidence.SceneStageEvidence.fence<fence)).all()
         transitions=[row for row in rows if row.kind=='transition']
         if len(transitions)!=1: return False
         transition=transitions[0]; data=transition.data
@@ -361,7 +362,7 @@ def valid_first_verifier_before_next_edit(db,run,*,return_proof=False,active_fen
             ('quality_result','scene-quality-result-v1'),('quality_result','scene-quality-verifier-result-v1'))]
         groups_by_result=[]
         for kind,method in results:
-            found=[r for r in rows if r.kind==kind and isinstance(r.data,dict)
+            found=[r for r in prior_rows if r.kind==kind and isinstance(r.data,dict)
                    and r.data.get('method')==method and r.fence>transition.fence]
             if len(found)!=1: return False
             groups_by_result.append(found[0])
@@ -404,4 +405,60 @@ def valid_first_verifier_before_next_edit(db,run,*,return_proof=False,active_fen
                     'accepted_revision':accepted,'verifier':v}
         return True
     except (ValueError,TypeError,KeyError,AttributeError):
+        return False
+
+
+def valid_second_edit_transition(db,run):
+    """Prove an unpromoted second revision before its local preflight only."""
+    from types import SimpleNamespace
+    from . import jobs, scene_editor_resume, specialist_source_guard
+    from .portable_scene_stage import capture_original_after_next_regression
+    try:
+        sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
+        if (not scene_editor_resume.NEXT_AVAILABLE or not ENABLED or run.kind!='write' or run.error is not None
+            or run.status not in {'queued','paused_user'} or not isinstance(sequence,list)
+            or run.routing.get('editor_next_cycle_method')!=scene_editor_resume.NEXT_METHOD
+            or not run.routing.get('provisional_base') or type(run.stage) is not int or run.stage<1
+            or run.stage>=len(sequence) or sequence[run.stage]!='scene_local_preflight'
+            or sequence[run.stage-1]!='regression_original' or not isinstance(run.steps,list)
+            or len(run.steps)!=run.stage): return False
+        last=run.steps[-1]
+        if (not isinstance(last,dict) or last.get('role')!='regression_original' or last.get('status')!='succeeded'
+            or last.get('stage_index')!=run.stage-1 or last.get('regression',{}).get('status')!='PASS'
+            or last.get('result_revision_id')!=run.source.get('scene_revision_id')): return False
+        rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+            scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
+        transitions=[row for row in rows if row.kind=='transition' and isinstance(row.data,dict)
+                     and row.data.get('after_source')==run.source and row.project_id==run.project_id]
+        if len(transitions)!=1 or transitions[0].fence!=run.fence: return False
+        transition=transitions[0]; old_source=transition.data.get('before_source')
+        if not isinstance(old_source,dict): return False
+        names=('id','kind','project_id','scene_id','body_hash','error','routing')
+        previous=SimpleNamespace(**{key:getattr(run,key) for key in names},status='running',
+                                 source=old_source,stage=run.stage-1,fence=transition.fence,steps=run.steps[:-1])
+        proof=scene_editor_resume.next_original_candidate(db,previous,active_fence=transition.fence,return_proof=True)
+        if not isinstance(proof,dict): return False
+        before=proof['previous']['previous']; group=[row for row in rows if row.fence==transition.fence]
+        result=[row for row in group if row.kind=='regression']
+        if len(result)!=1 or {k:v for k,v in last.items() if k!='result_revision_id'}!=result[0].data.get('record'):
+            return False
+        revision=db.get(literature.Revision,run.source.get('scene_revision_id'))
+        bundle=capture_original_after_next_regression(group,next_regression=proof['regression'],
+            next_editor=proof['previous']['editor'],after_revision=revision,**before)
+        bundle['source_fence_history']=specialist_source_guard.archive_snapshot(db,bundle)
+        specialist_source_guard.verify_archive(bundle)
+        if not isinstance(bundle.get('source_fence_history'),dict) or bundle['source_fence_history'].get('status')!='completed':
+            return False
+        scene=db.get(literature.Scene,run.scene_id)
+        head=scene_stage_evidence._main_head(db,run.project_id,run.scene_id)
+        original=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+            scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
+        base=run.routing['provisional_base']
+        if (not scene or not head or not original or not isinstance(original.intent,dict)
+            or base!=original.intent.get('initial_source',{}).get('scene_revision_id')
+            or scene.revision_id!=base or head.draft_revision_id!=base
+            or scene.accepted_revision_id!=head.accepted_revision_id
+            or scene.accepted_revision_id!=transition.data.get('accepted_revision_id')): return False
+        return jobs.scene_context(db,run.project_id,run.scene_id,revision_override=revision.id)==run.source
+    except (HTTPException,ValueError,TypeError,KeyError,AttributeError):
         return False
