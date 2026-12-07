@@ -62,6 +62,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
         # Diagnostic names and exception types only; all transport is synthetic.
         from bookfactory import scene_edit_resume, specialist_source_guard
         for module,name in ((scene_edit_resume,'valid_boundary'),(specialist_source_guard,'complete'),
+                            (jobs,'call'),
                             (proof,'receipt_in_transaction'),(proof,'capture_extractor_result'),
                             (proof,'capture_continuity_result'),(proof,'capture_style_result'),
                             (proof,'capture_quality_result'),(proof,'capture_quality_verifier_result')):
