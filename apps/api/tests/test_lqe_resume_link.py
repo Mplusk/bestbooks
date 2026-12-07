@@ -81,6 +81,12 @@ def test_route_comparison_uses_persisted_json_without_discarding_changes():
     assert not lqe_resume_link.matching_route(old,{**new,'provider':'deepseek'})
     assert not lqe_resume_link.matching_route(old,{**new,'specialist_guard_method':'other'})
     assert not lqe_resume_link.matching_route(old,{**new,'nested':{'entities':('different',)}})
+    pinned={**old,'specialist_guard_method':'specialist-source-fence-v1',
+            'editor_regression_guard_method':'editor-regression-source-fence-v1'}
+    assert lqe_resume_link.matching_route(pinned,{**new,'editor_regression_guard_method':'editor-regression-source-fence-v1'})
+    assert not lqe_resume_link.matching_route({**pinned,'specialist_guard_method':'forged'},new)
+    assert not lqe_resume_link.matching_route({**pinned,'lqe_resume_guard_method':'forged'},new)
+    assert not lqe_resume_link.matching_route(pinned,new)
 
 
 def test_disabled_continuation_does_not_create_new_run(site,monkeypatch):

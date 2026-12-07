@@ -80,11 +80,15 @@ def matching_route(origin,continuation):
     try:
         if (not isinstance(origin,dict) or not isinstance(continuation,dict)
             or continuation.get('lqe_resume_guard_method')!=GUARD_METHOD
-            or continuation.get('specialist_guard_method')!='specialist-source-fence-v1'):
+            or continuation.get('specialist_guard_method')!='specialist-source-fence-v1'
+            or origin.get('specialist_guard_method') not in (None,'specialist-source-fence-v1')):
             return False
         normal=lambda value:json.loads(json.dumps(value,ensure_ascii=False,allow_nan=False))
-        return normal(origin)==normal({k:v for k,v in continuation.items()
-            if k not in ('lqe_resume_guard_method','specialist_guard_method')})
+        excluded=('lqe_resume_guard_method','specialist_guard_method')
+        if origin.get('lqe_resume_guard_method') is not None:
+            return False
+        return normal({k:v for k,v in origin.items() if k not in excluded})==normal(
+            {k:v for k,v in continuation.items() if k not in excluded})
     except (ValueError,TypeError):
         return False
 
