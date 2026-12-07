@@ -99,6 +99,9 @@ erDiagram
     stage_reuse_intents
     storyline_deadlines
     style_card_revisions
+    style_confirmation_evidence
+    style_confirmation_releases
+    style_confirmation_tasks
     text_ru_checks
     text_suggestion_tasks
     workspace_config_revisions
@@ -349,6 +352,11 @@ erDiagram
     literature_projects ||--o{ storyline_deadlines : "project_id"
     style_card_revisions |o--o{ style_card_revisions : "parent_id"
     literature_projects ||--o{ style_card_revisions : "project_id"
+    style_confirmation_tasks ||--o{ style_confirmation_evidence : "task_id"
+    style_confirmation_tasks ||--o{ style_confirmation_releases : "task_id"
+    literature_projects ||--o{ style_confirmation_tasks : "project_id"
+    editorial_runs ||--o{ style_confirmation_tasks : "run_id"
+    literature_scenes ||--o{ style_confirmation_tasks : "scene_id"
     literature_books ||--o{ text_ru_checks : "book_id"
     literature_facts ||--o{ world_assertion_time_anchors : "fact_id"
     literature_projects ||--o{ world_assertion_time_anchors : "project_id"
@@ -1594,6 +1602,40 @@ erDiagram
 | `samples` | JSON | нет | — |
 | `created_at` | INTEGER | нет | — |
 | `approved_at` | INTEGER | да | — |
+
+## style_confirmation_evidence
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `task_id` | VARCHAR(36) | нет | style_confirmation_tasks.id |
+| `kind` | VARCHAR(16) | нет | — |
+| `data` | JSON | нет | — |
+| `data_hash` | VARCHAR(64) | нет | — |
+
+## style_confirmation_releases
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `task_id` | VARCHAR(36) | нет | style_confirmation_tasks.id |
+| `attestation` | VARCHAR(2000) | нет | — |
+
+## style_confirmation_tasks
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `scene_id` | VARCHAR(36) | нет | literature_scenes.id |
+| `run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `style_step_hash` | VARCHAR(64) | нет | — |
+| `input` | JSON | нет | — |
+| `input_hash` | VARCHAR(64) | нет | — |
+| `status` | VARCHAR(32) | нет | — |
+| `fence` | INTEGER | нет | — |
+| `error` | VARCHAR(160) | да | — |
+| `lease` | INTEGER | нет | — |
 
 ## text_ru_checks
 
