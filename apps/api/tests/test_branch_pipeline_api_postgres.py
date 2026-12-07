@@ -234,6 +234,14 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         monkeypatch.setattr(portable_scene_stage, 'verify_style_after_writer', lambda *_a, **_kw: True)
         with factory.begin() as db:
             style_confirmation_apply.apply(db, confirmations[0])
+        def synthetic_final(db, project_id, scene_id, revision_id, source, steps, run):
+            coverage = {'kind': 'final_validation', 'not_run': [], 'branch_id': branch_id,
+                        'source_manifest_hash': literature.manifest_hash(source)}
+            obj = literature.Validation(id=literature.uid(), project_id=project_id, scene_id=scene_id,
+                                        revision_id=revision_id, status='PASS', coverage=coverage, issues=[])
+            db.add(obj); db.flush()
+            return literature.validation_json(obj)
+        monkeypatch.setattr(literature, 'final_validate', synthetic_final)
         for expected_stage in (6, 7):
             jobs.execute.run(run_id)
             with factory() as db:
@@ -259,8 +267,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             current = db.get(jobs.Run, run_id)
             frozen = {key: copy.deepcopy(getattr(current, key)) for key in ('id', 'project_id', 'scene_id', 'kind',
                       'source', 'routing', 'steps')}
-        if len(frozen['steps']) == 7:
-            frozen['steps'].append({'role': 'final_validate'})
+        assert frozen['steps'][-1]['role'] == 'final_validate' and frozen['steps'][-1]['status'] == 'PASS'
         intents = [h.data['archived_scene_pipeline_intent'] for h in archived.history
                    if h.kind == 'scene_pipeline_intent' and h.data['archived_scene_pipeline_intent']['run_id'] == run_id]
         assert len(intents) == 1
@@ -282,21 +289,17 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                             lambda a, b: a.get('transport') == b.get('transport') == 'test'
                             and a.get('actual_model') != b.get('actual_model'))
         assert portable_batch_pipeline.verify(frozen, project, revisions, archived.history)
-        # Build a bounded in-memory PASS fixture to exercise the v3 envelope;
-        # no approval, qualification, or model response is written to the DB.
+        # Use the test-only final report for the v3 envelope; no real model
+        # response or publication approval is asserted by this fixture.
         from types import SimpleNamespace
         from bookfactory import batch_draft_guard, portable_batch_warnings
         revision = revisions[frozen['source']['scene_revision_id']]
-        coverage = {'kind': 'final_validation', 'not_run': [], 'branch_id': branch_id,
-                    'source_manifest_hash': literature.manifest_hash(frozen['source'])}
-        report = SimpleNamespace(id='synthetic-report', project_id=project, scene_id=scene,
-            revision_id=revision.id, status='PASS', coverage=coverage, issues=[])
+        final = frozen['steps'][-1]['output']; coverage = final['coverage']
+        report = SimpleNamespace(id=final['id'], project_id=project, scene_id=scene,
+            revision_id=revision.id, status=final['status'], coverage=coverage, issues=final['issues'])
         head = SimpleNamespace(branch_id=branch_id, scene_id=scene, draft_revision_id=revision.id,
                                accepted_revision_id=None)
         frozen['status'], frozen['error'] = 'succeeded', None
-        frozen['steps'][-1] = {'role': 'final_validate', 'status': 'PASS', 'output': {
-            'id': report.id, 'status': 'PASS', 'scene_id': scene, 'revision_id': revision.id,
-            'coverage': coverage, 'issues': []}}
         row = SimpleNamespace(**frozen)
         pin = batch_draft_guard.capture(project, branch_id, scene, head, revision, row, report,
                                         frozen['source'], method='batch-draft-pin-v2')
@@ -323,18 +326,15 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             portable_batch_pipeline.verify(frozen, project, revisions, damaged)
         # Round-trip an explicitly synthetic archive entirely within isolated
         # test databases. Its receipts remain test and no task is recreated.
-        from datetime import datetime, timezone
         import hashlib
         from bookfactory import archive_full
-        archived.validations.append(archive_full.ValidationRecord(id=report.id, scene_id=scene,
-            revision_id=revision.id, status='PASS', coverage=coverage, issues=[], created_at=datetime.now(timezone.utc)))
         campaign_history = next(h for h in archived.history if h.kind == 'campaign'
                                 and h.data.get('origin_ref') == campaign_id)
         campaign_history.data.update(status='needs_audit', cursor=1, run_ref=None)
         run_history = next(h for h in archived.history if h.kind == 'run' and h.data.get('origin_ref') == run_id)
         run_history.data['status'] = 'succeeded'
-        warning_history = next(h for h in archived.history if h.kind == 'batch_warning' and h.id == campaign_id)
-        warning_history.data['archived_batch_warning'] = bundle
+        archived.history.append(archive_full.HistoryRecord(id=campaign_id, kind='batch_warning',
+            data={'archived_batch_warning': bundle}))
         archive_full.validate_archive(archived, allow_original_canon=True)
         with zipfile.ZipFile(io.BytesIO(archive.content)) as original_zip:
             manifest = json.loads(original_zip.read('manifest.json'))

@@ -93,6 +93,27 @@ def verify(run, project_id, revisions, history):
     portable_scene_stage.verify_style_after_writer(s, intent, revision, c, x, w, original, accepted)
     portable_scene_stage.verify_quality_after_writer(q, intent, revision, s, c, x, w, original, accepted)
     portable_scene_stage.verify_quality_verifier_after_writer(v, intent, revision, q, s, c, x, w, original, accepted)
+    final_rows = entries(v, 'final_result')
+    final_step = steps[-1]
+    final_output = final_step.get('output') if isinstance(final_step, dict) else None
+    final_snapshot = final_rows[0].get('validation') if len(final_rows) == 1 else None
+    if (not isinstance(final_output, dict) or final_step.get('status') != 'PASS'
+        or not isinstance(final_snapshot, dict) or final_snapshot.get('project_id') != project_id
+        or any(final_snapshot.get(key) != final_output.get(key) for key in
+               ('id', 'scene_id', 'revision_id', 'status', 'coverage', 'issues'))
+        or final_snapshot.get('status') != 'PASS'):
+        raise ValueError('Итоговый отчёт не связан с сохранённой проверкой')
+    if frozen.get('final_checkpoint_method') is not None:
+        from types import SimpleNamespace
+        from . import portable_scene_final_checkpoint, scene_final_checkpoint
+        points = [h.data.get('archived_scene_final_checkpoint') for h in history
+                  if h.kind == 'scene_final_checkpoint' and isinstance(h.data, dict)
+                  and isinstance(h.data.get('archived_scene_final_checkpoint'), dict)
+                  and h.data['archived_scene_final_checkpoint'].get('record', {}).get('run_id') == run_id]
+        if (frozen['final_checkpoint_method'] != scene_final_checkpoint.METHOD or len(points) != 1
+            or points[0].get('intent_id') != intent['id'] or points[0].get('record', {}).get('result') != final_output):
+            raise ValueError('Не найдена контрольная точка итоговой проверки')
+        portable_scene_final_checkpoint.verify(points[0], project_id, revision, SimpleNamespace(**final_output))
     by_role = {}
     result_kind = {'extractor':'extract_result', 'continuity_reviewer':'review_result',
                    'style_reviewer':'review_result', 'quality':'quality_result', 'quality_verifier':'quality_result'}
