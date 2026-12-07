@@ -80,7 +80,7 @@ async def semantic_source_write_error(request: Request, exc: DBAPIError):
     message=getattr(diag,'message_primary',None)
     sqlstate=getattr(original,'sqlstate',None)
     reasons={
-        ('55000','Semantic source guard active'): 'Проект защищён во время проверки фактов; повторите после её завершения.',
+        ('55000','Semantic source guard active'): 'Проект защищён во время семантической проверки; повторите после её завершения.',
         ('40001','Semantic source guard busy'): 'Снимок проекта сейчас фиксируется; повторите через несколько секунд.',
         ('40001','Semantic source guard requires READ COMMITTED'): 'Для изменения проекта требуется транзакция READ COMMITTED.',
         ('23503','Semantic source guard unknown parent'): 'Не удалось подтвердить принадлежность данных проекту.',

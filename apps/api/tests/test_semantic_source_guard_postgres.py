@@ -211,7 +211,7 @@ def test_http_edit_and_archive_return_safe_busy_message(postgres,monkeypatch):
         base='/api/v1/projects/'+ids[0][0]
         for result in (client.patch(base,json={'title':'Изменение'}),client.post(base+'/archive')):
             assert result.status_code==409,result.text
-            assert 'проверки фактов' in result.json()['detail']
+            assert 'семантической проверки' in result.json()['detail']
             assert 'semantic_source_write_guard' not in result.text
 
 

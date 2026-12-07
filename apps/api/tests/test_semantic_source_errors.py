@@ -9,7 +9,7 @@ from bookfactory.main import semantic_source_write_error
 
 
 @pytest.mark.parametrize(('sqlstate','message','expected'),[
-    ('55000','Semantic source guard active','проверки фактов'),
+    ('55000','Semantic source guard active','семантической проверки'),
     ('40001','Semantic source guard busy','повторите'),
     ('23503','Semantic source guard unknown parent','принадлежность'),
 ])

@@ -78,7 +78,7 @@ def attest_stopped_worker(db, task_id, attestation, confirmed_stopped):
                    .with_for_update().execution_options(populate_existing=True))
     if (not task or task.status!='unknown_remote_outcome'
         or (task.snapshot.get('source_guard_version')!=SOURCE_GUARD_VERSION and _fact_reports(task.snapshot) is None)):
-        raise ValueError('Не найдена проверка фактов с неизвестным исходом')
+        raise ValueError('Не найдено защищённое сравнение с неизвестным исходом')
     existing=db.scalar(select(SemanticPairRelease).where(SemanticPairRelease.task_id==task.id))
     if existing:
         if existing.fence!=task.fence or existing.attestation!=attestation:

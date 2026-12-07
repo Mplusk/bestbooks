@@ -84,7 +84,7 @@ def ensure_configuration_idle(db):
                     SemanticPairRelease.task_id == SemanticPairTask.id,
                     SemanticPairRelease.fence == SemanticPairTask.fence).exists())
         ).limit(1)):
-            raise HTTPException(409, 'Настройки заняты сравнением фактов; исход вызова должен быть установлен')
+            raise HTTPException(409, 'Настройки заняты семантическим сравнением; исход вызова должен быть установлен')
 
 
 def lock_model_catalogs(db, targets):
