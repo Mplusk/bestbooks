@@ -489,10 +489,21 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
                 pending=s.get(jobs.Run,style_run)
                 assert pending.status=='queued' and pending.stage==4 and len(pending.steps)==4
             assert client.post(P+f'/jobs/{style_run}/pause').status_code==200
-            assert client.post(P+f'/jobs/{style_run}/resume').status_code==200
-            jobs.execute.run(style_run)
+            options=client.get(P+f'/jobs/{style_run}/resume-options').json()['options']
+            assert options[4]['candidate'],options
+            copied=client.post(P+f'/jobs/{style_run}/resume-from/4',headers={'Idempotency-Key':'final-transfer'})
+            assert copied.status_code==202,copied.text
+            final_run=copied.json()['id']
+            repeated=client.post(P+f'/jobs/{style_run}/resume-from/4',headers={'Idempotency-Key':'final-transfer'})
+            assert repeated.status_code==202 and repeated.json()['id']==final_run
             with factory() as s:
-                finished=s.get(jobs.Run,style_run)
+                assert s.get(jobs.Run,style_run).status=='cancelled'
+                assert s.get(jobs.Run,final_run).stage==4
+            archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+            assert archive.status_code==200,archive.text
+            jobs.execute.run(final_run)
+            with factory() as s:
+                finished=s.get(jobs.Run,final_run)
                 assert finished.status in {'succeeded','paused_review'} and finished.stage==4
                 assert len(finished.steps)==5 and finished.steps[-1]['role']=='final_validate'
         archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')

@@ -145,6 +145,10 @@ def valid(db, current, row, *, require_enabled=True, require_current_config=True
             from . import review_v2_evidence
             return bool((not require_enabled or ENABLED) and review_v2_evidence.valid_continuity_link(
                 db,current,row,origin,require_current_config=require_current_config,completing_guard_id=completing_guard_id))
+        if isinstance(value,dict) and value.get('version')=='scene-resume-final-pending-v1':
+            from . import review_v2_evidence
+            return bool((not require_enabled or ENABLED) and review_v2_evidence.valid_pending_final_link(
+                db,current,row,origin,require_current_config=require_current_config))
         paused=isinstance(value,dict) and value.get('version')=='scene-resume-paused-v2'
         if ((require_enabled and not ENABLED) or not origin or not isinstance(value,dict)
             or set(value)!={'version','project_id','scene_id','origin_run_id','run_id','target_stage',
@@ -270,6 +274,10 @@ def resume_options(run_id: str, db=Depends(get_db)):
         continuity_ready=bool(basic and specialist_source_guard.installed(db)
                               and (not paused or review_v2_evidence.paused_after_continuity(db,origin))
                               and review_v2_evidence.continuity(db,origin))
+        from . import review_final_stage
+        final_ready=bool(basic and paused and review_final_stage.ENABLED and origin.stage==4
+                         and len(origin.steps)==4 and origin.routing.get('review_defer_final_method')==review_final_stage.METHOD
+                         and specialist_source_guard.installed(db) and review_v2_evidence.style(db,origin))
         return {'method':'review-resume-v2-options-v1','run_id':run_id,
                 'options':[{'stage_index':0,'role':'scene_local_preflight','candidate':bool(basic and not paused),
                     'completed_result_recorded':any(isinstance(s,dict) and s.get('role')=='scene_local_preflight'
@@ -284,7 +292,10 @@ def resume_options(run_id: str, db=Depends(get_db)):
                                else 'Не подтверждены ответ провайдера и актуальные факты извлечения.')},
                     {'stage_index':3,'role':'style_reviewer','candidate':continuity_ready,'completed_result_recorded':continuity_ready,
                      'reason':('Подтверждённая проверка канона переносится; проверка стиля выполняется заново.' if continuity_ready
-                               else 'Не подтверждены ответ провайдера и актуальная проверка канона.')}],
+                               else 'Не подтверждены ответ провайдера и актуальная проверка канона.')},
+                    {'stage_index':4,'role':'final_validate','candidate':final_ready,'completed_result_recorded':final_ready,
+                     'reason':('Подтверждённый префикс переносится; итог выполняется локально без модели.' if final_ready
+                               else 'Нет остановленного итогового этапа с подтверждённым стилем.')}],
                 'executable_graph':False,'limitations':['Поддержан ограниченный набор этапов проверки.',
                     'Актуальность источника и назначений проверяется при создании задания.']}
     names=('extractor','continuity_reviewer','style_reviewer','final_validate')
@@ -378,7 +389,7 @@ def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_leng
             raise HTTPException(409,'Не подтверждён литературный префикс') from exc
         db.commit()
         return jobs.show(current,True)
-    if type(stage_index) is not int or stage_index not in range(4):
+    if type(stage_index) is not int or stage_index not in range(5):
         raise HTTPException(409,'Этап пока не поддерживается')
     if not known_origin_history(origin):
         raise HTTPException(409,'История исходной задачи содержит неизвестный исход или исчерпанный лимит попыток')
@@ -409,6 +420,30 @@ def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_leng
         except (ValueError,TypeError,KeyError,AttributeError,HTTPException) as exc:
             db.rollback()
             raise HTTPException(409,'Не подтверждён переход после написания') from exc
+        db.commit()
+        return jobs.show(current,True)
+    if _v2_review_route(origin.routing) and stage_index==4:
+        from . import review_v2_evidence, specialist_source_guard, scene_stage_evidence, scene_pipeline_preflight as local, review_final_stage
+        if (not review_final_stage.ENABLED or origin.status!='paused_user' or origin.error is not None
+            or not scene_stage_evidence.ENABLED or not specialist_source_guard.installed(db)):
+            raise HTTPException(409,'Итоговое продолжение недоступно')
+        body=jobs.TaskInput(project_id=origin.project_id,scene_id=origin.scene_id,kind='review',
+                            instructions=origin.instructions,scene_pipeline='local-preflight-v1')
+        try:
+            current=jobs.start(db,body,key=idempotency_key,retry_of=origin.id,commit=False)
+            current.routing=json.loads(json.dumps(current.routing,ensure_ascii=False,allow_nan=False))
+            if not _v2_preflight_valid(db,origin) or current.source!=origin.source:
+                raise ValueError('Не подтверждён preflight')
+            local.checkpoint(db,current,origin.steps[0])
+            current.steps=copy.deepcopy(origin.steps);current.stage=4
+            intent=review_v2_evidence.pending_final_link(db,origin,current,idempotency_key)
+            db.add(SceneResumeIntent(project_id=current.project_id,run_id=current.id,origin_run_id=origin.id,
+                target_stage=4,intent=intent,intent_hash=literature.manifest_hash(intent)))
+            origin.status,origin.error,origin.due,origin.lease='cancelled',None,0,0
+            jobs.log(db,origin);db.flush()
+        except (ValueError,TypeError,KeyError,AttributeError,HTTPException) as exc:
+            db.rollback()
+            raise HTTPException(409,'Не подтверждён источник итоговой проверки') from exc
         db.commit()
         return jobs.show(current,True)
     if _v2_review_route(origin.routing) and stage_index==2:
