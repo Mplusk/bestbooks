@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.schema import CreateSchema, DropSchema
 
@@ -23,12 +23,24 @@ def test_atomic_state_and_archive_postgres(tmp_path, monkeypatch):
     url=os.environ['BOOKFACTORY_TEST_POSTGRES']
     admin=create_engine(url)
     schemas=[]
+    # A sibling schema with a same-named table emulates a populated public
+    # schema without touching the actual shared public schema.
+    decoy='bf_state_decoy_'+uuid4().hex
+    with admin.begin() as conn:
+        conn.execute(CreateSchema(decoy))
+        conn.exec_driver_sql(f'CREATE TABLE "{decoy}".literature_projects (id VARCHAR(36) PRIMARY KEY)')
+        conn.exec_driver_sql(f'INSERT INTO "{decoy}".literature_projects (id) VALUES (\'decoy\')')
+    schemas.append(decoy)
     def pg_client(_path):
         schema='bf_state_path_'+uuid4().hex
         with admin.begin() as conn: conn.execute(CreateSchema(schema))
         schemas.append(schema)
-        engine=create_engine(url,connect_args={'options':'-csearch_path='+schema+',public'})
-        Base.metadata.create_all(engine)
+        engine=create_engine(url,connect_args={'options':'-csearch_path='+schema+','+decoy+',public'})
+        # A full CI run already has tables in public. With public in the
+        # search path, checkfirst could mistake those for this schema's tables
+        # and silently make all clients share the same database contents.
+        Base.metadata.create_all(engine,checkfirst=False)
+        assert 'literature_projects' in inspect(engine).get_table_names(schema=schema)
         factory=sessionmaker(engine,expire_on_commit=False)
         app=FastAPI()
         app.include_router(literature.router,prefix='/api/v1')
