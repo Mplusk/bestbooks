@@ -1081,7 +1081,7 @@ def branch_is_current(db: Session, obj: Campaign):
     } == branch.parent_snapshot
 
 
-def provider_steps_verified(run):
+def provider_steps_verified(run, db=None):
     """Auto-advance only when each remote result matches its frozen model route."""
     from .literature import distinct_scene_reviewers, scene_step_identity
     if not isinstance(run.steps, list) or not isinstance(run.routing, dict):
@@ -1092,6 +1092,10 @@ def provider_steps_verified(run):
         if not isinstance(step, dict):
             return False
         role = step.get("role")
+        if role == 'scene_local_preflight':
+            from .scene_pipeline_preflight import verified_for_automatic_acceptance
+            if db is None or not verified_for_automatic_acceptance(db,run,step): return False
+            continue
         if role == "final_validate":
             continue
         if role == "quality_verifier":
@@ -1547,7 +1551,7 @@ def tick_campaigns(db: Session):
                         try:
                             qualified = (not uncertain_campaign_run(run)
                                          and qualifies_for_automatic_acceptance(db, run, ch.book_id)
-                                         and provider_steps_verified(run))
+                                         and provider_steps_verified(run,db))
                         except (HTTPException, KeyError, TypeError, AttributeError, IndexError, ValueError):
                             qualified = False
                         if not qualified:

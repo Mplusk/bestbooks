@@ -133,6 +133,35 @@ def verify(record, source, project_id, scene_id, index, revision):
         return False
 
 
+def verified_for_automatic_acceptance(db, run, record):
+    """Authenticate a current local step without treating it as a model call.
+
+    Historical steps for an older revision remain unsupported and fail closed.
+    This local evidence does not replace independent remote reviews.
+    """
+    try:
+        routing, source = run.routing, run.source
+        if not isinstance(routing,dict) or not isinstance(source,dict) or not isinstance(run.steps,list): return False
+        sequence = routing.get('sequence')
+        index = record.get('stage_index') if isinstance(record,dict) else None
+        if (type(index) is not int or index < 0 or not isinstance(sequence,list) or index + 1 >= len(sequence)
+            or sequence[index] != ROLE or sequence[index + 1] != 'extractor'
+            or index >= len(run.steps) or run.steps[index] != record or record.get('status') != 'succeeded'
+            or record.get('source_snapshot') != source
+            or sum(1 for item in run.steps if isinstance(item,dict) and item.get('stage_index') == index) != 1):
+            return False
+        revision = db.get(literature.Revision,source.get('scene_revision_id'))
+        if not verify(record,source,run.project_id,run.scene_id,index,revision): return False
+        method = routing.get('local_checkpoint_method')
+        if method is not None:
+            from . import scene_stage_evidence
+            if (method != 'scene-local-checkpoint-v1' or not scene_stage_evidence.ENABLED
+                or not checkpoint_matches(db,run,record)): return False
+        return True
+    except (HTTPException,ValueError,TypeError,KeyError,AttributeError,UnicodeError):
+        return False
+
+
 def run_local(db, run):
     """Complete one local node atomically while the Run is locked."""
     from . import jobs
