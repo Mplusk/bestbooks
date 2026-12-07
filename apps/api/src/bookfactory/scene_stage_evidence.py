@@ -413,6 +413,9 @@ def wire(run_id, fence, value):
             elif run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1' and plan.data.get('role')=='continuity_reviewer':
                 from . import scene_review_provenance
                 predecessors=scene_review_provenance.valid_extractor_predecessor(db,run,run.source,run.stage,fence,require_current=True)
+            elif run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1' and plan.data.get('role')=='style_reviewer':
+                from . import scene_review_provenance
+                predecessors=scene_review_provenance.valid_continuity_predecessor(db,run,run.source,run.stage,fence,require_current=True)
             elif run.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1' and plan.data.get('role')=='extractor':
                 from . import scene_pipeline_preflight, scene_resume
                 predecessors=scene_pipeline_preflight.extraction_allowed(db,run) is True
@@ -485,7 +488,7 @@ def receipt_in_transaction(db,run_id,fence,raw,*,wait):
     from . import specialist_source_guard
     if (specialist_source_guard.required(plan.data.get('routing'),plan.data.get('role'))
         and not (plan.data.get('role') in {'extractor','continuity_reviewer','style_reviewer'} and plan.data.get('routing',{}).get('review_extractor_guard_method')=='review-extractor-source-fence-v1')
-        and not (plan.data.get('role') in {'writer','extractor','continuity_reviewer'} and plan.data.get('routing',{}).get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1')):
+        and not (plan.data.get('role') in {'writer','extractor','continuity_reviewer','style_reviewer'} and plan.data.get('routing',{}).get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1')):
         specialist_source_guard.complete(db,plan,route)
     _append(db,plan.project_id,run_id,fence,'receipt',{'method':'scene-stage-receipt-v1',
             'plan_id':plan.id,'plan_hash':plan.data_hash,'dispatch_id':delivery.id,
