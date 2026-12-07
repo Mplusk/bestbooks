@@ -34,6 +34,7 @@ def test_source_rebaseline_allows_only_verified_ollama_attribution():
     'inplace_1','inplace_2','inplace_3','inplace_4','inplace_5','inplace_6','inplace_quality_mismatch','inplace_rotated','inplace_ollama','inplace_ollama_spoof',
     'existing_1','existing_2','existing_3','existing_4','existing_5',
     pytest.param('inplace_pg_race',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')),
+    pytest.param('existing_pg_race',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')),
     pytest.param('inplace_concurrent',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')),
     pytest.param('concurrent',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required'))])
 def test_real_start_writer_continues_to_formal_gate(trace_job,monkeypatch,variant,tmp_path):
@@ -70,7 +71,7 @@ def test_real_start_writer_continues_to_formal_gate(trace_job,monkeypatch,varian
         def count_tokens(self,*args): return 1
         def generate(self,model,family,*args,**kwargs):
             calls.append(model)
-            if variant=='inplace_pg_race' and len(calls)==5:
+            if (variant=='inplace_pg_race' and len(calls)==5 or variant=='existing_pg_race' and len(calls)==4):
                 quality_started.set()
                 if not quality_release.wait(20): raise RuntimeError('quality race timed out')
             if model=='writer': value='Тим увидел рассвет.'
@@ -98,7 +99,7 @@ def test_real_start_writer_continues_to_formal_gate(trace_job,monkeypatch,varian
         origin=db.get(jobs.Run,origin_id)
         assert origin.stage==1 and origin.status=='queued', (origin.status,origin.error)
     if variant.startswith('inplace_') or existing:
-        target=int(variant[-1]) if variant[-1].isdigit() else 5 if variant in {'inplace_quality_mismatch','inplace_pg_race'} else 3
+        target=int(variant[-1]) if variant[-1].isdigit() else 5 if variant in {'inplace_quality_mismatch','inplace_pg_race'} else 4 if variant=='existing_pg_race' else 3
         for _ in range(target-1): jobs.execute.run(origin_id)
     assert client.post(P+f'/jobs/{origin_id}/pause').status_code==200
     if variant.startswith('inplace_') or existing:
@@ -140,13 +141,13 @@ def test_real_start_writer_continues_to_formal_gate(trace_job,monkeypatch,varian
                 assert run.status=='paused_stale' and run.steps==prefix
             assert calls==before_calls
             return
-        if variant=='inplace_pg_race':
+        if variant in {'inplace_pg_race','existing_pg_race'}:
             with ThreadPoolExecutor(1) as pool:
                 future=pool.submit(jobs.execute.run,origin_id)
                 try:
                     assert quality_started.wait(15)
                     with factory.begin() as db:
-                        report=db.get(literature.Validation,prefix[4]['validation_id'])
+                        report=db.get(literature.Validation,prefix[3 if existing else 4]['validation_id'])
                         report.coverage={'concurrent_test_change':True}
                 finally:
                     quality_release.set()
