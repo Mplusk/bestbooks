@@ -256,6 +256,14 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                     assert run.stage==15 and run.status=='queued',(run.stage,run.status,run.error,calls)
                     assert run.routing['sequence'][15]=='editor'
                     assert scene_edit_provenance.valid_first_verifier_before_next_edit(db,run)
+                    guard=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
+                        specialist_source_guard.SpecialistSourceFence.run_id==run_id,
+                        specialist_source_guard.SpecialistSourceFence.fence==run.fence))
+                    assert guard.status=='completed'
+                    with db.no_autoflush:
+                        guard.status='unknown_remote_outcome'
+                        assert not scene_edit_provenance.valid_first_verifier_before_next_edit(db,run)
+                        guard.status='completed'
                     saved=run.steps; changed=copy.deepcopy(saved)
                     changed[-1]['actual_model']='forged'; run.steps=changed
                     assert not scene_edit_provenance.valid_first_verifier_before_next_edit(db,run)
@@ -263,6 +271,14 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                     assert db.get(literature.Scene,scene).revision_id==run.routing['provisional_base']
                 archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
                 assert archive.status_code==200,archive.text
+                from test_restore_original_ids import client_for,post_archive
+                restored,engine=client_for(tmp_path/'pending-next-editor.db')
+                try:
+                    imported=post_archive(restored,archive.content)
+                    assert imported.status_code==201,imported.text
+                    assert restored.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
+                finally:
+                    restored.close(); engine.dispose()
                 jobs.execute.run(run_id)
                 with factory() as db:
                     stopped=db.get(jobs.Run,run_id)

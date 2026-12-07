@@ -315,6 +315,7 @@ def valid_first_verifier_before_next_edit(db,run):
         capture_continuity_after_edit, capture_style_after_edit, capture_quality_after_edit,
         capture_quality_verifier_after_edit)
     from .scene_writer_provenance import provider_receipt
+    from . import specialist_source_guard
     try:
         sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
         if (not ENABLED or run.kind!='write' or run.error is not None
@@ -351,6 +352,12 @@ def valid_first_verifier_before_next_edit(db,run):
         receipts=[r for r in groups(verifier.fence) if r.kind=='receipt']
         if (len(starts)!=1 or len(receipts)!=1 or starts[0].data.get('predecessor_snapshot')!=run.steps[:-1]
             or not provider_receipt(receipts[0].data.get('response'))): return False
+        wires=[row for row in groups(verifier.fence) if row.kind=='wire']
+        guard=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
+            specialist_source_guard.SpecialistSourceFence.run_id==run.id,
+            specialist_source_guard.SpecialistSourceFence.fence==verifier.fence))
+        if (len(wires)!=1 or not guard or guard.project_id!=run.project_id or guard.status!='completed'
+            or guard.wire_id!=wires[0].id or guard.wire_hash!=wires[0].data_hash): return False
         before=db.get(literature.Revision,intent.intent['initial_source']['scene_revision_id'])
         revision=db.get(literature.Revision,run.source['scene_revision_id'])
         accepted_id=starts[0].data.get('accepted_revision_id')
