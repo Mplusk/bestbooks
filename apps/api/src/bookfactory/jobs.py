@@ -2947,7 +2947,7 @@ def execute(id):
                 log(db,r)
                 return
             if (not scene_pipeline_intent.valid(db,r,pipeline_intent)
-                or not scene_pipeline_intent.valid_stage_cursor(r)):
+                or not scene_pipeline_intent.valid_stage_cursor(r,pipeline_intent.intent.get('initial_routing'))):
                 r.status,r.error,r.lease = 'paused_stale','Не подтверждён снимок сценового конвейера',0
                 log(db,r)
                 return
@@ -3497,7 +3497,8 @@ def execute(id):
                                 .with_for_update(skip_locked=True).execution_options(populate_existing=True))
             if project is None:
                 return
-            if project.status != 'active' or not scene_pipeline_intent.valid(db,r,pipeline_intent):
+            if (project.status != 'active' or not scene_pipeline_intent.valid(db,r,pipeline_intent)
+                or not scene_pipeline_intent.valid_stage_cursor(r,pipeline_intent.intent.get('initial_routing'))):
                 r.status = 'unknown_remote_outcome' if error == 'unknown_remote_outcome' else 'paused_stale'
                 r.error = 'Проект архивирован или снимок запуска изменился до применения ответа'
                 r.lease = 0

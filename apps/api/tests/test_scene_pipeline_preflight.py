@@ -67,6 +67,26 @@ def test_forged_dynamic_graph_stops_worker_before_any_model_call(trace_job,monke
     assert calls==[]
 
 
+def test_changed_completed_graph_discards_received_model_output(trace_job,monkeypatch):
+    client,factory,project,_,old_id,_=trace_job
+    run_id,_=start_local(client,factory,old_id,project)
+    jobs.execute.run(run_id)
+    def fake_call(binding,connection,role,source,*args,**kwargs):
+        # A concurrent modification must invalidate the result before it can
+        # create fact proposals; the fake transport does not contact a model.
+        with factory.begin() as s:
+            run=s.get(jobs.Run,run_id)
+            run.steps=[*run.steps,copy.deepcopy(run.steps[0])]
+        return {'role':role,'status':'succeeded','provider':'ollama','model':'synthetic',
+                'actual_model':'synthetic','transport':'test','output':{'facts':[]}}
+    monkeypatch.setattr(jobs,'call',fake_call)
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status=='paused_stale' and run.stage==1
+        assert not any(step.get('role')=='extractor' for step in run.steps)
+
+
 def test_experimental_ledger_preserves_rejected_extraction(trace_job,monkeypatch,tmp_path):
     from bookfactory import scene_stage_evidence as proof
     client,factory,project,_,old_id,_=trace_job
