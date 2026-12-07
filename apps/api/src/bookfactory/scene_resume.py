@@ -141,6 +141,10 @@ def valid(db, current, row, *, require_enabled=True, require_current_config=True
             from . import review_v2_evidence
             return bool((not require_enabled or ENABLED) and review_v2_evidence.valid_link(
                 db,current,row,origin,require_current_config=require_current_config,completing_guard_id=completing_guard_id))
+        if isinstance(value,dict) and value.get('version')=='scene-resume-continuity-v1':
+            from . import review_v2_evidence
+            return bool((not require_enabled or ENABLED) and review_v2_evidence.valid_continuity_link(
+                db,current,row,origin,require_current_config=require_current_config,completing_guard_id=completing_guard_id))
         paused=isinstance(value,dict) and value.get('version')=='scene-resume-paused-v2'
         if ((require_enabled and not ENABLED) or not origin or not isinstance(value,dict)
             or set(value)!={'version','project_id','scene_id','origin_run_id','run_id','target_stage',
@@ -263,6 +267,9 @@ def resume_options(run_id: str, db=Depends(get_db)):
         extract_ready=bool(basic and specialist_source_guard.installed(db)
                            and (not paused or review_v2_evidence.paused_after_extractor(db,origin))
                            and review_v2_evidence.extractor(db,origin))
+        continuity_ready=bool(basic and specialist_source_guard.installed(db)
+                              and (not paused or review_v2_evidence.paused_after_continuity(db,origin))
+                              and review_v2_evidence.continuity(db,origin))
         return {'method':'review-resume-v2-options-v1','run_id':run_id,
                 'options':[{'stage_index':0,'role':'scene_local_preflight','candidate':bool(basic and not paused),
                     'completed_result_recorded':any(isinstance(s,dict) and s.get('role')=='scene_local_preflight'
@@ -274,8 +281,11 @@ def resume_options(run_id: str, db=Depends(get_db)):
                                else 'Не подтверждена неизменяемая локальная контрольная точка.')},
                     {'stage_index':2,'role':'continuity_reviewer','candidate':extract_ready,'completed_result_recorded':extract_ready,
                      'reason':('Подтверждённое извлечение переносится, проверка канона выполняется заново.' if extract_ready
-                               else 'Не подтверждены ответ провайдера и актуальные факты извлечения.')}],
-                'executable_graph':False,'limitations':['Доступны только первые три этапа.',
+                               else 'Не подтверждены ответ провайдера и актуальные факты извлечения.')},
+                    {'stage_index':3,'role':'style_reviewer','candidate':continuity_ready,'completed_result_recorded':continuity_ready,
+                     'reason':('Подтверждённая проверка канона переносится; проверка стиля выполняется заново.' if continuity_ready
+                               else 'Не подтверждены ответ провайдера и актуальная проверка канона.')}],
+                'executable_graph':False,'limitations':['Поддержан ограниченный набор этапов проверки.',
                     'Актуальность источника и назначений проверяется при создании задания.']}
     names=('extractor','continuity_reviewer','style_reviewer','final_validate')
     options=[]
@@ -427,6 +437,34 @@ def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_leng
         except (ValueError,TypeError,KeyError,AttributeError,HTTPException) as exc:
             db.rollback()
             raise HTTPException(409,'Не подтверждён источник извлечения') from exc
+        db.commit()
+        return jobs.show(current,True)
+    if _v2_review_route(origin.routing) and stage_index==3:
+        from . import review_v2_evidence, specialist_source_guard, scene_stage_evidence, scene_pipeline_preflight as local
+        paused=origin.status=='paused_user'
+        if (origin.status not in {'succeeded','paused_user'} or origin.error is not None
+            or not scene_stage_evidence.ENABLED or not specialist_source_guard.installed(db)
+            or paused and not review_v2_evidence.paused_after_continuity(db,origin)):
+            raise HTTPException(409,'Продолжение после проверки канона недоступно')
+        body=jobs.TaskInput(project_id=origin.project_id,scene_id=origin.scene_id,kind='review',
+                            instructions=origin.instructions,scene_pipeline='local-preflight-v1')
+        try:
+            current=jobs.start(db,body,key=idempotency_key,retry_of=origin.id,commit=False)
+            current.routing=json.loads(json.dumps(current.routing,ensure_ascii=False,allow_nan=False))
+            if not _v2_preflight_valid(db,origin) or current.source!=origin.source:
+                raise ValueError('Не подтверждён preflight')
+            local.checkpoint(db,current,origin.steps[0])
+            current.steps=copy.deepcopy(origin.steps[:3]);current.stage=3
+            intent=review_v2_evidence.continuity_link(db,origin,current,idempotency_key,was_paused=paused)
+            db.add(SceneResumeIntent(project_id=current.project_id,run_id=current.id,origin_run_id=origin.id,
+                target_stage=3,intent=intent,intent_hash=literature.manifest_hash(intent)))
+            if paused:
+                origin.status,origin.error,origin.due,origin.lease='cancelled',None,0,0
+                jobs.log(db,origin)
+            db.flush()
+        except (ValueError,TypeError,KeyError,AttributeError,HTTPException) as exc:
+            db.rollback()
+            raise HTTPException(409,'Не подтверждена проверка канона') from exc
         db.commit()
         return jobs.show(current,True)
     if _v2_review_route(origin.routing) and stage_index not in (0,1):

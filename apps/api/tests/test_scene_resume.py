@@ -424,7 +424,32 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
             assert proof and proof['record']['transport']=='test' and proof['stage_index']==2
             altered=copy.deepcopy(run.steps);altered[2]['output']['summary']='tampered';run.steps=altered
             assert review_v2_evidence.continuity(s,run) is None
-    assert calls==['selected','reviewer']
+        assert client.post(P+f'/jobs/{new}/pause').status_code==200
+        options=client.get(P+f'/jobs/{new}/resume-options').json()['options']
+        assert options[3]['candidate'],options
+        result=client.post(P+f'/jobs/{new}/resume-from/3',headers={'Idempotency-Key':'style-transfer'})
+        assert result.status_code==202,result.text
+        style_run=result.json()['id']
+        with factory() as s:
+            previous=s.get(jobs.Run,new); resumed=s.get(jobs.Run,style_run)
+            assert previous.status=='cancelled' and resumed.stage==3 and resumed.steps==previous.steps[:3]
+            link=s.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==style_run))
+            assert link.intent['version']=='scene-resume-continuity-v1' and scene_resume.valid(s,resumed,link)
+        archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+        assert archive.status_code==200,archive.text
+        with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped: copied=Archive.model_validate_json(zipped.read('project.json'))
+        validate_archive(copied,allow_original_canon=True)
+        monkeypatch.setattr(scene_stage_evidence,'receipt_in_transaction',original_receipt)
+        jobs.execute.run(style_run)
+        with factory() as s:
+            resumed=s.get(jobs.Run,style_run)
+            assert resumed.stage==4,(resumed.status,resumed.error,resumed.steps)
+            assert resumed.steps[3]['role']=='style_reviewer' and resumed.steps[3]['transport']=='test'
+        archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+        assert archive.status_code==200,archive.text
+        with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped: copied=Archive.model_validate_json(zipped.read('project.json'))
+        validate_archive(copied,allow_original_canon=True)
+    assert calls==(['selected','reviewer','reviewer2'] if not failure else ['selected','reviewer'])
     archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert archive.status_code==200,archive.text
     from test_restore_original_ids import post_archive
