@@ -148,7 +148,7 @@ def _checked_row(db, run_id, fence, kind):
     return row
 
 
-def _checked_origin(db, plan, delivery):
+def _checked_origin(db, plan, delivery, *, provisional_scope=False):
     """Check immutable request ownership without locking Run or Project.
 
     Late responses remain inert evidence even after the fence advances. This
@@ -185,10 +185,43 @@ def _checked_origin(db, plan, delivery):
         or delivery.data.get('plan_id')!=plan.id or delivery.data.get('plan_hash')!=plan.data_hash):
         raise ValueError('Scene stage evidence does not belong to this run')
     if source!=intent.intent.get('initial_source'):
-        from . import scene_writer_provenance, scene_review_provenance, scene_edit_provenance
+        from . import scene_writer_provenance, scene_review_provenance, scene_edit_provenance, scene_editor_resume
+        from . import scene_next_review_provenance
         role=p.get('role')
         if (not scene_writer_provenance.ENABLED or not (
             _branch_specialist_source(db,run,role,p.get('fence'),p.get('stage_index'),require_current=False)
+            or
+            role=='extractor' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and run.routing.get('sequence',[])[:p.get('stage_index',0)].count('editor')>=2
+            and scene_edit_provenance.valid_second_extractor_boundary(db,run,active_fence=p.get('fence'),
+                provisional_scope=provisional_scope,allow_result=provisional_scope)
+            or
+            role=='continuity_reviewer' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and run.routing.get('sequence',[])[:p.get('stage_index',0)].count('editor')==2
+            and scene_edit_provenance.valid_second_extraction_predecessor(db,run,active_fence=p.get('fence'),
+                provisional_scope=provisional_scope,allow_result=provisional_scope)
+            or
+            role=='style_reviewer' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and run.routing.get('sequence',[])[:p.get('stage_index',0)].count('editor')==2
+            and scene_edit_provenance.valid_second_continuity_predecessor(db,run,active_fence=p.get('fence'),
+                provisional_scope=provisional_scope,allow_result=provisional_scope)
+            or
+            role in {'quality','quality_verifier'} and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and not run.routing.get('specialists') and run.routing.get('sequence',[])[:p.get('stage_index',0)].count('editor')==2
+            and scene_next_review_provenance.valid(db,run,active_fence=p.get('fence'),
+                provisional_scope=provisional_scope,allow_result=provisional_scope)
+            or
+            role=='regression_original' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and scene_editor_resume.next_original_candidate(db,run,active_fence=p.get('fence'),
+                provisional_scope=provisional_scope,allow_result=provisional_scope)
+            or
+            role=='regression_previous' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and scene_editor_resume.next_candidate(db,run,active_fence=p.get('fence'),
+                provisional_scope=provisional_scope,allow_result=provisional_scope)
+            or
+            role=='editor' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and scene_edit_provenance.valid_first_verifier_before_next_edit(db,run,active_fence=p.get('fence'),
+                provisional_scope=provisional_scope,allow_result=provisional_scope)
             or
             role=='extractor' and not run.routing.get('provisional_base') and scene_writer_provenance.valid_extractor_after_writer(
                 db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)
@@ -246,9 +279,35 @@ def start_attempt(db,run,fence,role,binding):
         scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
     if not intent: raise ValueError('Scene source transition is not authorized')
     if run.source!=intent.intent.get('initial_source'):
-        from . import scene_writer_provenance, scene_review_provenance, scene_edit_provenance
+        from . import scene_writer_provenance, scene_review_provenance, scene_edit_provenance, scene_editor_resume
+        from . import scene_next_review_provenance
         if (not scene_writer_provenance.ENABLED or not (
             _branch_specialist_source(db,run,role,fence,run.stage,require_current=True)
+            or
+            role=='extractor' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and run.routing.get('sequence',[])[:run.stage].count('editor')>=2
+            and scene_edit_provenance.valid_second_extractor_boundary(db,run,active_fence=fence,provisional_scope=True)
+            or
+            role=='continuity_reviewer' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and run.routing.get('sequence',[])[:run.stage].count('editor')==2
+            and scene_edit_provenance.valid_second_extraction_predecessor(db,run,active_fence=fence,provisional_scope=True)
+            or
+            role=='style_reviewer' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and run.routing.get('sequence',[])[:run.stage].count('editor')==2
+            and scene_edit_provenance.valid_second_continuity_predecessor(db,run,active_fence=fence,provisional_scope=True)
+            or
+            role in {'quality','quality_verifier'} and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and not run.routing.get('specialists') and run.routing.get('sequence',[])[:run.stage].count('editor')==2
+            and scene_next_review_provenance.valid(db,run,active_fence=fence,provisional_scope=True)
+            or
+            role=='regression_original' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and scene_editor_resume.next_original_candidate(db,run,active_fence=fence,provisional_scope=True)
+            or
+            role=='regression_previous' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and scene_editor_resume.next_candidate(db,run,active_fence=fence,provisional_scope=True)
+            or
+            role=='editor' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and scene_edit_provenance.valid_first_verifier_before_next_edit(db,run,active_fence=fence,provisional_scope=True)
             or
             role=='extractor' and not run.routing.get('provisional_base') and scene_writer_provenance.valid_extractor_after_writer(
                 db,run,run.source,run.stage,fence,require_current=True)
@@ -310,9 +369,35 @@ def prepare(run_id, fence, role, binding, payload, prompt, schema):
             raise ValueError('Scene stage request is stale')
         intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run_id))
         if run.source != intent.intent.get('initial_source'):
-            from . import scene_writer_provenance, scene_review_provenance, scene_edit_provenance
+            from . import scene_writer_provenance, scene_review_provenance, scene_edit_provenance, scene_editor_resume
+            from . import scene_next_review_provenance
             if (not scene_writer_provenance.ENABLED or not (
                 _branch_specialist_source(db,run,role,fence,run.stage,require_current=True)
+                or
+                role=='extractor' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                and run.routing.get('sequence',[])[:run.stage].count('editor')>=2
+                and scene_edit_provenance.valid_second_extractor_boundary(db,run,active_fence=fence)
+                or
+                role=='continuity_reviewer' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                and run.routing.get('sequence',[])[:run.stage].count('editor')==2
+                and scene_edit_provenance.valid_second_extraction_predecessor(db,run,active_fence=fence)
+                or
+                role=='style_reviewer' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                and run.routing.get('sequence',[])[:run.stage].count('editor')==2
+                and scene_edit_provenance.valid_second_continuity_predecessor(db,run,active_fence=fence)
+                or
+                role in {'quality','quality_verifier'} and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                and not run.routing.get('specialists') and run.routing.get('sequence',[])[:run.stage].count('editor')==2
+                and scene_next_review_provenance.valid(db,run,active_fence=fence)
+                or
+                role=='regression_original' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                and scene_editor_resume.next_original_candidate(db,run,active_fence=fence)
+                or
+                role=='regression_previous' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                and scene_editor_resume.next_candidate(db,run,active_fence=fence)
+                or
+                role=='editor' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                and scene_edit_provenance.valid_first_verifier_before_next_edit(db,run,active_fence=fence)
                 or
                 role=='extractor' and not run.routing.get('provisional_base') and scene_writer_provenance.valid_extractor_after_writer(
                     db,run,run.source,run.stage,fence,require_current=True)
@@ -415,15 +500,46 @@ def wire(run_id, fence, value):
             raise ValueError('Scene stage transport builder changed')
         if guarded:
             from . import scene_specialist_provenance
-            if run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1' and plan.data.get('role')=='regression_previous':
-                from . import scene_editor_resume, inplace_resume
-                predecessors=(scene_editor_resume.ENABLED and scene_editor_resume.candidate(db,run,active_fence=fence)
+            if run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1' and plan.data.get('role')=='editor':
+                from . import scene_edit_provenance, scene_editor_resume, inplace_resume
+                predecessors=(scene_editor_resume.NEXT_AVAILABLE and scene_edit_provenance.valid_first_verifier_before_next_edit(db,run,active_fence=fence)
                               and inplace_resume._routing_current(db,run))
+            elif run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1' and plan.data.get('role')=='regression_previous':
+                from . import scene_editor_resume, inplace_resume
+                candidate=(scene_editor_resume.next_candidate(db,run,active_fence=fence)
+                           if run.routing.get('provisional_base') is not None and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                           else scene_editor_resume.candidate(db,run,active_fence=fence))
+                predecessors=bool(scene_editor_resume.ENABLED and candidate and inplace_resume._routing_current(db,run))
             elif run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1' and plan.data.get('role')=='regression_original':
                 from . import scene_editor_resume, inplace_resume
-                predecessors=(scene_editor_resume.ENABLED and scene_editor_resume.ORIGINAL_AVAILABLE
-                              and scene_editor_resume.original_candidate(db,run,active_fence=fence)
-                              and inplace_resume._routing_current(db,run))
+                candidate=(scene_editor_resume.next_original_candidate(db,run,active_fence=fence)
+                           if run.routing.get('provisional_base') is not None and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                           else scene_editor_resume.original_candidate(db,run,active_fence=fence))
+                predecessors=bool(scene_editor_resume.ENABLED and scene_editor_resume.ORIGINAL_AVAILABLE
+                                  and candidate and inplace_resume._routing_current(db,run))
+            elif (run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                  and run.routing.get('sequence',[])[:run.stage].count('editor')>=2 and plan.data.get('role')=='extractor'):
+                from . import scene_edit_provenance, scene_editor_resume, inplace_resume
+                from . import scene_pipeline_preflight
+                predecessors=(scene_editor_resume.NEXT_AVAILABLE and scene_edit_provenance.valid_second_extractor_boundary(db,run,active_fence=fence)
+                              and inplace_resume._routing_current(db,run)
+                              and scene_pipeline_preflight.extraction_allowed(db,run) is True)
+            elif (run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                  and run.routing.get('sequence',[])[:run.stage].count('editor')==2 and plan.data.get('role')=='continuity_reviewer'):
+                from . import scene_edit_provenance, scene_editor_resume, inplace_resume
+                predecessors=(scene_editor_resume.NEXT_AVAILABLE and scene_edit_provenance.valid_second_extraction_predecessor(
+                    db,run,active_fence=fence) and inplace_resume._routing_current(db,run))
+            elif (run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                  and run.routing.get('sequence',[])[:run.stage].count('editor')==2 and plan.data.get('role')=='style_reviewer'):
+                from . import scene_edit_provenance, scene_editor_resume, inplace_resume
+                predecessors=(scene_editor_resume.NEXT_AVAILABLE and scene_edit_provenance.valid_second_continuity_predecessor(
+                    db,run,active_fence=fence) and inplace_resume._routing_current(db,run))
+            elif (run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                  and not run.routing.get('specialists') and run.routing.get('sequence',[])[:run.stage].count('editor')==2
+                  and plan.data.get('role') in {'quality','quality_verifier'}):
+                from . import scene_next_review_provenance, scene_editor_resume, inplace_resume
+                predecessors=(scene_editor_resume.NEXT_AVAILABLE and scene_next_review_provenance.valid(
+                    db,run,active_fence=fence) and inplace_resume._routing_current(db,run))
             elif (run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
                   and run.routing.get('provisional_base') is not None
                   and plan.data.get('role') in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}):
@@ -534,6 +650,7 @@ def receipt_in_transaction(db,run_id,fence,raw,*,wait):
         and not (plan.data.get('role') in {'extractor','continuity_reviewer','style_reviewer'} and plan.data.get('routing',{}).get('review_extractor_guard_method')=='review-extractor-source-fence-v1')
         and not (plan.data.get('role') in {'writer','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier',*lqe_specialists.ROLES} and plan.data.get('routing',{}).get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1')
         and not (plan.data.get('role') in {'regression_previous','regression_original'} and plan.data.get('routing',{}).get('editor_regression_guard_method')=='editor-regression-source-fence-v1')
+        and not (plan.data.get('role')=='editor' and plan.data.get('routing',{}).get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1')
         and not (plan.data.get('role') in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
                  and plan.data.get('routing',{}).get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
                  and plan.data.get('routing',{}).get('provisional_base') is not None)):
@@ -606,7 +723,9 @@ def capture_extractor_result(db,run,fence,record):
     plan=_checked_row(db,run.id,fence,'plan')
     dispatch=_checked_row(db,run.id,fence,'dispatch')
     receipt=_checked_row(db,run.id,fence,'receipt')
-    _checked_origin(db,plan,dispatch)
+    second=(run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and run.routing.get('sequence',[])[:run.stage].count('editor')>=2)
+    _checked_origin(db,plan,dispatch,provisional_scope=second)
     if (receipt.project_id!=run.project_id or receipt.data.get('plan_id')!=plan.id
         or receipt.data.get('plan_hash')!=plan.data_hash or receipt.data.get('dispatch_id')!=dispatch.id
         or receipt.data.get('dispatch_hash')!=dispatch.data_hash):
@@ -666,7 +785,9 @@ def capture_continuity_result(db,run,fence,record):
     plan=_checked_row(db,run.id,fence,'plan')
     dispatch=_checked_row(db,run.id,fence,'dispatch')
     receipt=_checked_row(db,run.id,fence,'receipt')
-    _checked_origin(db,plan,dispatch)
+    second=(run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and run.routing.get('sequence',[])[:run.stage].count('editor')==2)
+    _checked_origin(db,plan,dispatch,provisional_scope=second)
     if (receipt.project_id!=run.project_id or receipt.data.get('plan_id')!=plan.id
         or receipt.data.get('plan_hash')!=plan.data_hash or receipt.data.get('dispatch_id')!=dispatch.id
         or receipt.data.get('dispatch_hash')!=dispatch.data_hash):
@@ -676,11 +797,14 @@ def capture_continuity_result(db,run,fence,record):
         from . import scene_edit_provenance
         writer=scene_review_provenance.valid_extractor_predecessor(db,run,run.source,run.stage,fence,require_current=True)
         edit=(scene_edit_provenance.ENABLED and scene_edit_provenance.valid_extraction_predecessor(
-            db,run,run.source,run.stage,fence,require_current=True,provisional_scope=True))
+            db,run,run.source,run.stage,fence,require_current=True,provisional_scope=True)) if not second else (
+            scene_edit_provenance.ENABLED and scene_edit_provenance.valid_second_extraction_predecessor(
+                db,run,active_fence=fence,provisional_scope=True,allow_result=True))
         if not writer and not edit: raise ValueError('Review extractor predecessor changed after dispatch')
         identity={'model':record.get('actual_model')}
         if not ((writer and scene_review_provenance.different_writer_model(db,run,identity)) or
-                (edit and scene_edit_provenance.different_editor_model(db,run,identity))):
+                (edit and (scene_edit_provenance.different_second_cycle_editors(db,run,identity) if second
+                           else scene_edit_provenance.different_editor_model(db,run,identity)))):
             raise ValueError('Review model is not independent from author')
     validation=db.get(literature.Validation,record.get('validation_id'))
     if not validation: raise ValueError('Missing review validation')
@@ -775,7 +899,9 @@ def capture_style_result(db,run,fence,record):
     plan=_checked_row(db,run.id,fence,'plan')
     dispatch=_checked_row(db,run.id,fence,'dispatch')
     receipt=_checked_row(db,run.id,fence,'receipt')
-    _checked_origin(db,plan,dispatch)
+    second=(run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and run.routing.get('sequence',[])[:run.stage].count('editor')==2)
+    _checked_origin(db,plan,dispatch,provisional_scope=second)
     if (receipt.project_id!=run.project_id or receipt.data.get('plan_id')!=plan.id
         or receipt.data.get('plan_hash')!=plan.data_hash or receipt.data.get('dispatch_id')!=dispatch.id
         or receipt.data.get('dispatch_hash')!=dispatch.data_hash):
@@ -785,11 +911,14 @@ def capture_style_result(db,run,fence,record):
         from . import scene_edit_provenance
         writer=scene_review_provenance.valid_continuity_predecessor(db,run,run.source,run.stage,fence,require_current=True)
         edit=(scene_edit_provenance.ENABLED and scene_edit_provenance.valid_continuity_predecessor(
-            db,run,run.source,run.stage,fence,require_current=True,provisional_scope=True))
+            db,run,run.source,run.stage,fence,require_current=True,provisional_scope=True)) if not second else (
+            scene_edit_provenance.ENABLED and scene_edit_provenance.valid_second_continuity_predecessor(
+                db,run,active_fence=fence,provisional_scope=True,allow_result=True))
         if not writer and not edit: raise ValueError('Review predecessor changed after dispatch')
         identity={'model':record.get('actual_model')}
         if not ((writer and scene_review_provenance.different_writer_model(db,run,identity)) or
-                (edit and scene_edit_provenance.different_editor_model(db,run,identity))):
+                (edit and (scene_edit_provenance.different_second_cycle_editors(db,run,identity) if second
+                           else scene_edit_provenance.different_editor_model(db,run,identity)))):
             raise ValueError('Review model is not independent from author')
     validation=db.get(literature.Validation,record.get('validation_id'))
     if not validation: raise ValueError('Missing review validation')
@@ -821,11 +950,13 @@ def capture_specialist_result(db,run,fence,record):
 
 
 def capture_quality_result(db,run,fence,record,*,writer_origin=None):
-    from . import scene_edit_provenance, scene_lqe_evidence
+    from . import scene_edit_provenance, scene_lqe_evidence, scene_next_review_provenance
     plan=_checked_row(db,run.id,fence,'plan')
     dispatch=_checked_row(db,run.id,fence,'dispatch')
     receipt=_checked_row(db,run.id,fence,'receipt')
-    _checked_origin(db,plan,dispatch)
+    second=(run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and not run.routing.get('specialists') and run.routing.get('sequence',[])[:run.stage].count('editor')==2)
+    _checked_origin(db,plan,dispatch,provisional_scope=second)
     if (receipt.project_id!=run.project_id or receipt.data.get('plan_id')!=plan.id
         or receipt.data.get('plan_hash')!=plan.data_hash or receipt.data.get('dispatch_id')!=dispatch.id
         or receipt.data.get('dispatch_hash')!=dispatch.data_hash):
@@ -849,10 +980,14 @@ def capture_quality_result(db,run,fence,record,*,writer_origin=None):
             or not lqe_independent.independent_source_author(run.source,record)):
             raise ValueError('Literary predecessor or independent source author is not confirmed')
     else:
-        if not scene_edit_provenance.valid_style_predecessor(db,run,run.source,run.stage,fence,
-                                                             require_current=True,provisional_scope=True):
+        previous=(scene_next_review_provenance.valid(db,run,active_fence=fence,provisional_scope=True,allow_result=True)
+                  if second else scene_edit_provenance.valid_style_predecessor(db,run,run.source,run.stage,fence,
+                                                                               require_current=True,provisional_scope=True))
+        if not previous:
             raise ValueError('Literary predecessor changed after dispatch')
-        if not scene_edit_provenance.different_editor_model(db,run,{'model':record.get('actual_model')}):
+        identity={'model':record.get('actual_model')}
+        if not (scene_edit_provenance.different_second_cycle_editors(db,run,identity) if second
+                else scene_edit_provenance.different_editor_model(db,run,identity)):
             raise ValueError('Literary model is not independent from editor')
     scene_lqe_evidence.verify_primary(plan.data,receipt.data.get('response'),record,
                                      db.get(literature.Revision,run.source.get('scene_revision_id')))
@@ -862,11 +997,13 @@ def capture_quality_result(db,run,fence,record,*,writer_origin=None):
 
 
 def capture_quality_verifier_result(db,run,fence,record,*,writer_origin=None):
-    from . import scene_edit_provenance, scene_lqe_evidence
+    from . import scene_edit_provenance, scene_lqe_evidence, scene_next_review_provenance
     plan=_checked_row(db,run.id,fence,'plan')
     dispatch=_checked_row(db,run.id,fence,'dispatch')
     receipt=_checked_row(db,run.id,fence,'receipt')
-    _checked_origin(db,plan,dispatch)
+    second=(run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and not run.routing.get('specialists') and run.routing.get('sequence',[])[:run.stage].count('editor')==2)
+    _checked_origin(db,plan,dispatch,provisional_scope=second)
     if (receipt.project_id!=run.project_id or receipt.data.get('plan_id')!=plan.id
         or receipt.data.get('plan_hash')!=plan.data_hash or receipt.data.get('dispatch_id')!=dispatch.id
         or receipt.data.get('dispatch_hash')!=dispatch.data_hash):
@@ -894,10 +1031,14 @@ def capture_quality_verifier_result(db,run,fence,record,*,writer_origin=None):
             or not lqe_independent.independent_source_author(run.source,record)):
             raise ValueError('Independent predecessor or source author is not confirmed')
     else:
-        if not scene_edit_provenance.valid_quality_predecessor(db,run,run.source,run.stage,fence,
-                                                               require_current=True,provisional_scope=True):
+        previous=(scene_next_review_provenance.valid(db,run,active_fence=fence,provisional_scope=True,allow_result=True)
+                  if second else scene_edit_provenance.valid_quality_predecessor(db,run,run.source,run.stage,fence,
+                                                                                 require_current=True,provisional_scope=True))
+        if not previous:
             raise ValueError('Literary primary predecessor changed after dispatch')
-        if not scene_edit_provenance.different_editor_model(db,run,{'model':record.get('actual_model')}):
+        identity={'model':record.get('actual_model')}
+        if not (scene_edit_provenance.different_second_cycle_editors(db,run,identity) if second
+                else scene_edit_provenance.different_editor_model(db,run,identity)):
             raise ValueError('Independent literary model is the editor')
     verified_author=writer_resume.author_identity(db,writer_origin) if writer_origin is not None else None
     scene_lqe_evidence.verify_independent(plan.data,receipt.data.get('response'),record,
@@ -1041,7 +1182,9 @@ def capture_edit_candidate(db, run, fence, record):
     plan=_checked_row(db,run.id,fence,'plan')
     delivery=_checked_row(db,run.id,fence,'dispatch')
     response=_checked_row(db,run.id,fence,'receipt')
-    _,intent=_checked_origin(db,plan,delivery)
+    next_editor=(run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                 and run.routing.get('provisional_base') is not None)
+    _,intent=_checked_origin(db,plan,delivery,provisional_scope=next_editor)
     if (response.project_id!=run.project_id or response.data.get('plan_id')!=plan.id
         or response.data.get('plan_hash')!=plan.data_hash or response.data.get('dispatch_id')!=delivery.id
         or response.data.get('dispatch_hash')!=delivery.data_hash):
@@ -1050,6 +1193,9 @@ def capture_edit_candidate(db, run, fence, record):
     ancestry=intent.intent.get('editor_ancestry')
     if ancestry is not None:
         capture_intent(db,intent,run,db.get(literature.Revision,intent.intent['initial_source']['scene_revision_id']))
+    if next_editor:
+        if not isinstance(ancestry,dict): raise ValueError('Missing original editor ancestry')
+        ancestry=copy.deepcopy(ancestry); ancestry['head_id']=run.source.get('scene_revision_id')
     verify_edit_candidate(plan.data,response.data.get('response'),record,ancestry=ancestry)
     return _append(db,run.project_id,run.id,fence,'edit_candidate',{
         'method':'scene-editor-candidate-v1','status':'unverified_candidate',
@@ -1173,7 +1319,9 @@ def capture_first_regression(db,run,fence,record):
     from . import lqe_edits
     plan=_checked_row(db,run.id,fence,'plan'); delivery=_checked_row(db,run.id,fence,'dispatch')
     response=_checked_row(db,run.id,fence,'receipt')
-    _checked_origin(db,plan,delivery)
+    next_round=(run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                and run.routing.get('provisional_base') is not None)
+    _checked_origin(db,plan,delivery,provisional_scope=next_round)
     if (response.project_id!=run.project_id or response.data.get('plan_id')!=plan.id
         or response.data.get('plan_hash')!=plan.data_hash or response.data.get('dispatch_id')!=delivery.id
         or response.data.get('dispatch_hash')!=delivery.data_hash):
@@ -1188,7 +1336,15 @@ def capture_first_regression(db,run,fence,record):
     editor_plan=_checked_row(db,run.id,editor.fence,'plan')
     editor_delivery=_checked_row(db,run.id,editor.fence,'dispatch')
     editor_receipt=_checked_row(db,run.id,editor.fence,'receipt')
-    _,intent=_checked_origin(db,editor_plan,editor_delivery)
+    if next_round:
+        from . import scene_editor_resume
+        proven=scene_editor_resume.next_candidate(db,run,active_fence=fence,return_proof=True,
+                                                  provisional_scope=True,allow_result=True)
+        if not isinstance(proven,dict) or proven['editor'].get('fence')!=editor.fence:
+            raise ValueError('Previous editor chain is not verified')
+        intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
+    else:
+        _,intent=_checked_origin(db,editor_plan,editor_delivery)
     if (editor.data.get('plan_id')!=editor_plan.id or editor.data.get('plan_hash')!=editor_plan.data_hash
         or editor.data.get('receipt_id')!=editor_receipt.id or editor.data.get('receipt_hash')!=editor_receipt.data_hash
         or editor_receipt.data.get('plan_id')!=editor_plan.id
@@ -1196,7 +1352,11 @@ def capture_first_regression(db,run,fence,record):
         or editor_receipt.data.get('dispatch_hash')!=editor_delivery.data_hash
         or current not in plan.data.get('predecessor_snapshot',[])):
         raise ValueError('Editor provenance does not match regression input')
-    verify_edit_candidate(editor_plan.data,editor_receipt.data.get('response'),current,ancestry=intent.intent.get('editor_ancestry'))
+    ancestry=intent.intent.get('editor_ancestry')
+    if next_round:
+        if not isinstance(ancestry,dict): raise ValueError('Missing original editor ancestry')
+        ancestry=copy.deepcopy(ancestry); ancestry['head_id']=run.source.get('scene_revision_id')
+    verify_edit_candidate(editor_plan.data,editor_receipt.data.get('response'),current,ancestry=ancestry)
     verify_first_regression(plan.data,response.data.get('response'),editor.data,record,ancestry=intent.intent.get('editor_ancestry'))
     return _append(db,run.project_id,run.id,fence,'regression',{
         'method':'scene-regression-candidate-v1','status':'unverified_candidate',
@@ -1212,7 +1372,9 @@ def capture_original_regression(db,run,fence,record):
     from .portable_scene_stage import capture as capture_stage
     plan=_checked_row(db,run.id,fence,'plan'); delivery=_checked_row(db,run.id,fence,'dispatch')
     response=_checked_row(db,run.id,fence,'receipt')
-    _,intent=_checked_origin(db,plan,delivery)
+    next_round=(run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                and run.routing.get('provisional_base') is not None)
+    _,intent=_checked_origin(db,plan,delivery,provisional_scope=next_round)
     if (response.project_id!=run.project_id or response.data.get('plan_id')!=plan.id
         or response.data.get('plan_hash')!=plan.data_hash or response.data.get('dispatch_id')!=delivery.id
         or response.data.get('dispatch_hash')!=delivery.data_hash):
@@ -1222,7 +1384,8 @@ def capture_original_regression(db,run,fence,record):
     editors=[row for row in rows if row.kind=='edit_candidate' and isinstance(row.data,dict)
              and row.data.get('record')==editor_record]
     previous=[row for row in rows if row.kind=='regression' and isinstance(row.data,dict)
-              and row.fence<fence and row.data.get('record',{}).get('role')=='regression_previous']
+              and row.fence<fence and row.data.get('record',{}).get('role')=='regression_previous'
+              and len(editors)==1 and row.data.get('editor_id')==editors[0].id]
     if (len(editors)!=1 or len(previous)!=1 or editors[0].project_id!=run.project_id
         or previous[0].project_id!=run.project_id or editors[0].fence>=previous[0].fence):
         raise ValueError('Missing unique prior editor or regression')
@@ -1237,15 +1400,25 @@ def capture_original_regression(db,run,fence,record):
     revision=db.get(literature.Revision,run.source.get('scene_revision_id'))
     accepted_id=plan.data.get('accepted_revision_id')
     accepted=db.get(literature.Revision,accepted_id) if accepted_id else None
-    previous_bundle=capture_stage(prior,capture_intent(db,intent,run,revision),revision,
-                                  editor_entry=editor_entry,accepted_revision=accepted)
-    history=specialist_source_guard.archive_snapshot(db,previous_bundle)
-    if not history or history.get('status')!='completed':
-        raise ValueError('First comparison source fence is not completed')
-    previous_bundle['source_fence_history']=history
-    specialist_source_guard.verify_archive(previous_bundle)
-    verify_original_regression(plan.data,response.data.get('response'),editor.data,previous_row.data,record,
-                               ancestry=intent.intent.get('editor_ancestry'))
+    ancestry=intent.intent.get('editor_ancestry')
+    if next_round:
+        from . import scene_editor_resume
+        proven=scene_editor_resume.next_original_candidate(db,run,active_fence=fence,return_proof=True,
+                                                           provisional_scope=True,allow_result=True)
+        if not isinstance(proven,dict) or proven['regression'].get('fence')!=previous_row.fence:
+            raise ValueError('Previous regression chain is not verified')
+        previous_bundle=proven['regression']
+        if not isinstance(ancestry,dict): raise ValueError('Missing original editor ancestry')
+        ancestry=copy.deepcopy(ancestry); ancestry['head_id']=run.source.get('scene_revision_id')
+    else:
+        previous_bundle=capture_stage(prior,capture_intent(db,intent,run,revision),revision,
+                                      editor_entry=editor_entry,accepted_revision=accepted)
+        history=specialist_source_guard.archive_snapshot(db,previous_bundle)
+        if not history or history.get('status')!='completed':
+            raise ValueError('First comparison source fence is not completed')
+        previous_bundle['source_fence_history']=history
+        specialist_source_guard.verify_archive(previous_bundle)
+    verify_original_regression(plan.data,response.data.get('response'),editor.data,previous_row.data,record,ancestry=ancestry)
     return _append(db,run.project_id,run.id,fence,'regression',{
         'method':'scene-regression-original-candidate-v1','status':'unverified_candidate',
         'plan_id':plan.id,'plan_hash':plan.data_hash,'receipt_id':response.id,'receipt_hash':response.data_hash,

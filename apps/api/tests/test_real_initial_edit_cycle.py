@@ -17,10 +17,17 @@ from test_scene_resume import v2_real_migrations  # noqa:F401
 from test_lqe_regression import passing_review
 
 
-@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,8,9,10,11,12,13])
+def archived_stage_manifest(payload):
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        data=json.loads(archive.read('project.json'))
+    return {entry['id']:entry['data']['archived_scene_stage_evidence'] for entry in data['history']
+            if entry['kind']=='scene_stage_evidence' and 'archived_scene_stage_evidence' in entry['data']}
+
+
+@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,8,9,10,11,12,13])
 def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target,request):
     case=target
-    guarded=70<=target<=102
+    guarded=70<=target<=127
     if guarded:
         target=7 if case<=79 or case==94 or case>=96 else 13 if case==95 else 12 if case>=86 else case-72
         if trace_job[1].kw['bind'].dialect.name!='postgresql': pytest.skip('requires PostgreSQL triggers')
@@ -65,6 +72,8 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
         monkeypatch.setattr(scene_editor_resume,'ENABLED',case!=94)
         if case>=97:
             monkeypatch.setattr(scene_editor_resume,'ORIGINAL_AVAILABLE',True)
+        if case in {104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127}:
+            monkeypatch.setattr(scene_editor_resume,'NEXT_AVAILABLE',True)
     if case>=80:
         # Diagnostic names and exception types only; all transport is synthetic.
         from bookfactory import scene_edit_resume, scene_review_provenance, specialist_source_guard
@@ -76,6 +85,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                 return _f(db,run,*args,**kwargs)
             monkeypatch.setattr(scene_review_provenance,name,no_wrong_chain)
         for module,name in ((scene_edit_resume,'valid_boundary'),(specialist_source_guard,'complete'),
+                            (scene_edit_provenance,'valid_second_extractor_boundary'),(proof,'capture_edit_candidate'),(proof,'capture_first_regression'),(proof,'capture_original_regression'),(proof,'_checked_origin'),
                             (jobs,'call'),
                             (proof,'receipt_in_transaction'),(proof,'capture_extractor_result'),
                             (proof,'capture_continuity_result'),(proof,'capture_style_result'),
@@ -84,7 +94,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             def diagnostic(*args,_f=original,_name=name,**kwargs):
                 try:
                     result=_f(*args,**kwargs)
-                    if _name=='valid_boundary': print('synthetic fence boundary:',bool(result))
+                    if _name in {'valid_boundary','valid_second_extractor_boundary'}: print('synthetic fence boundary:',_name,bool(result))
                     return result
                 except Exception as exc:
                     import traceback
@@ -92,15 +102,51 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                     traceback.print_exc()
                     raise
             monkeypatch.setattr(module,name,diagnostic)
-    calls=[]
+        if case in {105,106,107}:
+            from bookfactory import lqe_edits
+            for module,name in ((scene_edit_provenance,'valid_first_verifier_before_next_edit'),
+                                (scene_edit_provenance,'valid_quality_predecessor'),
+                                (lqe_edits,'repeated_reason'),(lqe_edits,'repair_limit_reason'),
+                                (lqe_edits,'cross_run_repair_reason')):
+                check=getattr(module,name)
+                def trace_check(*args,_f=check,_name=name,**kwargs):
+                    result=_f(*args,**kwargs)
+                    if (result is False or isinstance(result,str)):
+                        print('synthetic next cycle check:',_name,repr(result),kwargs)
+                    return result
+                monkeypatch.setattr(module,name,trace_check)
+            if case==106:
+                from bookfactory import portable_scene_stage
+                capture=portable_scene_stage.capture_editor_after_verifier
+                def traced_capture(*args,**kwargs):
+                    try: return capture(*args,**kwargs)
+                    except Exception as exc:
+                        import traceback
+                        print('synthetic next cycle portable exception:',type(exc).__name__)
+                        traceback.print_exc()
+                        raise
+                monkeypatch.setattr(portable_scene_stage,'capture_editor_after_verifier',traced_capture)
+    calls=[]; race_asserted=[]
     class Transport:
         attempt_log=[]
         def count_tokens(self,*args): return 1
         def generate(self,model,family,instruction,payload,*args,**kwargs):
             calls.append(model)
+            schema=args[1]
+            properties=set(schema.get('properties',{})) if isinstance(schema,dict) else set()
+            contracts=[name for name,required in (
+                ('extraction',{'facts'}),('editor',{'edits'}),
+                ('regression',{'preferred','dimensions','targets','A','B'}),
+                ('quality',{'coverage','spelling','punctuation','contradictions'}),
+                ('continuity',{'findings','summary','extraction_coverage','plan_compliance'}),
+                ('style',{'findings','summary'}),
+            ) if required<=properties and not (name=='style' and 'extraction_coverage' in properties)]
+            assert len(contracts)==1,('unsupported synthetic response contract',sorted(properties),contracts)
+            contract=contracts[0]
             if guarded and (model=='regression' or case>=80 and len(calls)>=8):
                 self.on_semantic_wire('openai_responses',instruction,payload,args[1],{})
-                if case==77 or case==88 and len(calls)==11 or case==100 and model=='regression' and calls.count('regression')==2:
+                if (case==77 or case==88 and len(calls)==11 or case==100 and model=='regression' and calls.count('regression')==2
+                    or case==126 and contract=='quality' and 'ремешок сумки' in payload):
                     import sqlalchemy as sa
                     with factory.begin() as s:
                         s.execute(sa.text("SET LOCAL lock_timeout = '500ms'"))
@@ -108,23 +154,46 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                            ('UPDATE provider_connections SET generation=generation+1 WHERE id=:id',{'id':connection_id})]:
                             with pytest.raises(sa.exc.DBAPIError):
                                 with s.begin_nested(): s.execute(sa.text(sql),params)
+                    if case==126: race_asserted.append('quality')
                 if case==79 or case==90 and len(calls)==11 or case==101 and model=='regression' and calls.count('regression')==2:
                     from bookfactory import scene_editor_resume
                     monkeypatch.setattr(scene_editor_resume,'ENABLED',False)
+                if case==114 and model=='selected' and calls.count('selected')==3:
+                    from bookfactory.adapters import ProviderError
+                    raise ProviderError('unknown_remote_outcome')
+                if case==125 and contract=='quality' and 'ремешок сумки' in payload:
+                    from bookfactory.adapters import ProviderError
+                    raise ProviderError('unknown_remote_outcome')
+                if case==104 and model=='editor' and calls.count('editor')==2:
+                    from bookfactory.adapters import ProviderError
+                    raise ProviderError('unknown_remote_outcome')
                 if case==76 or case==91 and len(calls)==11 or case==102 and model=='regression' and calls.count('regression')==2:
                     from bookfactory.adapters import ProviderError
                     raise ProviderError('unknown_remote_outcome')
-            if model=='selected': output={'facts':[]}
-            elif model=='editor': output={'edits':[{'original':'маленький фонарь','replacement':'фонарь'}]}
-            elif model=='regression':
-                pair=json.loads(payload); label='A' if pair['versions']['A']==candidate else 'B'
+            if contract=='extraction':
+                output={'facts':[{'subject':'Тим','predicate':'помахал','value':'лапой',
+                                  'quote':'Тим приветливо помахал лапой.','modality':'narrated_observation'}]
+                        if case in {115,116,117,118,119,120,121,122,123,124,125,126} and calls.count('selected')==3 else []}
+            elif contract=='editor':
+                output={'edits':[{'original':'Почтальон поправил сумку','replacement':'Почтальон поправил ремешок сумки'}]
+                        if case in {105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127} and calls.count('editor')==2 else [{'original':'маленький фонарь','replacement':'фонарь'}]}
+            elif contract=='regression':
+                pair=json.loads(payload)
+                second=candidate.replace('Почтальон поправил сумку','Почтальон поправил ремешок сумки')
+                expected=second if second in pair['versions'].values() else candidate
+                label='A' if pair['versions']['A']==expected else 'B'
                 output=passing_review(pair,label)
-            elif len(calls) in ({2,3,10,11} if case>=97 else {2,3,9,10}):
+            elif contract in {'continuity','style'}:
+                text=json.loads(payload)['источники']['text']
                 findings=([{'severity':'major','category':'STYLE','quote':'маленький фонарь',
-                    'message':'Лишнее определение ослабляет ритм','suggestion':'Убрать определение'}] if len(calls)==3 else [])
+                    'message':'Лишнее определение ослабляет ритм','suggestion':'Убрать определение'}]
+                    if contract=='style' and 'маленький фонарь' in text else
+                    [{'severity':'major','category':'STYLE','quote':'Почтальон поправил сумку',
+                    'message':'Фраза требует уточнения','suggestion':'Уточнить действие'}]
+                    if contract=='style' and case>=103 and 'Почтальон поправил сумку' in text else [])
                 output={'findings':findings,'summary':'Проверка','extraction_span_assessments':[{'span_id':'S1',
                     'status':'NO_SIGNIFICANT_FACTS','reason':'Тест','extracted_quotes':[],'omissions':[]}]}
-                if model=='reviewer': output.update(extraction_coverage={'status':'PASS','reason':'Тест'},
+                if contract=='continuity': output.update(extraction_coverage={'status':'PASS','reason':'Тест'},
                     plan_compliance={'status':'PASS','reason':'Тест','quote':'Тим приветливо помахал лапой.'})
             else:
                 output={'coverage':[{'criterion':key,'status':'CHECKED','quote':'Тим приветливо помахал лапой.',
@@ -249,6 +318,450 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                 with factory() as db:
                     run=db.get(jobs.Run,run_id)
                     if run.status!='queued': break
+            if case in {103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127}:
+                with factory() as db:
+                    run=db.get(jobs.Run,run_id)
+                    assert run.stage==15 and run.status=='queued',(run.stage,run.status,run.error,calls)
+                    assert run.routing['sequence'][15]=='editor'
+                    assert scene_edit_provenance.valid_first_verifier_before_next_edit(db,run)
+                    with db.no_autoflush:
+                        old_fence=run.fence; old_status=run.status
+                        run.status='running'; run.fence=old_fence+1
+                        assert scene_edit_provenance.valid_first_verifier_before_next_edit(db,run,active_fence=run.fence)
+                        assert not scene_edit_provenance.valid_first_verifier_before_next_edit(db,run)
+                        run.status=old_status; run.fence=old_fence
+                    proven=scene_edit_provenance.valid_first_verifier_before_next_edit(db,run,return_proof=True)
+                    from bookfactory import portable_scene_stage
+                    previous=next(row for row in proven['verifier']['entries'] if row['kind']=='start')
+                    next_start=copy.deepcopy(previous)
+                    next_start['id']=literature.uid(); next_start['fence']=run.fence+1
+                    next_start['data'].update(fence=run.fence+1,stage_index=run.stage,role='editor',
+                        routing=copy.deepcopy(run.routing),binding=copy.deepcopy(run.routing['bindings']['editor']),
+                        predecessor_snapshot=copy.deepcopy(run.steps))
+                    next_start['data_hash']=literature.manifest_hash(next_start['data'])
+                    bundle={'method':'scene-stage-evidence-history-v1','id':next_start['id'],
+                            'project_id':project,'run_id':run_id,'fence':run.fence+1,'entries':[next_start]}
+                    assert portable_scene_stage.verify_editor_after_verifier(bundle,**proven)
+                    forged=copy.deepcopy(bundle); forged['entries'][0]['data']['source']['text']='подмена'
+                    forged['entries'][0]['data_hash']=literature.manifest_hash(forged['entries'][0]['data'])
+                    with pytest.raises(ValueError): portable_scene_stage.verify_editor_after_verifier(forged,**proven)
+                    guard=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
+                        specialist_source_guard.SpecialistSourceFence.run_id==run_id,
+                        specialist_source_guard.SpecialistSourceFence.fence==run.fence))
+                    assert guard.status=='completed'
+                    with db.no_autoflush:
+                        guard.status='unknown_remote_outcome'
+                        assert not scene_edit_provenance.valid_first_verifier_before_next_edit(db,run)
+                        guard.status='completed'
+                    saved=run.steps; changed=copy.deepcopy(saved)
+                    changed[-1]['actual_model']='forged'; run.steps=changed
+                    assert not scene_edit_provenance.valid_first_verifier_before_next_edit(db,run)
+                    run.steps=saved
+                    assert db.get(literature.Scene,scene).revision_id==run.routing['provisional_base']
+                archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                assert archive.status_code==200,archive.text
+                from test_restore_original_ids import client_for,post_archive
+                restored,engine=client_for(tmp_path/'pending-next-editor.db')
+                try:
+                    imported=post_archive(restored,archive.content)
+                    assert imported.status_code==201,imported.text
+                    assert restored.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
+                finally:
+                    restored.close(); engine.dispose()
+                jobs.execute.run(run_id)
+                with factory() as db:
+                    stopped=db.get(jobs.Run,run_id)
+                    if case==103:
+                        assert stopped.status=='paused_stale' and 'Нет подтверждённой цепочки' in stopped.error
+                    elif case==104:
+                        assert stopped.status=='unknown_remote_outcome',(stopped.status,stopped.error,calls)
+                        fence=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
+                            specialist_source_guard.SpecialistSourceFence.run_id==run_id,
+                            specialist_source_guard.SpecialistSourceFence.fence==stopped.fence))
+                        assert fence and fence.status=='unknown_remote_outcome'
+                        assert db.get(literature.Scene,scene).revision_id==stopped.routing['provisional_base']
+                    else:
+                        assert stopped.status=='queued' and stopped.stage==16,(stopped.status,stopped.error,calls)
+                        assert stopped.routing['sequence'][16]=='regression_previous'
+                        assert stopped.steps[-1]['candidate'].count('ремешок сумки')==1
+                        assert db.get(literature.Scene,scene).revision_id==stopped.routing['provisional_base']
+                        evidence=db.scalars(select(proof.SceneStageEvidence).where(
+                            proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.kind=='edit_candidate')).all()
+                        assert len(evidence)==2
+                        if case in {106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127}:
+                            from bookfactory import scene_editor_resume
+                            assert scene_editor_resume.next_candidate(db,stopped)
+                            saved=stopped.steps; changed=copy.deepcopy(saved)
+                            changed[-1]['candidate']='подменённый вариант'; stopped.steps=changed
+                            assert not scene_editor_resume.next_candidate(db,stopped)
+                            stopped.steps=saved
+                assert calls.count('editor')==(1 if case==103 else 2)
+                if case in {104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127}:
+                    jobs.execute.run(run_id)
+                    assert calls.count('editor')==2
+                    if case in {107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127}:
+                        with factory() as db:
+                            continued=db.get(jobs.Run,run_id)
+                            assert continued.status=='queued' and continued.stage==17,(continued.status,continued.error,calls)
+                            assert continued.routing['sequence'][17]=='regression_original'
+                            assert continued.steps[-1]['regression']['status']=='PENDING'
+                            assert db.get(literature.Scene,scene).revision_id==continued.routing['provisional_base']
+                            if case in {108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127}:
+                                from bookfactory import scene_editor_resume
+                                assert scene_editor_resume.next_original_candidate(db,continued)
+                                if case in {109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127}:
+                                    portable_proof=scene_editor_resume.next_original_candidate(db,continued,return_proof=True)
+                                saved=continued.steps; changed=copy.deepcopy(saved)
+                                changed[-1]['regression']['status']='PASS'; continued.steps=changed
+                                assert not scene_editor_resume.next_original_candidate(db,continued)
+                                continued.steps=saved
+                        assert calls.count('regression')==3
+                        if case in {109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127}:
+                            jobs.execute.run(run_id)
+                            with factory() as db:
+                                continued=db.get(jobs.Run,run_id)
+                                assert continued.status=='queued' and continued.stage==18,(continued.status,continued.error,calls)
+                                assert continued.routing['sequence'][18]=='scene_local_preflight'
+                                assert continued.steps[-1]['regression']['status']=='PASS'
+                                assert db.get(literature.Scene,scene).revision_id==continued.routing['provisional_base']
+                                transitions=db.scalars(select(proof.SceneStageEvidence).where(
+                                    proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.kind=='transition')).all()
+                                assert len(transitions)==2
+                                from bookfactory import portable_scene_stage
+                                first=portable_proof['previous']['previous']
+                                first['revision']=db.get(literature.Revision,first['revision'].id)
+                                first['original_revision']=db.get(literature.Revision,first['original_revision'].id)
+                                if first['accepted_revision'] is not None:
+                                    first['accepted_revision']=db.get(literature.Revision,first['accepted_revision'].id)
+                                group=db.scalars(select(proof.SceneStageEvidence).where(
+                                    proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.fence==continued.fence)).all()
+                                bundle=portable_scene_stage.capture_original_after_next_regression(
+                                    group,next_regression=portable_proof['regression'],next_editor=portable_proof['previous']['editor'],
+                                    after_revision=db.get(literature.Revision,continued.source['scene_revision_id']),**first)
+                                forged=copy.deepcopy(bundle)
+                                row=next(row for row in forged['entries'] if row['kind']=='regression')
+                                row['data']['previous_bundle']['entries'][0]['data']['fence']=-1
+                                row['data_hash']=literature.manifest_hash(row['data'])
+                                with pytest.raises(ValueError):
+                                    portable_scene_stage.verify_original_after_next_regression(
+                                        forged,next_regression=portable_proof['regression'],next_editor=portable_proof['previous']['editor'],
+                                        after_revision=db.get(literature.Revision,continued.source['scene_revision_id']),**first)
+                            assert calls.count('regression')==4
+                            if case==109:
+                                archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                                assert archive.status_code==200,archive.text
+                                from test_restore_original_ids import client_for,post_archive
+                                restored,engine=client_for(tmp_path/'two-editor-cycles.db')
+                                try:
+                                    imported=post_archive(restored,archive.content)
+                                    assert imported.status_code==201,imported.text
+                                    repeated=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                                    assert repeated.status_code==200,repeated.text
+                                    assert archived_stage_manifest(repeated.content)==archived_stage_manifest(archive.content)
+                                finally:
+                                    restored.close();engine.dispose()
+                                with zipfile.ZipFile(io.BytesIO(archive.content)) as source_zip:
+                                    members={name:source_zip.read(name) for name in source_zip.namelist()}
+                                document=json.loads(members['project.json'])
+                                bundles=[h['data']['archived_scene_stage_evidence'] for h in document['history']
+                                    if h['kind']=='scene_stage_evidence' and 'archived_scene_stage_evidence' in h['data']]
+                                original=next(b for b in bundles if any(e['kind']=='start' and e['data'].get('stage_index')==17 for e in b['entries']))
+                                outer=next(e for e in original['entries'] if e['kind']=='regression')
+                                previous=next(e for e in outer['data']['previous_bundle']['entries'] if e['kind']=='regression')
+                                previous['data']['record']['regression']['status']='REJECT'
+                                previous['data_hash']=literature.manifest_hash(previous['data'])
+                                outer['data_hash']=literature.manifest_hash(outer['data'])
+                                from bookfactory.archive_full import Archive,validate_archive
+                                with pytest.raises(ValueError,match='История предыдущего сравнения не совпадает'):
+                                    validate_archive(Archive.model_validate(document),allow_original_canon=True)
+                                members['project.json']=json.dumps(document,ensure_ascii=False).encode()
+                                import hashlib
+                                manifest=json.loads(members['manifest.json'])
+                                manifest['sha256']=hashlib.sha256(members['project.json']).hexdigest()
+                                members['manifest.json']=json.dumps(manifest,ensure_ascii=False).encode()
+                                corrupted=io.BytesIO()
+                                with zipfile.ZipFile(corrupted,'w',zipfile.ZIP_DEFLATED) as target_zip:
+                                    for name,content in members.items(): target_zip.writestr(name,content)
+                                rejected,engine=client_for(tmp_path/'two-editor-tamper.db')
+                                try:
+                                    result=post_archive(rejected,corrupted.getvalue())
+                                    assert result.status_code in {400,409,422},result.text
+                                    assert 'Контрольная сумма не совпадает' not in result.text
+                                    assert rejected.get(P+f'/projects/{project}').status_code==404
+                                finally:
+                                    rejected.close();engine.dispose()
+                            if case in {110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127}:
+                                with factory() as db:
+                                    ready=db.get(jobs.Run,run_id)
+                                    assert scene_edit_provenance.valid_second_edit_transition(db,ready)
+                                    old=ready.source; ready.source={**old,'text':'подмена'}
+                                    assert not scene_edit_provenance.valid_second_edit_transition(db,ready)
+                                    ready.source=old
+                                if case in {111,112,113}:
+                                    from bookfactory import lqe_edits
+                                    with factory.begin() as db:
+                                        ready=db.get(jobs.Run,run_id)
+                                        with lqe_edits.provisional(db,ready):
+                                            assert scene_edit_provenance.valid_second_edit_transition(db,ready,provisional_scope=True)
+                                jobs.execute.run(run_id)
+                                with factory() as db:
+                                    ready=db.get(jobs.Run,run_id)
+                                    assert ready.status=='queued' and ready.stage==19,(ready.status,ready.error,calls)
+                                    assert ready.steps[-1]['role']=='scene_local_preflight'
+                                    assert db.get(literature.Scene,scene).revision_id==ready.routing['provisional_base']
+                                    if case in {112,113}:
+                                        assert scene_edit_provenance.valid_second_extractor_boundary(db,ready)
+                                        old=ready.source; ready.source={**old,'text':'подмена'}
+                                        assert not scene_edit_provenance.valid_second_extractor_boundary(db,ready)
+                                        ready.source=old
+                                if case in {112,113}:
+                                    from bookfactory import lqe_edits
+                                    with factory.begin() as db:
+                                        ready=db.get(jobs.Run,run_id)
+                                        with lqe_edits.provisional(db,ready):
+                                            assert scene_edit_provenance.valid_second_extractor_boundary(db,ready,provisional_scope=True)
+                                assert calls.count('regression')==4
+                                if case in {113,114,115,116,117,118,119,120,121,122,123,124,125,126,127}:
+                                    jobs.execute.run(run_id)
+                                    with factory() as db:
+                                        ready=db.get(jobs.Run,run_id)
+                                        if case==114:
+                                            assert ready.status=='unknown_remote_outcome',(ready.status,ready.error,calls)
+                                            guard=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
+                                                specialist_source_guard.SpecialistSourceFence.run_id==run_id,
+                                                specialist_source_guard.SpecialistSourceFence.fence==ready.fence))
+                                            assert guard and guard.status=='unknown_remote_outcome'
+                                        else:
+                                            assert ready.status=='queued' and ready.stage==20,(ready.status,ready.error,calls)
+                                            assert ready.steps[-1]['role']=='extractor'
+                                            assert ready.steps[-1]['extraction']['status']=='PROPOSED'
+                                            extracted=db.scalars(select(proof.SceneStageEvidence).where(
+                                                proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.kind=='extract_result')).all()
+                                            assert len(extracted)==3
+                                            current=[row for row in extracted if row.fence==ready.fence]
+                                            assert len(current)==1 and current[0].data['record']['revision_id']==ready.source['scene_revision_id']
+                                            if case in {115,116,117,118,119,120,121,122,123,124,125,126}:
+                                                ids=ready.steps[-1]['extraction']['ids']; assert len(ids)==1
+                                                fact=db.get(literature.Fact,ids[0]); revision=db.get(literature.Revision,ready.source['scene_revision_id'])
+                                                assert fact.status=='proposal' and fact.source_revision_id==revision.id
+                                                assert revision.text[fact.start_offset:fact.end_offset]==fact.quote=='Тим приветливо помахал лапой.'
+                                                if case==116:
+                                                    assert scene_edit_provenance.valid_second_extraction_predecessor(db,ready)
+                                                    with db.no_autoflush:
+                                                        saved_value=fact.value; fact.value='подмена'
+                                                        assert not scene_edit_provenance.valid_second_extraction_predecessor(db,ready)
+                                                        fact.value=saved_value
+                                        assert db.get(literature.Scene,scene).revision_id==ready.routing['provisional_base']
+                                    if case==116:
+                                        from bookfactory import lqe_edits
+                                        with factory.begin() as db:
+                                            ready=db.get(jobs.Run,run_id)
+                                            with lqe_edits.provisional(db,ready):
+                                                assert scene_edit_provenance.valid_second_extraction_predecessor(db,ready,provisional_scope=True)
+                                    assert calls.count('selected')==3
+                                    if case==118:
+                                        archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                                        assert archive.status_code==200,archive.text
+                                        from test_restore_original_ids import client_for,post_archive
+                                        restored,engine=client_for(tmp_path/'two-editor-extractor.db')
+                                        try:
+                                            imported=post_archive(restored,archive.content)
+                                            assert imported.status_code==201,imported.text
+                                            repeated=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                                            assert repeated.status_code==200,repeated.text
+                                            assert archived_stage_manifest(repeated.content)==archived_stage_manifest(archive.content)
+                                        finally:
+                                            restored.close();engine.dispose()
+                                    if case in {117,119,120,121,122,123,124,125,126,127}:
+                                        with factory() as db:
+                                            ready=db.get(jobs.Run,run_id)
+                                            previous=scene_edit_provenance.valid_second_extraction_predecessor(db,ready,return_proof=True)
+                                            assert isinstance(previous,dict)
+                                            assert scene_edit_provenance.different_second_cycle_editors(db,ready,{'model':'version-reviewer'})
+                                            assert not scene_edit_provenance.different_second_cycle_editors(db,ready,{'model':'version-editor'})
+                                        jobs.execute.run(run_id)
+                                        with factory() as db:
+                                            ready=db.get(jobs.Run,run_id)
+                                            assert ready.status=='queued' and ready.stage==21,(ready.status,ready.error,calls)
+                                            assert ready.steps[-1]['role']=='continuity_reviewer'
+                                            assert db.get(literature.Scene,scene).revision_id==ready.routing['provisional_base']
+                                            from bookfactory import portable_scene_stage
+                                            rows=db.scalars(select(proof.SceneStageEvidence).where(
+                                                proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.fence==ready.fence)).all()
+                                            prior=previous['previous']; revision=db.get(literature.Revision,ready.source['scene_revision_id'])
+                                            bundle=portable_scene_stage.capture_continuity_after_second_edit(
+                                                rows,revision,previous['extractor'],prior['original'],prior['prior'])
+                                            assert bundle['run_id']==run_id
+                                            def single(kind):
+                                                entries=[entry for entry in bundle['entries'] if entry['kind']==kind]
+                                                assert len(entries)==1
+                                                return entries[0]['data']
+                                            single('wire')
+                                            receipt=single('receipt')['response']; review=single('review_result')
+                                            assert receipt['transport']=='test' and receipt['actual_model']=='version-reviewer'
+                                            assert review['validation']['id']==review['record']['validation_id']==ready.steps[-1]['validation_id']
+                                            assert db.get(literature.Validation,review['validation']['id']).revision_id==revision.id
+                                            forged=copy.deepcopy(bundle)
+                                            start=next(entry for entry in forged['entries'] if entry['kind']=='start')
+                                            start['data']['predecessor_snapshot'][-1]['role']='forged'
+                                            start['data_hash']=literature.manifest_hash(start['data'])
+                                            with pytest.raises(ValueError):
+                                                portable_scene_stage.verify_continuity_after_second_edit(
+                                                    forged,revision,previous['extractor'],prior['original'],prior['prior'])
+                                            if case==120:
+                                                assert scene_edit_provenance.valid_second_continuity_predecessor(db,ready)
+                                                validation=db.get(literature.Validation,ready.steps[-1]['validation_id'])
+                                                with db.no_autoflush:
+                                                    saved_status=validation.status; validation.status='PASS'
+                                                    assert not scene_edit_provenance.valid_second_continuity_predecessor(db,ready)
+                                                    validation.status=saved_status
+                                        if case==120:
+                                            from bookfactory import lqe_edits
+                                            with factory.begin() as db:
+                                                ready=db.get(jobs.Run,run_id)
+                                                with lqe_edits.provisional(db,ready):
+                                                    assert scene_edit_provenance.valid_second_continuity_predecessor(db,ready,provisional_scope=True)
+                                        if case in {121,122,123,124,125,126,127}:
+                                            with factory() as db:
+                                                ready=db.get(jobs.Run,run_id)
+                                                assert scene_edit_provenance.valid_second_continuity_predecessor(db,ready)
+                                            jobs.execute.run(run_id)
+                                            with factory() as db:
+                                                ready=db.get(jobs.Run,run_id)
+                                                assert ready.status=='queued' and ready.stage==22,(ready.status,ready.error,calls)
+                                                assert ready.steps[-1]['role']=='style_reviewer'
+                                                validation=db.get(literature.Validation,ready.steps[-1]['validation_id'])
+                                                assert validation and validation.revision_id==ready.source['scene_revision_id']
+                                                assert db.get(literature.Scene,scene).revision_id==ready.routing['provisional_base']
+                                                if case==122:
+                                                    from bookfactory import scene_next_review_provenance
+                                                    assert scene_next_review_provenance.valid(db,ready)
+                                                    with db.no_autoflush:
+                                                        original_status=validation.status; validation.status='PASS'
+                                                        assert not scene_next_review_provenance.valid(db,ready)
+                                                        validation.status=original_status
+                                            if case==122:
+                                                from bookfactory import lqe_edits, scene_next_review_provenance
+                                                with factory.begin() as db:
+                                                    ready=db.get(jobs.Run,run_id)
+                                                    with lqe_edits.provisional(db,ready):
+                                                        assert scene_next_review_provenance.valid(db,ready,provisional_scope=True)
+                                            if case in {123,124,125,126,127}:
+                                                from bookfactory import scene_next_review_provenance
+                                                with factory() as db:
+                                                    ready=db.get(jobs.Run,run_id)
+                                                    assert scene_next_review_provenance.valid(db,ready)
+                                                jobs.execute.run(run_id)
+                                                with factory() as db:
+                                                    ready=db.get(jobs.Run,run_id)
+                                                    if case==125:
+                                                        assert ready.status=='unknown_remote_outcome',(ready.status,ready.error,calls)
+                                                        guard=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
+                                                            specialist_source_guard.SpecialistSourceFence.run_id==run_id,
+                                                            specialist_source_guard.SpecialistSourceFence.fence==ready.fence))
+                                                        assert guard and guard.status=='unknown_remote_outcome'
+                                                    else:
+                                                        assert ready.status=='queued' and ready.stage==23,(ready.status,ready.error,calls)
+                                                        assert ready.steps[-1]['role']=='quality' and not ready.steps[-1]['quality']['blockers']
+                                                    assert db.get(literature.Scene,scene).revision_id==ready.routing['provisional_base']
+                                                if case==125:
+                                                    attempted=len(calls); jobs.execute.run(run_id)
+                                                    assert len(calls)==attempted
+                                                if case==126:
+                                                    assert race_asserted==['quality']
+                                                if case in {124,127}:
+                                                    if case==127:
+                                                        # Test-only provenance substitution. Receipts stay transport=test;
+                                                        # this isolates transactional promotion, not real qualification.
+                                                        monkeypatch.setattr(literature,'independent_scene_review',lambda *_args,**_kwargs:True)
+                                                    jobs.execute.run(run_id)
+                                                    with factory() as db:
+                                                        ready=db.get(jobs.Run,run_id)
+                                                        assert ready.status in {'succeeded','paused_review'},(ready.status,ready.error,calls)
+                                                        reports=[step for step in ready.steps if step.get('role')=='quality_verifier'
+                                                                 and step.get('stage_index')==23]
+                                                        assert len(reports)==1 and reports[0].get('status')=='succeeded'
+                                                        finals=[step for step in ready.steps if step.get('role')=='final_validate']
+                                                        assert len(finals)==1 and finals[0].get('status') in {'PASS','FAIL','INCONCLUSIVE'}
+                                                        head=db.get(literature.Scene,scene).revision_id
+                                                        assert head==(ready.source['scene_revision_id'] if ready.status=='succeeded' and finals[0]['status']=='PASS'
+                                                                     else ready.routing['provisional_base'])
+                                                        if case==127:
+                                                            assert ready.status=='succeeded' and finals[0]['status']=='PASS',(ready.status,ready.error,finals[0])
+                                                            assert head==ready.source['scene_revision_id']
+                                                            assert all(step.get('transport') in (None,'local','test') for step in ready.steps)
+                                        if case==119:
+                                            # Synthetic transport; a restored archive is inert and
+                                            # retains original evidence and historical IDs.
+                                            archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                                            assert archive.status_code==200,archive.text
+                                            with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+                                                document=json.loads(zipped.read('project.json'))
+                                            groups=[h['data']['archived_scene_stage_evidence'] for h in document['history']
+                                                    if h['kind']=='scene_stage_evidence' and 'archived_scene_stage_evidence' in h['data']]
+                                            def continuity_group(data):
+                                                candidates=[g for g in data if g['run_id']==run_id and any(
+                                                    e['kind']=='start' and e['data'].get('stage_index')==20
+                                                    and e['data'].get('role')=='continuity_reviewer' for e in g['entries'])]
+                                                assert len(candidates)==1
+                                                return candidates[0]
+                                            group=continuity_group(groups)
+                                            receipt=next(e for e in group['entries'] if e['kind']=='receipt')
+                                            review=next(e for e in group['entries'] if e['kind']=='review_result')
+                                            historical_id=review['data']['validation']['id']
+                                            assert receipt['data']['response']['transport']=='test'
+                                            assert review['data']['record']['validation_id']==historical_id
+                                            assert sum(v['id']==historical_id for v in document['validations'])==1
+                                            from bookfactory.archive_full import Archive,validate_archive
+                                            validate_archive(Archive.model_validate(document),allow_original_canon=True)
+                                            from test_restore_original_ids import client_for,post_archive
+                                            restored,engine=client_for(tmp_path/'two-editor-continuity.db')
+                                            try:
+                                                imported=post_archive(restored,archive.content)
+                                                assert imported.status_code==201,imported.text
+                                                repeated=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                                                assert repeated.status_code==200,repeated.text
+                                                assert archived_stage_manifest(repeated.content)==archived_stage_manifest(archive.content)
+                                                with zipfile.ZipFile(io.BytesIO(repeated.content)) as zipped:
+                                                    replay=json.loads(zipped.read('project.json'))
+                                                assert sum(v['id']==historical_id for v in replay['validations'])==1
+                                            finally:
+                                                restored.close();engine.dispose()
+                                            for mode in ('validation_id','missing_review','prefix'):
+                                                damaged=copy.deepcopy(document)
+                                                changed=continuity_group([h['data']['archived_scene_stage_evidence']
+                                                    for h in damaged['history'] if h['kind']=='scene_stage_evidence'
+                                                    and 'archived_scene_stage_evidence' in h['data']])
+                                                if mode=='missing_review':
+                                                    changed['entries']=[e for e in changed['entries'] if e['kind']!='review_result']
+                                                elif mode=='validation_id':
+                                                    entry=next(e for e in changed['entries'] if e['kind']=='review_result')
+                                                    entry['data']['record']['validation_id']='forged-historical-id'
+                                                    entry['data']['validation']['id']='forged-historical-id'
+                                                    entry['data_hash']=literature.manifest_hash(entry['data'])
+                                                else:
+                                                    entry=next(e for e in changed['entries'] if e['kind']=='start')
+                                                    entry['data']['predecessor_snapshot'][-1]['role']='forged'
+                                                    entry['data_hash']=literature.manifest_hash(entry['data'])
+                                                with pytest.raises(ValueError):
+                                                    validate_archive(Archive.model_validate(damaged),allow_original_canon=True)
+                                    if case==114:
+                                        jobs.execute.run(run_id)
+                                        assert calls.count('selected')==3
+                                if case==110:
+                                    second_archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                                    assert second_archive.status_code==200,second_archive.text
+                                    from test_restore_original_ids import client_for,post_archive
+                                    restored,engine=client_for(tmp_path/'two-editor-preflight.db')
+                                    try:
+                                        imported=post_archive(restored,second_archive.content)
+                                        assert imported.status_code==201,imported.text
+                                        repeated=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                                        assert repeated.status_code==200,repeated.text
+                                        assert archived_stage_manifest(repeated.content)==archived_stage_manifest(second_archive.content)
+                                    finally:
+                                        restored.close();engine.dispose()
+                return
             with factory() as db:
                 run=db.get(jobs.Run,run_id)
                 assert run.stage==15 and run.status=='paused_review',(run.stage,run.status,run.error,calls)

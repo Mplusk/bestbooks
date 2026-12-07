@@ -11,6 +11,9 @@ from . import scene_edit_provenance, scene_initial_provenance, scene_pipeline_in
 ENABLED = os.getenv('BOOKFACTORY_EDITOR_PIPELINE_ENABLED','false').strip().casefold()=='true'
 ORIGINAL_AVAILABLE = os.getenv('BOOKFACTORY_ORIGINAL_REGRESSION_ENABLED','false').strip().casefold()=='true'
 GUARD_METHOD = 'editor-regression-source-fence-v1'
+# Test-only until the full two-cycle archive and final gate are proved.
+NEXT_AVAILABLE = False
+NEXT_METHOD = 'editor-next-cycle-prototype-v1'
 
 
 def unsupported_cursor(run):
@@ -21,7 +24,8 @@ def unsupported_cursor(run):
         or type(run.stage) is not int or not 0<=run.stage<len(sequence)):
         return False
     role=sequence[run.stage]
-    return role=='regression_original' and not ORIGINAL_AVAILABLE or role=='editor' and run.stage!=6
+    return (role=='regression_original' and not ORIGINAL_AVAILABLE or role=='editor' and run.stage!=6
+            and not (NEXT_AVAILABLE and routing.get('editor_next_cycle_method')==NEXT_METHOD))
 
 
 def candidate(db, run, *, active_fence=None):
@@ -132,5 +136,115 @@ def original_candidate(db,run,*,active_fence=None):
             specialist_source_guard.SpecialistSourceFence.fence==active_fence)) if active_fence is not None else None)
         if guard is not None and (guard.project_id!=run.project_id or guard.status!='running'): return False
         return providers.try_lock_model_configuration(db,completing_specialist_fence=guard.id if guard else None)
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return False
+
+
+def next_candidate(db,run,*,active_fence=None,return_proof=False,provisional_scope=False,allow_result=False,historical=False):
+    """Prove the second editor's response; this alone permits no dispatch."""
+    from . import scene_stage_evidence, scene_writer_provenance, specialist_source_guard
+    from .portable_scene_stage import capture_editor_after_verifier
+    try:
+        if (allow_result and active_fence is not None and isinstance(run.steps,list)
+            and type(run.stage) is int and len(run.steps)==run.stage+1):
+            record=run.steps[-1]
+            if (not isinstance(record,dict) or record.get('role')!='regression_previous'
+                or record.get('stage_index')!=run.stage or record.get('status')!='succeeded'): return False
+            names=('id','kind','project_id','scene_id','body_hash','status','error','fence','source','routing','stage')
+            run=SimpleNamespace(**{key:getattr(run,key) for key in names},steps=run.steps[:-1])
+        sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
+        if (not NEXT_AVAILABLE or not ENABLED or not scene_edit_provenance.ENABLED or not scene_stage_evidence.ENABLED
+            or not scene_writer_provenance.ENABLED or run.kind!='write' or run.error is not None
+            or run.routing.get('editor_next_cycle_method')!=NEXT_METHOD
+            or run.status not in ({'running','pause_requested'} if active_fence is not None else {'queued','paused_user'})
+            or active_fence is not None and (type(active_fence) is not int or active_fence!=run.fence)
+            or not isinstance(sequence,list) or type(run.stage) is not int or run.stage<2 or run.stage>=len(sequence)
+            or sequence[run.stage]!='regression_previous' or sequence[run.stage-1]!='editor'
+            or not isinstance(run.steps,list) or len(run.steps)!=run.stage): return False
+        current=run.steps[-1]
+        if (not isinstance(current,dict) or current.get('role')!='editor' or current.get('status')!='succeeded'
+            or current.get('stage_index')!=run.stage-1): return False
+        rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+            scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
+        matches=[row for row in rows if row.kind=='edit_candidate' and isinstance(row.data,dict)
+                 and row.data.get('record')==current and row.project_id==run.project_id]
+        if len(matches)!=1: return False
+        edit=matches[0]; previous_fence=edit.fence
+        if type(previous_fence) is not int or previous_fence>run.fence: return False
+        names=('id','kind','project_id','scene_id','body_hash','error','source','routing')
+        previous=SimpleNamespace(**{key:getattr(run,key) for key in names},status='running',
+                                 stage=run.stage-1,fence=previous_fence,steps=run.steps[:-1])
+        evidence=scene_edit_provenance.valid_first_verifier_before_next_edit(
+            db,previous,active_fence=previous_fence,return_proof=True,provisional_scope=provisional_scope,historical=historical)
+        if not isinstance(evidence,dict): return False
+        group=[row for row in rows if row.fence==previous_fence]
+        receipts=[row for row in group if row.kind=='receipt']
+        if len(receipts)!=1 or not scene_writer_provenance.provider_receipt(receipts[0].data.get('response')): return False
+        bundle=capture_editor_after_verifier(group,**evidence)
+        bundle['source_fence_history']=specialist_source_guard.archive_snapshot(db,bundle)
+        specialist_source_guard.verify_archive(bundle)
+        if not isinstance(bundle.get('source_fence_history'),dict) or bundle['source_fence_history'].get('status')!='completed':
+            return False
+        starts=[row for row in rows if row.kind=='start' and isinstance(row.data,dict)
+                and row.data.get('stage_index')==run.stage]
+        if active_fence is None:
+            if starts: return False
+        elif len(starts)>1 or starts and starts[0].fence!=active_fence: return False
+        if return_proof: return {'previous':evidence,'editor':bundle}
+        return True
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return False
+
+
+def next_original_candidate(db,run,*,active_fence=None,return_proof=False,provisional_scope=False,allow_result=False,historical=False):
+    """Prove the second PENDING comparison before the original baseline."""
+    from . import scene_stage_evidence, scene_writer_provenance, specialist_source_guard
+    from .portable_scene_stage import capture_regression_after_next_editor
+    try:
+        if (allow_result and active_fence is not None and isinstance(run.steps,list)
+            and type(run.stage) is int and len(run.steps)==run.stage+1):
+            record=run.steps[-1]
+            if (not isinstance(record,dict) or record.get('role')!='regression_original'
+                or record.get('stage_index')!=run.stage or record.get('status')!='succeeded'): return False
+            names=('id','kind','project_id','scene_id','body_hash','status','error','fence','source','routing','stage')
+            run=SimpleNamespace(**{key:getattr(run,key) for key in names},steps=run.steps[:-1])
+        sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
+        if (not NEXT_AVAILABLE or not ORIGINAL_AVAILABLE or not ENABLED or run.kind!='write' or run.error is not None
+            or run.routing.get('editor_next_cycle_method')!=NEXT_METHOD
+            or run.status not in ({'running','pause_requested'} if active_fence is not None else {'queued','paused_user'})
+            or active_fence is not None and (type(active_fence) is not int or active_fence!=run.fence)
+            or not isinstance(sequence,list) or type(run.stage) is not int or run.stage<2 or run.stage>=len(sequence)
+            or sequence[run.stage]!='regression_original' or sequence[run.stage-1]!='regression_previous'
+            or not isinstance(run.steps,list) or len(run.steps)!=run.stage): return False
+        current=run.steps[-1]
+        if (not isinstance(current,dict) or current.get('role')!='regression_previous' or current.get('status')!='succeeded'
+            or current.get('stage_index')!=run.stage-1 or current.get('regression',{}).get('status')!='PENDING'): return False
+        rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+            scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
+        matches=[row for row in rows if row.kind=='regression' and isinstance(row.data,dict)
+                 and row.data.get('record')==current and row.project_id==run.project_id]
+        if len(matches)!=1: return False
+        result=matches[0]; prior_fence=result.fence
+        if type(prior_fence) is not int or prior_fence>run.fence: return False
+        names=('id','kind','project_id','scene_id','body_hash','error','source','routing')
+        previous=SimpleNamespace(**{key:getattr(run,key) for key in names},status='running',
+                                 stage=run.stage-1,fence=prior_fence,steps=run.steps[:-1])
+        proof=next_candidate(db,previous,active_fence=prior_fence,return_proof=True,provisional_scope=provisional_scope,historical=historical)
+        if not isinstance(proof,dict): return False
+        group=[row for row in rows if row.fence==prior_fence]
+        receipts=[row for row in group if row.kind=='receipt']
+        if len(receipts)!=1 or not scene_writer_provenance.provider_receipt(receipts[0].data.get('response')): return False
+        bundle=capture_regression_after_next_editor(group,next_editor=proof['editor'],**proof['previous'])
+        bundle['source_fence_history']=specialist_source_guard.archive_snapshot(db,bundle)
+        specialist_source_guard.verify_archive(bundle)
+        if not isinstance(bundle.get('source_fence_history'),dict) or bundle['source_fence_history'].get('status')!='completed':
+            return False
+        starts=[row for row in rows if row.kind=='start' and isinstance(row.data,dict)
+                and row.data.get('stage_index')==run.stage]
+        if active_fence is None:
+            if starts: return False
+        elif len(starts)>1 or starts and starts[0].fence!=active_fence: return False
+        if return_proof: return {'previous':proof,'regression':bundle}
+        return True
     except (ValueError,TypeError,KeyError,AttributeError):
         return False
