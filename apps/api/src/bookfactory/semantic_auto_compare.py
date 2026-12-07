@@ -94,6 +94,16 @@ def _candidate(db,scene_id,after_id):
         semantic_pair_tasks.SemanticPairTask.snapshot['before_revision_id'].as_string()==before.id,
         semantic_pair_tasks.SemanticPairTask.snapshot['after_revision_id'].as_string()==after.id).limit(1))
     if prior: return None
+    # Do not pay for automatic semantic comparison if reviewed extractions
+    # already show changes. The ordinary source builder checks both reports,
+    # quotes and current context again; the queued task repeats these checks.
+    from .semantic_fact_review import NO_DIFF_METHOD
+    try:
+        _,_,_,source=semantic_pair_tasks._source(db,project.id,scene.id,before.id,after.id,None,
+                                                (before_report.id,reports[0].id))
+        if source.get('fact_review_source',{}).get('method')!=NO_DIFF_METHOD: return None
+    except (HTTPException,ValueError,TypeError,KeyError,AttributeError):
+        return None
     return project.id,scene.id,semantic_pair_tasks.Start(before_revision_id=before.id,after_revision_id=after.id,
         before_report_id=before_report.id,after_report_id=reports[0].id)
 

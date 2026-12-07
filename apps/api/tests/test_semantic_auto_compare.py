@@ -41,8 +41,9 @@ def seed(factory):
                 'old_report':old.id,'new_report':new.id,'branch':branch.id}
 
 
-def test_selects_only_direct_small_revision_and_existing_neighbor(site):
+def test_selects_only_direct_small_revision_and_existing_neighbor(site,monkeypatch):
     _,_,factory=site; ids=seed(factory)
+    _install_synthetic_routes(monkeypatch)
     with factory() as db:
         selected=auto._candidate(db,ids['scene'],ids['after'])
         assert selected and selected[2].before_report_id==ids['old_report'] and selected[2].after_report_id==ids['new_report']
@@ -78,6 +79,15 @@ def test_candidate_needs_neighbor_and_unchanged_accepted_head(site):
         db.scalar(select(ChapterAudit)).status='PASS'
         db.get(BranchHead,(ids['branch'],ids['scene'])).accepted_revision_id=ids['after']
     with factory() as db: assert auto._candidate(db,ids['scene'],ids['after']) is None
+
+
+def test_candidate_does_not_schedule_when_reviewed_facts_already_differ(site,monkeypatch):
+    _,_,factory=site; ids=seed(factory)
+    monkeypatch.setattr(pairs,'_source',lambda *_: (None,None,None,{
+        'fact_review_source':{'method':'semantic-fact-assessments-v1'}}))
+    with factory() as db:
+        assert auto._candidate(db,ids['scene'],ids['after']) is None
+        assert not db.new and not db.dirty
 
 
 def test_strict_five_percent_boundary_never_queues(site):
@@ -117,7 +127,8 @@ def _install_synthetic_routes(monkeypatch):
     def source(db,project,scene,before,after,branch,fact_reports=None):
         return db.get(literature.Scene,scene),db.get(literature.Revision,before),db.get(literature.Revision,after),{
             'project_id':project,'scene_id':scene,'before_revision_id':before,'after_revision_id':after,
-            'branch_id':branch,'fact_review_source':{'before_report_id':fact_reports[0],'after_report_id':fact_reports[1]},
+            'branch_id':branch,'fact_review_source':{'method':'semantic-fact-no-difference-v1',
+                'before_report_id':fact_reports[0],'after_report_id':fact_reports[1]},
             'fixture':'synthetic, never provider evidence'}
     monkeypatch.setattr(pairs,'_source',source)
 
@@ -145,7 +156,8 @@ def test_pg_two_schedulers_queue_once_and_unknown_pair_never_replayed(postgres,m
     assert ids['scene'] in result
     with postgres.begin() as db:
         task=db.get(pairs.SemanticPairTask,task_id);task.status='unknown_remote_outcome';task.error='unknown'
-    monkeypatch.setattr(jobs,'now',lambda:10**10)
+    later=jobs.now()+auto.INTERVAL_SECONDS+1
+    monkeypatch.setattr(jobs,'now',lambda:later)
     with postgres() as db: auto.tick(db)
     with postgres() as db:
         rows=db.scalars(select(pairs.SemanticPairTask)).all()
