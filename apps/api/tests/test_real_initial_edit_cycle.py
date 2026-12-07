@@ -17,8 +17,12 @@ from test_scene_resume import v2_real_migrations  # noqa:F401
 from test_lqe_regression import passing_review
 
 
-@pytest.mark.parametrize('target',[7,8,9,10,11,12,13])
+@pytest.mark.parametrize('target',[7,70,8,9,10,11,12,13])
 def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target,request):
+    guarded=target==70
+    if guarded:
+        target=7
+        if trace_job[1].kw['bind'].dialect.name!='postgresql': pytest.skip('requires PostgreSQL triggers')
     if target==7:
         request.getfixturevalue('v2_real_migrations')
     client,factory,project,connection_id,old_id,bindings=trace_job
@@ -46,12 +50,17 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
     monkeypatch.setattr(scene_writer_provenance,'ENABLED',True)
     monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:isinstance(receipt,dict) and receipt.get('transport')=='test')
     monkeypatch.setattr(scene_resume,'ENABLED',True)
+    if guarded:
+        from bookfactory import scene_editor_resume
+        monkeypatch.setattr(scene_editor_resume,'ENABLED',True)
     calls=[]
     class Transport:
         attempt_log=[]
         def count_tokens(self,*args): return 1
         def generate(self,model,family,instruction,payload,*args,**kwargs):
             calls.append(model)
+            if guarded and model=='regression':
+                self.on_semantic_wire('openai_responses',instruction,payload,args[1],{})
             if model=='selected': output={'facts':[]}
             elif model=='editor': output={'edits':[{'original':'маленький фонарь','replacement':'фонарь'}]}
             elif model=='regression':
@@ -112,6 +121,18 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                 no_synthetic_receipt.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:False)
                 assert not scene_editor_resume.candidate(db,run)
         assert calls.count('editor')==1 and calls.count('regression')==0
+        if guarded:
+            preview=client.get(P+f'/jobs/{run_id}/resume-here')
+            assert preview.status_code==200 and preview.json()['available'],preview.text
+            result=client.post(P+f'/jobs/{run_id}/resume-here/7',headers={'Idempotency-Key':'guarded-editor'})
+            assert result.status_code==202,result.text
+            jobs.execute.run(run_id)
+            with factory() as db:
+                continued=db.get(jobs.Run,run_id)
+                assert continued.stage==8 and calls.count('regression')==1,(continued.status,continued.error)
+            archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+            assert archive.status_code==200,archive.text
+            return
         # Exercise only the inert portable history; no live continuation is
         # authorized by this synthetic decision or its test transport.
         from bookfactory import inplace_resume

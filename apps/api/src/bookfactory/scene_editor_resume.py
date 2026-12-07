@@ -7,13 +7,17 @@ from types import SimpleNamespace
 from sqlalchemy import select
 from . import scene_edit_provenance, scene_initial_provenance, scene_pipeline_intent
 
+ENABLED = False
+GUARD_METHOD = 'editor-regression-source-fence-v1'
 
-def candidate(db, run):
+
+def candidate(db, run, *, active_fence=None):
     from . import scene_resume, scene_stage_evidence, scene_writer_provenance
     try:
         initial=list(scene_initial_provenance.SEQUENCE)
         if (not scene_edit_provenance.ENABLED or not scene_stage_evidence.ENABLED
-            or not scene_writer_provenance.ENABLED or run.kind!='write' or run.status!='paused_user'
+            or not scene_writer_provenance.ENABLED or run.kind!='write'
+            or run.status not in ({'running','pause_requested'} if active_fence is not None else {'paused_user','queued'})
             or run.error is not None or not isinstance(run.source,dict) or run.source.get('branch_id') is not None
             or not isinstance(run.routing,dict) or run.routing.get('sequence')!=[*initial,'editor','regression_previous']
             or type(run.stage) is not int or run.stage!=7 or not scene_resume.known_origin_history(run)
@@ -39,8 +43,11 @@ def candidate(db, run):
             scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
         editors=[row for row in rows if row.kind=='edit_candidate' and isinstance(row.data,dict)]
         if len(editors)!=1 or editors[0].data.get('record')!=run.steps[6]: return False
-        if any(isinstance(row.data,dict) and row.kind=='start'
-               and row.data.get('role')=='regression_previous' for row in rows): return False
+        starts=[row for row in rows if isinstance(row.data,dict) and row.kind=='start'
+                and row.data.get('role')=='regression_previous']
+        if active_fence is None:
+            if starts: return False
+        elif (type(active_fence) is not int or len(starts)!=1 or starts[0].fence!=active_fence): return False
         return True
     except (ValueError,TypeError,KeyError,AttributeError):
         return False
