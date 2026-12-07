@@ -9,7 +9,8 @@ import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
-from bookfactory import branches, literature, literary_carry_proof
+# Load the API's model/router registry first so this file can run alone.
+from bookfactory import literature, branches, literary_carry_proof
 from test_postgres_integration import postgres  # noqa:F401
 
 
