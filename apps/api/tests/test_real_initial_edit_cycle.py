@@ -132,6 +132,17 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
         def count_tokens(self,*args): return 1
         def generate(self,model,family,instruction,payload,*args,**kwargs):
             calls.append(model)
+            schema=args[1]
+            properties=set(schema.get('properties',{})) if isinstance(schema,dict) else set()
+            contracts=[name for name,required in (
+                ('extraction',{'facts'}),('editor',{'edits'}),
+                ('regression',{'preferred','dimensions','targets','A','B'}),
+                ('quality',{'coverage','spelling','punctuation','contradictions'}),
+                ('continuity',{'findings','summary','extraction_coverage','plan_compliance'}),
+                ('style',{'findings','summary'}),
+            ) if required<=properties and not (name=='style' and 'extraction_coverage' in properties)]
+            assert len(contracts)==1,('unsupported synthetic response contract',sorted(properties),contracts)
+            contract=contracts[0]
             if guarded and (model=='regression' or case>=80 and len(calls)>=8):
                 self.on_semantic_wire('openai_responses',instruction,payload,args[1],{})
                 if case==77 or case==88 and len(calls)==11 or case==100 and model=='regression' and calls.count('regression')==2:
@@ -154,25 +165,30 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                 if case==76 or case==91 and len(calls)==11 or case==102 and model=='regression' and calls.count('regression')==2:
                     from bookfactory.adapters import ProviderError
                     raise ProviderError('unknown_remote_outcome')
-            if model=='selected':
+            if contract=='extraction':
                 output={'facts':[{'subject':'Тим','predicate':'помахал','value':'лапой',
                                   'quote':'Тим приветливо помахал лапой.','modality':'narrated_observation'}]
                         if case in {115,116,117,118,119} and calls.count('selected')==3 else []}
-            elif model=='editor':
+            elif contract=='editor':
                 output={'edits':[{'original':'Почтальон поправил сумку','replacement':'Почтальон поправил ремешок сумки'}]
                         if case in {105,106,107,108,109,110,111,112,113,114,115,116,117,118,119} and calls.count('editor')==2 else [{'original':'маленький фонарь','replacement':'фонарь'}]}
-            elif model=='regression':
-                expected=(candidate.replace('Почтальон поправил сумку','Почтальон поправил ремешок сумки')
-                          if case in {107,108,109,110,111,112,113,114,115,116,117,118,119} and calls.count('regression') in {3,4} else candidate)
-                pair=json.loads(payload); label='A' if pair['versions']['A']==expected else 'B'
+            elif contract=='regression':
+                pair=json.loads(payload)
+                second=candidate.replace('Почтальон поправил сумку','Почтальон поправил ремешок сумки')
+                expected=second if second in pair['versions'].values() else candidate
+                label='A' if pair['versions']['A']==expected else 'B'
                 output=passing_review(pair,label)
-            elif len(calls) in ({2,3,10,11} if case>=97 else {2,3,9,10}) or (case in {117,119} and model=='reviewer' and calls.count('reviewer')==3):
+            elif contract in {'continuity','style'}:
+                text=json.loads(payload)['источники']['text']
                 findings=([{'severity':'major','category':'STYLE','quote':'маленький фонарь',
-                    'message':'Лишнее определение ослабляет ритм','suggestion':'Убрать определение'}] if len(calls)==3 else [{'severity':'major','category':'STYLE','quote':'Почтальон поправил сумку',
-                    'message':'Фраза требует уточнения','suggestion':'Уточнить действие'}] if case in {103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119} and len(calls)==11 else [])
+                    'message':'Лишнее определение ослабляет ритм','suggestion':'Убрать определение'}]
+                    if contract=='style' and 'маленький фонарь' in text else
+                    [{'severity':'major','category':'STYLE','quote':'Почтальон поправил сумку',
+                    'message':'Фраза требует уточнения','suggestion':'Уточнить действие'}]
+                    if contract=='style' and case>=103 and 'Почтальон поправил сумку' in text else [])
                 output={'findings':findings,'summary':'Проверка','extraction_span_assessments':[{'span_id':'S1',
                     'status':'NO_SIGNIFICANT_FACTS','reason':'Тест','extracted_quotes':[],'omissions':[]}]}
-                if model=='reviewer': output.update(extraction_coverage={'status':'PASS','reason':'Тест'},
+                if contract=='continuity': output.update(extraction_coverage={'status':'PASS','reason':'Тест'},
                     plan_compliance={'status':'PASS','reason':'Тест','quote':'Тим приветливо помахал лапой.'})
             else:
                 output={'coverage':[{'criterion':key,'status':'CHECKED','quote':'Тим приветливо помахал лапой.',
