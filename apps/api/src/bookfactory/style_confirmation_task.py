@@ -21,7 +21,7 @@ def frozen_inputs(db,run):
             or not run or run.kind!='write' or run.status!='paused_review'
             or run.error!='Ожидается независимое подтверждение проверки стиля'
             or not isinstance(run.routing,dict) or not isinstance(run.source,dict) or not isinstance(run.steps,list)
-            or run.source.get('branch_id') is not None or run.routing.get('provisional_base')
+            or run.routing.get('provisional_base')
             or any(not isinstance(s,dict) or s.get('role')=='editor'
                    or s.get('status')=='unknown_remote_outcome' or s.get('error')=='unknown_remote_outcome' for s in run.steps)
             or not scene_pipeline_intent.valid(db,run) or not inplace_resume._routing_current(db,run)
@@ -29,11 +29,19 @@ def frozen_inputs(db,run):
             raise ValueError('Unsupported or stale style source')
         scene=db.get(literature.Scene,run.scene_id)
         revision=db.get(literature.Revision,run.source.get('scene_revision_id'))
-        main=db.scalar(select(Branch).where(Branch.project_id==run.project_id,Branch.is_main.is_(True)))
-        head=db.get(BranchHead,(main.id,run.scene_id)) if main else None
+        branch_id=run.source.get('branch_id')
+        branch=db.scalar(select(Branch).where(Branch.project_id==run.project_id,
+            Branch.id==branch_id if branch_id else Branch.is_main.is_(True)))
+        head=db.get(BranchHead,(branch.id,run.scene_id)) if branch else None
+        accepted_id=head.accepted_revision_id if head else None
+        if branch_id:
+            from . import scene_branch_contract
+            intent_row=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
+            scope_ok=bool(intent_row and scene_branch_contract.current(db,run,intent_row.intent.get('branch_ancestry')))
+        else:
+            scope_ok=bool(scene and scene.revision_id==revision.id and scene.accepted_revision_id==accepted_id) if revision else False
         if (not scene or scene.project_id!=run.project_id or not revision or not head
-            or scene.revision_id!=revision.id or head.draft_revision_id!=revision.id
-            or head.accepted_revision_id!=scene.accepted_revision_id):
+            or head.draft_revision_id!=revision.id or not scope_ok):
             raise ValueError('Style scene head changed')
         rows={role:[s for s in run.steps if s.get('role')==role and s.get('status')==
                     ('provisional' if role=='style_reviewer' else 'succeeded')]
@@ -66,7 +74,7 @@ def frozen_inputs(db,run):
         plan=runner.plan_for(challenge,binding,producer_steps)
         value={'method':'style-confirmation-task-v1','project_id':run.project_id,'scene_id':run.scene_id,
                'run_id':run.id,'run_fence':run.fence,'source':copy.deepcopy(run.source),
-               'accepted_revision_id':scene.accepted_revision_id,'challenge':challenge,'producer_steps':producer_steps,
+               'accepted_revision_id':accepted_id,'challenge':challenge,'producer_steps':producer_steps,
                'route_role':route_role,'binding':binding,'configuration':copy.deepcopy(run.routing.get('configuration')),
                'plan':plan}
         check_sensitive(value)
