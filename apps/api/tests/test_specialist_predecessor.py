@@ -25,6 +25,11 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
             'responses/structured':{'result':'supported','generation':1},'resolved/responses':'version-aud'}))
         db.add(providers.Catalog(connection_id=connection_id,model='writer',name='writer',raw={},methods=[],probes={
             'responses/stream':{'result':'supported','generation':1},'resolved/responses':'version-writer'}))
+        # The synthetic models represent a 64k input window. The production
+        # conservative 16k fallback is too small for this full test prompt.
+        db.flush()
+        for item in db.scalars(select(providers.Catalog).where(providers.Catalog.connection_id==connection_id)):
+            item.input_limit=64000
         routed=copy.deepcopy(bindings); routed['linguist']={'connection_id':connection_id,'model':'ling'}
         routed['audience_expert']={'connection_id':connection_id,'model':'aud'}
         routed['writer']={'connection_id':connection_id,'model':'writer'}
