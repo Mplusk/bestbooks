@@ -19,16 +19,33 @@ def test_runtime_guard_fails_closed_on_missing_or_altered_trigger():
         def __init__(self,rows): self.rows=rows
         def all(self): return self.rows
     class Session:
-        def __init__(self,rows,isolation='read committed',fk=True): self.rows=rows; self.isolation=isolation; self.fk=fk
-        def get_bind(self): return SimpleNamespace(dialect=SimpleNamespace(name='postgresql'))
-        def scalar(self,statement): return self.isolation if str(statement).startswith('SHOW ') else self.fk
-        def execute(self,_statement): return Rows(self.rows)
+        def __init__(self,rows,isolation='read committed',fk=True,immutable=True,alter_body=False):
+            self.rows=rows; self.isolation=isolation; self.fk=fk; self.immutable=immutable; self.alter_body=alter_body
+        def get_bind(self): return SimpleNamespace(dialect=SimpleNamespace(name='postgresql',
+            identifier_preparer=SimpleNamespace(quote_schema=lambda value:value)))
+        def scalar(self,statement):
+            query=str(statement)
+            return self.isolation if query.startswith('SHOW ') else ('public' if 'SELECT current_schema()' in query else self.fk)
+        def execute(self,statement):
+            query=str(statement)
+            if 'FROM pg_catalog.pg_proc AS p' in query:
+                bodies=guard.expected_function_bodies('public')
+                if self.alter_body: bodies={**bodies,'semantic_source_write_guard':'BEGIN RETURN NEW; END;'}
+                return Rows([(name,body,['search_path=pg_catalog'] if name=='semantic_source_write_guard' else None,False)
+                             for name,body in bodies.items()])
+            if "t.tgname IN ('semantic_pair_frozen_input'" in query:
+                entries=[('semantic_pair_frozen_input','semantic_pair_tasks','protect_semantic_pair_frozen_input',19,b''),
+                         ('semantic_pair_release_immutable','semantic_pair_releases','protect_semantic_pair_release',27,b'')]
+                return Rows(entries if self.immutable else entries[:-1])
+            return Rows(self.rows)
     rows=[(table,b''.join(arg.encode()+b'\0' for arg in guard.arguments(table)))
           for table in guard.GUARD_TABLES]
     assert guard.installed(Session(rows)) is True
     assert guard.installed(Session(rows[:-1])) is False
     assert guard.installed(Session(rows,isolation='repeatable read')) is False
     assert guard.installed(Session(rows,fk=False)) is False
+    assert guard.installed(Session(rows,immutable=False)) is False
+    assert guard.installed(Session(rows,alter_body=True)) is False
     changed=list(rows); changed[0]=(changed[0][0],b'direct:incorrect\0')
     assert guard.installed(Session(changed)) is False
 
@@ -55,6 +72,8 @@ def test_runtime_guard_rejects_old_schema_before_dispatch(postgres,monkeypatch):
     with postgres.begin() as db:
         assert guard.installed(db) is False
         conn=db.connection()
+        from test_semantic_source_guard_postgres import install_baseline_guards
+        install_baseline_guards(conn)
         monkeypatch.setattr(migration,'op',Operations(MigrationContext.configure(conn)))
         migration.upgrade()
         assert guard.installed(db) is True
@@ -81,6 +100,29 @@ def test_runtime_guard_rejects_old_schema_before_dispatch(postgres,monkeypatch):
         conn.exec_driver_sql(f'ALTER TABLE retrieval_vectors DROP CONSTRAINT {quoted_fk}')
         assert guard.installed(db) is False
         conn.exec_driver_sql(f'ALTER TABLE retrieval_vectors ADD CONSTRAINT {quoted_fk} FOREIGN KEY (chunk_id) REFERENCES retrieval_chunks(id) ON DELETE CASCADE')
+        assert guard.installed(db) is True
+        conn.exec_driver_sql('DROP TRIGGER semantic_pair_frozen_input ON semantic_pair_tasks')
+        assert guard.installed(db) is False
+    assert client.post(route+'/semantic-pair',headers={'Idempotency-Key':'missing-frozen'},json=body).status_code==409
+    with postgres.begin() as db:
+        conn=db.connection()
+        conn.exec_driver_sql('CREATE TRIGGER semantic_pair_frozen_input BEFORE UPDATE ON semantic_pair_tasks FOR EACH ROW EXECUTE FUNCTION protect_semantic_pair_frozen_input()')
+        assert guard.installed(db) is True
+        conn.exec_driver_sql('DROP TRIGGER semantic_pair_release_immutable ON semantic_pair_releases')
+        assert guard.installed(db) is False
+    assert client.post(route+'/semantic-pair',headers={'Idempotency-Key':'missing-release'},json=body).status_code==409
+    with postgres.begin() as db:
+        conn=db.connection()
+        conn.exec_driver_sql('CREATE TRIGGER semantic_pair_release_immutable BEFORE UPDATE OR DELETE ON semantic_pair_releases FOR EACH ROW EXECUTE FUNCTION protect_semantic_pair_release()')
+        assert guard.installed(db) is True
+        schema=conn.exec_driver_sql('SELECT current_schema()').scalar_one()
+        quoted=conn.dialect.identifier_preparer.quote_schema(schema)
+        conn.exec_driver_sql(f'CREATE OR REPLACE FUNCTION {quoted}.semantic_source_write_guard() RETURNS trigger AS $$ BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql SET search_path = pg_catalog')
+        assert guard.installed(db) is False
+    assert client.post(route+'/semantic-pair',headers={'Idempotency-Key':'fake-function'},json=body).status_code==409
+    with postgres.begin() as db:
+        conn=db.connection()
+        conn.exec_driver_sql(migration.function_ddl(quoted).replace('CREATE FUNCTION','CREATE OR REPLACE FUNCTION',1))
         assert guard.installed(db) is True
         conn.exec_driver_sql('DROP TRIGGER semantic_source_guard_literature_scenes ON literature_scenes')
         assert guard.installed(db) is False
