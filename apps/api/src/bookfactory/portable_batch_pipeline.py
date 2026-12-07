@@ -43,6 +43,7 @@ def verify(run, project_id, revisions, history):
     initial_route = frozen.get('initial_routing', {})
     immutable = ('bindings', 'configuration', 'preset', 'sources', 'software_version', 'local_checkpoint_method',
                  'specialist_guard_method', 'lqe_resume_guard_method', 'review_extractor_guard_method',
+                 'review_defer_final_method', 'editor_regression_guard_method',
                  'scene_branch_pipeline', 'branch_writer_guard_method', 'batch_draft')
     if (frozen.get('scene_id') != run.get('scene_id') or frozen.get('self_style_candidate_method') != style_provisional.METHOD
         or any(initial_route.get(k) != routing.get(k) for k in immutable)
