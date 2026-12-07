@@ -321,6 +321,12 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             if stage == 7:
                 assert calls == before  # The final gate is local: no model may be called.
         assert calls.count('glm-5.3') == 1
+        if stage == 7:
+            from bookfactory import portable_inplace_resume
+            with factory() as db:
+                decision=db.scalar(select(inplace_resume.InplaceResumeDecision).where(
+                    inplace_resume.InplaceResumeDecision.run_id==run_id))
+                assert portable_inplace_resume.capture(decision,db.get(jobs.Run,run_id))['stage']==7
         archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
         assert archive.status_code == 200, archive.text
         from bookfactory.archive_full import Archive, validate_archive

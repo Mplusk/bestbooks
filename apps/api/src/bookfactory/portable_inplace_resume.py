@@ -40,7 +40,12 @@ def shape(value,project_id):
         or not scene_pipeline_intent.non_google_routes(s['routing'])):
         raise ValueError('Снимок продолжения повреждён')
     sequence=s['routing'].get('sequence')
-    writer=sequence==['writer','scene_local_preflight','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'] and value['stage']<=6
+    writer_sequence=['writer','scene_local_preflight','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier']
+    writer=sequence==writer_sequence and value['stage']<=6
+    if (sequence==writer_sequence and value['stage']==len(writer_sequence)
+        and s['source'].get('branch_id')):
+        from .branch_final_stage import METHOD as BRANCH_FINAL_METHOD
+        writer=s['routing'].get('branch_defer_final_method')==BRANCH_FINAL_METHOD
     from .scene_branch_inplace_resume import specialist_sequence
     expert_sequence=specialist_sequence(s['routing'])
     expert_writer=bool(s['source'].get('branch_id') and expert_sequence and value['stage']<len(expert_sequence))
@@ -216,12 +221,14 @@ def verify(value,project_id,revisions,history):
                 raise ValueError('Специалист запускался до решения о продолжении')
     else:
         prior_results.append((5, 'quality_result'))
+        if branch and stage==len(s['routing']['sequence']):
+            prior_results.append((6, 'quality_result'))
     for index,kind in prior_results:
         if stage>index:
             matches=[entry for entry in entries(kind) if entry.get('data',{}).get('record')==s['steps'][index]]
             if len(matches)!=1:
                 raise ValueError('Не найден выполненный этап продолжения')
-            if sequence:
+            if sequence or (branch and stage==len(s['routing']['sequence'])):
                 fence=matches[0].get('fence')
                 starts=[entry['data'] for entry in entries('start') if entry.get('fence')==fence]
                 if (type(fence) is not int or fence>value['fence'] or len(starts)!=1
