@@ -60,7 +60,7 @@ def _review_checkpoint_scope(run, fence, role, binding, deferred_raw=None):
             if (role in {'extractor','continuity_reviewer','style_reviewer'} and run.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'
                 or role in {'writer','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier',*specialists.ROLES} and run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'
                 or role in {'regression_previous','regression_original'} and run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
-                or role=='editor' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                or role=='editor' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1' and run.routing.get('provisional_base') is not None
                 or role in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
                    and run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
                    and run.routing.get('provisional_base') is not None):
