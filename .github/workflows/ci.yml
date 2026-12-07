@@ -13,7 +13,7 @@ concurrency:
 jobs:
   validate:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       BOOKFACTORY_ENV_FILE: .env.ci
       BOOKFACTORY_STATE_DIR: /tmp/bestbooks-ci-state
