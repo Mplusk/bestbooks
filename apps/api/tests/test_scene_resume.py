@@ -319,7 +319,7 @@ def test_v2_paused_origin_with_prior_attempt_is_not_transferred(trace_job,monkey
         assert not s.scalar(select(scene_resume.SceneResumeIntent.id))
 
 
-@pytest.mark.parametrize('failure',[None,'receipt','apply'])
+@pytest.mark.parametrize('failure',[None,'receipt','apply','style_receipt','style_apply','style_transport'])
 def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatch,v2_real_migrations,failure):
     if not os.getenv('BOOKFACTORY_TEST_POSTGRES'): pytest.skip('Требуется PostgreSQL с защитой 0079')
     import io,json,zipfile
@@ -342,6 +342,15 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
         def generate(self,model,family,*args,**kwargs):
             self.on_semantic_wire('openai_responses',args[0],args[1],args[3],{})
             calls.append(model)
+            if model=='reviewer2':
+                with factory.begin() as s:
+                    for sql,params in [('UPDATE literature_projects SET title=:v WHERE id=:id',{'v':'blocked','id':project}),
+                                       ('UPDATE provider_connections SET generation=generation+1 WHERE id=:id',{'id':connection})]:
+                        with pytest.raises(sa.exc.DBAPIError):
+                            with s.begin_nested(): s.execute(sa.text(sql),params)
+                if failure=='style_transport':
+                    from bookfactory.adapters import ProviderError
+                    raise ProviderError('unknown_remote_outcome')
             if model=='reviewer':
                 with factory.begin() as s:
                     row=s.scalar(select(guard.SpecialistSourceFence).where(guard.SpecialistSourceFence.run_id==new))
@@ -405,7 +414,7 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
     with factory() as s:
         run=s.get(jobs.Run,new)
         fence=s.scalar(select(guard.SpecialistSourceFence).where(guard.SpecialistSourceFence.run_id==new))
-        if failure:
+        if failure in {'receipt','apply'}:
             assert run.stage==2 and run.status=='unknown_remote_outcome' and fence.status=='unknown_remote_outcome'
             assert not s.scalar(select(scene_stage_evidence.SceneStageEvidence.id).where(
                 scene_stage_evidence.SceneStageEvidence.run_id==new,scene_stage_evidence.SceneStageEvidence.kind=='receipt'))
@@ -413,7 +422,7 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
             assert run.stage==3,(run.status,run.error)
             assert run.steps[-1]['role']=='continuity_reviewer' and run.steps[-1]['transport']=='test'
             assert fence.status=='completed'
-    if not failure:
+    if failure not in {'receipt','apply'}:
         from bookfactory import review_v2_evidence
         with monkeypatch.context() as context:
             context.setattr(scene_writer_provenance,'provider_receipt',actual_provider_receipt)
@@ -439,17 +448,40 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
         assert archive.status_code==200,archive.text
         with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped: copied=Archive.model_validate_json(zipped.read('project.json'))
         validate_archive(copied,allow_original_canon=True)
-        monkeypatch.setattr(scene_stage_evidence,'receipt_in_transaction',original_receipt)
+        broken=copied.model_copy(deep=True)
+        source=[h for h in broken.history if h.kind=='scene_stage_evidence' and
+                h.data.get('archived_scene_stage_evidence',{}).get('run_id')==new]
+        assert source
+        broken.history.remove(source[0])
+        with pytest.raises(ValueError): validate_archive(broken,allow_original_canon=True)
+        def style_receipt(*args,**kwargs):
+            result=original_receipt(*args,**kwargs)
+            with factory.begin() as s:
+                with pytest.raises(sa.exc.DBAPIError):
+                    with s.begin_nested(): s.execute(sa.text('UPDATE provider_connections SET generation=generation+1 WHERE id=:id'),{'id':connection})
+            if failure=='style_receipt': raise ValueError('Synthetic failed receipt')
+            return result
+        monkeypatch.setattr(scene_stage_evidence,'receipt_in_transaction',style_receipt)
+        if failure=='style_apply':
+            from fastapi import HTTPException
+            monkeypatch.setattr(literature,'save_ai_review',lambda *_a,**_k: (_ for _ in ()).throw(HTTPException(409,'synthetic style failure')))
         jobs.execute.run(style_run)
         with factory() as s:
             resumed=s.get(jobs.Run,style_run)
-            assert resumed.stage==4,(resumed.status,resumed.error,resumed.steps)
-            assert resumed.steps[3]['role']=='style_reviewer' and resumed.steps[3]['transport']=='test'
+            if failure:
+                assert resumed.stage==3 and resumed.status=='unknown_remote_outcome'
+                assert not s.scalar(select(scene_stage_evidence.SceneStageEvidence.id).where(
+                    scene_stage_evidence.SceneStageEvidence.run_id==style_run,scene_stage_evidence.SceneStageEvidence.kind=='receipt'))
+            else:
+                assert resumed.stage==4,(resumed.status,resumed.error,resumed.steps)
+                assert resumed.steps[3]['role']=='style_reviewer' and resumed.steps[3]['transport']=='test'
+        if failure:
+            jobs.execute.run(style_run)
         archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
         assert archive.status_code==200,archive.text
         with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped: copied=Archive.model_validate_json(zipped.read('project.json'))
         validate_archive(copied,allow_original_canon=True)
-    assert calls==(['selected','reviewer','reviewer2'] if not failure else ['selected','reviewer'])
+    assert calls==(['selected','reviewer'] if failure in {'receipt','apply'} else ['selected','reviewer','reviewer2'])
     archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert archive.status_code==200,archive.text
     from test_restore_original_ids import post_archive
