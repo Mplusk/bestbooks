@@ -58,6 +58,7 @@ def implementation():
             "model_compatibility.py",
             "qualification.py",
             "fact_state_review.py",
+            "scene_pipeline_preflight.py",
         )
     }
     versions["corpus"] = hashlib.sha256(
@@ -141,6 +142,12 @@ def qualifies_for_automatic_acceptance(db, run, book_id):
     if current(db, run.project_id, book_id)["status"] != "qualified":
         return False
     for step in run.steps:
+        if not isinstance(step,dict):
+            return False
+        if step.get('role') == 'scene_local_preflight':
+            from .scene_pipeline_preflight import verified_for_automatic_acceptance
+            if not verified_for_automatic_acceptance(db,run,step): return False
+            continue
         if step["role"] == "final_validate":
             if step.get("status") != "PASS":
                 return False

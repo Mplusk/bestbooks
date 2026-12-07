@@ -206,7 +206,7 @@ def test_campaign_mode_controls_branch_progress(client, monkeypatch, mode, quali
         db.add_all([run, obj]); campaign_id = obj.id
     accepted = []
     monkeypatch.setattr(qualification, 'qualifies_for_automatic_acceptance', lambda *args: qualified)
-    monkeypatch.setattr(campaigns, 'provider_steps_verified', lambda run: True)
+    monkeypatch.setattr(campaigns, 'provider_steps_verified', lambda run, db=None: True)
     monkeypatch.setattr(campaigns, 'accept_local_step', lambda db, campaign, run: accepted.append(run.id))
     with client.factory() as db:
         campaigns.tick_campaigns(db)
