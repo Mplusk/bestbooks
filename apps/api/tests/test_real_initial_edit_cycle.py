@@ -169,6 +169,18 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                             proof.SceneStageEvidence.kind=='regression')).all()
             assert run.stage==8 and run.steps[-1]['regression']['status']=='PENDING'
             assert len(first)==1 and first[0].data['record']==run.steps[-1]
+            assert scene_editor_resume.original_candidate(db,run)
+            saved=run.steps; changed=copy.deepcopy(saved)
+            changed[-1]['regression']['comparisons'][0]['reviewer']='forged'
+            run.steps=changed
+            assert not scene_editor_resume.original_candidate(db,run)
+            run.steps=saved
+            run.error='unknown_remote_outcome'
+            assert not scene_editor_resume.original_candidate(db,run)
+            run.error=None
+            with monkeypatch.context() as production_policy:
+                production_policy.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:False)
+                assert not scene_editor_resume.original_candidate(db,run)
         assert calls.count('regression')==1
         jobs.execute.run(run_id)
         with factory() as db:
