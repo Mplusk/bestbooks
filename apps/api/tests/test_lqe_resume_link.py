@@ -70,6 +70,17 @@ def test_unknown_later_attempt_blocks_a_second_delivery():
     assert not lqe_resume_link.known_terminal_attempt([result,result])
 
 
+def test_route_comparison_uses_persisted_json_without_discarding_changes():
+    old={'roles':['writer'],'nested':{'entities':['tim']},'provider':'ollama'}
+    new={'roles':('writer',),'nested':{'entities':('tim',)},'provider':'ollama',
+         'lqe_resume_guard_method':lqe_resume_link.GUARD_METHOD,
+         'specialist_guard_method':'specialist-source-fence-v1'}
+    assert lqe_resume_link.matching_route(old,new)
+    assert not lqe_resume_link.matching_route(old,{**new,'provider':'deepseek'})
+    assert not lqe_resume_link.matching_route(old,{**new,'specialist_guard_method':'other'})
+    assert not lqe_resume_link.matching_route(old,{**new,'nested':{'entities':('different',)}})
+
+
 def test_disabled_continuation_does_not_create_new_run(site,monkeypatch):
     from bookfactory import scene_resume
     client,mailbox,factory=site;login(client,mailbox)

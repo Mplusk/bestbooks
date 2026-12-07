@@ -68,6 +68,20 @@ def storage_installed(db):
                 and rows[0][3]==27 and bytes(rows[0][4])==b'')
 
 
+def matching_route(origin,continuation):
+    """Compare precisely the JSON forms persisted for both immutable routes."""
+    try:
+        if (not isinstance(origin,dict) or not isinstance(continuation,dict)
+            or continuation.get('lqe_resume_guard_method')!=GUARD_METHOD
+            or continuation.get('specialist_guard_method')!='specialist-source-fence-v1'):
+            return False
+        normal=lambda value:json.loads(json.dumps(value,ensure_ascii=False,allow_nan=False))
+        return normal(origin)==normal({k:v for k,v in continuation.items()
+            if k not in ('lqe_resume_guard_method','specialist_guard_method')})
+    except (ValueError,TypeError):
+        return False
+
+
 def candidate(db,origin,continuation,*,consumed=False,reconstruct=True):
     """Prepare evidence only; this read-only function creates no authority.
 
@@ -86,10 +100,7 @@ def candidate(db,origin,continuation,*,consumed=False,reconstruct=True):
         or origin.routing.get('specialists') or origin.routing.get('provisional_base')
         or not scene_resume.known_origin_history(origin)
         or origin.source!=continuation.source
-        or not isinstance(continuation.routing,dict)
-        or continuation.routing.get('lqe_resume_guard_method')!=GUARD_METHOD
-        or continuation.routing.get('specialist_guard_method')!='specialist-source-fence-v1'
-        or origin.routing!={k:v for k,v in continuation.routing.items() if k not in ('lqe_resume_guard_method','specialist_guard_method')}
+        or not matching_route(origin.routing,continuation.routing)
         or origin.instructions!=continuation.instructions or not isinstance(origin.steps,list)
         or len(origin.steps)!=TARGET_STAGE or not isinstance(continuation.steps,list)
         or len(continuation.steps) not in (TARGET_STAGE,TARGET_STAGE+1)

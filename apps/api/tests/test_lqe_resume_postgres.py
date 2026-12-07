@@ -46,6 +46,13 @@ def test_guarded_lqe_transfer_uses_persisted_prefix_once(trace_job,monkeypatch,d
     monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:isinstance(receipt,dict) and receipt.get('transport')=='test')
     monkeypatch.setattr(scene_resume,'ENABLED',True)
     monkeypatch.setattr(lqe_resume_link,'ENABLED',True)
+    original_candidate=lqe_resume_link.candidate
+    def observe_candidate(*args,**kwargs):
+        try: return original_candidate(*args,**kwargs)
+        except Exception as exc:
+            print('Synthetic candidate diagnostic:',type(exc).__name__,str(exc))
+            raise
+    monkeypatch.setattr(lqe_resume_link,'candidate',observe_candidate)
     calls=[]; blocked=[]
     class Transport:
         attempt_log=[]
