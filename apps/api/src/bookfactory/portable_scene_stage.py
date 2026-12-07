@@ -906,3 +906,37 @@ def capture_editor_after_verifier(rows,intent,revision,verifier,quality,style,co
     verify_editor_after_verifier(bundle,intent,revision,verifier,quality,style,continuity,extractor,
                                  regression,editor,original_revision,accepted_revision)
     return bundle
+
+
+def verify_regression_after_next_editor(bundle,intent,revision,next_editor,verifier,quality,style,
+                                        continuity,extractor,regression,editor,original_revision,accepted_revision=None):
+    """Verify a comparison against the protected second editor candidate."""
+    verify_editor_after_verifier(next_editor,intent,revision,verifier,quality,style,continuity,extractor,
+                                 regression,editor,original_revision,accepted_revision)
+    from .specialist_source_guard import verify_archive as verify_fence
+    verify_fence(next_editor)
+    if not isinstance(next_editor.get('source_fence_history'),dict) or next_editor['source_fence_history'].get('status')!='completed':
+        raise ValueError('Не подтверждён исход повторной правки')
+    def one(group,kind):
+        found=[row for row in group.get('entries',[]) if isinstance(row,dict) and row.get('kind')==kind]
+        if len(found)!=1 or not isinstance(found[0].get('data'),dict): raise ValueError('Недостаточно данных сравнения')
+        return found[0]
+    before=one(next_editor,'start')['data']; edited=one(next_editor,'edit_candidate'); start=one(bundle,'start')['data']
+    record=edited['data'].get('record'); prefix=before.get('predecessor_snapshot')
+    if (not isinstance(prefix,list) or not isinstance(record,dict) or record.get('role')!='editor'
+        or record.get('status')!='succeeded' or start.get('role')!='regression_previous'
+        or type(start.get('stage_index')) is not int or type(before.get('stage_index')) is not int
+        or start['stage_index']!=before['stage_index']+1 or start.get('predecessor_snapshot')!=[*prefix,record]
+        or start.get('source')!=before.get('source') or start.get('accepted_revision_id')!=before.get('accepted_revision_id')
+        or bundle.get('run_id')!=next_editor.get('run_id') or bundle.get('project_id')!=next_editor.get('project_id')
+        or type(bundle.get('fence')) is not int or bundle['fence']<=next_editor.get('fence',bundle['fence'])):
+        raise ValueError('Сравнение не связано со второй правкой')
+    return _verify(bundle,intent,revision,editor_entry=edited,accepted_revision=accepted_revision,authorized_source=before['source'])
+
+
+def capture_regression_after_next_editor(rows,intent,revision,next_editor,verifier,quality,style,
+                                         continuity,extractor,regression,editor,original_revision,accepted_revision=None):
+    bundle=_capture_writer_quality_bundle(rows)
+    verify_regression_after_next_editor(bundle,intent,revision,next_editor,verifier,quality,style,
+                                        continuity,extractor,regression,editor,original_revision,accepted_revision)
+    return bundle

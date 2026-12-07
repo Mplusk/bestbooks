@@ -194,3 +194,57 @@ def next_candidate(db,run,*,active_fence=None,return_proof=False,provisional_sco
         return True
     except (ValueError,TypeError,KeyError,AttributeError):
         return False
+
+
+def next_original_candidate(db,run,*,active_fence=None,return_proof=False,provisional_scope=False,allow_result=False):
+    """Prove the second PENDING comparison before the original baseline."""
+    from . import scene_stage_evidence, scene_writer_provenance, specialist_source_guard
+    from .portable_scene_stage import capture_regression_after_next_editor
+    try:
+        if (allow_result and active_fence is not None and isinstance(run.steps,list)
+            and type(run.stage) is int and len(run.steps)==run.stage+1):
+            record=run.steps[-1]
+            if (not isinstance(record,dict) or record.get('role')!='regression_original'
+                or record.get('stage_index')!=run.stage or record.get('status')!='succeeded'): return False
+            names=('id','kind','project_id','scene_id','body_hash','status','error','fence','source','routing','stage')
+            run=SimpleNamespace(**{key:getattr(run,key) for key in names},steps=run.steps[:-1])
+        sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
+        if (not NEXT_AVAILABLE or not ORIGINAL_AVAILABLE or not ENABLED or run.kind!='write' or run.error is not None
+            or run.routing.get('editor_next_cycle_method')!=NEXT_METHOD
+            or run.status not in ({'running','pause_requested'} if active_fence is not None else {'queued','paused_user'})
+            or active_fence is not None and (type(active_fence) is not int or active_fence!=run.fence)
+            or not isinstance(sequence,list) or type(run.stage) is not int or run.stage<2 or run.stage>=len(sequence)
+            or sequence[run.stage]!='regression_original' or sequence[run.stage-1]!='regression_previous'
+            or not isinstance(run.steps,list) or len(run.steps)!=run.stage): return False
+        current=run.steps[-1]
+        if (not isinstance(current,dict) or current.get('role')!='regression_previous' or current.get('status')!='succeeded'
+            or current.get('stage_index')!=run.stage-1 or current.get('regression',{}).get('status')!='PENDING'): return False
+        rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+            scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
+        matches=[row for row in rows if row.kind=='regression' and isinstance(row.data,dict)
+                 and row.data.get('record')==current and row.project_id==run.project_id]
+        if len(matches)!=1: return False
+        result=matches[0]; prior_fence=result.fence
+        if type(prior_fence) is not int or prior_fence>run.fence: return False
+        names=('id','kind','project_id','scene_id','body_hash','error','source','routing')
+        previous=SimpleNamespace(**{key:getattr(run,key) for key in names},status='running',
+                                 stage=run.stage-1,fence=prior_fence,steps=run.steps[:-1])
+        proof=next_candidate(db,previous,active_fence=prior_fence,return_proof=True,provisional_scope=provisional_scope)
+        if not isinstance(proof,dict): return False
+        group=[row for row in rows if row.fence==prior_fence]
+        receipts=[row for row in group if row.kind=='receipt']
+        if len(receipts)!=1 or not scene_writer_provenance.provider_receipt(receipts[0].data.get('response')): return False
+        bundle=capture_regression_after_next_editor(group,next_editor=proof['editor'],**proof['previous'])
+        bundle['source_fence_history']=specialist_source_guard.archive_snapshot(db,bundle)
+        specialist_source_guard.verify_archive(bundle)
+        if not isinstance(bundle.get('source_fence_history'),dict) or bundle['source_fence_history'].get('status')!='completed':
+            return False
+        starts=[row for row in rows if row.kind=='start' and isinstance(row.data,dict)
+                and row.data.get('stage_index')==run.stage]
+        if active_fence is None:
+            if starts: return False
+        elif len(starts)>1 or starts and starts[0].fence!=active_fence: return False
+        if return_proof: return {'previous':proof,'regression':bundle}
+        return True
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return False

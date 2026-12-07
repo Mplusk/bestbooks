@@ -17,10 +17,10 @@ from test_scene_resume import v2_real_migrations  # noqa:F401
 from test_lqe_regression import passing_review
 
 
-@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,8,9,10,11,12,13])
+@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,8,9,10,11,12,13])
 def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target,request):
     case=target
-    guarded=70<=target<=107
+    guarded=70<=target<=108
     if guarded:
         target=7 if case<=79 or case==94 or case>=96 else 13 if case==95 else 12 if case>=86 else case-72
         if trace_job[1].kw['bind'].dialect.name!='postgresql': pytest.skip('requires PostgreSQL triggers')
@@ -65,7 +65,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
         monkeypatch.setattr(scene_editor_resume,'ENABLED',case!=94)
         if case>=97:
             monkeypatch.setattr(scene_editor_resume,'ORIGINAL_AVAILABLE',True)
-        if case in {104,105,106,107}:
+        if case in {104,105,106,107,108}:
             monkeypatch.setattr(scene_editor_resume,'NEXT_AVAILABLE',True)
     if case>=80:
         # Diagnostic names and exception types only; all transport is synthetic.
@@ -147,16 +147,16 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             if model=='selected': output={'facts':[]}
             elif model=='editor':
                 output={'edits':[{'original':'Почтальон поправил сумку','replacement':'Почтальон поправил ремешок сумки'}]
-                        if case in {105,106,107} and calls.count('editor')==2 else [{'original':'маленький фонарь','replacement':'фонарь'}]}
+                        if case in {105,106,107,108} and calls.count('editor')==2 else [{'original':'маленький фонарь','replacement':'фонарь'}]}
             elif model=='regression':
                 expected=(candidate.replace('Почтальон поправил сумку','Почтальон поправил ремешок сумки')
-                          if case==107 and calls.count('regression')==3 else candidate)
+                          if case in {107,108} and calls.count('regression')==3 else candidate)
                 pair=json.loads(payload); label='A' if pair['versions']['A']==expected else 'B'
                 output=passing_review(pair,label)
             elif len(calls) in ({2,3,10,11} if case>=97 else {2,3,9,10}):
                 findings=([{'severity':'major','category':'STYLE','quote':'маленький фонарь',
                     'message':'Лишнее определение ослабляет ритм','suggestion':'Убрать определение'}] if len(calls)==3 else [{'severity':'major','category':'STYLE','quote':'Почтальон поправил сумку',
-                    'message':'Фраза требует уточнения','suggestion':'Уточнить действие'}] if case in {103,104,105,106,107} and len(calls)==11 else [])
+                    'message':'Фраза требует уточнения','suggestion':'Уточнить действие'}] if case in {103,104,105,106,107,108} and len(calls)==11 else [])
                 output={'findings':findings,'summary':'Проверка','extraction_span_assessments':[{'span_id':'S1',
                     'status':'NO_SIGNIFICANT_FACTS','reason':'Тест','extracted_quotes':[],'omissions':[]}]}
                 if model=='reviewer': output.update(extraction_coverage={'status':'PASS','reason':'Тест'},
@@ -284,7 +284,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                 with factory() as db:
                     run=db.get(jobs.Run,run_id)
                     if run.status!='queued': break
-            if case in {103,104,105,106,107}:
+            if case in {103,104,105,106,107,108}:
                 with factory() as db:
                     run=db.get(jobs.Run,run_id)
                     assert run.stage==15 and run.status=='queued',(run.stage,run.status,run.error,calls)
@@ -354,7 +354,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                         evidence=db.scalars(select(proof.SceneStageEvidence).where(
                             proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.kind=='edit_candidate')).all()
                         assert len(evidence)==2
-                        if case in {106,107}:
+                        if case in {106,107,108}:
                             from bookfactory import scene_editor_resume
                             assert scene_editor_resume.next_candidate(db,stopped)
                             saved=stopped.steps; changed=copy.deepcopy(saved)
@@ -362,16 +362,23 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                             assert not scene_editor_resume.next_candidate(db,stopped)
                             stopped.steps=saved
                 assert calls.count('editor')==(1 if case==103 else 2)
-                if case in {104,105,106,107}:
+                if case in {104,105,106,107,108}:
                     jobs.execute.run(run_id)
                     assert calls.count('editor')==2
-                    if case==107:
+                    if case in {107,108}:
                         with factory() as db:
                             continued=db.get(jobs.Run,run_id)
                             assert continued.status=='queued' and continued.stage==17,(continued.status,continued.error,calls)
                             assert continued.routing['sequence'][17]=='regression_original'
                             assert continued.steps[-1]['regression']['status']=='PENDING'
                             assert db.get(literature.Scene,scene).revision_id==continued.routing['provisional_base']
+                            if case==108:
+                                from bookfactory import scene_editor_resume
+                                assert scene_editor_resume.next_original_candidate(db,continued)
+                                saved=continued.steps; changed=copy.deepcopy(saved)
+                                changed[-1]['regression']['status']='PASS'; continued.steps=changed
+                                assert not scene_editor_resume.next_original_candidate(db,continued)
+                                continued.steps=saved
                         assert calls.count('regression')==3
                 return
             with factory() as db:
