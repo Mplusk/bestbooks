@@ -3132,6 +3132,24 @@ def execute(id):
             r.due = now() + 5
             return
         role = r.routing.get("sequence", PIPELINES[r.kind])[r.stage]
+        active_graph=None
+        if pipeline_intent is not None:
+            from . import scene_execution_dag
+            graph=pipeline_intent.intent.get('execution_graph')
+            if isinstance(graph,dict) and graph.get('version')==scene_execution_dag.VERSION:
+                try:
+                    active_graph=scene_execution_dag.active_graph(graph,r.kind,
+                        pipeline_intent.intent.get('initial_routing'),r.routing)
+                    decision=scene_execution_dag.transition(db,r,active_graph)
+                except (ValueError,TypeError,KeyError,AttributeError):
+                    decision='stop'
+                if decision != 'allow':
+                    if decision == 'wait':
+                        r.status,r.error,r.lease,r.due='queued',None,0,now()+5
+                    else:
+                        r.status,r.error,r.lease='paused_stale','Не подтверждён переход сценового конвейера',0
+                    log(db,r)
+                    return
         if pipeline_intent is not None and role in specialists.ROLES:
             from . import scene_specialist_provenance
             if not scene_specialist_provenance.valid_predecessors(db,r,r.fence+1,require_current=True):
@@ -3164,7 +3182,9 @@ def execute(id):
                 graph = pipeline_intent.intent.get('execution_graph') if pipeline_intent else None
                 # Graph v1 owns this edge within the frozen initial sequence.
                 # Appended editing cycles continue through the legacy guard.
-                if isinstance(graph,dict) and r.stage < len(graph.get('nodes',[])):
+                if active_graph is not None:
+                    decision='allow'  # The v2 edge was executed above.
+                elif isinstance(graph,dict) and r.stage < len(graph.get('nodes',[])):
                     from . import scene_execution_dag
                     decision=scene_execution_dag.extraction_transition(db,r,graph)
                 else:
