@@ -228,8 +228,12 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
     assert calls==['glm-5.3']
     jobs.execute.run(run_id) if fail_after_receipt else None
     assert calls==['glm-5.3']
+    from bookfactory import portable_scene_pipeline_intent,portable_scene_stage,portable_scene_preflight
+    for module,name in ((portable_scene_pipeline_intent,'capture'),(portable_scene_stage,'capture'),
+                        (portable_scene_preflight,'capture')):
+        trace_call(module,name)
     archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
-    assert archive.status_code==200,archive.text
+    assert archive.status_code==200,(archive.text,phases)
     restored,engine=client_for(tmp_path/('failed.db' if fail_after_receipt else 'success.db'))
     try:
         response=post_archive(restored,archive.content)
