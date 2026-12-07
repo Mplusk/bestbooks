@@ -3006,6 +3006,15 @@ def execute(id):
             r.due = now() + 5
             return
         role = r.routing.get("sequence", PIPELINES[r.kind])[r.stage]
+        if (role=='regression_previous' and pipeline_intent is not None
+            and scene_stage_evidence.ENABLED and r.stage>0
+            and r.routing['sequence'][r.stage-1]=='editor'):
+            from . import scene_edit_provenance
+            if (scene_edit_provenance.ENABLED
+                and not scene_edit_provenance.valid_editor_before_regression(db,r)):
+                r.status,r.error,r.lease='paused_stale','Не подтверждён предшествующий этап редактора',0
+                log(db,r)
+                return
         if (resume_intent is not None and isinstance(resume_intent.intent,dict)
             and resume_intent.intent.get('version')=='writer-resume-v1'
             and role not in {'scene_local_preflight','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}):
