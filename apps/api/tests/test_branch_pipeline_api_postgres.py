@@ -24,14 +24,14 @@ def db_has_queued_specialist_run(factory, project, scene):
 
 
 @pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'), reason='PostgreSQL required')
-@pytest.mark.parametrize('scenario', ['complete', 'extra', 'specialist_synthetic', 'advisory_synthetic', 'specialist_invalid', 'batch_specialist_synthetic', 'cancel', 'guided', 'semi_auto', 'batch_draft', 'portable_synthetic', 'writer_resume', 'writer_resume_stale', 'writer_resume_unknown', 'guided_pause', 'semi_auto_pause', 'guided_unknown', 'semi_auto_unknown', 'inplace_1', 'inplace_2', 'inplace_3', 'inplace_4', 'inplace_5', 'inplace_6', 'inplace_stale', 'inplace_unknown', 'inplace_rotated', 'inplace_campaign'])
+@pytest.mark.parametrize('scenario', ['complete', 'extra', 'specialist_synthetic', 'advisory_synthetic', 'batch_advisory_synthetic', 'specialist_invalid', 'batch_specialist_synthetic', 'cancel', 'guided', 'semi_auto', 'batch_draft', 'portable_synthetic', 'writer_resume', 'writer_resume_stale', 'writer_resume_unknown', 'guided_pause', 'semi_auto_pause', 'guided_unknown', 'semi_auto_unknown', 'inplace_1', 'inplace_2', 'inplace_3', 'inplace_4', 'inplace_5', 'inplace_6', 'inplace_stale', 'inplace_unknown', 'inplace_rotated', 'inplace_campaign'])
 def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, monkeypatch, tmp_path, scenario):
     client, factory, project, _, old_id, _ = trace_job
     install(factory, monkeypatch)
     for module in (scene_branch_contract, scene_stage_evidence, scene_writer_provenance,
                    specialist_source_guard, style_confirmation_journal, style_confirmation_runner):
         monkeypatch.setattr(module, 'ENABLED', True)
-    if scenario in ('specialist_synthetic', 'advisory_synthetic', 'specialist_invalid', 'batch_specialist_synthetic'):
+    if scenario in ('specialist_synthetic', 'advisory_synthetic', 'batch_advisory_synthetic', 'specialist_invalid', 'batch_specialist_synthetic'):
         from bookfactory import scene_branch_specialist_provenance, scene_specialist_provenance
         monkeypatch.setattr(scene_branch_specialist_provenance, 'ENABLED', True)
         monkeypatch.setattr(scene_specialist_provenance, 'ENABLED', True)
@@ -76,9 +76,9 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                  'literary_critic': 'kimi-k3.1-pro'}
         if scenario.startswith(('writer_resume', 'inplace_')):
             roles['style_reviewer'] = 'extra-expert'
-        if scenario in ('extra', 'specialist_synthetic', 'advisory_synthetic', 'specialist_invalid', 'batch_specialist_synthetic'):
-            roles['plot_expert'] = 'glm-5.3' if scenario == 'specialist_invalid' else ('deepseek-v4-pro' if scenario == 'advisory_synthetic' else 'extra-expert')
-        if scenario == 'advisory_synthetic':
+        if scenario in ('extra', 'specialist_synthetic', 'advisory_synthetic', 'batch_advisory_synthetic', 'specialist_invalid', 'batch_specialist_synthetic'):
+            roles['plot_expert'] = 'glm-5.3' if scenario == 'specialist_invalid' else ('deepseek-v4-pro' if scenario in ('advisory_synthetic', 'batch_advisory_synthetic') else 'extra-expert')
+        if scenario in ('advisory_synthetic', 'batch_advisory_synthetic'):
             roles.update(dialogue_expert='glm-5.3', character_expert='glm-5.3', emotional_expert='glm-5.3',
                          linguist='glm-5.3', audience_expert='glm-5.3', final_reviewer='deepseek-v4-pro')
         if scenario == 'batch_specialist_synthetic':
@@ -98,9 +98,9 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                                 probes={'resolved/chatCompletions': model}), 'chatCompletions')
     monkeypatch.setattr(jobs, 'get_binding', binding)
     monkeypatch.setattr(providers, 'get_binding', binding)
-    if scenario in ('guided', 'semi_auto', 'batch_draft', 'portable_synthetic', 'batch_specialist_synthetic', 'guided_pause', 'semi_auto_pause', 'guided_unknown', 'semi_auto_unknown'):
+    if scenario in ('guided', 'semi_auto', 'batch_draft', 'portable_synthetic', 'batch_specialist_synthetic', 'batch_advisory_synthetic', 'guided_pause', 'semi_auto_pause', 'guided_unknown', 'semi_auto_unknown'):
         from bookfactory import campaigns
-        if scenario in ('batch_draft', 'portable_synthetic', 'batch_specialist_synthetic'):
+        if scenario in ('batch_draft', 'portable_synthetic', 'batch_specialist_synthetic', 'batch_advisory_synthetic'):
             from bookfactory import batch_disclosure, qualification, settings
             monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', True)
             monkeypatch.setattr(batch_disclosure, 'WORKER_AVAILABLE', True)
@@ -115,7 +115,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             monkeypatch.setattr(settings, 'snapshot', synthetic_autopilot)
         response = client.post(P + '/campaigns', headers={'Idempotency-Key': 'synthetic-campaign'},
             json={'project_id': project, 'chapter_id': chapter, 'scene_ids': [scene], 'kind': 'write',
-                  'branch_id': branch_id, 'workflow_mode': 'batch_draft' if scenario in ('portable_synthetic', 'batch_specialist_synthetic') else scenario.removesuffix('_pause').removesuffix('_unknown')})
+                  'branch_id': branch_id, 'workflow_mode': 'batch_draft' if scenario in ('portable_synthetic', 'batch_specialist_synthetic', 'batch_advisory_synthetic') else scenario.removesuffix('_pause').removesuffix('_unknown')})
         assert response.status_code == 202, response.text
         campaign_id = response.json()['id']
         with factory() as db:
@@ -134,7 +134,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         assert response.status_code == 409, response.text
         assert not db_has_queued_specialist_run(factory, project, scene)
         return
-    assert response.status_code == (200 if scenario.startswith(('guided', 'semi_auto')) or scenario in ('batch_draft', 'portable_synthetic', 'batch_specialist_synthetic') else 202), response.text
+    assert response.status_code == (200 if scenario.startswith(('guided', 'semi_auto')) or scenario in ('batch_draft', 'portable_synthetic', 'batch_specialist_synthetic', 'batch_advisory_synthetic') else 202), response.text
     if scenario == 'cancel':
         run_id = response.json()['id']
         assert client.post(P + f'/jobs/{run_id}/cancel').json()['status'] == 'cancelled'
@@ -145,9 +145,9 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         return
     with factory() as db:
         run = db.get(jobs.Run, response.json()['id'])
-        assert run.routing['bindings']['quality']['model'] == ('deepseek-v4-pro' if scenario == 'advisory_synthetic' else 'kimi-k3.1-pro')
+        assert run.routing['bindings']['quality']['model'] == ('deepseek-v4-pro' if scenario in ('advisory_synthetic', 'batch_advisory_synthetic') else 'kimi-k3.1-pro')
         assert run.routing['bindings']['literary_critic']['model'] == 'kimi-k3.1-pro'
-        assert bool(run.routing.get('specialists')) == (scenario in ('specialist_synthetic', 'advisory_synthetic', 'batch_specialist_synthetic'))
+        assert bool(run.routing.get('specialists')) == (scenario in ('specialist_synthetic', 'advisory_synthetic', 'batch_advisory_synthetic', 'batch_specialist_synthetic'))
         assert scene_pipeline_intent.valid(db, run)
         intent = db.query(scene_pipeline_intent.ScenePipelineIntent).filter_by(run_id=run.id).one()
         if not scenario.startswith(('writer_resume', 'inplace_')):
@@ -173,7 +173,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         attempt_log = []
         def generate(self, model, family, prompt, payload, limit, schema, stream=False):
             calls.append(model)
-            if scenario=='advisory_synthetic': delivered.append((model,prompt,payload,schema))
+            if scenario in ('advisory_synthetic', 'batch_advisory_synthetic'): delivered.append((model,prompt,payload,schema))
             if hasattr(self, 'on_semantic_wire'):
                 self.on_semantic_wire('chat_completions', prompt, payload, schema, {'test': True})
             if scenario == 'writer_resume' and model in {'glm-5.3-flash', 'deepseek-v4-pro', 'extra-expert', 'kimi-k3.1-pro'}:
@@ -201,7 +201,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                 body = json.loads(payload)
                 output = json.dumps({'method': style_confirmation_runner.contract.PROVISIONAL_METHOD,
                     'input_hash': body['input_hash'], 'coverage': 'COMPLETE', 'findings': [], 'omissions': []})
-            elif scenario == 'advisory_synthetic' and 'литературный эксперт' in prompt.lower():
+            elif scenario in ('advisory_synthetic', 'batch_advisory_synthetic') and 'литературный эксперт' in prompt.lower():
                 criterion = next(k for k in ('dialogue','plot','characters','emotion','vocabulary','audience') if 'критерий '+k in prompt)
                 checks = ([{'name':'contradictions','status':'CLEAR'}] if criterion=='plot' else
                           [{'name':'spelling','status':'CLEAR'},{'name':'punctuation','status':'CLEAR'}] if criterion=='vocabulary' else [])
@@ -455,7 +455,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         finally:
             restored.close(); engine.dispose()
         return
-    if scenario in ('batch_draft', 'portable_synthetic', 'batch_specialist_synthetic'):
+    if scenario in ('batch_draft', 'portable_synthetic', 'batch_specialist_synthetic', 'batch_advisory_synthetic'):
         # Test-only identity shim: the actual synthetic records stay test.
         def batch_synthetic_identity(run, role, step):
             route = run.routing.get('bindings', {}).get(role, {})
@@ -542,7 +542,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         with factory.begin() as db: style_confirmation_apply.apply(db, confirmations[0])
         from bookfactory import scene_resume
         monkeypatch.setattr(scene_resume, 'ENABLED', True)
-        expected = ((6,'dialogue_expert'),(7,'plot_expert'),(8,'character_expert'),(9,'emotional_expert'),(10,'linguist'),(11,'audience_expert'),(12,'literary_critic'),(13,'quality'),(14,'quality_verifier')) if scenario=='advisory_synthetic' else ((6,'plot_expert'),(7,'quality'),(8,'quality_verifier'))
+        expected = ((6,'dialogue_expert'),(7,'plot_expert'),(8,'character_expert'),(9,'emotional_expert'),(10,'linguist'),(11,'audience_expert'),(12,'literary_critic'),(13,'quality'),(14,'quality_verifier')) if scenario in ('advisory_synthetic', 'batch_advisory_synthetic') else ((6,'plot_expert'),(7,'quality'),(8,'quality_verifier'))
         for expected_stage, expected_role in expected:
             stage = expected_stage - 1
             assert client.post(P + f'/jobs/{run_id}/pause').status_code == 200
@@ -567,7 +567,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                     final = current.steps[-1]
                     assert final['role'] == 'final_validate' and final['status'] in {'FAIL','INCONCLUSIVE'}
         if scenario == 'specialist_synthetic': assert calls.count('extra-expert') == 1
-        if scenario == 'advisory_synthetic':
+        if scenario in ('advisory_synthetic', 'batch_advisory_synthetic'):
             with factory() as db:
                 current=db.get(jobs.Run,run_id)
                 observations=[step for step in current.steps if step.get('advisory') is True]
@@ -589,7 +589,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         assert calls.count('kimi-k3.1-pro') == 2  # independent style check and literary critic
         archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
         assert archive.status_code == 200, archive.text
-        if scenario == 'advisory_synthetic':
+        if scenario in ('advisory_synthetic', 'batch_advisory_synthetic'):
             from bookfactory.archive_full import Archive,validate_archive
             with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
                 saved=Archive.model_validate_json(zipped.read('project.json'))
@@ -609,7 +609,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         finally:
             restored.close(); engine.dispose()
         return
-    if scenario in ('portable_synthetic', 'batch_specialist_synthetic'):
+    if scenario in ('portable_synthetic', 'batch_specialist_synthetic', 'batch_advisory_synthetic'):
         # Even if the first application gate is replaced in the test, the
         # portable chain must reject a synthetic confirmation as authority.
         from bookfactory import style_confirmation_apply
@@ -640,15 +640,15 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             db.add(obj); db.flush()
             return literature.validation_json(obj)
         monkeypatch.setattr(literature, 'final_validate', synthetic_final)
-        for expected_stage in ((6, 7, 8, 9) if scenario == 'batch_specialist_synthetic' else (6, 7)):
+        for expected_stage in (tuple(range(6, 15)) if scenario == 'batch_advisory_synthetic' else (6, 7, 8, 9) if scenario == 'batch_specialist_synthetic' else (6, 7)):
             jobs.execute.run(run_id)
             with factory() as db:
                 current = db.get(jobs.Run, run_id)
                 assert current.stage == expected_stage, (current.status, current.error, current.stage, calls)
-                if expected_stage == (8 if scenario == 'batch_specialist_synthetic' else 6):
+                if expected_stage == (13 if scenario == 'batch_advisory_synthetic' else 8 if scenario == 'batch_specialist_synthetic' else 6):
                     result = next(s for s in current.steps if s.get('role') == 'quality')
-                    assert result['reviewer_role'] == 'literary_critic'
-                    assert result['actual_model'] == 'kimi-k3.1-pro' and result['transport'] == 'test'
+                    assert result['reviewer_role'] == ('final_reviewer' if scenario == 'batch_advisory_synthetic' else 'literary_critic')
+                    assert result['actual_model'] == ('deepseek-v4-pro' if scenario == 'batch_advisory_synthetic' else 'kimi-k3.1-pro') and result['transport'] == 'test'
         # Snapshot this fixture as a stopped, unqualified campaign; never
         # export the test run as a completed provider-backed campaign.
         from bookfactory import campaigns
@@ -666,6 +666,15 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             frozen = {key: copy.deepcopy(getattr(current, key)) for key in ('id', 'project_id', 'scene_id', 'kind',
                       'source', 'routing', 'steps')}
         assert frozen['steps'][-1]['role'] == 'final_validate' and frozen['steps'][-1]['status'] == 'PASS'
+        if scenario == 'batch_advisory_synthetic':
+            observations = [step for step in frozen['steps'] if step.get('advisory') is True]
+            assert len(observations) == 7 and observations[0]['output']['findings'][0]['severity'] == 'HIGH'
+            final_calls = [entry for entry in delivered if entry[0] in ('deepseek-v4-pro', 'glm-5.3-flash')
+                           and 'литературный эксперт' not in entry[1].lower()
+                           and entry[3] and 'coverage' in entry[3].get('properties', {})]
+            assert len(final_calls) == 2 and all('specialist_reports' not in entry[2]
+                and json.dumps('Тестовое неподтверждённое замечание')[1:-1] not in entry[2]
+                for entry in final_calls)
         intents = [h.data['archived_scene_pipeline_intent'] for h in archived.history
                    if h.kind == 'scene_pipeline_intent' and h.data['archived_scene_pipeline_intent']['run_id'] == run_id]
         assert len(intents) == 1
@@ -687,7 +696,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                             lambda a, b: a.get('transport') == b.get('transport') == 'test'
                             and a.get('actual_model') != b.get('actual_model'))
         assert portable_batch_pipeline.verify(frozen, project, revisions, archived.history)
-        if scenario == 'batch_specialist_synthetic':
+        if scenario in ('batch_specialist_synthetic', 'batch_advisory_synthetic'):
             for expert_role in ('plot_expert', 'linguist'):
                 expert_step = next(step for step in frozen['steps'] if step.get('role') == expert_role)
                 assert expert_step['transport'] == 'test'
@@ -707,6 +716,11 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         altered_route['routing']['editor_regression_guard_method'] = 'forged'
         with pytest.raises(ValueError, match='Замороженный маршрут'):
             portable_batch_pipeline.verify(altered_route, project, revisions, archived.history)
+        if scenario == 'batch_advisory_synthetic':
+            altered_route = copy.deepcopy(frozen)
+            altered_route['routing']['branch_observations_method'] = 'forged'
+            with pytest.raises(ValueError, match='Замороженный маршрут'):
+                portable_batch_pipeline.verify(altered_route, project, revisions, archived.history)
         # Use the test-only final report for the v3 envelope; no real model
         # response or publication approval is asserted by this fixture.
         from types import SimpleNamespace
