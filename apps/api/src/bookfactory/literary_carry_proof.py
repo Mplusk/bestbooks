@@ -8,6 +8,39 @@ from sqlalchemy import select, text
 from . import literature
 
 
+def inspect_locked(db, project_id, audit_id):
+    """Rebuild the live proof inside a short, nonblocking PostgreSQL fence.
+
+    This function never starts a model, saves a decision, or authorizes reuse.
+    Locks belong to the caller's transaction and must not span network calls.
+    """
+    from . import providers
+    from .chapter_audits import ChapterAudit
+    if db.get_bind().dialect.name != 'postgresql':
+        raise ValueError('Literary carry requires PostgreSQL')
+    if db.scalar(text('SHOW transaction_isolation')) != 'read committed':
+        raise ValueError('Literary carry requires READ COMMITTED')
+    # A dirty identity map may contain a newer value than its database row;
+    # refreshing it silently would lose a caller's pending writes.
+    if any((db.new, db.dirty, db.deleted)):
+        raise ValueError('Literary carry requires a clean session')
+    if not providers.try_lock_model_configuration(db):
+        raise ValueError('Model configuration is busy')
+    if not db.scalar(text("SELECT pg_try_advisory_xact_lock(hashtextextended(:scope,0))"),
+                     {'scope': 'bookfactory:semantic-source:' + project_id}):
+        raise ValueError('Literary source is busy')
+    project = db.scalar(select(literature.Project).where(literature.Project.id == project_id)
+                        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if not project or project.status != 'active' or project.restored_unverified:
+        raise ValueError('Literary project is unavailable')
+    audit = db.scalar(select(ChapterAudit).where(ChapterAudit.id == audit_id,
+                        ChapterAudit.project_id == project_id)
+                      .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if not audit:
+        raise ValueError('Literary audit is unavailable')
+    return inspect_live(db, audit)
+
+
 def guards_installed(db):
     """Check exact append-only function bodies and enabled trigger bindings."""
     if db.get_bind().dialect.name != 'postgresql':

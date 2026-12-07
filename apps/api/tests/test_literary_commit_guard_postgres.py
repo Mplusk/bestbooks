@@ -134,3 +134,42 @@ def test_postgres_no_backfill_restore_and_guard_tampering(postgres, monkeypatch)
             assert not literary_carry_proof.guards_installed(db)
             conn.exec_driver_sql(f'ALTER TABLE {q}.{table} ADD CONSTRAINT {constraint} UNIQUE ({columns})')
             assert literary_carry_proof.guards_installed(db)
+
+
+def test_locked_literary_preview_fences_source_writes_and_never_grants_reuse(postgres, monkeypatch):
+    """The fence prevents TOCTOU; substituted proof remains explicitly synthetic."""
+    from bookfactory import campaigns
+    from bookfactory.chapter_audits import ChapterAudit
+    from test_semantic_source_guard_postgres import install
+    with postgres() as db:
+        project = literature.create_project(literature.ProjectCreate(title='Мир'), db)['id']
+        book = literature.create_book(project, literature.BookCreate(title='Книга'), db)['id']
+        chapter = campaigns.create_chapter(project, book, campaigns.ChapterInput(title='Глава'), db)['id']
+        branch = branches.main_branch(db, project)
+        audit = ChapterAudit(id=str(uuid4()), project_id=project, chapter_id=chapter, branch_id=branch.id,
+                             status='PASS', binding={}, manifest={}, manifest_sha256='0'*64)
+        db.add(audit); db.commit(); audit_id=audit.id
+    install(postgres, monkeypatch)
+    calls=[]
+    monkeypatch.setattr(literary_carry_proof, 'inspect_live', lambda _db, _audit:
+                        calls.append(True) or {'can_reuse_checks':False, 'transport':'test'})
+    with postgres.begin() as writer:
+        # A real source-write trigger acquires the shared source lock.
+        writer.execute(sa.text('UPDATE literature_projects SET title=title WHERE id=:id'), {'id':project})
+        with postgres.begin() as verifier:
+            with pytest.raises(ValueError, match='source is busy'):
+                literary_carry_proof.inspect_locked(verifier, project, audit_id)
+    assert not calls
+    with postgres.begin() as verifier:
+        result=literary_carry_proof.inspect_locked(verifier, project, audit_id)
+        assert result=={'can_reuse_checks':False, 'transport':'test'}
+        with postgres() as writer:
+            with pytest.raises(sa.exc.DBAPIError, match='Semantic source guard busy'):
+                writer.execute(sa.text('UPDATE literature_projects SET title=title WHERE id=:id'), {'id':project})
+            writer.rollback()
+    assert calls==[True]
+    with postgres.begin() as db:
+        db.get(literature.Project,project).restored_unverified=True
+    with postgres.begin() as db:
+        with pytest.raises(ValueError, match='project is unavailable'):
+            literary_carry_proof.inspect_locked(db, project, audit_id)
