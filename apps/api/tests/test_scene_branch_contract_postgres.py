@@ -112,8 +112,8 @@ def test_branch_intent_http_archive_is_inert_and_preserves_ancestry(trace_job,mo
 
 
 @pytest.mark.skipif(not __import__('os').getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')
-@pytest.mark.parametrize('fail_after_receipt',[False,True])
-def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_path,fail_after_receipt):
+@pytest.mark.parametrize(('fail_after_receipt','followthrough'),[(False,False),(True,False),(False,True)])
+def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_path,fail_after_receipt,followthrough):
     from contextlib import nullcontext
     from types import SimpleNamespace
     from fastapi import HTTPException
@@ -125,6 +125,9 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
     monkeypatch.setattr(specialist_source_guard,'ENABLED',True)
     monkeypatch.setattr(evidence,'ENABLED',True)
     monkeypatch.setattr(scene_writer_provenance,'ENABLED',True)
+    if followthrough:
+        # Scoped to this synthetic integration test; never promote fake receipts in production.
+        monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:receipt.get('transport')=='test')
     monkeypatch.setattr(jobs,'heartbeat',lambda *_:nullcontext())
     monkeypatch.setattr(permits,'permit',lambda *_:nullcontext())
     monkeypatch.setattr(providers,'require_operation',lambda *_a,**_k:None)
@@ -188,7 +191,7 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
         attempt_log=[]
         def generate(self,model,family,prompt,payload,limit,schema,stream=False):
             calls.append(model); self.on_semantic_wire('chat_completions',prompt,payload,schema,{'test':True})
-            return Result('Кот у окна.',model,'fixture')
+            return Result(json.dumps({'facts': []}) if schema else 'Кот у окна.',model,'fixture')
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
     if fail_after_receipt:
@@ -255,3 +258,13 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
         assert restored.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
     finally:
         restored.close(); engine.dispose()
+    if followthrough:
+        jobs.execute.run(run_id)
+        with factory() as db:
+            local=db.get(jobs.Run,run_id)
+            assert local.stage==2 and local.status=='queued',(local.stage,local.status,local.error)
+        jobs.execute.run(run_id)
+        with factory() as db:
+            extracted=db.get(jobs.Run,run_id)
+            assert extracted.stage==3 and extracted.status=='queued',(extracted.stage,extracted.status,extracted.error)
+        assert calls==['glm-5.3','glm-5.3-flash']
