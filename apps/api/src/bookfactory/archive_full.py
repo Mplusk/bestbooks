@@ -3430,7 +3430,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             snapshot = bundle.get('intent',{}).get('initial_source',{})
             revision = revs.get(snapshot.get('scene_revision_id')) if isinstance(snapshot,dict) else None
             if not revision: raise ValueError('Не найдена исходная ревизия конвейера')
-            verify_pipeline_intent(bundle,data.source_project_id,revision)
+            verify_pipeline_intent(bundle,data.source_project_id,revision,revisions=revs)
             route=bundle['intent'].get('initial_routing',{})
             links=[h.data.get('archived_lqe_resume_link') for h in data.history
                    if h.kind=='lqe_resume_link' and isinstance(h.data.get('archived_lqe_resume_link'),dict)
