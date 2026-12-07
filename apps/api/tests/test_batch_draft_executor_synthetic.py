@@ -13,7 +13,7 @@ from bookfactory.lqe_metrics import KEYS
 from test_campaigns import client  # noqa: F401
 
 
-@pytest.mark.parametrize('scenario', ['clean', 'soft', 'hard', 'stale', 'tampered', 'quality_soft',
+@pytest.mark.parametrize('scenario', ['clean', 'many', 'soft', 'hard', 'stale', 'tampered', 'quality_soft',
                                      'quality_unsafe', 'resume_review', 'resume_user', 'resume_process', 'resume_provider',
                                      'archive_cancel', 'archive_cancel_pending', 'archive_stale',
                                      'archive_cancel_inflight', 'archive_cancel_unknown', 'archive_cancel_lease',
@@ -104,7 +104,8 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
     project = client.post('/api/v1/projects', json={'title': 'Мир'}).json()
     base = '/api/v1/projects/' + project['id']
     book = client.post(base + '/books', json={'title': 'Книга'}).json()
-    scenes = [client.post(base + '/books/' + book['id'] + '/scenes', json={'title': str(i), 'text': ''}).json() for i in range(2)]
+    scene_count = 8 if scenario == 'many' else 2
+    scenes = [client.post(base + '/books/' + book['id'] + '/scenes', json={'title': str(i), 'text': ''}).json() for i in range(scene_count)]
     chapter = client.post(base + '/books/' + book['id'] + '/chapters', json={'title': 'Глава'}).json()
     for i, scene in enumerate(scenes):
         client.post(base + '/chapters/' + chapter['id'] + '/scenes', json={'scene_id': scene['id'], 'order': i})
@@ -256,7 +257,7 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
             restored.close()
             engine.dispose()
 
-    for index in range(2):
+    for index in range(scene_count):
         with client.factory() as db:
             campaigns.tick_campaigns(db)
         campaign = client.get('/api/v1/campaigns/' + response.json()['id']).json()
@@ -607,6 +608,11 @@ with Session(create_engine("sqlite:///" + sys.argv[1])) as db:
                 assert [w['scene_id'] for w in warnings] == [s['id'] for s in scenes]
                 assert all(w['quote'] == text and w['message'] == 'Проверить ритм' for w in warnings)
     assert calls
+    if scenario == 'many':
+        # Eight independent drafts reach the audit boundary without accepting
+        # canon. This case deliberately does not enable context transfer.
+        assert len(calls) == 6 * scene_count
+        assert campaign['cursor'] == scene_count
     if scenario == 'continuity':
         import io, zipfile
         from test_restore_original_ids import client_for, post_archive
