@@ -3074,20 +3074,12 @@ def execute(id):
         r = locked(db, id)
         if not r or r.status != "queued":
             return
-        from .campaigns import uncertain_campaign_run
-        if uncertain_campaign_run(r):
-            unknown = r.error == 'unknown_remote_outcome' or any(
-                isinstance(step,dict) and (step.get('status') == 'unknown_remote_outcome'
-                                          or step.get('error') == 'unknown_remote_outcome')
-                for step in (r.steps if isinstance(r.steps,list) else []))
+        from .scene_resume import delivery_problem
+        issue = delivery_problem(r)
+        if issue:
             batch = isinstance(r.routing,dict) and 'batch_draft' in r.routing
-            r.status = 'unknown_remote_outcome' if unknown else ('paused_review' if batch else 'paused_provider')
-            unsafe = ('attempt_budget_exhausted', 'retry_after_unrepresentable')
-            exhausted = next((value for step in (r.steps if isinstance(r.steps,list) else [])
-                              if isinstance(step,dict) for value in (step.get('error'),step.get('status'))
-                              if value in unsafe), None)
-            r.error = ('unknown_remote_outcome' if unknown else
-                       (r.error if r.error in unsafe else exhausted or 'История запуска не допускает повтор'))
+            r.status = 'unknown_remote_outcome' if issue == 'unknown_remote_outcome' else ('paused_review' if batch else 'paused_provider')
+            r.error = issue
             r.lease = 0
             log(db,r)
             return

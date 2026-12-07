@@ -1355,8 +1355,8 @@ export function RunsPage() {
             )}
             {(kind === 'write' || kind === 'review') && <label>
               <input type="checkbox" checked={localPreflight} onChange={(e) => setLocalPreflight(e.target.checked)} />
-              Проверять текст локально перед извлечением фактов
-              <span className="muted">Пока запуск остановится после изменения текста: автоматическое продолжение ещё не готово. Для этого запуска Google и резервные модели Google недоступны.</span>
+              Защищённый конвейер сцены
+              <span className="muted">Начинает проверку с локального анализа и сохраняет результаты по этапам. Продолжение зависит от актуальности текста, настроек моделей и сохранённых результатов. Используются модели без Google.</span>
             </label>}
             {kind === 'quality' && (
               <p className="muted">
