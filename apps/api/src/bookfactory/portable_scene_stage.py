@@ -1025,3 +1025,43 @@ def capture_extractor_after_second_edit(rows,second_revision,original_bundle,pri
     bundle=_capture_writer_quality_bundle(rows)
     verify_extractor_after_second_edit(bundle,second_revision,original_bundle,prior)
     return bundle
+
+
+def verify_continuity_after_second_edit(bundle,second_revision,extractor,original_bundle,prior):
+    """Verify a continuity review and both editorial identities recursively."""
+    from .specialist_source_guard import verify_archive as verify_fence
+    from .jobs import quality_identity_overlap
+    verify_extractor_after_second_edit(extractor,second_revision,original_bundle,prior)
+    verify_fence(extractor)
+    if not isinstance(extractor.get('source_fence_history'),dict) or extractor['source_fence_history'].get('status')!='completed':
+        raise ValueError('Не подтверждён исход извлечения')
+    def one(group,kind):
+        rows=[row.get('data') for row in group.get('entries',[]) if isinstance(row,dict) and row.get('kind')==kind]
+        if len(rows)!=1 or not isinstance(rows[0],dict): raise ValueError('Не найдены зависимости проверки')
+        return rows[0]
+    previous=one(extractor,'start'); result=one(extractor,'extract_result').get('record'); start=one(bundle,'start')
+    prefix=previous.get('predecessor_snapshot')
+    if (not isinstance(prefix,list) or not isinstance(result,dict) or result.get('role')!='extractor'
+        or result.get('status')!='succeeded' or result.get('extraction',{}).get('status')!='PROPOSED'
+        or result.get('extraction',{}).get('rejected') or start.get('role')!='continuity_reviewer'
+        or start.get('source')!=previous.get('source') or start.get('accepted_revision_id')!=previous.get('accepted_revision_id')
+        or type(start.get('stage_index')) is not int or type(previous.get('stage_index')) is not int
+        or start['stage_index']!=previous['stage_index']+1 or start.get('predecessor_snapshot')!=[*prefix,result]
+        or bundle.get('run_id')!=extractor.get('run_id') or bundle.get('project_id')!=extractor.get('project_id')
+        or type(bundle.get('fence')) is not int or bundle['fence']<=extractor.get('fence',bundle['fence'])):
+        raise ValueError('Проверка не связана со вторым извлечением')
+    second=prior['previous']; first=second['previous']
+    receipts=[one(first['editor'],'receipt').get('response'),one(second['editor'],'receipt').get('response')]
+    reviews=[e.get('data',{}).get('response') for e in bundle.get('entries',[]) if isinstance(e,dict) and e.get('kind')=='receipt']
+    if reviews:
+        if (len(reviews)!=1 or not isinstance(reviews[0],dict) or not reviews[0].get('actual_model')
+            or any(not isinstance(r,dict) or not r.get('actual_model') or quality_identity_overlap(
+                {'model':r['actual_model']},{'model':reviews[0]['actual_model']}) for r in receipts)):
+            raise ValueError('Проверку выполнила модель редактора')
+    return _verify(bundle,first['intent'],second_revision,accepted_revision=first['accepted_revision'],authorized_source=start['source'])
+
+
+def capture_continuity_after_second_edit(rows,second_revision,extractor,original_bundle,prior):
+    bundle=_capture_writer_quality_bundle(rows)
+    verify_continuity_after_second_edit(bundle,second_revision,extractor,original_bundle,prior)
+    return bundle

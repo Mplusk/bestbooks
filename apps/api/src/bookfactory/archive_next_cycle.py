@@ -40,3 +40,52 @@ def verify(bundle,intent,revision,after_revision,accepted_revision,history,revis
     if role=='regression_previous': return verify_regression_after_next_editor(bundle,intent,revision,second_editor,*args[2:])
     second_regression=stage(editor_index+1,'regression_previous')
     return verify_original_after_next_regression(bundle,intent,revision,second_regression,second_editor,*args[2:],after_revision=after_revision)
+
+
+def verify_after_second_edit(bundle,intent,revision,accepted_revision,history,revisions):
+    """Rebuild the archived prefix for extraction/continuity after edit two."""
+    from .portable_scene_stage import verify_extractor_after_second_edit, verify_continuity_after_second_edit
+    def attr(h,key): return h.get(key) if isinstance(h,dict) else getattr(h,key,None)
+    groups=[attr(h,'data').get('archived_scene_stage_evidence') for h in history
+            if attr(h,'kind')=='scene_stage_evidence' and isinstance(attr(h,'data'),dict)
+            and isinstance(attr(h,'data').get('archived_scene_stage_evidence'),dict)
+            and attr(h,'data')['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']]
+    def start(group):
+        found=[e.get('data') for e in group.get('entries',[]) if isinstance(e,dict) and e.get('kind')=='start']
+        if len(found)!=1 or not isinstance(found[0],dict): raise ValueError('Не найден старт этапа')
+        return found[0]
+    current=start(bundle); role=current.get('role'); index=current.get('stage_index')
+    if type(index) is not int or role not in {'extractor','continuity_reviewer'}: raise ValueError('Неизвестный этап второй правки')
+    original_index=index-(2 if role=='extractor' else 3)
+    def stage(idx,expected):
+        found=[g for g in groups if start(g).get('stage_index')==idx and start(g).get('role')==expected]
+        if len(found)!=1 or type(found[0].get('fence')) is not int or found[0]['fence']>=bundle['fence']:
+            raise ValueError('Не найдена зависимость второй правки')
+        return found[0]
+    original=stage(original_index,'regression_original'); old_source=start(original).get('source')
+    old_revision=revisions.get(old_source.get('scene_revision_id')) if isinstance(old_source,dict) else None
+    initial_id=intent.get('intent',{}).get('initial_source',{}).get('scene_revision_id')
+    initial=revisions.get(initial_id)
+    if not old_revision or not initial: raise ValueError('Не найдены исходные ревизии')
+    verify(original,intent,old_revision,revision,accepted_revision,history,revisions)
+    editor_index=original_index-2
+    verifier=stage(editor_index-1,'quality_verifier'); quality=stage(editor_index-2,'quality')
+    style=stage(editor_index-3,'style_reviewer'); continuity=stage(editor_index-4,'continuity_reviewer')
+    extractor=stage(editor_index-5,'extractor')
+    transitions=[g for g in groups if g['fence']<original['fence'] and any(isinstance(e,dict) and e.get('kind')=='transition'
+        and isinstance(e.get('data'),dict) and e['data'].get('after_revision_id')==old_revision.id for e in g.get('entries',[]))]
+    if len(transitions)!=1: raise ValueError('Не найден переход к исходнику второй правки')
+    regression=transitions[0]
+    records=[e for e in regression['entries'] if e.get('kind')=='regression']
+    if len(records)!=1: raise ValueError('Не найдено первое сравнение')
+    editor_id=records[0].get('data',{}).get('editor_id')
+    editors=[g for g in groups if any(isinstance(e,dict) and e.get('id')==editor_id and e.get('kind')=='edit_candidate' for e in g.get('entries',[]))]
+    if len(editors)!=1: raise ValueError('Не найдена первая правка')
+    first={'intent':intent,'revision':old_revision,'verifier':verifier,'quality':quality,'style':style,
+           'continuity':continuity,'extractor':extractor,'regression':regression,'editor':editors[0],
+           'original_revision':initial,'accepted_revision':accepted_revision}
+    prior={'regression':stage(editor_index+1,'regression_previous'),
+           'previous':{'editor':stage(editor_index,'editor'),'previous':first}}
+    if role=='extractor': return verify_extractor_after_second_edit(bundle,revision,original,prior)
+    previous=stage(index-1,'extractor')
+    return verify_continuity_after_second_edit(bundle,revision,previous,original,prior)

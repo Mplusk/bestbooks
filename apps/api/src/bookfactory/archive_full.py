@@ -1608,6 +1608,9 @@ def export_archive(
                             second_edit=(role in {'editor','regression_previous','regression_original'}
                                          and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
                                          and starts[0].data.get('stage_index',0)>6)
+                            second_review=(role in {'extractor','continuity_reviewer'}
+                                           and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                                           and run.routing.get('sequence',[])[:starts[0].data.get('stage_index',0)].count('editor')==2)
                             if second_edit:
                                 from .portable_scene_stage import _capture_writer_quality_bundle
                                 from .specialist_source_guard import archive_snapshot
@@ -1617,6 +1620,12 @@ def export_archive(
                                 if fence_history is not None: bundle['source_fence_history']=fence_history
                                 verify_next_cycle(bundle,portable_intent,stage_revision,target,accepted_revision,history,
                                                   {initial_revision.id:initial_revision})
+                            elif second_review:
+                                from .portable_scene_stage import _capture_writer_quality_bundle
+                                from .archive_next_cycle import verify_after_second_edit
+                                bundle=_capture_writer_quality_bundle(group)
+                                verify_after_second_edit(bundle,portable_intent,stage_revision,accepted_revision,history,
+                                                         {revision.id:revision for revision in revisions})
                             elif role=='extractor' and edit_bundle is not None and editor_bundle is not None:
                                 bundle=capture_extractor_after_edit(group,portable_intent,stage_revision,edit_bundle,editor_bundle,initial_revision,accepted_revision)
                                 if extractor_bundle is not None: raise ValueError('Повторная история извлечения')
@@ -3319,6 +3328,11 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     and start.get('routing',{}).get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'):
                     from .archive_next_cycle import verify as verify_next_cycle
                     verify_next_cycle(bundle,intents[0],revision,target,accepted_revision,data.history,revs)
+                elif (start.get('role') in {'extractor','continuity_reviewer'}
+                      and start.get('routing',{}).get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                      and start.get('routing',{}).get('sequence',[])[:start.get('stage_index',0)].count('editor')==2):
+                    from .archive_next_cycle import verify_after_second_edit
+                    verify_after_second_edit(bundle,intents[0],revision,accepted_revision,data.history,revs)
                 elif start.get('role')=='extractor' and transition.get('method')=='scene-editor-transition-candidate-v1':
                     editor_groups=[h.data.get('archived_scene_stage_evidence') for h in data.history
                         if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
