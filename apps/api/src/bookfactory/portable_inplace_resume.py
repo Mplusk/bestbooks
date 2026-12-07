@@ -47,7 +47,8 @@ def shape(value,project_id):
     initial=sequence==['scene_local_preflight','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'] and value['stage']<=5
     from .scene_edit_resume import SEQUENCE as EDIT_SEQUENCE, ORIGINAL_SEQUENCE, NEXT_SEQUENCE, NEXT_RESUME_STAGES
     edited=(sequence==EDIT_SEQUENCE and value['stage']>=8 or sequence==ORIGINAL_SEQUENCE and value['stage']>=9)
-    second_review=(sequence==NEXT_SEQUENCE and value['stage'] in NEXT_RESUME_STAGES and s['routing'].get('provisional_base') is not None
+    second_review=(sequence==NEXT_SEQUENCE and value['stage'] in NEXT_RESUME_STAGES and s['source'].get('branch_id') is None
+                   and s['routing'].get('provisional_base') is not None
                    and s['routing'].get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1')
     if second_review:
         from types import SimpleNamespace

@@ -61,6 +61,7 @@ def valid_second_review_resume(db,run,*,reconstruct=True):
             or not specialist_source_guard.installed(db) or run.kind!='write' or run.status not in {'paused_user','queued'}
             or run.error is not None or type(run.stage) is not int or run.stage not in NEXT_RESUME_STAGES
             or routing.get('sequence')!=NEXT_SEQUENCE or NEXT_SEQUENCE[run.stage]!=NEXT_RESUME_STAGES[run.stage]
+            or not isinstance(run.source,dict) or run.source.get('branch_id') is not None
             or routing.get('editor_next_cycle_method')!=scene_editor_resume.NEXT_METHOD
             or routing.get('editor_regression_guard_method')!=scene_editor_resume.GUARD_METHOD
             or not scene_pipeline_intent.non_google_routes(routing) or not isinstance(run.steps,list)
