@@ -3161,9 +3161,17 @@ def execute(id):
                 run_local(db,r)
                 return
             if role == 'extractor':
-                allowed = extraction_allowed(db,r)
-                if allowed is not True:
-                    if allowed is None:
+                graph = pipeline_intent.intent.get('execution_graph') if pipeline_intent else None
+                # Graph v1 owns this edge within the frozen initial sequence.
+                # Appended editing cycles continue through the legacy guard.
+                if isinstance(graph,dict) and r.stage < len(graph.get('nodes',[])):
+                    from . import scene_execution_dag
+                    decision=scene_execution_dag.extraction_transition(db,r,graph)
+                else:
+                    allowed=extraction_allowed(db,r)
+                    decision='allow' if allowed is True else 'wait' if allowed is None else 'stop'
+                if decision != 'allow':
+                    if decision == 'wait':
                         r.status,r.error,r.lease,r.due = 'queued',None,0,now()+5
                     else:
                         r.status,r.error,r.lease = 'paused_stale','Нет актуальной локальной проверки перед извлечением',0

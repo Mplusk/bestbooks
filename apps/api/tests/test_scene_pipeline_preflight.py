@@ -42,12 +42,48 @@ def test_local_stage_runs_before_extraction_without_network(trace_job,monkeypatc
         assert step['transport']=='local' and step['output']['word_count']==1
         assert 'PASS' not in str(step['output'])
         assert local.verify(step,run.source,run.project_id,run.scene_id,0,s.get(literature.Revision,step['revision_id']))
-        assert s.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run_id))
+        intent=s.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run_id))
+        graph=intent.intent['execution_graph']
+        assert graph['version']=='scene-execution-dag-v1'
+        assert graph['nodes'][1]=={'id':'1:extractor','role':'extractor',
+                                   'requires':['0:scene_local_preflight'],'transition':'current_local_preflight'}
     jobs.execute.run(run_id)
     assert calls==['count','generate']
     with factory() as s:
         run=s.get(jobs.Run,run_id)
         assert run.stage==2 and run.steps[-1]['role']=='extractor' and run.steps[-1]['transport']=='test'
+
+
+def test_graph_rejects_unknown_decision_before_model_call(trace_job,monkeypatch):
+    client,factory,project,_,old_id,_=trace_job
+    run_id,_=start_local(client,factory,old_id,project)
+    jobs.execute.run(run_id)
+    monkeypatch.setattr(local,'extraction_allowed',lambda *_:'unknown')
+    calls=[]
+    monkeypatch.setattr(jobs,'call',lambda *args,**kwargs:calls.append(True))
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status=='paused_stale' and run.stage==1
+    assert calls==[]
+
+
+def test_frozen_graph_rejects_unknown_version_and_changed_dependency(trace_job):
+    from bookfactory import scene_execution_dag
+    client,factory,project,_,old_id,_=trace_job
+    run_id,_=start_local(client,factory,old_id,project)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        intent=s.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run_id))
+        graph=copy.deepcopy(intent.intent['execution_graph'])
+        assert scene_execution_dag.valid_frozen_graph(graph,run.kind,intent.intent['initial_routing'])
+        graph['version']='scene-execution-dag-v99'
+        assert not scene_execution_dag.valid_frozen_graph(graph,run.kind,intent.intent['initial_routing'])
+        graph=copy.deepcopy(intent.intent['execution_graph'])
+        graph['nodes'][1]['requires']=[]
+        assert not scene_execution_dag.valid_frozen_graph(graph,run.kind,intent.intent['initial_routing'])
+        run.stage=1
+        assert scene_execution_dag.extraction_transition(s,run,graph)=='stop'
 
 
 def test_local_checkpoint_survives_archive_and_rejects_tampering(trace_job,monkeypatch,tmp_path):
