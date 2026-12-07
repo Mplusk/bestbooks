@@ -347,6 +347,14 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                         run.routing=altered_route
                         assert not inplace_resume.current_evidence(db,run,reconstruct=False)
                         run.routing=old_route
+                    if stage==15:
+                        nested=db.begin_nested()
+                        try:
+                            db.add(proof.SceneStageEvidence(project_id=project,run_id=run_id,fence=run.fence+100,
+                                   kind='start',data=[],data_hash=literature.manifest_hash([])))
+                            db.flush()
+                            assert not inplace_resume.current_evidence(db,run,reconstruct=False)
+                        finally: nested.rollback()
                     if stage==18:
                         from bookfactory.scene_pipeline_preflight import SceneLocalCheckpoint
                         nested=db.begin_nested()

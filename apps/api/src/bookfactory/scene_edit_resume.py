@@ -96,7 +96,7 @@ def _valid_second_resume(db,run,stages,*,reconstruct=True):
         attempts=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
             scene_stage_evidence.SceneStageEvidence.run_id==run.id,
             scene_stage_evidence.SceneStageEvidence.kind=='start')).all()
-        if any(isinstance(row.data,dict) and row.data.get('stage_index')==run.stage for row in attempts): return False
+        if any(not isinstance(row.data,dict) or row.data.get('stage_index')==run.stage for row in attempts): return False
         if run.stage==18 and db.scalar(select(scene_pipeline_preflight.SceneLocalCheckpoint.id).where(
             scene_pipeline_preflight.SceneLocalCheckpoint.run_id==run.id,
             scene_pipeline_preflight.SceneLocalCheckpoint.stage_index==run.stage)) is not None: return False
