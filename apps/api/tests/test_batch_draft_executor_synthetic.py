@@ -13,14 +13,14 @@ from bookfactory.lqe_metrics import KEYS
 from test_campaigns import client  # noqa: F401
 
 
-@pytest.mark.parametrize('scenario', ['clean', 'many', 'continuity_many', 'continuity_disabled_between', 'soft', 'hard', 'stale', 'tampered', 'quality_soft',
+@pytest.mark.parametrize('scenario', ['clean', 'many', 'continuity_many', 'continuity_disabled_between', 'continuity_guard_missing', 'soft', 'hard', 'stale', 'tampered', 'quality_soft',
                                      'quality_unsafe', 'resume_review', 'resume_user', 'resume_process', 'resume_provider',
                                      'archive_cancel', 'archive_cancel_pending', 'archive_stale',
                                      'archive_cancel_inflight', 'archive_cancel_unknown', 'archive_cancel_lease',
                                          'archive_disclosure', 'continuity', 'continuity_soft', 'continuity_hard'])
 def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkeypatch, tmp_path, scenario, real_pg_guard=False):
     monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', True)
-    if scenario in {'continuity','continuity_many','continuity_soft','continuity_hard','continuity_disabled_between'}:
+    if scenario in {'continuity','continuity_many','continuity_soft','continuity_hard','continuity_disabled_between','continuity_guard_missing'}:
         from bookfactory import batch_disclosure
         monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',True)
         monkeypatch.setattr(batch_disclosure,'CONTEXT_TRANSFER_AVAILABLE',True)
@@ -125,7 +125,7 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
         db.add(providers.Profile(scope='workspace', preset='custom', bindings={
             role: {k: v for k, v in binding.items() if k != 'provider'} for role, binding in bindings.items()}))
         pov = None
-        if scenario in {'archive_disclosure','continuity','continuity_many','continuity_soft','continuity_hard','continuity_disabled_between'}:
+        if scenario in {'archive_disclosure','continuity','continuity_many','continuity_soft','continuity_hard','continuity_disabled_between','continuity_guard_missing'}:
             pov = semantic.Entity(id=literature.uid(),project_id=project['id'],kind='character',name='Кот',aliases=[])
             db.add(pov); db.flush()
         for i, scene in enumerate(scenes):
@@ -280,7 +280,7 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
                 assert run.status=='paused_review' and 'отключена' in run.error
             assert len(calls)==before_calls
             return
-        if scenario in {'continuity','continuity_many','continuity_soft','continuity_hard'} and index > 0:
+        if scenario in {'continuity','continuity_many','continuity_soft','continuity_hard','continuity_guard_missing'} and index > 0:
             from bookfactory import batch_disclosure, batch_disclosure_worker, scene_disclosure, dispatcher, db as db_module
             from bookfactory import batch_source_guard
             monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',True)
@@ -288,6 +288,7 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
             # SQLite has no database triggers; positive test only, never provider evidence.
             if not real_pg_guard:
                 monkeypatch.setattr(batch_source_guard,'lock',lambda *_,**__: True)
+                monkeypatch.setattr(batch_source_guard,'installed',lambda *_: True)
             route=[{'connection_id':bindings[role]['connection_id'],'provider':bindings[role]['provider'],
                     'model':bindings[role]['model'],'family':'test','credential_generation':1}
                    for role in ('continuity_reviewer','style_reviewer')]
@@ -327,6 +328,15 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
                                                   {'id':binding['connection_id']})
                 return actual_call(binding,connection,role,source,*args,**kwargs)
             monkeypatch.setattr(jobs,'call',observe)
+            if scenario=='continuity_guard_missing':
+                monkeypatch.setattr(batch_source_guard,'installed',lambda *_:False)
+                before_calls=len(calls)
+                jobs.execute.run(campaign['job_id'])
+                with client.factory() as db:
+                    run=db.get(jobs.Run,campaign['job_id'])
+                    assert run.status=='paused_review' and 'PostgreSQL' in run.error
+                assert len(calls)==before_calls
+                return
             jobs.execute.run(campaign['job_id'])
             with client.factory() as db:
                 run=db.get(jobs.Run,campaign['job_id'])
