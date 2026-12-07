@@ -178,6 +178,15 @@ def _view(row, *, current=True):
     from .semantic_pair_integrity import verify
     try: verify(row)
     except ValueError as exc: raise HTTPException(409, 'Исходный снимок сравнения повреждён') from exc
+    if current and row.status == 'succeeded':
+        # Frozen inputs alone do not authenticate mutable attempts/results.
+        # Reconstruct the complete pair, including raw/wire receipts, before
+        # exposing it as a successful current comparison. Archived evidence
+        # remains inert and still cannot authorize reuse.
+        from .semantic_pair_archive import capture
+        try: capture(row)
+        except (ValueError,TypeError,KeyError,AttributeError) as exc:
+            raise HTTPException(409, 'Результат сравнения повреждён или не подтверждён') from exc
     return {'id':row.id, 'status':row.status, 'scene_id':row.scene_id,
             'before_revision_id':row.snapshot['before_revision_id'], 'after_revision_id':row.snapshot['after_revision_id'],
             'candidate_label':row.snapshot.get('blind_label','B'),
