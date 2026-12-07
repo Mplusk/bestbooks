@@ -991,14 +991,14 @@ def scoped_revision(db, project_id, obj, branch_id=None):
 
 
 def build_scene_context(
-    db: Session, project_id: str, scene_id: str, branch_id: str | None = None
+    db: Session, project_id: str, scene_id: str, branch_id: str | None = None, *, revision_override: str | None = None
 ) -> dict:
     """Return scoped source text and accepted facts; unapproved proposals are not canon."""
     obj = scene(db, project_id, scene_id)
     proj = project(db, project_id, True)
-    rev_id = scoped_revision(db, project_id, obj, branch_id)
+    rev_id = revision_override if revision_override is not None else scoped_revision(db, project_id, obj, branch_id)
     rev = db.get(Revision, rev_id) if rev_id else None
-    if rev is None:
+    if rev is None or rev.scene_id != scene_id:
         raise HTTPException(409, "Ревизия отсутствует")
     from .context_facts import visible_facts
 

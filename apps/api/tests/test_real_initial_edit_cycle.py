@@ -84,6 +84,28 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
         assert sum(step.get('role')=='extractor' for step in run.steps)==(2 if target>=10 else 1)
         assert db.get(literature.Scene,scene).revision_id!=run.source['scene_revision_id']
     assert client.post(P+f'/jobs/{run_id}/pause').status_code==200
+    if target in (8,9,10,11,12,13):
+        from sqlalchemy import event
+        before_calls=list(calls); writes=[]; engine=factory.kw['bind']
+        def observe(_conn,_cursor,statement,_parameters,_context,_executemany):
+            if statement.lstrip().split(None,1)[0].upper() in {'INSERT','UPDATE','DELETE'}: writes.append(statement)
+        event.listen(engine,'before_cursor_execute',observe)
+        try: preview=client.get(P+f'/jobs/{run_id}/resume-here')
+        finally: event.remove(engine,'before_cursor_execute',observe)
+        assert preview.status_code==200 and preview.json()['available'] is True,preview.text
+        assert preview.json()['stage_index']==target and not writes and calls==before_calls
+        if target==8:
+            from bookfactory import lqe_edits
+            with factory.begin() as db:
+                current=db.get(jobs.Run,run_id)
+                readonly=jobs.scene_context(db,project,scene,revision_override=current.source['scene_revision_id'])
+                with lqe_edits.provisional(db,current):
+                    transactional=jobs.current_run_source(db,current)
+                assert readonly==transactional==current.source
+            with factory.begin() as db: db.get(providers.Connection,connection_id).generation+=1
+            stale=client.get(P+f'/jobs/{run_id}/resume-here')
+            assert stale.status_code==200 and stale.json()['available'] is False and calls==before_calls
+            with factory.begin() as db: db.get(providers.Connection,connection_id).generation-=1
     result=client.post(P+f'/jobs/{run_id}/resume-here/{target}',headers={'Idempotency-Key':'resume-edit'})
     assert result.status_code==202,result.text
     jobs.execute.run(run_id)

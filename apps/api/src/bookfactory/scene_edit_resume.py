@@ -61,7 +61,13 @@ def valid(db,run,*,reconstruct=True):
                 (12,scene_edit_provenance.valid_style_predecessor),(13,scene_edit_provenance.valid_quality_predecessor))
         if any(run.stage>=stage and not check(db,run,run.source,run.stage,run.fence+1,require_current=True) for stage,check in checks): return False
         if not providers.try_lock_model_configuration(db): return False
-        if not reconstruct: return False  # provisional pointer changes are not a read-only preview
+        if not reconstruct:
+            from .inplace_resume import _routing_current
+            # Build the candidate context without moving either database head.
+            # POST still performs the full transactional pointer and route check.
+            preview=jobs.scene_context(db,run.project_id,run.scene_id,run.source.get('branch_id'),
+                                       revision_override=run.source.get('scene_revision_id'))
+            return preview==run.source and _routing_current(db,run)
         if run.status not in {'queued','paused_user'}: return False
         with lqe_edits.provisional(db,run):
             if jobs.current_run_source(db,run)!=run.source: return False
