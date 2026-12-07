@@ -162,18 +162,26 @@ def test_locked_literary_preview_fences_source_writes_and_never_grants_reuse(pos
     assert not calls
     with postgres.begin() as writer:
         # A direct SQL-style profile insert does not take the app advisory lock.
+        writer.execute(sa.text("SET LOCAL lock_timeout='2s'"))
         writer.add(providers.Profile(scope=project,preset='custom',bindings={}))
         writer.flush()
         with postgres.begin() as verifier:
             with pytest.raises(ValueError,match='configuration is busy'):
                 literary_carry_proof.inspect_locked(verifier,project,audit_id)
     with postgres.begin() as verifier:
+        verifier.execute(sa.text("SET LOCAL lock_timeout='2s'"))
         result=literary_carry_proof.inspect_locked(verifier, project, audit_id)
         assert result=={'can_reuse_checks':False, 'transport':'test'}
         with postgres() as writer:
-            with pytest.raises(sa.exc.DBAPIError, match='Semantic source guard busy'):
-                writer.execute(sa.text('UPDATE literature_projects SET title=title WHERE id=:id'), {'id':project})
+            writer.execute(sa.text("SET LOCAL lock_timeout='2s'"))
+            # PostgreSQL may have to acquire the target tuple lock before its
+            # BEFORE ROW trigger executes. Either lock timeout or the trigger
+            # must prevent the update while the verifier owns its source fence.
+            with pytest.raises(sa.exc.DBAPIError) as failure:
+                writer.execute(sa.text("UPDATE literature_projects SET title='изменено' WHERE id=:id"), {'id':project})
+            assert any(word in str(failure.value).lower() for word in ('lock timeout','semantic source guard busy'))
             writer.rollback()
+        assert verifier.scalar(sa.select(literature.Project.title).where(literature.Project.id==project))=='Мир'
         with postgres() as writer:
             writer.execute(sa.text("SET LOCAL lock_timeout='1s'"))
             with pytest.raises(sa.exc.DBAPIError):
