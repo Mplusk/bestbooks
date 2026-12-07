@@ -3,6 +3,7 @@ from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Barrier
 import time
+import pytest
 from types import SimpleNamespace
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -126,7 +127,8 @@ def test_received_answer_waits_for_row_lock_without_repeating_provider(postgres,
     client.close()
 
 
-def test_fact_review_duplicate_worker_does_not_repeat_delivery(postgres,monkeypatch):
+@pytest.mark.parametrize('edit_during_call',[False,True])
+def test_fact_review_duplicate_worker_does_not_repeat_delivery(postgres,monkeypatch,edit_during_call):
     """PG fencing with synthetic responses; this does not verify a provider."""
     from bookfactory import semantic_diff_guard, semantic_fact_review
     from test_semantic_fact_review import output
@@ -171,10 +173,25 @@ def test_fact_review_duplicate_worker_does_not_repeat_delivery(postgres,monkeypa
         try:
             assert entered.wait(10)
             pool.submit(semantic_pair_tasks.execute,task).result(timeout=10)
+            if edit_during_call:
+                changed=client.put(path,json={'text':'Изменённая версия',
+                    'expected_revision_id':scene['revision_id']})
+                assert changed.status_code==200
         finally:
             release.set()
         worker.result(timeout=15)
     result=client.get(path+'/semantic-pair/'+task).json()
+    if edit_during_call:
+        assert calls==['one'] and result['status']=='stale'
+        # A stale HTTP view deliberately hides attempts; inspect persisted
+        # history, never infer provider evidence from the empty public view.
+        with postgres() as db:
+            row=db.get(semantic_pair_tasks.SemanticPairTask,task)
+            assert row.attempts[0]['state']=='received_stale'
+            assert row.attempts[0]['record']['transport']=='test'
+        assert result['can_reuse_checks'] is False
+        client.close()
+        return
     assert calls==['one','two'] and result['status']=='succeeded'
     assert all(item['record']['transport']=='test' for item in result['attempts'])
     assert result['result']['assessment']['items'][0]['status']=='needs_review'

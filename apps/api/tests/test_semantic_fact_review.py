@@ -277,11 +277,12 @@ def test_fact_review_raw_receipt_is_bound_to_request_and_output():
         semantic_raw_receipt.verify(raw,literature.manifest_hash(raw),plan,forged)
 
 
-def test_fact_review_duplicate_worker_sqlite(site,monkeypatch):
+@pytest.mark.parametrize('edit_during_call',[False,True])
+def test_fact_review_duplicate_worker_sqlite(site,monkeypatch,edit_during_call):
     # The same barrier exercise also runs against real PostgreSQL in CI.
     from test_semantic_pair_postgres import test_fact_review_duplicate_worker_does_not_repeat_delivery
     _,_,factory=site
-    test_fact_review_duplicate_worker_does_not_repeat_delivery(factory,monkeypatch)
+    test_fact_review_duplicate_worker_does_not_repeat_delivery(factory,monkeypatch,edit_during_call)
 
 
 def test_synthetic_fact_job_survives_two_archives_inertly(tmp_path,monkeypatch):
