@@ -3,6 +3,7 @@ on:
   push:
     branches-ignore:
       - deploy-ready
+      - codex/branch-local-final-check
   pull_request:
   workflow_dispatch:
 permissions:
