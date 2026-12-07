@@ -1084,6 +1084,7 @@ export function RunsPage() {
     enabled: !!selected && !!taskProject && !!taskSceneId && !details.data?.branch_id,
   });
   const taskBook = taskScene.data?.book_id || routeParams.get('book') || '';
+  const taskActions = details.data ? availableJobActions(details.data.status, details.data.error, details.data.kind, details.data.routing_snapshot) : [];
   const draft = (route.state as { comparisonDraft?: { project?: string; book?: string; scene?: string; revision?: string; quote?: string; comment?: string } } | null)?.comparisonDraft;
   const comparisonDraft = kind === 'compare' && draft && draft.project === project && draft.book === book && draft.scene === scene
     && typeof draft.revision === 'string' && typeof draft.quote === 'string' && draft.quote ? draft : null;
@@ -1160,9 +1161,9 @@ export function RunsPage() {
                 setDecisionFocus(old => ({ run: selected, id, mode, serial: (old?.serial || 0) + 1 }));
                 window.setTimeout(() => document.getElementById('extraction-decisions')?.scrollIntoView?.({ block: 'start' }), 0);
               } : undefined} />
-              {availableJobActions(details.data.status, details.data.error, details.data.kind).length > 0 && (
+              {taskActions.length > 0 && (
                 <div className="row-actions task-commands" aria-label="Управление задачей">
-                  {availableJobActions(details.data.status, details.data.error, details.data.kind).map(action => (
+                  {taskActions.map(action => (
                     <Button key={action} disabled={busy || !!details.error} onClick={() => void command(`/jobs/${urlId(selected)}/${action}`, {})}>
                       {action === 'retry' && details.data?.status === 'paused_review' ? 'Извлечь факты заново' :
                         ({ pause: 'Пауза', resume: 'Продолжить', cancel: 'Отменить', retry: 'Повторить' } as Record<string, string>)[action]}

@@ -22,4 +22,12 @@ describe('jobStatus', () => {
     expect(availableJobActions('paused_provider', 'attempt_budget_exhausted')).toEqual(['cancel', 'retry']);
     expect(availableJobActions('succeeded')).toEqual(['retry']);
   });
+
+  it('keeps continuation available without offering a second protected run', () => {
+    const routing = {scene_pipeline: 'local-preflight-v1'};
+    expect(availableJobActions('paused_provider', null, 'review', routing)).toEqual(['resume', 'cancel']);
+    expect(availableJobActions('unknown_remote_outcome', null, 'review', routing)).toEqual([]);
+    expect(availableJobActions('succeeded', null, 'review', {review_reuse: {}})).toEqual([]);
+    expect(availableJobActions('paused_review', null, 'review', {batch_draft: {}})).toEqual(['cancel']);
+  });
 });

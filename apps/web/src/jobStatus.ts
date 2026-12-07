@@ -27,13 +27,14 @@ export function jobStatus(status: string): string {
   return labels[status] ?? `Неизвестный статус (${status})`;
 }
 
-export function availableJobActions(status: string, error?: string | null, kind?: string): string[] {
+export function availableJobActions(status: string, error?: string | null, kind?: string, routing?: object): string[] {
   const canRetry = ['failed', 'cancelled', 'unknown_remote_outcome', 'paused_stale', 'paused_provider', 'succeeded'].includes(status)
     || (kind === 'review' && status === 'paused_review');
+  const protectedRun = routing && ['scene_pipeline', 'review_reuse', 'batch_draft'].some(marker => Object.hasOwn(routing, marker));
   return [
     ...(['queued', 'running', 'waiting_retry'].includes(status) ? ['pause'] : []),
     ...(['paused_user', 'paused_provider'].includes(status) && !['attempt_budget_exhausted', 'retry_after_unrepresentable'].includes(error || '') ? ['resume'] : []),
     ...(!['cancelled', 'cancel_requested', 'succeeded', 'failed', 'unknown_remote_outcome'].includes(status) ? ['cancel'] : []),
-    ...(canRetry ? ['retry'] : []),
+    ...(canRetry && !protectedRun ? ['retry'] : []),
   ];
 }
