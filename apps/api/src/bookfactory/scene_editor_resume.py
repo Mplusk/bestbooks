@@ -140,7 +140,7 @@ def original_candidate(db,run,*,active_fence=None):
         return False
 
 
-def next_candidate(db,run,*,active_fence=None,return_proof=False,provisional_scope=False,allow_result=False):
+def next_candidate(db,run,*,active_fence=None,return_proof=False,provisional_scope=False,allow_result=False,historical=False):
     """Prove the second editor's response; this alone permits no dispatch."""
     from . import scene_stage_evidence, scene_writer_provenance, specialist_source_guard
     from .portable_scene_stage import capture_editor_after_verifier
@@ -175,7 +175,7 @@ def next_candidate(db,run,*,active_fence=None,return_proof=False,provisional_sco
         previous=SimpleNamespace(**{key:getattr(run,key) for key in names},status='running',
                                  stage=run.stage-1,fence=previous_fence,steps=run.steps[:-1])
         evidence=scene_edit_provenance.valid_first_verifier_before_next_edit(
-            db,previous,active_fence=previous_fence,return_proof=True,provisional_scope=provisional_scope)
+            db,previous,active_fence=previous_fence,return_proof=True,provisional_scope=provisional_scope,historical=historical)
         if not isinstance(evidence,dict): return False
         group=[row for row in rows if row.fence==previous_fence]
         receipts=[row for row in group if row.kind=='receipt']
@@ -196,7 +196,7 @@ def next_candidate(db,run,*,active_fence=None,return_proof=False,provisional_sco
         return False
 
 
-def next_original_candidate(db,run,*,active_fence=None,return_proof=False,provisional_scope=False,allow_result=False):
+def next_original_candidate(db,run,*,active_fence=None,return_proof=False,provisional_scope=False,allow_result=False,historical=False):
     """Prove the second PENDING comparison before the original baseline."""
     from . import scene_stage_evidence, scene_writer_provenance, specialist_source_guard
     from .portable_scene_stage import capture_regression_after_next_editor
@@ -229,7 +229,7 @@ def next_original_candidate(db,run,*,active_fence=None,return_proof=False,provis
         names=('id','kind','project_id','scene_id','body_hash','error','source','routing')
         previous=SimpleNamespace(**{key:getattr(run,key) for key in names},status='running',
                                  stage=run.stage-1,fence=prior_fence,steps=run.steps[:-1])
-        proof=next_candidate(db,previous,active_fence=prior_fence,return_proof=True,provisional_scope=provisional_scope)
+        proof=next_candidate(db,previous,active_fence=prior_fence,return_proof=True,provisional_scope=provisional_scope,historical=historical)
         if not isinstance(proof,dict): return False
         group=[row for row in rows if row.fence==prior_fence]
         receipts=[row for row in group if row.kind=='receipt']

@@ -309,7 +309,38 @@ def valid_quality_predecessor(db,run,source,stage_index,fence,*,require_current,
         return False
 
 
-def valid_first_verifier_before_next_edit(db,run,*,return_proof=False,active_fence=None,provisional_scope=False,allow_result=False):
+def _historical_effects_current(db,run,extract,continuity,style,quality,verifier):
+    """Lock and compare persisted first-cycle effects when its head is historical."""
+    from .portable_story_event import FACT_FIELDS
+    effects=(extract,continuity,style,quality,verifier)
+    if any(not isinstance(row.data,dict) or not isinstance(row.data.get('record'),dict)
+           or sum(step==row.data['record'] for step in run.steps)!=1 for row in effects): return False
+    facts=extract.data.get('facts'); validations=[continuity.data.get('validation'),style.data.get('validation')]
+    if (not isinstance(facts,list) or any(not isinstance(x,dict) or not isinstance(x.get('id'),str) for x in facts)
+        or any(not isinstance(x,dict) or not isinstance(x.get('id'),str) for x in validations)): return False
+    ids=[x['id'] for x in facts]; report_ids=[x['id'] for x in validations]
+    if (len(set(ids))!=len(ids) or len(set(report_ids))!=len(report_ids)
+        or any(isinstance(item,literature.Fact) and item.id in ids
+               or isinstance(item,literature.Validation) and item.id in report_ids
+               for collection in (db.dirty,db.new,db.deleted) for item in collection)): return False
+    with db.no_autoflush:
+        locked=db.scalars(select(literature.Fact).where(literature.Fact.id.in_(ids)).order_by(literature.Fact.id)
+                          .with_for_update(skip_locked=True).execution_options(populate_existing=True)).all() if ids else []
+        reports=db.scalars(select(literature.Validation).where(literature.Validation.id.in_(report_ids)).order_by(literature.Validation.id)
+                           .with_for_update(skip_locked=True).execution_options(populate_existing=True)).all()
+    if len(locked)!=len(ids) or len(reports)!=len(report_ids): return False
+    actual_facts={item.id:item for item in locked}; actual_reports={item.id:item for item in reports}
+    for saved in facts:
+        item=actual_facts[saved['id']]
+        if any(getattr(item,key)!=saved.get(key) for key in FACT_FIELDS): return False
+    fields=('id','project_id','scene_id','revision_id','status','coverage','issues')
+    for saved in validations:
+        item=actual_reports[saved['id']]
+        if any(getattr(item,key)!=saved.get(key) for key in fields): return False
+    return True
+
+
+def valid_first_verifier_before_next_edit(db,run,*,return_proof=False,active_fence=None,provisional_scope=False,allow_result=False,historical=False):
     """Read-only proof of the first cycle's verifier, never a dispatch permit.
 
     This is the first building block for a later editor cycle. The caller must
@@ -339,7 +370,7 @@ def valid_first_verifier_before_next_edit(db,run,*,return_proof=False,active_fen
             or sequence[run.stage]!='editor' or sequence[run.stage-1]!='quality_verifier'
             or not isinstance(run.steps,list) or len(run.steps)!=run.stage): return False
         limit_fence=active_fence if active_fence is not None else run.fence+1
-        if not valid_quality_predecessor(db,run,run.source,run.stage,limit_fence,require_current=True,
+        if not valid_quality_predecessor(db,run,run.source,run.stage,limit_fence,require_current=not historical,
                                          provisional_scope=provisional_scope): return False
         from . import lqe_edits
         if (not lqe_edits.targets(run) or lqe_edits.repeated_reason(run) or lqe_edits.repair_limit_reason(run)
@@ -367,6 +398,7 @@ def valid_first_verifier_before_next_edit(db,run,*,return_proof=False,active_fen
             if len(found)!=1: return False
             groups_by_result.append(found[0])
         edit=edits[0]; extract,continuity,style,quality,verifier=groups_by_result
+        if historical and not _historical_effects_current(db,run,extract,continuity,style,quality,verifier): return False
         if not edit.fence<transition.fence<extract.fence<continuity.fence<style.fence<quality.fence<verifier.fence<=run.fence:
             return False
         record=verifier.data.get('record')
@@ -408,7 +440,7 @@ def valid_first_verifier_before_next_edit(db,run,*,return_proof=False,active_fen
         return False
 
 
-def valid_second_edit_transition(db,run):
+def valid_second_edit_transition(db,run,*,provisional_scope=False):
     """Prove an unpromoted second revision before its local preflight only."""
     from types import SimpleNamespace
     from . import jobs, scene_editor_resume, specialist_source_guard
@@ -436,7 +468,8 @@ def valid_second_edit_transition(db,run):
         names=('id','kind','project_id','scene_id','body_hash','error','routing')
         previous=SimpleNamespace(**{key:getattr(run,key) for key in names},status='running',
                                  source=old_source,stage=run.stage-1,fence=transition.fence,steps=run.steps[:-1])
-        proof=scene_editor_resume.next_original_candidate(db,previous,active_fence=transition.fence,return_proof=True)
+        proof=scene_editor_resume.next_original_candidate(db,previous,active_fence=transition.fence,return_proof=True,
+                                                           historical=provisional_scope)
         if not isinstance(proof,dict): return False
         before=proof['previous']['previous']; group=[row for row in rows if row.fence==transition.fence]
         result=[row for row in group if row.kind=='regression']
@@ -456,7 +489,8 @@ def valid_second_edit_transition(db,run):
         base=run.routing['provisional_base']
         if (not scene or not head or not original or not isinstance(original.intent,dict)
             or base!=original.intent.get('initial_source',{}).get('scene_revision_id')
-            or scene.revision_id!=base or head.draft_revision_id!=base
+            or scene.revision_id!=(revision.id if provisional_scope else base)
+            or head.draft_revision_id!=(revision.id if provisional_scope else base)
             or scene.accepted_revision_id!=head.accepted_revision_id
             or scene.accepted_revision_id!=transition.data.get('accepted_revision_id')): return False
         return jobs.scene_context(db,run.project_id,run.scene_id,revision_override=revision.id)==run.source
