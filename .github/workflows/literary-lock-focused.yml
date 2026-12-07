@@ -10,7 +10,7 @@ jobs:
     timeout-minutes: 8
     services:
       postgres:
-        image: pgvector/pgvector:0.8.2-pg17@sha256:feb68f4f15446397d8cac7f4fe4586de83160d1fc48b46283312d1a33966
+        image: pgvector/pgvector:0.8.2-pg17@sha256:feb68f4f15446397d8cac7f4fe48fe4586de83160d1fc48b46283312d1a33966
         env:
           POSTGRES_USER: bookfactory
           POSTGRES_PASSWORD: local-test-only
