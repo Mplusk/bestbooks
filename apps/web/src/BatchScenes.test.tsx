@@ -64,3 +64,31 @@ it('confirms pinned quality checks and retries only unconfirmed submissions with
   expect(keys[0]).not.toBe(keys[1]);
   expect(keys[1]).toBe(keys[2]);
 });
+
+it('offers explicit review cache modes, blocks instructions and keeps the mode and key on retry', async () => {
+  const fetch=vi.fn()
+    .mockResolvedValueOnce(Response.json({bindings:{extractor:{model:'e'},continuity_reviewer:{model:'c'},style_reviewer:{model:'s'}}}))
+    .mockRejectedValueOnce(new Error('Ответ потерян'))
+    .mockResolvedValueOnce(Response.json({id:'job-reused'}));
+  vi.stubGlobal('fetch',fetch);
+  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter>
+    <BatchScenes project="p" book="book" scenes={[{id:'a',title:'a',text:'текст',revision_id:'v1',status:'draft'}]} />
+  </MemoryRouter></QueryClientProvider>);
+  fireEvent.click(screen.getByText('Проверить несколько сцен'));
+  fireEvent.change(screen.getByLabelText('Повторное использование проверки'),{target:{value:'reuse_or_fresh'}});
+  expect(screen.getByText(/Проверка стиля может вызвать модель даже при совпадении/)).toBeTruthy();
+  fireEvent.click(screen.getByText('Выбрать все с текстом'));
+  fireEvent.change(screen.getByLabelText('Общие указания'),{target:{value:'ещё указания'}});
+  expect((screen.getByText('Проверить параметры (1)') as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText('Общие указания'),{target:{value:''}});
+  fireEvent.click(screen.getByText('Проверить параметры (1)'));
+  await screen.findByText(/до 3 вызовов при полной проверке/);
+  fireEvent.click(screen.getByText('Подтвердить и запустить'));
+  await screen.findByText('Ответ потерян');
+  fireEvent.click(screen.getByText('Повторить неподтверждённые'));
+  await screen.findByText(/job-reused/);
+  const posts=fetch.mock.calls.filter(([url])=>url==='/api/v1/jobs');
+  expect(posts).toHaveLength(2);
+  expect(JSON.parse(posts[0][1].body).review_cache).toBe('reuse_or_fresh');
+  expect(posts[0][1].headers.get('Idempotency-Key')).toBe(posts[1][1].headers.get('Idempotency-Key'));
+});

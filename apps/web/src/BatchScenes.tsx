@@ -5,7 +5,8 @@ import { api, json, type Routing, type Scene } from './api';
 import { specialistRoles } from './specialistRoles';
 
 type Item = Pick<Scene, 'id' | 'title' | 'revision_id' | 'text' | 'status'>;
-type Entry = { scene: Item; instructions: string; key: string; job?: string; error?: string };
+type CacheMode = '' | 'reuse_only' | 'reuse_or_fresh';
+type Entry = { scene: Item; instructions: string; key: string; cache: CacheMode; job?: string; error?: string };
 const reviewRoles: Record<string, string> = {
   extractor: 'Извлечение фактов',
   continuity_reviewer: 'Канон',
@@ -16,6 +17,7 @@ export function BatchScenes({ project, book, scenes }: { project: string; book: 
   const client = useQueryClient();
   const [kind, setKind] = useState('review');
   const [common, setCommon] = useState('');
+  const [cache, setCache] = useState<CacheMode>('');
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [selected, select] = useState<string[]>([]);
   const [batch, setBatch] = useState<Entry[]>([]);
@@ -25,6 +27,7 @@ export function BatchScenes({ project, book, scenes }: { project: string; book: 
   const chosen = available.filter((s) => selected.includes(s.id));
   const instructions = (id: string) => [common.trim(), notes[id]?.trim()].filter(Boolean).join('\n\n');
   const tooLong = chosen.some((s) => instructions(s.id).length > 8000);
+  const cacheWithInstructions = kind === 'review' && !!cache && chosen.some((s) => !!instructions(s.id));
   const routing = useQuery({
     queryKey: ['routing-scope', project, book],
     queryFn: () =>
@@ -58,6 +61,7 @@ export function BatchScenes({ project, book, scenes }: { project: string; book: 
               expected_revision_id: row.scene.revision_id,
               kind,
               instructions: row.instructions,
+              ...(row.cache ? { review_cache: row.cache } : {}),
             }),
             headers: { 'Idempotency-Key': row.key },
           });
@@ -90,6 +94,15 @@ export function BatchScenes({ project, book, scenes }: { project: string; book: 
               <option value="quality">Литературное качество (LQE)</option>
             </select>
           </label>
+          {kind === 'review' && <label>
+            Повторное использование проверки
+            <select value={cache} onChange={(e) => setCache(e.target.value as CacheMode)}>
+              <option value="">Новая проверка</option>
+              <option value="reuse_only">Только подтверждённое совпадение</option>
+              <option value="reuse_or_fresh">Совпадение или новая проверка</option>
+            </select>
+          </label>}
+          {kind === 'review' && !!cache && <p>Совпадение проверяется по версии текста, настройкам и доказательствам. Для этого режима дополнительные указания должны быть пустыми. Проверка стиля может вызвать модель даже при совпадении.{cache === 'reuse_or_fresh' ? ' Если совпадения нет, разрешена полная новая проверка.' : ' Если совпадения нет, полная проверка не запускается.'}</p>}
           <label>
             Общие указания
             <textarea value={common} maxLength={8000} onChange={(e) => setCommon(e.target.value)} />
@@ -130,15 +143,17 @@ export function BatchScenes({ project, book, scenes }: { project: string; book: 
           {tooLong && (
             <p role="alert">Сократите указания до 8000 символов на сцену вместе с общим текстом.</p>
           )}
+          {cacheWithInstructions && <p role="alert">Уберите общие и индивидуальные указания или выберите новую проверку.</p>}
           <button
             type="button"
             className="button"
-            disabled={!chosen.length || tooLong}
+            disabled={!chosen.length || tooLong || cacheWithInstructions}
             onClick={() =>
               setBatch(
                 chosen.map((scene) => ({
                   scene,
                   instructions: instructions(scene.id),
+                  cache: kind === 'review' ? cache : '',
                   key: crypto.randomUUID(),
                 })),
               )
@@ -150,6 +165,7 @@ export function BatchScenes({ project, book, scenes }: { project: string; book: 
       ) : (
         <>
           <h3>{kind === 'review' ? 'Факты, канон и стиль' : 'Литературное качество (LQE)'}</h3>
+          {batch[0]?.cache && <p>{batch[0].cache === 'reuse_only' ? 'Только подтверждённое совпадение; если его нет, полная проверка не запускается.' : 'При отсутствии совпадения разрешена новая проверка.'} Проверка стиля может вызвать модель.</p>}
           <p>
             Выбрано сцен — {batch.length}. Каждая получит отдельную задачу. Оставьте страницу открытой до
             окончания отправки.
@@ -169,11 +185,9 @@ export function BatchScenes({ project, book, scenes }: { project: string; book: 
                 ))}
               </ul>
               {kind === 'quality' && <p>Дополнительная независимая оценка: система выберет подходящую другую модель из назначений {verifierRoles.map((role) => bindings[role].model).join(', ') || 'нет доступных назначений'}. Сервер проверит независимость перед запуском.</p>}
-              <p>
-                Плановых вызовов ИИ — {(roles.length + (kind === 'quality' ? 1 : 0)) * remaining.length} для оставшихся сцен при текущих
-                назначениях. Повторы и резервные модели могут увеличить расходы. Стоимость зависит от тарифов
-                и числа токенов, точная сумма недоступна.
-              </p>
+              <p>{batch[0]?.cache
+                ? `Для оставшихся сцен — до ${roles.length * remaining.length} вызовов при полной проверке. При совпадении извлечение и проверка канона не повторяются, но стиль может вызвать модель. Повторы могут увеличить расходы.`
+                : `Плановых вызовов ИИ — ${(roles.length + (kind === 'quality' ? 1 : 0)) * remaining.length} для оставшихся сцен при текущих назначениях. Повторы и резервные модели могут увеличить расходы. Стоимость зависит от тарифов и числа токенов, точная сумма недоступна.`}</p>
             </>
           )}
           <ol aria-live="polite">
