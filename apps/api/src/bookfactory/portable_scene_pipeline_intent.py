@@ -32,4 +32,9 @@ def verify(bundle,project_id,revision):
         or revision.sha256 != literature.digest(revision.text) or not isinstance(bundle['run_status'],str)
         or (bundle['run_error'] is not None and not isinstance(bundle['run_error'],str))):
         raise ValueError('История конвейера не соответствует источнику')
+    graph=value.get('execution_graph')
+    if graph is not None:
+        from . import scene_execution_dag
+        if not isinstance(graph,dict) or not scene_execution_dag.valid_frozen_graph(graph,graph.get('kind'),routing):
+            raise ValueError('История содержит неизвестный граф конвейера')
     return True

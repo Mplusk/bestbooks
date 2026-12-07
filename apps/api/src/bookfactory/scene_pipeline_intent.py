@@ -142,6 +142,13 @@ def attach(db: Session, run):
            'body_hash':run.body_hash,'initial_source':copy.deepcopy(run.source),
            'initial_routing':copy.deepcopy(run.routing), 'source_hash':literature.manifest_hash(run.source),
            'routing_hash':literature.manifest_hash(run.routing)}
+    # Pin a known initial graph. Legacy/special editor-only runs retain their
+    # existing guards; do not silently invent dependencies for them.
+    from . import scene_execution_dag
+    try:
+        value['execution_graph'] = scene_execution_dag.compile_graph(run.kind,run.routing)
+    except ValueError:
+        pass
     check_sensitive(value)
     db.add(ScenePipelineIntent(project_id=run.project_id,run_id=run.id,intent=value,
                                intent_hash=literature.manifest_hash(value)))
@@ -165,6 +172,10 @@ def valid(db: Session, run, intent=None):
             or any(initial.get(key) != run.routing.get(key) for key in ('bindings','configuration','preset','sources','software_version','local_checkpoint_method'))
             or not non_google_routes(run.routing)):
             return False
+        graph=value.get('execution_graph')
+        if graph is not None:
+            from . import scene_execution_dag
+            if not scene_execution_dag.valid_frozen_graph(graph,run.kind,initial): return False
         return True
     except (ValueError,TypeError,KeyError,AttributeError):
         return False
