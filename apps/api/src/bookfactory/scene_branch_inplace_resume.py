@@ -7,24 +7,37 @@ import copy
 import json
 from sqlalchemy import select
 from fastapi import HTTPException
-from . import literature, scene_pipeline_intent
+from . import literature, lqe_specialists, scene_pipeline_intent
 
 SEQUENCE = ['writer', 'scene_local_preflight', 'extractor', 'continuity_reviewer',
             'style_reviewer', 'quality', 'quality_verifier']
 
 
+def specialist_sequence(route):
+    bindings = route.get('bindings')
+    if not isinstance(bindings, dict) or not route.get('specialists') or route.get('batch_draft'):
+        return None
+    passes = lqe_specialists.passes(bindings)
+    sequence = [*SEQUENCE[:-2], *passes, *SEQUENCE[-2:]]
+    if passes and lqe_specialists.terminal(bindings) == 'literary_critic' and route.get('sequence') == sequence:
+        return sequence
+    return None
+
+
 def current_evidence(db, run, *, reconstruct=True):
     from . import (jobs, providers, scene_branch_contract, scene_pipeline_preflight,
                    scene_review_provenance, scene_stage_evidence, scene_writer_provenance,
-                   specialist_source_guard, inplace_resume, writer_resume)
+                   scene_branch_specialist_provenance, specialist_source_guard, inplace_resume, writer_resume)
     from .campaigns import Campaign
     try:
         route=run.routing
+        expert_sequence = specialist_sequence(route) if isinstance(route, dict) else None
+        sequence = expert_sequence or SEQUENCE
         if (not isinstance(run.source,dict) or not run.source.get('branch_id')
-            or not isinstance(route,dict) or route.get('sequence')!=SEQUENCE
-            or run.kind!='write' or type(run.stage) is not int or run.stage not in range(1,7)
+            or not isinstance(route,dict) or route.get('sequence')!=sequence
+            or run.kind!='write' or type(run.stage) is not int or not 1<=run.stage<len(sequence)
             or not isinstance(run.steps,list) or len(run.steps)!=run.stage or run.error is not None
-            or any(not isinstance(step,dict) or step.get('role')!=SEQUENCE[i]
+            or any(not isinstance(step,dict) or step.get('role')!=sequence[i]
                    or step.get('stage_index')!=i or step.get('status')!='succeeded'
                    or step.get('error') is not None for i,step in enumerate(run.steps))
             or db.scalar(select(Campaign.id).where(Campaign.job_id==run.id).limit(1))
@@ -49,6 +62,21 @@ def current_evidence(db, run, *, reconstruct=True):
             db,run,run.source,run.stage,run.fence+1,require_current=True): return False
         if run.stage>=4 and not scene_review_provenance.valid_continuity_predecessor(
             db,run,run.source,run.stage,run.fence+1,require_current=True): return False
+        if expert_sequence:
+            if not scene_branch_specialist_provenance.route_supported(db, run):
+                return False
+            if run.stage >= 5 and not scene_branch_specialist_provenance.valid_predecessors(
+                db, run, run.fence + 1, require_current=True):
+                return False
+            starts = db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+                scene_stage_evidence.SceneStageEvidence.run_id == run.id,
+                scene_stage_evidence.SceneStageEvidence.kind == 'start')).all()
+            if any(not isinstance(row.data, dict) or type(row.data.get('stage_index')) is not int
+                   or row.data['stage_index'] >= run.stage for row in starts):
+                return False
+            # Preserve the original writer route. Reconstructing as a new run
+            # from an existing draft would omit the writer and its evidence.
+            return bool(providers.try_lock_model_configuration(db) and inplace_resume._routing_current(db, run))
         if run.stage>=5 and not scene_review_provenance.valid_style_predecessor(
             db,run,run.source,run.stage,run.fence+1,require_current=True): return False
         if run.stage>=6 and not scene_review_provenance.valid_quality_predecessor(

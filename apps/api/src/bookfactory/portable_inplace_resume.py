@@ -41,11 +41,14 @@ def shape(value,project_id):
         raise ValueError('Снимок продолжения повреждён')
     sequence=s['routing'].get('sequence')
     writer=sequence==['writer','scene_local_preflight','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'] and value['stage']<=6
+    from .scene_branch_inplace_resume import specialist_sequence
+    expert_sequence=specialist_sequence(s['routing'])
+    expert_writer=bool(s['source'].get('branch_id') and expert_sequence and value['stage']<len(expert_sequence))
     initial=sequence==['scene_local_preflight','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'] and value['stage']<=5
     from .scene_edit_resume import SEQUENCE as EDIT_SEQUENCE
     edited=sequence==EDIT_SEQUENCE and value['stage']>=8
     pending_editor=sequence==EDIT_SEQUENCE[:8] and value['stage']==7
-    if (not isinstance(sequence,list) or not (writer or initial or edited or pending_editor)
+    if (not isinstance(sequence,list) or not (writer or expert_writer or initial or edited or pending_editor)
         or len(s['steps'])!=value['stage'] or any(not isinstance(step,dict) or step.get('role')!=sequence[i]
             or step.get('stage_index')!=i or step.get('status')!='succeeded' or step.get('error') is not None
             for i,step in enumerate(s['steps']))):
@@ -188,11 +191,32 @@ def verify(value,project_id,revisions,history):
                     and h.data['archived_scene_preflight'].get('run_id')==run_id]
         if sum(item.get('record')==s['steps'][1] for item in preflights)!=1:
             raise ValueError('Не найдена локальная проверка продолжения')
-    for index,kind in ((2,'extract_result'),(3,'review_result'),(4,'review_result'),(5,'quality_result')):
+    from .scene_branch_inplace_resume import specialist_sequence
+    sequence=specialist_sequence(s['routing'])
+    prior_results = [(2,'extract_result'),(3,'review_result'),(4,'review_result')]
+    if sequence:
+        prior_results.extend((i, 'special_result') for i in range(5, len(sequence) - 2))
+        prior_results.append((len(sequence) - 2, 'quality_result'))
+        for start in entries('start'):
+            data = start.get('data', {})
+            index = data.get('stage_index')
+            fence = start.get('fence')
+            if (type(index) is not int or type(fence) is not int
+                or (index >= stage and fence <= value['fence'])):
+                raise ValueError('Специалист запускался до решения о продолжении')
+    else:
+        prior_results.append((5, 'quality_result'))
+    for index,kind in prior_results:
         if stage>index:
-            matches=[entry.get('data',{}).get('record') for entry in entries(kind)]
-            if sum(item==s['steps'][index] for item in matches)!=1:
+            matches=[entry for entry in entries(kind) if entry.get('data',{}).get('record')==s['steps'][index]]
+            if len(matches)!=1:
                 raise ValueError('Не найден выполненный этап продолжения')
+            if sequence:
+                fence=matches[0].get('fence')
+                starts=[entry['data'] for entry in entries('start') if entry.get('fence')==fence]
+                if (type(fence) is not int or fence>value['fence'] or len(starts)!=1
+                    or starts[0].get('predecessor_snapshot')!=s['steps'][:index]):
+                    raise ValueError('Этап специалиста не связан с префиксом продолжения')
     runs=[h.data for h in history if h.kind=='run' and h.data.get('origin_ref')==run_id]
     if len(runs)!=1 or not isinstance(runs[0].get('steps'),list): raise ValueError('Не найдена история запуска')
     brief=[{key:step.get(key) for key in ('role','status','target_revision_id')} for step in s['steps']]

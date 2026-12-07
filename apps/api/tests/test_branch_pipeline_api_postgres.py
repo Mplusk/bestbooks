@@ -523,7 +523,21 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             with factory.begin() as db: style_confirmation_apply.apply(db, confirmations[0])
         monkeypatch.setattr(portable_scene_stage, 'verify_style_after_writer', lambda *_a, **_kw: True)
         with factory.begin() as db: style_confirmation_apply.apply(db, confirmations[0])
+        from bookfactory import scene_resume
+        monkeypatch.setattr(scene_resume, 'ENABLED', True)
         for expected_stage, expected_role in ((6, 'plot_expert'), (7, 'quality'), (8, 'quality_verifier')):
+            stage = expected_stage - 1
+            assert client.post(P + f'/jobs/{run_id}/pause').status_code == 200
+            preview = client.get(P + f'/jobs/{run_id}/resume-here')
+            assert preview.json()['available'] and preview.json()['stage_index'] == stage, preview.text
+            headers = {'Idempotency-Key': f'continue-specialist-{stage}'}
+            wrong = client.post(P + f'/jobs/{run_id}/resume-here/{stage + 1}', headers=headers)
+            assert wrong.status_code == 409, wrong.text
+            before = len(calls)
+            for attempt in range(2):
+                result = client.post(P + f'/jobs/{run_id}/resume-here/{stage}', headers=headers)
+                assert result.status_code == 202 and result.json()['id'] == run_id, (attempt, result.text)
+            assert len(calls) == before
             jobs.execute.run(run_id)
             with factory() as db:
                 current = db.get(jobs.Run, run_id)
