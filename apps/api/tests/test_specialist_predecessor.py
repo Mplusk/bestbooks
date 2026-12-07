@@ -163,12 +163,22 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
     # Test-only direct SQL simulates missing evidence in a disposable SQLite
     # database. The predicate must fail closed even if history is tampered.
     from sqlalchemy import delete
-    with factory() as db:
-        run=db.get(jobs.Run,run_id)
-        db.execute(delete(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
-                   proof.SceneStageEvidence.kind=='special_result'))
-        assert not specialist.valid_predecessors(db,run,run.fence+1,require_current=True)
-        db.rollback()
+    if guarded_pg:
+        # Migration forbids direct tampering; the exported archive is tested
+        # separately above without disabling this production protection.
+        from sqlalchemy.exc import DBAPIError
+        with factory() as db:
+            with pytest.raises(DBAPIError):
+                db.execute(delete(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                           proof.SceneStageEvidence.kind=='special_result'))
+            db.rollback()
+    else:
+        with factory() as db:
+            run=db.get(jobs.Run,run_id)
+            db.execute(delete(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                       proof.SceneStageEvidence.kind=='special_result'))
+            assert not specialist.valid_predecessors(db,run,run.fence+1,require_current=True)
+            db.rollback()
     with factory.begin() as db:
         run=db.get(jobs.Run,run_id); report_id=run.steps[2]['validation_id']
         db.get(literature.Validation,report_id).coverage={'tampered':True}

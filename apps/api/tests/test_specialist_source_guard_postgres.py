@@ -143,6 +143,10 @@ def test_migration_guard_readiness_detects_missing_trigger(postgres,monkeypatch)
         for table in sorted(GUARD_TABLES):
             nested=db.begin_nested()
             try:
+                # PostgreSQL orders triggers by name. Temporarily remove the
+                # two preceding source guards so this test reaches 0079.
+                db.connection().exec_driver_sql(f'ALTER TABLE {quote(schema)}.{quote(table)} DISABLE TRIGGER {quote("batch_source_guard_"+table)}')
+                db.connection().exec_driver_sql(f'ALTER TABLE {quote(schema)}.{quote(table)} DISABLE TRIGGER {quote("semantic_source_guard_"+table)}')
                 db.connection().exec_driver_sql(f"INSERT INTO {quote(schema)}.{quote(table)} "
                     f"SELECT (jsonb_populate_record(NULL::{quote(schema)}.{quote(table)}, '{{}}'::jsonb)).*")
             except sa.exc.DBAPIError as exc:

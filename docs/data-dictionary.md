@@ -87,6 +87,8 @@ erDiagram
     scene_stage_evidence
     semantic_pair_releases
     semantic_pair_tasks
+    specialist_source_fence_releases
+    specialist_source_fences
     stage_attempt_dispatches
     stage_attempt_plans
     stage_checkpoints
@@ -311,6 +313,9 @@ erDiagram
     semantic_pair_tasks ||--o{ semantic_pair_releases : "task_id"
     literature_projects ||--o{ semantic_pair_tasks : "project_id"
     literature_scenes ||--o{ semantic_pair_tasks : "scene_id"
+    specialist_source_fences ||--o{ specialist_source_fence_releases : "fence_id"
+    literature_projects ||--o{ specialist_source_fences : "project_id"
+    editorial_runs ||--o{ specialist_source_fences : "run_id"
     stage_attempt_plans ||--o{ stage_attempt_dispatches : "plan_id"
     literature_projects ||--o{ stage_attempt_dispatches : "project_id"
     editorial_runs ||--o{ stage_attempt_dispatches : "run_id"
@@ -1432,6 +1437,26 @@ erDiagram
 | `due` | INTEGER | нет | — |
 | `lease` | INTEGER | нет | — |
 | `fence` | INTEGER | нет | — |
+
+## specialist_source_fence_releases
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `fence_id` | VARCHAR(36) | нет | specialist_source_fences.id |
+| `attestation` | VARCHAR(2000) | нет | — |
+
+## specialist_source_fences
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `fence` | INTEGER | нет | — |
+| `wire_id` | VARCHAR(36) | нет | — |
+| `wire_hash` | VARCHAR(64) | нет | — |
+| `status` | VARCHAR(32) | нет | — |
 
 ## stage_attempt_dispatches
 

@@ -3484,7 +3484,10 @@ def execute(id):
                 preview.flush()
         error = None
     except Exception as exc:
-        error = normalize_error(exc)
+        # This exception is raised only by the recorded wire callback, before
+        # supported adapters make any provider request. No ambiguous delivery
+        # exists when the local adapted-input budget rejects the request.
+        error = 'context_overflow_required' if isinstance(exc,SemanticPreflightNotSent) else normalize_error(exc)
         retry_delay_seconds = exc.delay if isinstance(exc, DeferredRetry) else None
         record = dict(
             role=role,

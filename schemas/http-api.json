@@ -5601,6 +5601,94 @@
         ]
       }
     },
+    "/api/v1/jobs/{id}/specialist-source-recovery": {
+      "get": {
+        "operationId": "specialist_source_recovery_api_v1_jobs__id__specialist_source_recovery_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Specialist Source Recovery",
+        "tags": [
+          "Редакционные задания"
+        ]
+      },
+      "post": {
+        "operationId": "specialist_source_attestation_api_v1_jobs__id__specialist_source_recovery_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchWriterAttestation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Specialist Source Attestation",
+        "tags": [
+          "Редакционные задания"
+        ]
+      }
+    },
     "/api/v1/jobs/{id}/{action}": {
       "post": {
         "operationId": "action_api_v1_jobs__id___action__post",
