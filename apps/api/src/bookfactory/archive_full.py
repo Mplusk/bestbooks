@@ -447,7 +447,7 @@ def values(obj, names):
 def remap_refs(value, ids, field=""):
     # Text can itself look like a UUID; only fields that actually carry
     # references and snapshot dictionary keys are eligible for remapping.
-    if field in {"archived_literary_carry", "archived_scene_inplace_resume", "archived_scene_resume_intent", "archived_story_event_bundle", "archived_fact_state_bundle", "archived_auto_fact_state_origin", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_batch_disclosure", "archived_scene_preflight", "archived_scene_pipeline_intent", "archived_scene_stage_evidence", "archived_chapter_audit_evidence", "archived_review_reuse_chain_intent"}:
+    if field in {"archived_literary_carry", "archived_scene_inplace_resume", "archived_lqe_resume_link", "archived_scene_resume_intent", "archived_story_event_bundle", "archived_fact_state_bundle", "archived_auto_fact_state_origin", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_batch_disclosure", "archived_scene_preflight", "archived_scene_pipeline_intent", "archived_scene_stage_evidence", "archived_chapter_audit_evidence", "archived_review_reuse_chain_intent"}:
         # Original run IDs and hashes are evidence, not local references.
         return value
     if isinstance(value, str):
@@ -1245,7 +1245,7 @@ def export_archive(
     try:
         history = [
             {"id": x.id, "kind": x.kind, "data": safe_data(x.kind, x.data,
-                include_history_payload or (include_evidence and x.kind in {"literary_carry", "scene_inplace_resume", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "chapter_audit_evidence", "semantic_guard", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"}))}
+                include_history_payload or (include_evidence and x.kind in {"literary_carry", "scene_inplace_resume", "lqe_resume_link", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "chapter_audit_evidence", "semantic_guard", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"}))}
             for x in db.scalars(
                 select(ArchiveHistory).where(ArchiveHistory.project_id == project_id)
             ).all()
@@ -1494,6 +1494,12 @@ def export_archive(
                  SceneStageEvidence.fence,SceneStageEvidence.kind)).all()
     pipeline_intents = db.scalars(select(ScenePipelineIntent).where(or_(ScenePipelineIntent.project_id == project_id,
         ScenePipelineIntent.run_id.in_(all_project_run_ids))).order_by(ScenePipelineIntent.id)).all()
+    from sqlalchemy import inspect
+    from .lqe_resume_link import LqeResumeLink
+    links=[]
+    if db.get_bind().dialect.name!='sqlite' or inspect(db.connection()).has_table(LqeResumeLink.__tablename__):
+        links=db.scalars(select(LqeResumeLink).where(or_(LqeResumeLink.project_id==project_id,
+            LqeResumeLink.origin_run_id.in_(all_project_run_ids),LqeResumeLink.run_id.in_(all_project_run_ids)))).all()
     local_ids = {row.run_id for row in pipeline_intents}
     if any(point.run_id not in local_ids for point in local_checkpoints):
         raise HTTPException(409,'Контрольная точка не связана с конвейером')
@@ -1518,6 +1524,9 @@ def export_archive(
                     matches = [row for row in pipeline_intents if row.run_id == run.id and row.project_id == project_id]
                     if len(matches) != 1:
                         raise ValueError('Не найдено намерение сценового конвейера')
+                    linked=[link for link in links if link.run_id==run.id]
+                    if bool(run.routing.get('lqe_resume_guard_method')) != (len(linked)==1):
+                        raise ValueError('Не найдена связь литературного продолжения')
                     intent = matches[0]
                     initial_revision = db.get(Revision,intent.intent.get('initial_source',{}).get('scene_revision_id')) if isinstance(intent.intent,dict) else None
                     history.append({'id':intent.id,'kind':'scene_pipeline_intent',
@@ -1616,6 +1625,14 @@ def export_archive(
                                         'data':{'archived_scene_stage_evidence':bundle}})
                     for step in run.steps:
                         if isinstance(step,dict) and step.get('role') == PREFLIGHT_ROLE:
+                            linked=[link for link in links if link.run_id==run.id]
+                            marked=run.routing.get('lqe_resume_guard_method') is not None
+                            if linked or marked:
+                                if (len(linked)!=1 or not marked or step.get('stage_index')!=0
+                                    or not isinstance(linked[0].snapshot,dict)
+                                    or linked[0].snapshot.get('prefix',[None])[0]!=step):
+                                    raise ValueError('Не найдена связь перенесённой локальной проверки')
+                                continue
                             revision = db.get(Revision,step.get('revision_id'))
                             points=[point for point in local_checkpoints if point.run_id==run.id
                                     and point.stage_index==step.get('stage_index')]
@@ -1653,6 +1670,15 @@ def export_archive(
                     'data':{'archived_scene_inplace_resume':capture_inplace(decision,run)}})
         except (ValueError,TypeError,KeyError,AttributeError) as exc:
             raise HTTPException(409,'Нельзя перенести историю продолжения без потерь') from exc
+    if (links or any(h['kind']=='lqe_resume_link' for h in history)) and not include_evidence:
+        raise HTTPException(409,'Для литературного продолжения нужен архив с доказательствами')
+    for link in links:
+        if link.project_id!=project_id or link.origin_run_id not in local_ids or link.run_id not in local_ids:
+            raise HTTPException(409,'Литературное продолжение относится к другому проекту')
+        history.append({'id':link.id,'kind':'lqe_resume_link','data':{'archived_lqe_resume_link':{
+            'id':link.id,'project_id':link.project_id,'scene_id':link.scene_id,
+            'origin_run_id':link.origin_run_id,'run_id':link.run_id,'target_stage':link.target_stage,
+            'snapshot':link.snapshot,'snapshot_hash':link.snapshot_hash}}})
     # Read run summaries after acquiring the evidence-related Run locks, so
     # summaries and captured provenance cannot describe different versions.
     try:
@@ -2056,7 +2082,7 @@ def export_archive(
             for x in historical_books
         ],
     )
-    if data.canon_fact_revision_links or data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"literary_carry", "scene_inplace_resume", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "chapter_audit_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("fact_states") or r.coverage.get("approved_decision_ids") for r in data.validations):
+    if data.canon_fact_revision_links or data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"literary_carry", "scene_inplace_resume", "lqe_resume_link", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "chapter_audit_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("fact_states") or r.coverage.get("approved_decision_ids") for r in data.validations):
         try:
             validate_archive(data, allow_original_canon=include_evidence)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -2690,6 +2716,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
         "batch_disclosure": {"archived_batch_disclosure"},
         "scene_preflight": {"archived_scene_preflight"},
         "scene_inplace_resume": {"archived_scene_inplace_resume"},
+        "lqe_resume_link": {"archived_lqe_resume_link"},
         "scene_pipeline_intent": {"archived_scene_pipeline_intent"},
         "scene_stage_evidence": {"archived_scene_stage_evidence"},
         "chapter_audit_evidence": {"archived_chapter_audit_evidence"},
@@ -2701,6 +2728,12 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
     for history in data.history:
         if history.kind not in allowed_history or set(history.data) - allowed_history[history.kind]:
             raise ValueError("Некорректная историческая запись")
+        if history.kind=='lqe_resume_link':
+            from .portable_lqe_resume import verify as verify_lqe_resume
+            bundle=history.data.get('archived_lqe_resume_link')
+            if not allow_original_canon or not isinstance(bundle,dict) or bundle.get('id')!=history.id:
+                raise ValueError('История литературного продолжения требует исходных ID')
+            verify_lqe_resume(bundle,data.source_project_id,revs,data.history)
         if history.kind=='scene_inplace_resume':
             from .portable_inplace_resume import verify as verify_inplace
             bundle=history.data.get('archived_scene_inplace_resume')
@@ -3141,6 +3174,12 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             revision = revs.get(snapshot.get('scene_revision_id')) if isinstance(snapshot,dict) else None
             if not revision: raise ValueError('Не найдена исходная ревизия конвейера')
             verify_pipeline_intent(bundle,data.source_project_id,revision)
+            route=bundle['intent'].get('initial_routing',{})
+            links=[h.data.get('archived_lqe_resume_link') for h in data.history
+                   if h.kind=='lqe_resume_link' and isinstance(h.data.get('archived_lqe_resume_link'),dict)
+                   and h.data['archived_lqe_resume_link'].get('run_id')==bundle['run_id']]
+            if bool(route.get('lqe_resume_guard_method')) != (len(links)==1):
+                raise ValueError('Не найдена история литературного продолжения')
             parents = [h.data for h in data.history if h.kind == 'run' and h.data.get('origin_ref') == bundle['run_id']]
             if len(parents) != 1 or parents[0].get('scene_id') != snapshot.get('scene_id') or parents[0].get('status') != bundle['run_status']:
                 raise ValueError('Не найден запуск конвейера')
