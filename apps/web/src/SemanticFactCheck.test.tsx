@@ -72,6 +72,15 @@ it('rejects assessment text that differs from the stored model response',async()
   expect(screen.queryByText('Подменённое объяснение')).toBeNull();
 });
 
+it('hides an old result when the displayed text changes',async()=>{
+  const fetcher=vi.fn(async (_url:string,init?:RequestInit)=>json(init?.method==='POST'?completed():availability));vi.stubGlobal('fetch',fetcher);
+  const view=render(<SemanticFactCheck {...props}/>);fireEvent.click(screen.getByText('Проверить смысл двумя моделями'));
+  fireEvent.click(await screen.findByRole('button',{name:'Запустить проверку'}));
+  expect(await screen.findByText('Обе модели подтвердили оценку')).toBeTruthy();
+  view.rerender(<SemanticFactCheck {...props} afterText="Другая версия текста."/>);
+  await waitFor(()=>expect(screen.queryByText('Обе модели подтвердили оценку')).toBeNull());
+});
+
 it('retries an uncertain delivery using the same key',async()=>{
   let posts=0;const fetcher=vi.fn(async (_url:string,init?:RequestInit)=>{
     if(init?.method!=='POST')return json(availability);if(++posts===1)throw new Error('lost');return json(queued);
