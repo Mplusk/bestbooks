@@ -82,3 +82,9 @@ def test_dynamic_edge_requires_completed_editor_with_pending_result():
     assert not scene_pipeline_intent.valid_stage_cursor(run,initial)
     run.steps[0]['regression']=None
     assert not scene_pipeline_intent.valid_stage_cursor(run,initial)
+
+
+def test_worker_rejects_cursor_past_last_node():
+    run=SimpleNamespace(routing={'sequence':['writer']},stage=1,
+                        steps=[{'stage_index':0,'role':'writer','status':'succeeded'}])
+    assert not scene_pipeline_intent.valid_stage_cursor(run)

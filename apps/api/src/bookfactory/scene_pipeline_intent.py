@@ -95,7 +95,7 @@ def valid_stage_cursor(run, initial_routing=None):
     """
     if not isinstance(run.routing,dict) or not isinstance(run.steps,list): return False
     seq=run.routing.get('sequence')
-    if not isinstance(seq,list) or type(run.stage) is not int or not 0<=run.stage<=len(seq): return False
+    if not isinstance(seq,list) or type(run.stage) is not int or not 0<=run.stage<len(seq): return False
     successes=[0]*len(seq)
     completed={}
     last=-1
