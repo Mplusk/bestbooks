@@ -3167,7 +3167,10 @@ def execute(id):
             if (r.stage==18 and isinstance(r.routing,dict)
                 and r.routing.get('sequence')==scene_edit_resume.NEXT_SEQUENCE):
                 validated_preflight_decision=decision
-            r.inplace_resume_fence=None
+            # A local stage may yield on a busy source without creating its
+            # checkpoint. Retain the decision for the next worker in that case.
+            if validated_preflight_decision is None:
+                r.inplace_resume_fence=None
         if isinstance(r.routing,dict) and 'batch_draft' in r.routing:
             from .batch_draft_guard import validate_completed_stages
             try: validate_completed_stages(r)
@@ -3497,6 +3500,8 @@ def execute(id):
             if role == ROLE:
                 if validated_preflight_decision is not None:
                     run_local(db,r,resume_decision=validated_preflight_decision)
+                    if r.stage != 18:
+                        r.inplace_resume_fence=None
                 else:
                     run_local(db,r)
                 return

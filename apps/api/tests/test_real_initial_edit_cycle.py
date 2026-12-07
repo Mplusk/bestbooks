@@ -379,10 +379,18 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                         with factory() as db: expected_head=db.get(literature.Scene,scene).revision_id
                         assert expected_head!=base
                 jobs.execute.run(run_id)
+                if case==146 and getattr(request.node,'bookfactory_busy_resume',False):
+                    with factory() as db:
+                        waiting=db.get(jobs.Run,run_id)
+                        assert waiting.status=='queued' and waiting.stage==18
+                        assert waiting.inplace_resume_fence==waiting.fence
+                    assert len(calls)==attempted
+                    jobs.execute.run(run_id)
                 with factory() as db:
                     run=db.get(jobs.Run,run_id)
                     head=db.get(literature.Scene,scene)
                     assert head.revision_id==expected_head and head.accepted_revision_id==accepted
+                    if case==146 and not case%2: assert run.inplace_resume_fence is None
                     after={row.id:(row.fence,row.kind,row.data_hash) for row in db.scalars(
                         select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id)).all()}
                     assert all(after.get(key)==value for key,value in before.items())
