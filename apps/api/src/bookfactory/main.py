@@ -147,6 +147,8 @@ for module in (
 ):
     app.include_router(module.router, prefix="/api/v1", dependencies=[Depends(auth.owner)])
 
+app.include_router(inplace_resume.read_router, prefix="/api/v1", dependencies=[Depends(auth.owner_readonly)])
+
 
 @app.exception_handler(RequestValidationError)
 async def validation_error(request: Request, exc: RequestValidationError):

@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import os
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy import ForeignKey, Integer, JSON, String, UniqueConstraint, event, select
@@ -11,6 +12,7 @@ from . import literature, scene_pipeline_intent
 from .db import Base, get_db
 
 router=APIRouter(tags=['scene resume'])
+read_router=APIRouter(tags=['scene resume'])
 METHOD='inplace-resume-v1'
 
 
@@ -47,7 +49,7 @@ def snapshot(run,key_hash):
     return value
 
 
-def current_evidence(db,run):
+def current_evidence(db,run,*,reconstruct=True):
     """Rebuild route and verify completed nodes; never issues provider calls."""
     from . import jobs, providers, scene_pipeline_preflight, scene_review_provenance, scene_stage_evidence, scene_writer_provenance
     try:
@@ -62,6 +64,7 @@ def current_evidence(db,run):
                 or jobs.current_run_source(db,run)!=run.source
                 or not scene_initial_provenance.valid(db,run,run.stage,run.fence+1,require_current=True)
                 or not providers.try_lock_model_configuration(db)): return False
+            if not reconstruct: return _routing_current(db,run)
             savepoint=db.begin_nested()
             try:
                 body=jobs.TaskInput(project_id=run.project_id,scene_id=run.scene_id,kind='write',
@@ -115,6 +118,7 @@ def current_evidence(db,run):
             if not scene_review_provenance.valid_quality_predecessor(
                 db,run,run.source,run.stage,run.fence+1,require_current=True): return False
         if not providers.try_lock_model_configuration(db): return False
+        if not reconstruct: return _routing_current(db,run)
         # Reconstruct the actual route with the ordinary start path in a
         # savepoint; it is rolled back and cannot enqueue or call a model.
         savepoint=db.begin_nested()
@@ -135,6 +139,49 @@ def current_evidence(db,run):
         return False
 
 
+def _routing_current(db,run):
+    """Conservative read-only preview; POST independently rebuilds the route."""
+    from . import jobs, providers, settings, semantic
+    from .capabilities import manual, smallest_limit
+    try:
+        routing=run.routing
+        scene=db.get(literature.Scene,run.scene_id)
+        if not scene or scene.project_id!=run.project_id: return False
+        profile=providers.effective(db,run.project_id,scene.book_id)
+        normalized=lambda value:json.loads(json.dumps(value,ensure_ascii=False,allow_nan=False))
+        if (routing.get('preset')!=profile.get('preset') or routing.get('sources')!=profile.get('sources')
+            or routing.get('configuration')!=normalized(settings.snapshot(db))
+            or routing.get('software_version')!=os.environ.get('APP_VERSION','development')
+            or routing.get('story_event_world_snapshot')!=normalized(semantic.world_snapshot(db,run.project_id))): return False
+        frozen=routing.get('bindings')
+        if not isinstance(frozen,dict): return False
+        def contains(saved,current):
+            if isinstance(current,dict):
+                return isinstance(saved,dict) and all(k in saved and contains(saved[k],v) for k,v in current.items())
+            if isinstance(current,list):
+                return isinstance(saved,list) and len(saved)==len(current) and all(contains(a,b) for a,b in zip(saved,current))
+            return saved==current
+        if any(role not in frozen or not contains(frozen[role],choice) for role,choice in profile['bindings'].items()): return False
+        for role,choice in frozen.items():
+            if not isinstance(choice,dict) or not isinstance(choice.get('fallbacks',[]),list): return False
+            for binding in (choice,*choice.get('fallbacks',[])):
+                conn,model,family=providers.get_binding(db,binding)
+                profile_row=manual(db,conn.id,model.model,family)
+                limits=profile_row.flags if profile_row else {}
+                expected={'provider':conn.provider,'family':family,'credential_generation':conn.generation,
+                    'resolved_model':(model.probes or {}).get('resolved/'+family),
+                    'input_limit':limits.get('input_limit',model.input_limit),'shared_window':limits.get('shared_window'),
+                    'capability_revision':profile_row.id if profile_row else None,
+                    'catalog_output_limit':smallest_limit(limits.get('output_limit'),model.output_limit)}
+                # Only routes enriched at job creation can be verified here.
+                if any(binding.get(k)!=v for k,v in expected.items()): return False
+                if role in {'writer','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}:
+                    providers.require_operation(conn,model,family,role,operation='stream' if role=='writer' else 'structured')
+        return True
+    except (HTTPException,ValueError,TypeError,KeyError,AttributeError):
+        return False
+
+
 def valid_decision(db,run,decision):
     try:
         if (not decision or decision.project_id!=run.project_id or decision.run_id!=run.id
@@ -145,6 +192,26 @@ def valid_decision(db,run,decision):
     except (ValueError,TypeError,KeyError,AttributeError,UnicodeEncodeError):
         return False
     return current_evidence(db,run)
+
+
+@read_router.get('/jobs/{run_id}/resume-here')
+def resume_availability(run_id: str,db=Depends(get_db)):
+    """Never creates a Run or sends a model request; POST rechecks atomically."""
+    from . import jobs, scene_resume
+    run=db.get(jobs.Run,run_id)
+    if not run: raise HTTPException(404,'Задание не найдено')
+    literature.project(db,run.project_id)
+    if not scene_resume.ENABLED:
+        code,reason='disabled','Продолжение отключено настройкой сервера'
+    elif run.status!='paused_user':
+        code,reason='not_paused','Продолжить можно только приостановленное пользователем задание'
+    elif type(run.stage) is not int or run.stage<1:
+        code,reason='unsupported_stage','Для этого этапа безопасное продолжение пока недоступно'
+    elif not current_evidence(db,run,reconstruct=False):
+        code,reason='unverified','Не подтверждены этапы, версия сцены или текущие настройки моделей'
+    else:
+        code,reason='ready','Этапы и текущие настройки подтверждены; перед запуском они будут проверены повторно'
+    return {'available':code=='ready','stage_index':run.stage,'reason_code':code,'reason':reason}
 
 
 @router.post('/jobs/{run_id}/resume-here/{stage_index}',status_code=202)
