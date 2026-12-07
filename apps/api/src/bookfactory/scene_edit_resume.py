@@ -10,6 +10,7 @@ from . import literature, scene_edit_provenance, scene_initial_provenance, scene
 
 INITIAL=list(scene_initial_provenance.SEQUENCE)
 SEQUENCE=[*INITIAL,'editor','regression_previous',*INITIAL]
+ORIGINAL_SEQUENCE=[*INITIAL,'editor','regression_previous','regression_original',*INITIAL]
 POSTEDIT_ROLES={'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
 
 
@@ -24,11 +25,13 @@ def valid_boundary(db, run, *, active_fence=None, reconstruct=False):
                 specialist_source_guard.SpecialistSourceFence.fence==active_fence))
             if guard is not None and (guard.project_id!=run.project_id or guard.status!='running'):
                 return False
+        sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
+        first=8 if sequence==SEQUENCE else 9 if sequence==ORIGINAL_SEQUENCE else None
         if (not scene_editor_resume.ENABLED or not isinstance(run.routing,dict)
             or run.routing.get('editor_regression_guard_method')!=scene_editor_resume.GUARD_METHOD
-            or not run.routing.get('provisional_base') or run.routing.get('sequence')!=SEQUENCE
-            or type(run.stage) is not int or not 9<=run.stage<=13
-            or SEQUENCE[run.stage] not in POSTEDIT_ROLES
+            or not run.routing.get('provisional_base') or first is None
+            or type(run.stage) is not int or not first+1<=run.stage<=first+5
+            or sequence[run.stage] not in POSTEDIT_ROLES
             or run.status not in ({'running','pause_requested'} if active_fence is not None else {'paused_user','queued'})
             or not valid(db,run,reconstruct=reconstruct,completing_fence_id=guard.id if guard else None)):
             return False
@@ -46,10 +49,12 @@ def valid_boundary(db, run, *, active_fence=None, reconstruct=False):
 def valid(db,run,*,reconstruct=True,completing_fence_id=None):
     from . import jobs, lqe_edits, providers
     try:
-        if (not scene_edit_provenance.ENABLED or run.kind!='write' or run.routing.get('sequence')!=SEQUENCE
-            or type(run.stage) is not int or not 8<=run.stage<=13 or run.error is not None
+        sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
+        first=8 if sequence==SEQUENCE else 9 if sequence==ORIGINAL_SEQUENCE else None
+        if (not scene_edit_provenance.ENABLED or run.kind!='write' or first is None
+            or type(run.stage) is not int or not first<=run.stage<=first+5 or run.error is not None
             or not isinstance(run.steps,list) or len(run.steps)!=run.stage
-            or any(not isinstance(s,dict) or s.get('role')!=SEQUENCE[i] or s.get('stage_index')!=i
+            or any(not isinstance(s,dict) or s.get('role')!=sequence[i] or s.get('stage_index')!=i
                    or s.get('status')!='succeeded' or s.get('error') is not None for i,s in enumerate(run.steps))): return False
         intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
         if not intent or not scene_pipeline_intent.valid(db,run,intent): return False
@@ -65,10 +70,10 @@ def valid(db,run,*,reconstruct=True,completing_fence_id=None):
         if len(transitions)!=1 or transitions[0].data.get('method')!='scene-editor-transition-candidate-v1': return False
         transition=transitions[0]
         if not scene_initial_provenance.valid(db,original,6,transition.fence,require_current=True): return False
-        if run.stage>=9:
+        if run.stage>=first+1:
             revision=db.get(literature.Revision,run.source.get('scene_revision_id'))
-            if not scene_pipeline_preflight.verify(run.steps[8],run.source,run.project_id,run.scene_id,8,revision): return False
-        if run.stage>=10:
+            if not scene_pipeline_preflight.verify(run.steps[first],run.source,run.project_id,run.scene_id,first,revision): return False
+        if run.stage>=first+2:
             extract=[r for r in rows if r.kind=='extract_result' and r.fence>transition.fence]
             if len(extract)!=1: return False
             facts=extract[0].data.get('facts')
@@ -86,16 +91,14 @@ def valid(db,run,*,reconstruct=True,completing_fence_id=None):
                 validations=db.scalars(select(literature.Validation).where(literature.Validation.id.in_(report_ids)).order_by(literature.Validation.id)
                     .with_for_update(skip_locked=True).execution_options(populate_existing=True)).all() if report_ids else []
             if len(locked)!=len(ids) or len(validations)!=len(report_ids): return False
-        # Each later verifier checks its entire prefix. Invoke only the
-        # strongest one, after locking the saved effects it will inspect.
+        # Each later verifier checks its entire prefix after saved effects are locked.
         check = {
-            10: scene_edit_provenance.valid_extraction_predecessor,
-            11: scene_edit_provenance.valid_continuity_predecessor,
-            12: scene_edit_provenance.valid_style_predecessor,
-            13: scene_edit_provenance.valid_quality_predecessor,
+            first+2: scene_edit_provenance.valid_extraction_predecessor,
+            first+3: scene_edit_provenance.valid_continuity_predecessor,
+            first+4: scene_edit_provenance.valid_style_predecessor,
+            first+5: scene_edit_provenance.valid_quality_predecessor,
         }.get(run.stage, scene_edit_provenance.valid_single_edit_history)
-        if not check(db, run, run.source, run.stage, run.fence + 1, require_current=True):
-            return False
+        if not check(db,run,run.source,run.stage,run.fence+1,require_current=True): return False
         if not providers.try_lock_model_configuration(db,completing_specialist_fence=completing_fence_id): return False
         if not reconstruct:
             from .inplace_resume import _routing_current

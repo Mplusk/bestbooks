@@ -59,6 +59,12 @@ def current_evidence(db,run,*,reconstruct=True):
             from . import scene_branch_inplace_resume
             return scene_branch_inplace_resume.current_evidence(db,run,reconstruct=reconstruct)
         sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
+        if (isinstance(run.routing,dict) and run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
+            and run.stage==8 and isinstance(sequence,list) and sequence[-1:] == ['regression_original']):
+            from . import scene_editor_resume, specialist_source_guard
+            return bool(scene_editor_resume.ORIGINAL_AVAILABLE and scene_editor_resume.ENABLED
+                        and specialist_source_guard.installed(db) and scene_editor_resume.original_candidate(db,run)
+                        and jobs.current_run_source(db,run)==run.source and _routing_current(db,run))
         if isinstance(run.routing,dict) and run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1' and run.stage==7:
             from . import scene_editor_resume, specialist_source_guard
             return bool(scene_editor_resume.ENABLED and specialist_source_guard.installed(db)
@@ -75,7 +81,8 @@ def current_evidence(db,run,*,reconstruct=True):
             from . import scene_edit_resume, scene_editor_resume
             if run.routing.get('editor_regression_guard_method')==scene_editor_resume.GUARD_METHOD:
                 if not scene_editor_resume.ENABLED: return False
-                if type(run.stage) is int and 9<=run.stage<=13:
+                if (type(run.stage) is int and isinstance(sequence,list) and 0<=run.stage<len(sequence)
+                    and sequence[run.stage] in scene_edit_resume.POSTEDIT_ROLES):
                     return scene_edit_resume.valid_boundary(db,run,reconstruct=reconstruct)
             return bool(scene_stage_evidence.ENABLED and scene_writer_provenance.ENABLED
                         and scene_edit_resume.valid(db,run,reconstruct=reconstruct))
