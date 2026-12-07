@@ -44,4 +44,4 @@ jobs:
         working-directory: apps/api
         run: |
           .venv/bin/python -c 'import psycopg; psycopg.connect("postgresql://bookfactory:local-test-only@localhost:5432/bookfactory", autocommit=True).execute("CREATE EXTENSION IF NOT EXISTS vector")'
-          timeout -s INT -k 10s 600s .venv/bin/python -m pytest -vv -s tests/test_scene_final_checkpoint.py tests/test_scene_pipeline_preflight.py::test_experimental_ledger_records_extraction_and_both_reviewers 'tests/test_real_initial_edit_cycle.py::test_real_existing_scene_reaches_postedit_review[13]'
+          timeout -s INT -k 10s 600s .venv/bin/python -m pytest -vv -s tests/test_scene_final_checkpoint.py tests/test_scene_pipeline_preflight.py::test_experimental_ledger_records_extraction_and_both_reviewers tests/test_scene_pipeline_preflight.py::test_worker_rolls_back_final_report_if_checkpoint_fails 'tests/test_real_initial_edit_cycle.py::test_real_existing_scene_reaches_postedit_review[13]'
