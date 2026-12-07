@@ -319,9 +319,9 @@ def test_v2_paused_origin_with_prior_attempt_is_not_transferred(trace_job,monkey
         assert not s.scalar(select(scene_resume.SceneResumeIntent.id))
 
 
-@pytest.mark.parametrize('failure',[None,'receipt','apply','style_receipt','style_apply','style_transport',
+@pytest.mark.parametrize('failure',[None,'auto_cache','auto_unknown','auto_unproven','auto_builder_mismatch','auto_changed_profile','receipt','apply','style_receipt','style_apply','style_transport',
                                    'deferred_final','deferred_final_save','deferred_final_config','deferred_final_tamper'])
-def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatch,v2_real_migrations,failure):
+def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatch,v2_real_migrations,failure,tmp_path):
     if not os.getenv('BOOKFACTORY_TEST_POSTGRES'): pytest.skip('Требуется PostgreSQL с защитой 0079')
     import io,json,zipfile
     import sqlalchemy as sa
@@ -438,6 +438,86 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
             assert proof and proof['record']['transport']=='test' and proof['stage_index']==2
             altered=copy.deepcopy(run.steps);altered[2]['output']['summary']='tampered';run.steps=altered
             assert review_v2_evidence.continuity(s,run) is None
+        if failure in {'auto_cache','auto_unknown','auto_unproven','auto_builder_mismatch','auto_changed_profile'}:
+            monkeypatch.setattr(scene_stage_evidence,'receipt_in_transaction',original_receipt)
+            # Fixture only: allow an isolated run to reach succeeded; all model receipts remain test.
+            def synthetic_final(db,project_id,scene_id,revision_id,source,steps,run):
+                coverage={'kind':'final_validation','not_run':[],'branch_id':source.get('branch_id'),
+                          'source_manifest_hash':literature.manifest_hash(source)}
+                report=literature.Validation(id=literature.uid(),project_id=project_id,scene_id=scene_id,
+                    revision_id=revision_id,status='PASS',coverage=coverage,issues=[])
+                db.add(report);db.flush();return literature.validation_json(report)
+            monkeypatch.setattr(literature,'final_validate',synthetic_final)
+            jobs.execute.run(new)
+            with factory.begin() as s:
+                current=s.get(jobs.Run,new)
+                assert current.status=='succeeded',(current.status,current.error)
+                assert all(step.get('transport') in (None,'local','test') for step in current.steps)
+                s.get(jobs.Run,old_id).status='cancelled'
+                scene=s.get(literature.Scene,current.scene_id)
+                body={'project_id':project,'scene_id':scene.id,'kind':'review',
+                      'expected_book_id':scene.book_id,'expected_revision_id':scene.revision_id,
+                      'scene_pipeline':'local-preflight-v1','review_cache':'reuse_only'}
+            previous_calls=len(calls)
+            if failure=='auto_unknown':
+                with factory.begin() as s:
+                    old=s.get(jobs.Run,new)
+                    s.add(jobs.Run(id=literature.uid(),project_id=project,scene_id=old.scene_id,
+                        kind='review',body_hash='f'*64,status='failed',error='other',stage=3,
+                        source=old.source,routing=old.routing,
+                        steps=[{'role':'style_reviewer','status':'unknown_remote_outcome'}]))
+            if failure=='auto_unproven':
+                monkeypatch.setattr(scene_writer_provenance,'provider_receipt',actual_provider_receipt)
+            if failure=='auto_builder_mismatch':
+                from bookfactory import stage_checkpoints
+                monkeypatch.setattr(stage_checkpoints,'review_request_contract_hash',lambda:'f'*64)
+            if failure=='auto_changed_profile':
+                with factory.begin() as s:
+                    s.get(providers.Connection,connection).generation+=1
+            with factory() as s:
+                before_run_ids=set(s.scalars(select(jobs.Run.id)))
+            from bookfactory import scene_resume as resume_module
+            original_helper=resume_module._resume_guarded_continuity
+            helper_calls=[]
+            def helper_trace(*args,**kwargs):
+                helper_calls.append('entered')
+                try: return original_helper(*args,**kwargs)
+                except Exception as exc:
+                    helper_calls.append(type(exc).__name__+': '+str(exc));raise
+            monkeypatch.setattr(resume_module,'_resume_guarded_continuity',helper_trace)
+            response=client.post(P+'/jobs',json=body,headers={'Idempotency-Key':'auto-guarded'})
+            if failure in {'auto_unknown','auto_unproven','auto_builder_mismatch','auto_changed_profile'}:
+                assert response.status_code==409,(response.text,helper_calls)
+                assert len(calls)==previous_calls
+                with factory() as s: assert set(s.scalars(select(jobs.Run.id)))==before_run_ids
+                return
+            assert response.status_code==202,(response.text,helper_calls)
+            assert helper_calls==['entered'],helper_calls
+            reused=response.json()['id']
+            assert len(calls)==previous_calls
+            repeat=client.post(P+'/jobs',json=body,headers={'Idempotency-Key':'auto-guarded'})
+            assert repeat.status_code==202 and repeat.json()['id']==reused
+            with factory() as s:
+                current=s.get(jobs.Run,reused); old=s.get(jobs.Run,new)
+                assert current.stage==3 and current.steps==old.steps[:3] and old.status=='succeeded'
+                link=s.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==reused))
+                assert link.intent['version']=='scene-resume-continuity-v1' and scene_resume.valid(s,current,link)
+            archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+            assert archive.status_code==200,archive.text
+            with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+                validate_archive(Archive.model_validate_json(zipped.read('project.json')),allow_original_canon=True)
+            from test_restore_original_ids import client_for,post_archive
+            restored,engine=client_for(tmp_path/'auto-guarded.db')
+            try:
+                restored_result=post_archive(restored,archive.content)
+                assert restored_result.status_code==201,restored_result.text
+                again=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                assert again.status_code==200,again.text
+            finally:
+                restored.close();engine.dispose()
+            jobs.execute.run(reused)
+            assert len(calls)==previous_calls+1 and calls[-1]=='reviewer2'
+            return
         assert client.post(P+f'/jobs/{new}/pause').status_code==200
         options=client.get(P+f'/jobs/{new}/resume-options').json()['options']
         assert options[3]['candidate'],options

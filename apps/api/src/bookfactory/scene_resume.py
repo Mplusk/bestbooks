@@ -369,6 +369,35 @@ def resume_options(run_id: str, db=Depends(get_db)):
                            'Другие этапы, редактирование и произвольное ветвление пока не поддерживаются.']}
 
 
+def _resume_guarded_continuity(db,origin,key,*,requested_data=None):
+    """Prepare a stage-3 continuation without committing the caller's transaction."""
+    from . import jobs, review_v2_evidence, specialist_source_guard, scene_stage_evidence, scene_pipeline_preflight as local
+    paused=origin.status=='paused_user'
+    if (not ENABLED or not _v2_review_route(origin.routing)
+        or origin.status not in {'succeeded','paused_user'} or origin.error is not None
+        or not scene_stage_evidence.ENABLED or not specialist_source_guard.installed(db)
+        or paused and not review_v2_evidence.paused_after_continuity(db,origin)):
+        raise ValueError('Продолжение после проверки канона недоступно')
+    body=requested_data or jobs.TaskInput(project_id=origin.project_id,scene_id=origin.scene_id,kind='review',
+                                           instructions=origin.instructions,scene_pipeline='local-preflight-v1')
+    if (body.project_id!=origin.project_id or body.scene_id!=origin.scene_id or body.kind!='review'
+        or body.instructions!=origin.instructions or body.scene_pipeline!='local-preflight-v1' or body.branch_id is not None):
+        raise ValueError('Запрос продолжения не соответствует источнику')
+    current=jobs.start(db,body,key=key,retry_of=origin.id,commit=False)
+    current.routing=json.loads(json.dumps(current.routing,ensure_ascii=False,allow_nan=False))
+    if not _v2_preflight_valid(db,origin) or current.source!=origin.source:
+        raise ValueError('Не подтверждён preflight')
+    local.checkpoint(db,current,origin.steps[0])
+    current.steps=copy.deepcopy(origin.steps[:3]); current.stage=3
+    intent=review_v2_evidence.continuity_link(db,origin,current,key,was_paused=paused)
+    db.add(SceneResumeIntent(project_id=current.project_id,run_id=current.id,origin_run_id=origin.id,
+        target_stage=3,intent=intent,intent_hash=literature.manifest_hash(intent)))
+    if paused:
+        origin.status,origin.error,origin.due,origin.lease='cancelled',None,0,0
+        jobs.log(db,origin)
+    db.flush()
+    return current
+
 @router.post('/jobs/{run_id}/resume-from/{stage_index}',status_code=202)
 def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_length=1,max_length=128), db=Depends(get_db)):
     """Resume review at indices 0..3; unsupported stages fail closed."""
@@ -511,28 +540,8 @@ def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_leng
         db.commit()
         return jobs.show(current,True)
     if _v2_review_route(origin.routing) and stage_index==3:
-        from . import review_v2_evidence, specialist_source_guard, scene_stage_evidence, scene_pipeline_preflight as local
-        paused=origin.status=='paused_user'
-        if (origin.status not in {'succeeded','paused_user'} or origin.error is not None
-            or not scene_stage_evidence.ENABLED or not specialist_source_guard.installed(db)
-            or paused and not review_v2_evidence.paused_after_continuity(db,origin)):
-            raise HTTPException(409,'Продолжение после проверки канона недоступно')
-        body=jobs.TaskInput(project_id=origin.project_id,scene_id=origin.scene_id,kind='review',
-                            instructions=origin.instructions,scene_pipeline='local-preflight-v1')
         try:
-            current=jobs.start(db,body,key=idempotency_key,retry_of=origin.id,commit=False)
-            current.routing=json.loads(json.dumps(current.routing,ensure_ascii=False,allow_nan=False))
-            if not _v2_preflight_valid(db,origin) or current.source!=origin.source:
-                raise ValueError('Не подтверждён preflight')
-            local.checkpoint(db,current,origin.steps[0])
-            current.steps=copy.deepcopy(origin.steps[:3]);current.stage=3
-            intent=review_v2_evidence.continuity_link(db,origin,current,idempotency_key,was_paused=paused)
-            db.add(SceneResumeIntent(project_id=current.project_id,run_id=current.id,origin_run_id=origin.id,
-                target_stage=3,intent=intent,intent_hash=literature.manifest_hash(intent)))
-            if paused:
-                origin.status,origin.error,origin.due,origin.lease='cancelled',None,0,0
-                jobs.log(db,origin)
-            db.flush()
+            current=_resume_guarded_continuity(db,origin,idempotency_key)
         except (ValueError,TypeError,KeyError,AttributeError,HTTPException) as exc:
             db.rollback()
             raise HTTPException(409,'Не подтверждена проверка канона') from exc

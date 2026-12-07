@@ -1,6 +1,6 @@
 """Opt-in matching review reuse, before any new extraction or model call.
 
-Only legacy main-branch review with explicit book/revision pins is supported.
+Only main-branch review with explicit book/revision pins is supported.
 All candidate execution and fresh Validation materialization remain in the
 existing review reuse protocol; no checkpoint output is applied here.
 """
@@ -86,17 +86,30 @@ def queue_auto_review(db, data, key):
         or not data.expected_revision_id or data.branch_id is not None or data.instructions
         or data.comparison is not None or data.routing_override is not None
         or data.reuse_extraction_run_id is not None or data.reuse_expected_revision_id is not None
-        or data.scene_pipeline is not None or data.review_cache not in {'reuse_only','reuse_or_fresh'}):
+        or data.scene_pipeline not in (None,'local-preflight-v1') or data.review_cache not in {'reuse_only','reuse_or_fresh'}):
         raise HTTPException(422,'Автопоиск доступен для проверки основной ветки с книгой, версией и ключом запроса')
     body_hash=hashlib.sha256(data.model_dump_json(exclude_none=True).encode()).hexdigest()
     literature.project(db,data.project_id,writable=True)
     existing=db.scalar(select(jobs.Run).where(jobs.Run.project_id==data.project_id,jobs.Run.request_key==key))
     if existing is not None:
         marker=existing.routing.get('review_reuse') if isinstance(existing.routing,dict) else None
+        guarded=bool(data.scene_pipeline)
+        link_ok=False
+        if guarded and existing.retry_of:
+            from . import scene_resume
+            row=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==existing.id))
+            value=row.intent if row and isinstance(row.intent,dict) else {}
+            link_ok=bool(row and row.project_id==data.project_id and value.get('scene_id')==data.scene_id
+                and row.origin_run_id==existing.retry_of and row.target_stage==3
+                and value.get('version')=='scene-resume-continuity-v1' and value.get('run_id')==existing.id
+                and value.get('project_id')==data.project_id and value.get('origin_run_id')==existing.retry_of
+                and value.get('target_stage')==3 and value.get('body_hash')==body_hash
+                and value.get('key_hash')==hashlib.sha256(key.encode()).hexdigest()
+                and literature.manifest_hash(value)==row.intent_hash)
         if (existing.body_hash!=body_hash or existing.scene_id!=data.scene_id or existing.kind!='review'
-            or (marker is not None and (not existing.retry_of
+            or (marker is not None and (guarded or not existing.retry_of
                 or not review_reuse.valid_existing_lookup(db,existing,existing.retry_of,1)))
-            or (marker is None and existing.retry_of is not None)):
+            or (marker is None and existing.retry_of is not None and not link_ok)):
             raise HTTPException(409,'Ключ запроса уже связан с другой задачей')
         return jobs.show(existing,True)
     scene=literature.scene(db,data.project_id,data.scene_id)
@@ -119,7 +132,48 @@ def queue_auto_review(db, data, key):
     # hidden unknown in that review history must not be redelivered indirectly.
     if unsafe:
         raise HTTPException(409,'В истории проверки есть неизвестный исход или исчерпанный лимит попыток')
-    if review_reuse.REVIEW_REUSE_ENABLED and stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE:
+    if data.scene_pipeline:
+        from . import scene_resume, review_v2_evidence
+        if scene_resume.ENABLED:
+            for origin in relevant:
+                if (origin.kind!='review' or origin.status!='succeeded' or origin.error is not None
+                    or origin.instructions or not scene_resume._v2_review_route(origin.routing)):
+                    continue
+                try:
+                    with db.begin_nested():
+                        proof=review_v2_evidence.continuity(db,origin)
+                        output=proof['record'].get('output') if proof else None
+                        if (not isinstance(output,dict) or output.get('findings')!=[]
+                            or output.get('plan_compliance',{}).get('status')!='PASS'
+                            or output.get('extraction_coverage',{}).get('status')!='PASS'):
+                            continue
+                        current=scene_resume._resume_guarded_continuity(db,origin,key,requested_data=data)
+                        # Reconstruct the content-addressed protected input only after
+                        # the resume verifier has checked source, route and effects.
+                        from . import scene_stage_evidence, scene_pipeline_intent, scene_checkpoint_key
+                        plans=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+                            scene_stage_evidence.SceneStageEvidence.run_id==origin.id,
+                            scene_stage_evidence.SceneStageEvidence.fence==proof['fence'],
+                            scene_stage_evidence.SceneStageEvidence.kind=='plan')).all()
+                        old_intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+                            scene_pipeline_intent.ScenePipelineIntent.run_id==origin.id))
+                        new_intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+                            scene_pipeline_intent.ScenePipelineIntent.run_id==current.id))
+                        if (len(plans)!=1 or not old_intent or not new_intent
+                            or literature.manifest_hash(plans[0].data)!=plans[0].data_hash
+                            or plans[0].data.get('request_builder_sha256')!=stage_checkpoints.review_request_contract_hash()):
+                            raise ValueError('Не подтверждён построитель входа')
+                        saved=plans[0].data
+                        reconstructed={**saved,'run_id':current.id,'intent_id':new_intent.id,
+                            'intent_hash':new_intent.intent_hash,'source':current.source,'routing':current.routing,
+                            'predecessor_snapshot':current.steps[:2]}
+                        if scene_checkpoint_key.scene_input_hash(saved,old_intent.intent)!=scene_checkpoint_key.scene_input_hash(reconstructed,new_intent.intent):
+                            raise ValueError('Отпечаток входа проверки изменился')
+                    db.commit()
+                    return jobs.show(current,True)
+                except (HTTPException,ValueError,TypeError,KeyError,AttributeError):
+                    continue
+    elif review_reuse.REVIEW_REUSE_ENABLED and stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE:
         for origin in relevant:
             if origin.kind!='review' or origin.status!='succeeded' or origin.error is not None or origin.instructions:
                 continue
