@@ -318,6 +318,8 @@ def test_experimental_ledger_records_extraction_and_both_reviewers(trace_job,mon
     with pytest.raises(ValueError): validate_archive(Archive.model_validate(missing),allow_original_canon=True)
     restored,engine=client_for(tmp_path/'review-evidence.db')
     try:
+        from pg_checkpoint_plugin import corrupted_archive_without_writes
+        corrupted_archive_without_writes(restored,engine,exported.content,post_archive)
         result=post_archive(restored,exported.content)
         assert result.status_code==201,result.text
         repeat=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')

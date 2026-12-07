@@ -155,6 +155,9 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
     from test_restore_original_ids import client_for, post_archive
     restored,engine=client_for(tmp_path/'real-edit.db')
     try:
+        if target==13:
+            from pg_checkpoint_plugin import corrupted_archive_without_writes
+            corrupted_archive_without_writes(restored,engine,archive.content,post_archive)
         result=post_archive(restored,archive.content)
         assert result.status_code==201,result.text
         assert restored.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
