@@ -3008,13 +3008,12 @@ def execute(id):
             r.due = now() + 5
             return
         role = r.routing.get("sequence", PIPELINES[r.kind])[r.stage]
-        if (scene_stage_evidence.ENABLED and pipeline_intent is not None
-            and role in specialists.ROLES):
-            # Never spend a model call which cannot be tied to the durable
-            # stage ledger and its portable predecessor proof.
-            r.status,r.error,r.lease='paused_review','История ответа литературного специалиста пока не поддерживается',0
-            log(db,r)
-            return
+        if pipeline_intent is not None and role in specialists.ROLES:
+            from . import scene_specialist_provenance
+            if not scene_specialist_provenance.valid_predecessors(db,r,r.fence+1,require_current=True):
+                r.status,r.error,r.lease='paused_review','Не подтверждены предыдущие этапы литературного специалиста',0
+                log(db,r)
+                return
         if (role=='regression_previous' and pipeline_intent is not None
             and scene_stage_evidence.ENABLED and r.stage>0
             and r.routing['sequence'][r.stage-1]=='editor'):
@@ -3066,6 +3065,12 @@ def execute(id):
         # route. The next_fallback field authorizes a switch only when set.
         next_index = prior[-1].get("next_fallback", prior[-1].get("fallback_index")) if prior else None
         binding = primary["fallbacks"][next_index] if next_index is not None else primary
+        if (scene_stage_evidence.ENABLED and pipeline_intent is not None and role in specialists.ROLES):
+            from .lqe_independent import independent_source_author
+            if not independent_source_author(r.source,binding,actual=False):
+                r.status,r.error,r.lease='paused_review','Для специалиста нужна модель, независимая от автора',0
+                log(db,r)
+                return
         if (scene_stage_evidence.ENABLED and role in {'quality','quality_verifier'} and pipeline_intent is not None and resume_intent is None
             and r.source==pipeline_intent.intent.get('initial_source') and not r.routing.get('provisional_base')):
             from . import scene_initial_provenance, lqe_independent
@@ -3426,6 +3431,14 @@ def execute(id):
                 r.lease = 0
                 log(db,r)
                 return
+            if not error and role in specialists.ROLES:
+                from . import scene_specialist_provenance
+                from .lqe_independent import independent_source_author
+                if (not scene_specialist_provenance.valid_predecessors(db,r,fence,require_current=True)
+                    or not independent_source_author(r.source,record)):
+                    r.status,r.error,r.lease='paused_stale','Зависимости специалиста изменились во время вызова',0
+                    log(db,r)
+                    return
             resume_row=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
             if (not error and role in {'continuity_reviewer','style_reviewer','quality','quality_verifier'} and resume_row is not None
                 and isinstance(resume_row.intent,dict) and resume_row.intent.get('version')=='writer-resume-v1'):
@@ -3620,6 +3633,11 @@ def execute(id):
                                 text, policy = r.source["text"], lqe_edits.policy(r)
                                 if role in specialists.ROLES:
                                     specialists.validate(role, text, record["output"], policy)
+                                    if scene_stage_evidence.ENABLED and pipeline_intent is not None:
+                                        try:
+                                            scene_stage_evidence.capture_specialist_result(db,r,fence,record)
+                                        except (ValueError,TypeError,KeyError,AttributeError,IndexError) as exc:
+                                            raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
                                 elif role == "quality_verifier":
                                     from . import lqe_independent
                                     record["independent_review_method"] = r.routing.get("quality_verifier_method")
