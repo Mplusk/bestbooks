@@ -31,7 +31,7 @@ def test_source_rebaseline_allows_only_verified_ollama_attribution():
 
 
 @pytest.mark.parametrize('variant',['stable','rotated','routing_changed','changed_revision','google','actual_mismatch',
-    'inplace_1','inplace_2','inplace_3','inplace_4','inplace_5','inplace_6','inplace_quality_mismatch','inplace_rotated','inplace_ollama','inplace_ollama_spoof',
+    'inplace_1','inplace_2','inplace_3','inplace_4','inplace_5','inplace_6','inplace_quality_mismatch','inplace_rotated','inplace_preview_rotated','inplace_ollama','inplace_ollama_spoof',
     'existing_1','existing_2','existing_3','existing_4','existing_5',
     pytest.param('inplace_pg_race',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')),
     pytest.param('existing_pg_race',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')),
@@ -108,6 +108,41 @@ def test_real_start_writer_continues_to_formal_gate(trace_job,monkeypatch,varian
             assert old.stage==target and old.status=='paused_user', (old.stage,old.status,old.error)
             prefix=copy.deepcopy(old.steps); before_calls=list(calls)
         path=P+f'/jobs/{origin_id}/resume-here/{target}'
+        if variant=='inplace_preview_rotated':
+            with factory.begin() as db: db.get(providers.Connection,connection_id).generation+=1
+            preview=client.get(P+f'/jobs/{origin_id}/resume-here')
+            assert preview.status_code==200 and preview.json()['available'] is False
+            assert preview.json()['reason_code']=='unverified' and calls==before_calls
+            return
+        if variant in {'inplace_1','existing_1'}:
+            with factory() as db: runs_before=len(db.scalars(select(jobs.Run.id)).all())
+            from sqlalchemy import event
+            writes=[]; engine=factory.kw['bind']
+            def observe(_conn,_cursor,statement,_parameters,_context,_executemany):
+                if statement.lstrip().split(None,1)[0].upper() in {'INSERT','UPDATE','DELETE'}: writes.append(statement)
+            event.listen(engine,'before_cursor_execute',observe)
+            try: preview=client.get(P+f'/jobs/{origin_id}/resume-here')
+            finally: event.remove(engine,'before_cursor_execute',observe)
+            assert preview.status_code==200 and preview.json()['available'] is True,preview.text
+            assert preview.json()['stage_index']==target and preview.json()['reason_code']=='ready'
+            assert not writes
+            with factory() as db: assert len(db.scalars(select(jobs.Run.id)).all())==runs_before
+            assert calls==before_calls
+            if variant=='inplace_1':
+                from fastapi.testclient import TestClient
+                from bookfactory import auth
+                with TestClient(client.app) as anonymous:
+                    assert anonymous.get(P+f'/jobs/{origin_id}/resume-here').status_code==401
+                token=client.cookies.get(auth.COOKIE)
+                with factory.begin() as db:
+                    credential=db.get(auth.Credential,auth.digest(token)); touched=credential.touched
+                    credential.touched=0
+                try: assert client.get(P+f'/jobs/{origin_id}/resume-here').status_code==401
+                finally:
+                    with factory.begin() as db: db.get(auth.Credential,auth.digest(token)).touched=touched
+            monkeypatch.setattr(scene_resume,'ENABLED',False)
+            assert client.get(P+f'/jobs/{origin_id}/resume-here').json()['reason_code']=='disabled'
+            monkeypatch.setattr(scene_resume,'ENABLED',True)
         if variant=='inplace_ollama_spoof':
             from bookfactory import lqe_independent
             monkeypatch.setattr(lqe_independent,'ollama_author',lambda *_:{'model':'writer','actual_model':'forged'})

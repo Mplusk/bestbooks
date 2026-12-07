@@ -9,7 +9,7 @@ from email.message import EmailMessage
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import BigInteger, Integer, String, delete, update
+from sqlalchemy import BigInteger, Integer, String, delete, select, update
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .db import Base, get_db
@@ -191,6 +191,23 @@ def owner(request: Request, db: Session = Depends(get_db)) -> str:
         ):
             raise HTTPException(403, "Проверка безопасности запроса не пройдена")
     db.commit()
+    return token
+
+
+def owner_readonly(request: Request, db: Session = Depends(get_db)) -> str:
+    """Authenticate a read-only request without extending session activity."""
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        raise HTTPException(405, "Метод недоступен")
+    token = request.cookies.get(COOKIE, "")
+    if len(token) != 43:
+        raise HTTPException(401, "Требуется вход")
+    now = int(time.time())
+    valid = db.scalar(select(Credential.digest).where(
+        Credential.digest == digest(token), Credential.purpose == "session",
+        Credential.expires > now, Credential.touched > now - 43200,
+    ))
+    if not valid:
+        raise HTTPException(401, "Сессия истекла")
     return token
 
 
