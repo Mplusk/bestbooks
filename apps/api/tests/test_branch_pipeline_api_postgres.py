@@ -461,6 +461,10 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                             lambda a, b: a.get('transport') == b.get('transport') == 'test'
                             and a.get('actual_model') != b.get('actual_model'))
         assert portable_batch_pipeline.verify(frozen, project, revisions, archived.history)
+        altered_route = copy.deepcopy(frozen)
+        altered_route['routing']['editor_regression_guard_method'] = 'forged'
+        with pytest.raises(ValueError, match='Замороженный маршрут'):
+            portable_batch_pipeline.verify(altered_route, project, revisions, archived.history)
         # Use the test-only final report for the v3 envelope; no real model
         # response or publication approval is asserted by this fixture.
         from types import SimpleNamespace
