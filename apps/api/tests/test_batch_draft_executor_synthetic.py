@@ -17,7 +17,7 @@ from test_campaigns import client  # noqa: F401
                                      'quality_unsafe', 'resume_review', 'resume_user', 'resume_process', 'resume_provider',
                                      'archive_cancel', 'archive_cancel_pending', 'archive_stale',
                                      'archive_cancel_inflight', 'archive_cancel_unknown', 'archive_cancel_lease',
-                                         'archive_disclosure', 'continuity'])
+                                         'archive_disclosure', 'continuity', 'continuity_soft', 'continuity_hard'])
 def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkeypatch, tmp_path, scenario, real_pg_guard=False):
     monkeypatch.setattr(campaigns, 'BATCH_DRAFT_AVAILABLE', True)
     monkeypatch.setattr(jobs, 'SessionLocal', client.factory)
@@ -84,8 +84,9 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
                                                               for item in sections]},ensure_ascii=False)
             else:
                 value = {'findings': [], 'summary': 'Тест'}
-                if model == 'synthetic-style_reviewer' and scenario in {'soft', 'hard', 'stale', 'tampered'}:
-                    value['findings'] = [{'severity': 'minor', 'category': 'CONTINUITY' if scenario == 'hard' else 'STYLE',
+                if model == 'synthetic-style_reviewer' and (scenario in {'soft', 'hard', 'stale', 'tampered','continuity_soft'}
+                    or (scenario=='continuity_hard' and index==1)):
+                    value['findings'] = [{'severity': 'minor', 'category': 'CONTINUITY' if scenario in {'hard','continuity_hard'} else 'STYLE',
                                           'quote': text, 'message': 'Проверить ритм', 'suggestion': 'Рассмотреть формулировку'}]
                 if 'plan_compliance' in schema['properties']:
                     value.update(plan_compliance={'status': 'PASS', 'reason': 'Тест', 'quote': text},
@@ -119,7 +120,7 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
         db.add(providers.Profile(scope='workspace', preset='custom', bindings={
             role: {k: v for k, v in binding.items() if k != 'provider'} for role, binding in bindings.items()}))
         pov = None
-        if scenario in {'archive_disclosure','continuity'}:
+        if scenario in {'archive_disclosure','continuity','continuity_soft','continuity_hard'}:
             pov = semantic.Entity(id=literature.uid(),project_id=project['id'],kind='character',name='Кот',aliases=[])
             db.add(pov); db.flush()
         for i, scene in enumerate(scenes):
@@ -260,7 +261,7 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
             campaigns.tick_campaigns(db)
         campaign = client.get('/api/v1/campaigns/' + response.json()['id']).json()
         assert campaign['status'] == 'running', campaign
-        if scenario == 'continuity' and index == 1:
+        if scenario in {'continuity','continuity_soft','continuity_hard'} and index == 1:
             from bookfactory import batch_disclosure, batch_disclosure_worker, scene_disclosure, dispatcher, db as db_module
             from bookfactory import batch_source_guard
             monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',True)
@@ -436,13 +437,13 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
                     break
         with client.factory() as db:
             run = db.get(jobs.Run, campaign['job_id'])
-            if scenario == 'hard':
+            if scenario == 'hard' or (scenario=='continuity_hard' and index==1):
                 assert run.status == 'paused_review', (run.status, run.error)
                 assert all(s.get('transport') in (None, 'test') for s in run.steps)
                 break
             assert run.status == 'succeeded', (run.status, run.error, [(s.get('role'), s.get('status')) for s in run.steps])
             assert all(s.get('transport') in (None, 'test') for s in run.steps)
-            if scenario=='continuity' and index==1:
+            if scenario in {'continuity','continuity_soft'} and index==1:
                 assert len(observed)==1
                 assert observed[0]['previous_scene']['text']==text
                 assert observed[0]['previous_scene']['disclosure_proof']['task_id']==task_id
@@ -581,11 +582,11 @@ with Session(create_engine("sqlite:///" + sys.argv[1])) as db:
                 assert db.scalar(select(func.count()).select_from(branches.CanonCommit)) == before_commits
                 assert [db.get(branches.BranchHead, (branch['id'], s['id'])).accepted_revision_id for s in scenes] == before_accepted
             return
-    if scenario == 'hard':
+    if scenario in {'hard','continuity_hard'}:
         with client.factory() as db:
             campaigns.tick_campaigns(db)
         campaign = client.get('/api/v1/campaigns/' + response.json()['id']).json()
-        assert campaign['status'] == 'paused_review' and campaign['cursor'] == 0
+        assert campaign['status'] == 'paused_review' and campaign['cursor'] == (1 if scenario=='continuity_hard' else 0)
         assert not campaign['soft_warnings']
         before_calls = len(calls)
         assert client.post('/api/v1/campaigns/' + response.json()['id'] + '/resume').status_code == 409
@@ -593,7 +594,7 @@ with Session(create_engine("sqlite:///" + sys.argv[1])) as db:
     else:
         assert campaign['status'] == 'needs_audit'
         warnings = campaign['soft_warnings']
-        assert len(warnings) == (2 if scenario == 'soft' else 4 if scenario == 'quality_soft' else 0)
+        assert len(warnings) == (2 if scenario in {'soft','continuity_soft'} else 4 if scenario == 'quality_soft' else 0)
         if warnings:
             if scenario == 'quality_soft':
                 assert [w['scene_id'] for w in warnings] == [s['id'] for s in scenes for _ in range(2)]

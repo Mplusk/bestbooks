@@ -1,6 +1,7 @@
 """PostgreSQL integration with explicitly simulated provider identities."""
 import os
 from uuid import uuid4
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -14,7 +15,8 @@ from test_batch_draft_executor_synthetic import test_two_scene_executor_with_exp
 from test_batch_source_guard_postgres import install_batch_guard
 
 
-def test_two_scene_disclosure_and_writer_on_postgres(postgres, monkeypatch, tmp_path):
+@pytest.mark.parametrize('scenario',['continuity','continuity_soft','continuity_hard'])
+def test_two_scene_disclosure_and_writer_on_postgres(postgres, monkeypatch, tmp_path,scenario):
     # This exercises the actual 0073/0076 database guard, not a SQLite mock.
     # Provider identities remain explicitly simulated by the shared fixture.
     install_batch_guard(postgres, monkeypatch)
@@ -49,7 +51,7 @@ def test_two_scene_disclosure_and_writer_on_postgres(postgres, monkeypatch, tmp_
     try:
         with TestClient(app) as client:
             client.factory = postgres
-            exercise_two_scene(client, monkeypatch, tmp_path, 'continuity', real_pg_guard=True)
+            exercise_two_scene(client, monkeypatch, tmp_path, scenario, real_pg_guard=True)
     finally:
         with admin.begin() as conn:
             conn.exec_driver_sql('DROP SCHEMA "'+schema+'" CASCADE')
