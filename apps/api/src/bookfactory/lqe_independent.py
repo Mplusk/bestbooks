@@ -162,9 +162,10 @@ def require_latest_for_acceptance(db, project_id, scene_id, revision_id, report_
         scoped = SimpleNamespace(steps=run.steps[:index + 1], source=run.source, routing=run.routing)
         primary, first, second = assess(scoped, check)
         contract = specialists.contract(profile["bindings"], jobs.strict_schema)
-        if run.routing.get("specialists") != contract:
+        normalized = jobs.normalized_terminal_quality(run.routing, profile['bindings'], primary)
+        if not normalized and run.routing.get("specialists") != contract:
             raise ValueError("Изменились специалисты или их инструкции")
-        if contract:
+        if contract and not normalized:
             prior = specialists.previous(scoped)
             if (primary.get("reviewer_role") != specialists.terminal(profile["bindings"])
                     or [s["role"] for s in prior] != specialists.passes(profile["bindings"])
