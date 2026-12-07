@@ -53,6 +53,7 @@ def test_live_candidate_fails_closed_on_missing_or_changed_dependency(monkeypatc
     monkeypatch.setattr(semantic_diff_guard, '_review', lambda _db, _p, _s, _r, rid: (SimpleNamespace(source={'id': rid}), None))
     monkeypatch.setattr(revalidation, '_routing_is_current', lambda *_: True)
     monkeypatch.setattr(semantic_guard_bundle, 'capture', lambda _db, _run, report: {'phase': report})
+    monkeypatch.setattr(proof, '_verify_scene_journal', lambda *_: [1, 2, 3])
     link.before_report_id, link.after_report_id = 'old-report', 'new-report'
     result = proof.inspect_live(db, audit)
     assert result['fact_link_id'] == 'link' and result['can_reuse_checks'] is False
@@ -64,3 +65,10 @@ def test_live_candidate_fails_closed_on_missing_or_changed_dependency(monkeypatc
     after_manifest['scenes'][0]['source_hash'] = 'tampered'
     with pytest.raises(ValueError, match='input changed'):
         proof.inspect_live(db, audit)
+
+
+def test_missing_original_scene_journal_cannot_authorize_proof():
+    class DB:
+        def scalar(self, _query): return None
+    with pytest.raises(ValueError, match='intent is unavailable'):
+        proof._verify_scene_journal(DB(), SimpleNamespace(id='synthetic', kind='review'), SimpleNamespace())
