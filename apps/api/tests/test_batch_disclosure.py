@@ -17,6 +17,9 @@ def test_finish_configuration_lock_ignores_only_its_own_task():
     engine=sa.create_engine('sqlite://')
     batch_disclosure.BatchDisclosureTask.__table__.create(engine)
     batch_disclosure.BatchDisclosureRelease.__table__.create(engine)
+    from bookfactory.specialist_source_guard import SpecialistSourceFence, SpecialistSourceFenceRelease
+    SpecialistSourceFence.__table__.create(engine)
+    SpecialistSourceFenceRelease.__table__.create(engine)
     try:
         with Session(engine) as db:
             for task_id in ('own','other'):
