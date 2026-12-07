@@ -50,6 +50,23 @@ def test_local_stage_runs_before_extraction_without_network(trace_job,monkeypatc
         assert run.stage==2 and run.steps[-1]['role']=='extractor' and run.steps[-1]['transport']=='test'
 
 
+def test_forged_dynamic_graph_stops_worker_before_any_model_call(trace_job,monkeypatch):
+    client,factory,project,_,old_id,_=trace_job
+    run_id,_=start_local(client,factory,old_id,project)
+    jobs.execute.run(run_id)  # local preflight, no network
+    with factory.begin() as s:
+        run=s.get(jobs.Run,run_id)
+        run.routing={**run.routing,'sequence':[*run.routing['sequence'],'extractor']}
+    calls=[]
+    monkeypatch.setattr(jobs,'call',lambda *args,**kwargs:calls.append(True))
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status=='paused_stale' and run.stage==1
+        assert len(run.steps)==1 and run.steps[0]['role']==local.ROLE
+    assert calls==[]
+
+
 def test_experimental_ledger_preserves_rejected_extraction(trace_job,monkeypatch,tmp_path):
     from bookfactory import scene_stage_evidence as proof
     client,factory,project,_,old_id,_=trace_job

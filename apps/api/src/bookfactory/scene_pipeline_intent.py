@@ -42,6 +42,46 @@ def non_google_routes(routing):
     return True
 
 
+def valid_stage_extensions(initial, routing, kind):
+    """Validate the executable edit branches, not just the frozen prefix.
+
+    The worker appends one edge after the editor, and an entire review cycle
+    after a successful regression.  A partially appended cycle or a different
+    reviewer order must never be treated as an authorised execution plan.
+    Actual predecessor receipts are checked separately before dispatch.
+    """
+    from . import lqe_specialists
+    if not isinstance(initial,dict) or not isinstance(routing,dict):
+        return False
+    original, sequence = initial.get('sequence'), routing.get('sequence')
+    if not isinstance(original,list) or not isinstance(sequence,list) or sequence[:len(original)] != original:
+        return False
+    suffix=sequence[len(original):]
+    if not suffix:
+        return True
+    if kind!='write' or not original or original[-1]!='quality_verifier':
+        return False
+    bindings=initial.get('bindings')
+    if not isinstance(bindings,dict):
+        return False
+    review=[ROLE,'extractor','continuity_reviewer','style_reviewer',
+            *lqe_specialists.passes(bindings),'quality','quality_verifier']
+    pos=0
+    while pos<len(suffix):
+        if suffix[pos]!='editor': return False
+        pos+=1
+        if pos==len(suffix): return True
+        if suffix[pos]!='regression_previous': return False
+        pos+=1
+        if pos==len(suffix): return True
+        if suffix[pos]=='regression_original':
+            pos+=1
+            if pos==len(suffix): return True
+        if suffix[pos:pos+len(review)]!=review: return False
+        pos+=len(review)
+    return True
+
+
 def attach(db: Session, run):
     if run.routing.get('scene_pipeline') != METHOD or not non_google_routes(run.routing):
         raise ValueError('Некорректный конвейер')
@@ -68,7 +108,7 @@ def valid(db: Session, run, intent=None):
             or value.get('routing_hash') != literature.manifest_hash(initial)
             or initial.get('scene_pipeline') != METHOD or run.routing.get('scene_pipeline') != METHOD
             or not isinstance(initial.get('sequence'),list) or not isinstance(run.routing.get('sequence'),list)
-            or run.routing['sequence'][:len(initial['sequence'])] != initial['sequence']
+            or not valid_stage_extensions(initial,run.routing,run.kind)
             or any(initial.get(key) != run.routing.get(key) for key in ('bindings','configuration','preset','sources','software_version'))
             or not non_google_routes(run.routing)):
             return False
