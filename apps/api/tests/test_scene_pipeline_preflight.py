@@ -266,8 +266,8 @@ def test_experimental_ledger_preserves_rejected_extraction(trace_job,monkeypatch
 def test_experimental_ledger_records_extraction_and_both_reviewers(trace_job,monkeypatch,tmp_path):
     from bookfactory import scene_stage_evidence as proof
     client,factory,project,_,old_id,_=trace_job
-    run_id,_=start_local(client,factory,old_id,project)
     monkeypatch.setattr(proof,'ENABLED',True)
+    run_id,_=start_local(client,factory,old_id,project)
     calls=[]
     class Transport:
         attempt_log=[]
@@ -299,8 +299,23 @@ def test_experimental_ledger_records_extraction_and_both_reviewers(trace_job,mon
             assert {row.kind for row in group}==expected
             assert next(row for row in group if row.kind=='receipt').data['response']['transport']=='test'
         assert all(step.get('transport') in (None,'local','test') for step in run.steps)
+        final=[step for step in run.steps if step.get('role')=='final_validate']
+        assert len(final)==1
+        points=s.scalars(select(local.SceneLocalCheckpoint).where(local.SceneLocalCheckpoint.run_id==run_id,
+            local.SceneLocalCheckpoint.stage_index==run.stage)).all()
+        assert len(points)==1 and points[0].record['result']==final[0]['output']
     exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert exported.status_code==200,exported.text
+    with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
+        payload=json.loads(archive.read('project.json'))
+    assert len([h for h in payload['history'] if h['kind']=='scene_final_checkpoint'])==1
+    from bookfactory.archive_full import Archive, validate_archive
+    altered=copy.deepcopy(payload)
+    next(h for h in altered['history'] if h['kind']=='scene_final_checkpoint')['data']['archived_scene_final_checkpoint']['record']['revision_id']='wrong'
+    with pytest.raises(ValueError): validate_archive(Archive.model_validate(altered),allow_original_canon=True)
+    missing=copy.deepcopy(payload)
+    missing['history']=[h for h in missing['history'] if h['kind']!='scene_final_checkpoint']
+    with pytest.raises(ValueError): validate_archive(Archive.model_validate(missing),allow_original_canon=True)
     restored,engine=client_for(tmp_path/'review-evidence.db')
     try:
         result=post_archive(restored,exported.content)
@@ -310,12 +325,46 @@ def test_experimental_ledger_records_extraction_and_both_reviewers(trace_job,mon
         with zipfile.ZipFile(io.BytesIO(repeat.content)) as archive:
             data=json.loads(archive.read('project.json'))
         assert len([h for h in data['history'] if h['kind']=='scene_stage_evidence'])==3
+        assert len([h for h in data['history'] if h['kind']=='scene_final_checkpoint'])==1
         from sqlalchemy.orm import Session
         with Session(engine) as s:
             assert s.scalar(select(jobs.Run.id)) is None
             assert s.scalar(select(proof.SceneStageEvidence.id)) is None
     finally:
         restored.close(); engine.dispose()
+
+
+def test_worker_rolls_back_final_report_if_checkpoint_fails(trace_job,monkeypatch):
+    from bookfactory import scene_stage_evidence as proof, scene_final_checkpoint
+    client,factory,project,_,old_id,_=trace_job
+    monkeypatch.setattr(proof,'ENABLED',True)
+    run_id,_=start_local(client,factory,old_id,project)
+    class Transport:
+        attempt_log=[]
+        def generate(self,model,family,*args,**kwargs):
+            if model=='selected': output={'facts':[]}
+            else:
+                output={'findings':[],'summary':'Проверка',
+                        'extraction_span_assessments':[{'span_id':'S1','status':'NO_SIGNIFICANT_FACTS',
+                           'reason':'Тест','extracted_quotes':[],'omissions':[]}]}
+                if model=='reviewer': output.update(extraction_coverage={'status':'PASS','reason':'Тест'},
+                    plan_compliance={'status':'PASS','reason':'Тест','quote':'Рассвет.'})
+            return Result(json.dumps(output,ensure_ascii=False),'version-'+model,'fixture',{})
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _c:Transport())
+    for _ in range(3): jobs.execute.run(run_id)
+    with factory() as s:
+        before=set(s.scalars(select(literature.Validation.id)))
+    def broken(*_args): raise ValueError('injected checkpoint failure')
+    monkeypatch.setattr(scene_final_checkpoint,'capture',broken)
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        after=set(s.scalars(select(literature.Validation.id)))
+        assert run.status=='paused_review' and not any(step.get('role')=='final_validate' for step in run.steps)
+        assert len(after-before)==1  # The second review remains; the final report was rolled back.
+        assert not any(point.record.get('method')==scene_final_checkpoint.METHOD for point in
+            s.scalars(select(local.SceneLocalCheckpoint).where(local.SceneLocalCheckpoint.run_id==run_id)))
 
 
 def test_incompatible_review_and_pipeline_ledgers_stop_before_network(trace_job,monkeypatch):

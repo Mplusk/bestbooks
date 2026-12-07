@@ -116,9 +116,17 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             assert run.steps[-1]['role']=='final_validate',(run.status,run.error,run.steps[-1])
             assert run.steps[-1]['status']=='INCONCLUSIVE'
             assert run.status=='paused_review'
+            from bookfactory.scene_pipeline_preflight import SceneLocalCheckpoint
+            point=db.scalar(select(SceneLocalCheckpoint).where(SceneLocalCheckpoint.run_id==run.id,
+                            SceneLocalCheckpoint.stage_index==run.stage))
+            assert point and point.record['result']==run.steps[-1]['output']
     assert calls.count('editor')==1 and calls.count('regression')==1
     archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert archive.status_code==200,archive.text
+    if target==13:
+        with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+            payload=json.loads(zipped.read('project.json'))
+        assert len([h for h in payload['history'] if h['kind']=='scene_final_checkpoint'])==1
     from bookfactory.archive_full import Archive, validate_archive
     with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
         altered=Archive.model_validate_json(zipped.read('project.json'))

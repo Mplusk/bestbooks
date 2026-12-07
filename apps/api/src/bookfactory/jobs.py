@@ -4285,15 +4285,27 @@ def execute(id):
                     independent_clear = (r.kind != "write" or
                                          (role == "quality_verifier" and not record["verification_quality"].get("blockers")))
                     if r.status in {"succeeded", "paused_review"} and r.kind in {"write", "review"} and not quality.get("blockers") and independent_clear:
-                        report = literature.final_validate(
-                            db,
-                            r.project_id,
-                            r.scene_id,
-                            r.source["scene_revision_id"],
-                            r.source,
-                            r.steps,
-                            run=r,
-                        )
+                        # The report and its local checkpoint are one unit: a
+                        # failed checkpoint must not leave a Validation behind.
+                        from sqlalchemy.exc import SQLAlchemyError as FinalEvidenceDBError
+                        try:
+                            with db.begin_nested():
+                                report = literature.final_validate(
+                                    db, r.project_id, r.scene_id, r.source["scene_revision_id"],
+                                    r.source, r.steps, run=r,
+                                )
+                                method=(pipeline_intent.intent.get('final_checkpoint_method')
+                                        if pipeline_intent and isinstance(pipeline_intent.intent,dict) else None)
+                                if method is not None:
+                                    from . import scene_final_checkpoint
+                                    if method!=scene_final_checkpoint.METHOD or not scene_stage_evidence.ENABLED:
+                                        raise ValueError('Unknown or disabled final checkpoint')
+                                    scene_final_checkpoint.capture(db,r,report)
+                                if role=='quality_verifier' and (resumed_writer or same_writer or initial_writer
+                                    or (r.routing.get('provisional_base') and scene_edit_provenance.ENABLED)):
+                                    scene_stage_evidence.capture_final_result(db,r,fence,report)
+                        except (ValueError,TypeError,KeyError,AttributeError,FinalEvidenceDBError) as exc:
+                            raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
                         r.steps = [
                             *r.steps,
                             {
@@ -4302,12 +4314,6 @@ def execute(id):
                                 "output": jsonable_encoder(report),
                             },
                         ]
-                        if role=='quality_verifier' and (resumed_writer or same_writer or initial_writer
-                            or (r.routing.get('provisional_base') and scene_edit_provenance.ENABLED)):
-                            try:
-                                scene_stage_evidence.capture_final_result(db,r,fence,report)
-                            except (ValueError,TypeError,KeyError,AttributeError) as exc:
-                                raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
                         if report["status"] == "PASS" and r.status == "succeeded":
                             # Capture only at this original validation. Older
                             # jobs are never backfilled from mutable context.

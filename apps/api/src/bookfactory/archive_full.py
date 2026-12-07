@@ -447,7 +447,7 @@ def values(obj, names):
 def remap_refs(value, ids, field=""):
     # Text can itself look like a UUID; only fields that actually carry
     # references and snapshot dictionary keys are eligible for remapping.
-    if field in {"archived_literary_carry", "archived_scene_inplace_resume", "archived_lqe_resume_link", "archived_scene_resume_intent", "archived_story_event_bundle", "archived_fact_state_bundle", "archived_auto_fact_state_origin", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_batch_disclosure", "archived_scene_preflight", "archived_scene_pipeline_intent", "archived_scene_stage_evidence", "archived_chapter_audit_evidence", "archived_review_reuse_chain_intent"}:
+    if field in {"archived_scene_final_checkpoint", "archived_literary_carry", "archived_scene_inplace_resume", "archived_lqe_resume_link", "archived_scene_resume_intent", "archived_story_event_bundle", "archived_fact_state_bundle", "archived_auto_fact_state_origin", "archived_chapter_finding_bundle", "archived_scene_disclosure_bundle", "archived_scene_triage_bundle", "archived_stage_attempt", "archived_semantic_pair", "archived_semantic_guard", "archived_review_reuse", "archived_review_reuse_intent", "archived_batch_warning", "archived_batch_disclosure", "archived_scene_preflight", "archived_scene_pipeline_intent", "archived_scene_stage_evidence", "archived_chapter_audit_evidence", "archived_review_reuse_chain_intent"}:
         # Original run IDs and hashes are evidence, not local references.
         return value
     if isinstance(value, str):
@@ -1234,7 +1234,7 @@ def export_archive(
     try:
         history = [
             {"id": x.id, "kind": x.kind, "data": safe_data(x.kind, x.data,
-                include_history_payload or (include_evidence and x.kind in {"literary_carry", "scene_inplace_resume", "lqe_resume_link", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "chapter_audit_evidence", "semantic_guard", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"}))}
+                include_history_payload or (include_evidence and x.kind in {"scene_final_checkpoint", "literary_carry", "scene_inplace_resume", "lqe_resume_link", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "review_reuse", "review_reuse_intent", "chapter_audit_evidence", "semantic_guard", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"}))}
             for x in db.scalars(
                 select(ArchiveHistory).where(ArchiveHistory.project_id == project_id)
             ).all()
@@ -1498,7 +1498,7 @@ def export_archive(
                        or any(isinstance(step,dict) and step.get('role') == PREFLIGHT_ROLE for step in (run.steps or [])))}
     if marked_ids != local_ids:
         raise HTTPException(409,'Неполная история сценового конвейера')
-    if (stage_evidence or local_checkpoints or local_ids or any(h['kind'] in {'scene_preflight','scene_pipeline_intent','scene_stage_evidence'} for h in history)) and not include_evidence:
+    if (stage_evidence or local_checkpoints or local_ids or any(h['kind'] in {'scene_final_checkpoint','scene_preflight','scene_pipeline_intent','scene_stage_evidence'} for h in history)) and not include_evidence:
         raise HTTPException(409, 'Для истории локальных проверок необходим архив с доказательствами')
     if local_ids:
         from .portable_scene_preflight import capture as capture_preflight
@@ -1632,7 +1632,21 @@ def export_archive(
                             history.append({'id':uid(),'kind':'scene_preflight',
                                             'data':{'archived_scene_preflight':capture_preflight(run,step,revision,intent,
                                                                                                points[0] if points else None)}})
-                    if any(point.run_id==run.id and not any(isinstance(step,dict) and step.get('role')==PREFLIGHT_ROLE
+                    from . import scene_final_checkpoint
+                    from .portable_scene_final_checkpoint import capture as capture_final_checkpoint
+                    final_points=[point for point in local_checkpoints if point.run_id==run.id and isinstance(point.record,dict)
+                                  and point.record.get('method')==scene_final_checkpoint.METHOD]
+                    final_steps=[step for step in run.steps if isinstance(step,dict) and step.get('role')=='final_validate']
+                    if intent.intent.get('final_checkpoint_method') is not None:
+                        if intent.intent.get('final_checkpoint_method')!=scene_final_checkpoint.METHOD or len(final_points)!=len(final_steps):
+                            raise ValueError('Неполная история итоговой проверки')
+                    for point in final_points:
+                        report=point.record.get('result',{})
+                        bundle=capture_final_checkpoint(point,run,intent,db.get(Revision,point.record.get('revision_id')),
+                            db.get(Validation,report.get('id')))
+                        history.append({'id':point.id,'kind':'scene_final_checkpoint',
+                                        'data':{'archived_scene_final_checkpoint':bundle}})
+                    if any(point.run_id==run.id and point not in final_points and not any(isinstance(step,dict) and step.get('role')==PREFLIGHT_ROLE
                             and step.get('stage_index')==point.stage_index for step in run.steps) for point in local_checkpoints):
                         raise ValueError('Контрольная точка потеряла исходный локальный этап')
         except (OperationalError,ValueError,TypeError,KeyError,AttributeError) as exc:
@@ -2071,7 +2085,7 @@ def export_archive(
             for x in historical_books
         ],
     )
-    if data.canon_fact_revision_links or data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"literary_carry", "scene_inplace_resume", "lqe_resume_link", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "chapter_audit_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("fact_states") or r.coverage.get("approved_decision_ids") for r in data.validations):
+    if data.canon_fact_revision_links or data.archived_decisions or data.archived_candidate_resolutions or data.archived_omission_proposals or any(h.kind in {"scene_final_checkpoint", "literary_carry", "scene_inplace_resume", "lqe_resume_link", "chapter_finding_review", "scene_disclosure", "scene_triage", "stage_attempt", "semantic_pair", "semantic_guard", "review_reuse", "review_reuse_intent", "batch_warning", "batch_disclosure", "scene_preflight", "scene_pipeline_intent", "scene_stage_evidence", "chapter_audit_evidence", "review_reuse_chain_intent", "auto_fact_state_origin", "scene_resume_intent"} for h in data.history) or any(r.coverage.get("identity_links") or r.coverage.get("scene_occurrences") or r.coverage.get("story_events") or r.coverage.get("fact_states") or r.coverage.get("approved_decision_ids") for r in data.validations):
         try:
             validate_archive(data, allow_original_canon=include_evidence)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -2704,6 +2718,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
         "batch_warning": {"archived_batch_warning"},
         "batch_disclosure": {"archived_batch_disclosure"},
         "scene_preflight": {"archived_scene_preflight"},
+        "scene_final_checkpoint": {"archived_scene_final_checkpoint"},
         "scene_inplace_resume": {"archived_scene_inplace_resume"},
         "lqe_resume_link": {"archived_lqe_resume_link"},
         "scene_pipeline_intent": {"archived_scene_pipeline_intent"},
@@ -3172,6 +3187,31 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             parents = [h.data for h in data.history if h.kind == 'run' and h.data.get('origin_ref') == bundle['run_id']]
             if len(parents) != 1 or parents[0].get('scene_id') != snapshot.get('scene_id') or parents[0].get('status') != bundle['run_status']:
                 raise ValueError('Не найден запуск конвейера')
+            marker=bundle.get('intent',{}).get('final_checkpoint_method')
+            if marker is not None:
+                from .scene_final_checkpoint import METHOD as FINAL_CHECKPOINT_METHOD
+                final_steps=[step for step in parents[0].get('steps',[]) if isinstance(step,dict) and step.get('role')=='final_validate']
+                points=[h for h in data.history if h.kind=='scene_final_checkpoint'
+                        and isinstance(h.data.get('archived_scene_final_checkpoint'),dict)
+                        and h.data['archived_scene_final_checkpoint'].get('intent_id')==bundle['id']]
+                if marker!=FINAL_CHECKPOINT_METHOD or len(points)!=len(final_steps):
+                    raise ValueError('Не найдены контрольные точки итоговых проверок')
+        if history.kind == 'scene_final_checkpoint':
+            from .portable_scene_final_checkpoint import verify as verify_final_checkpoint
+            bundle=history.data.get('archived_scene_final_checkpoint')
+            if not allow_original_canon or set(history.data)!={'archived_scene_final_checkpoint'} or not isinstance(bundle,dict) or history.id!=bundle.get('id'):
+                raise ValueError('Итоговая проверка требует исходных ID')
+            record=bundle.get('record',{}); result=record.get('result',{}) if isinstance(record,dict) else {}
+            verify_final_checkpoint(bundle,data.source_project_id,revs.get(record.get('revision_id')),reports.get(result.get('id')))
+            intents=[h.data.get('archived_scene_pipeline_intent') for h in data.history
+                     if h.kind=='scene_pipeline_intent' and h.id==bundle['intent_id']]
+            parents=[h.data for h in data.history if h.kind=='run' and h.data.get('origin_ref')==record.get('run_id')]
+            if (len(intents)!=1 or intents[0].get('run_id')!=record.get('run_id')
+                or intents[0].get('intent',{}).get('final_checkpoint_method')!='scene-final-checkpoint-v1'
+                or len(parents)!=1 or parents[0].get('scene_id')!=record.get('scene_id')):
+                raise ValueError('Не найдено намерение итоговой проверки')
+            if sum(h.kind=='scene_final_checkpoint' and h.id==history.id for h in data.history)!=1:
+                raise ValueError('Повторная контрольная точка итоговой проверки')
         if history.kind == 'scene_preflight':
             from .portable_scene_preflight import verify as verify_preflight
             if not allow_original_canon or set(history.data) != {'archived_scene_preflight'}:
