@@ -51,7 +51,23 @@ def test_forged_extension_is_blocked_by_executable_intent_gate():
            'routing_hash':literature.manifest_hash(initial)}
     row=SimpleNamespace(project_id='p',run_id='r',intent=value,intent_hash=literature.manifest_hash(value))
     routing=copy.deepcopy(initial); routing['sequence']+=['editor','extractor']
-    run=SimpleNamespace(project_id='p',scene_id='s',id='r',body_hash='body',routing=routing,kind='write')
+    run=SimpleNamespace(project_id='p',scene_id='s',id='r',body_hash='body',routing=routing,kind='write',stage=0,steps=[])
     assert not scene_pipeline_intent.valid(None,run,row)
     routing['sequence']=roles+['editor','regression_previous']
     assert scene_pipeline_intent.valid(None,run,row)
+
+
+def test_cursor_rejects_missing_duplicate_and_future_results_but_allows_retry():
+    run=SimpleNamespace(routing={'sequence':['writer','extractor','style_reviewer']},stage=2,steps=[
+        {'stage_index':0,'role':'writer','status':'succeeded'},
+        {'stage_index':1,'role':'extractor','status':'failed'},
+        {'stage_index':1,'role':'extractor','status':'succeeded'},
+    ])
+    assert scene_pipeline_intent.valid_stage_cursor(run)
+    original=copy.deepcopy(run.steps)
+    run.steps=original[:1]
+    assert not scene_pipeline_intent.valid_stage_cursor(run)
+    run.steps=original+[copy.deepcopy(original[-1])]
+    assert not scene_pipeline_intent.valid_stage_cursor(run)
+    run.steps=original+[{'stage_index':2,'role':'style_reviewer','status':'succeeded'}]
+    assert not scene_pipeline_intent.valid_stage_cursor(run)

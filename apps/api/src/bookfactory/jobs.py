@@ -2914,7 +2914,8 @@ def execute(id):
                 r.status,r.error,r.lease = 'paused_stale','Проект архивирован',0
                 log(db,r)
                 return
-            if not scene_pipeline_intent.valid(db,r,pipeline_intent):
+            if (not scene_pipeline_intent.valid(db,r,pipeline_intent)
+                or not scene_pipeline_intent.valid_stage_cursor(r)):
                 r.status,r.error,r.lease = 'paused_stale','Не подтверждён снимок сценового конвейера',0
                 log(db,r)
                 return
