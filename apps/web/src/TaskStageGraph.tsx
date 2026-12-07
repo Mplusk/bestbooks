@@ -63,6 +63,10 @@ const requirements = new Map([
   ['current_independent_quality_result', 'Нужна независимая литературная проверка текущей версии.'],
 ]);
 
+const stageRoute = (value: unknown) => Array.isArray(value) && value.length > 0 && value.every(
+  role => typeof role === 'string' && Object.hasOwn(roles, role),
+) ? value.map(role => roles[role]).join(' → ') : null;
+
 export function TaskStageGraph({ runId }: { runId: string }) {
   const [showPhases,setShowPhases]=useState(false);
   const q = useQuery({ queryKey: ['job-stage-graph', runId], enabled: !!runId, retry: false,
@@ -70,7 +74,9 @@ export function TaskStageGraph({ runId }: { runId: string }) {
   const graph = isGraph(q.data, runId) ? q.data : null;
   const execution = graph && object(graph.execution_graph) ? graph.execution_graph : null;
   const frozenPlan = execution?.plan_version === 'scene-execution-dag-v3';
-  const editBranch = frozenPlan && object(execution?.edit_branch);
+  const editBranch = frozenPlan && object(execution?.edit_branch) ? execution.edit_branch : null;
+  const editRoute = stageRoute(editBranch?.stages);
+  const repeatRoute = stageRoute(editBranch?.retry_stages);
   const nodes: Record<string, unknown>[] = execution && Array.isArray(execution.nodes)
     ? execution.nodes.filter(object) : [];
   const currentStage = nodes.find(node => node.type === 'stage' && node.index === graph?.current_index);
@@ -125,7 +131,14 @@ export function TaskStageGraph({ runId }: { runId: string }) {
             </p>}
           </li>)}
         </ol>}
-        {editBranch && <p>Если подтверждённые замечания требуют правки и лимит не исчерпан, задача переходит к редактору. После успешного сравнения повторяются локальная проверка, извлечение фактов и проверки обновлённого текста.</p>}
+        {editRoute && repeatRoute && <details>
+          <summary>Маршрут при редактуре</summary>
+          <p>При подтверждённых замечаниях и доступной попытке правки</p>
+          <p>{editRoute}</p>
+          {editBranch?.optional === 'regression_original' && <p>Если предыдущая версия отличается от исходной, также проводится сравнение с исходной версией.</p>}
+          <p>После успешного сравнения новая ревизия проходит этот маршрут</p>
+          <p>{repeatRoute}</p>
+        </details>}
         {finalChecks.length > 0 && <div><h3>Итоговая проверка сервера</h3>
           {finalChecks.map((check, index) => <p key={index}>
             {check.from_previous_cycle === true && 'Прошлый цикл. '}

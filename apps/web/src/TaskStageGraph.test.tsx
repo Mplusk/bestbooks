@@ -62,6 +62,20 @@ it('shows who independently checked style and distinguishes provider and test ev
   expect(style?.textContent).not.toContain('В записи указан ответ провайдера.');
 });
 
+it('shows the conditional edit and recheck paths from the saved plan', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => json(response('one', {
+    execution_graph: {plan_version: 'scene-execution-dag-v3', nodes: [], edit_branch: {
+      stages: ['editor', 'regression_previous'], optional: 'regression_original',
+      retry_stages: ['scene_local_preflight', 'extractor', 'continuity_reviewer', 'style_reviewer'],
+    }},
+  }))));
+  show();
+  fireEvent.click(await screen.findByText('Маршрут при редактуре'));
+  expect(screen.getByText('Точечная редактура → Сравнение с предыдущей версией')).toBeTruthy();
+  expect(screen.getByText(/также проводится сравнение с исходной версией/)).toBeTruthy();
+  expect(screen.getByText('Локальная проверка текста → Извлечение фактов → Проверка канона → Проверка стиля')).toBeTruthy();
+});
+
 it('distinguishes reused, test, unknown and hypothetical legacy information', async () => {
   const reused = {source:'reused',origin_run_id:'old/1',transport:'test',provider:null,actual_model:null};
   const unknown = {source:'unrecognized',origin_run_id:null,transport:'new',provider:null,actual_model:null};
@@ -139,7 +153,8 @@ it('shows a recorded server validation without treating it as a current publicat
 
 it('shows a pending gate and the edit loop on a frozen writing route', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => json(response('one', {execution_graph:{
-    plan_version:'scene-execution-dag-v3', edit_branch:{entry:'quality_verifier'},
+    plan_version:'scene-execution-dag-v3', edit_branch:{entry:'quality_verifier',
+      stages:['editor','regression_previous'], retry_stages:['scene_local_preflight','extractor','style_reviewer']},
     terminal_transition:'current_independent_quality_result',
     nodes:[{id:'stage:1', type:'stage', index:1, transition:'quality_verifier_current'},
       {id:'final:old', type:'server_validation', recorded_status:'FAIL', result_recorded:true, from_previous_cycle:true},
@@ -147,7 +162,7 @@ it('shows a pending gate and the edit loop on a frozen writing route', async () 
   }}))));
   show();
   expect(await screen.findByText('Показан сохранённый маршрут задачи до итоговой проверки.')).toBeTruthy();
-  expect(screen.getByText(/После успешного сравнения повторяются/)).toBeTruthy();
+  expect(screen.getByText('Маршрут при редактуре')).toBeTruthy();
   expect(screen.getByText(/В очереди Нужна независимая литературная проверка/)).toBeTruthy();
   expect(screen.getByText(/Прошлый цикл. В истории записано: не пройдена/)).toBeTruthy();
   expect(screen.getByText('Нужна независимая оценка замечаний к этой версии.')).toBeTruthy();
