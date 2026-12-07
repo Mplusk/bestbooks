@@ -49,6 +49,18 @@ def test_history_rejects_sensitive_fields_and_unknown_nested_routing():
         archive_evidence.check_routing({"bindings": {"reviewer": {"fallbacks": [{"unknown": "hidden"}]}}})
 
 
+def test_repeated_archive_snapshots_still_validate_every_distinct_key_and_text():
+    from bookfactory.archive_evidence import check_sensitive
+
+    snapshot = {'scene_id': 'synthetic', 'text': 'Лиса посмотрела в окно.'}
+    payload = [{'old': snapshot, 'new': dict(snapshot)} for _ in range(50)]
+    check_sensitive(payload)
+    with pytest.raises(ValueError, match='закрытые поля'):
+        check_sensitive([*payload, {'Client-Secret': snapshot}])
+    with pytest.raises(ValueError, match='признаки секрета'):
+        check_sensitive([*payload, {'new': {**snapshot, 'text': 'api_key=synthetic-fixture'}}])
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 def test_restore_dates_across_postgres_and_sqlite(tmp_path, legacy):
     from bookfactory import archive_full as archive

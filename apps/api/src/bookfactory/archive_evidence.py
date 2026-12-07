@@ -43,24 +43,43 @@ def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
+_SENSITIVE_KEYS = frozenset({
+    'authorization', 'apikey', 'accesskey', 'password', 'secret', 'clientsecret', 'token',
+    'accesstoken', 'refreshtoken', 'cookie', 'privatekey', 'credentials', 'headers', 'setcookie', 'ciphertext',
+})
+_NORMALIZE_KEY = re.compile('[^a-z]')
+_SENSITIVE_VALUE = re.compile(
+    r"(?i)(?:\bBearer\s+\S+|\bsk-[\w-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|"
+    r"\b(?:api[_-]?key|password|access_token)\s*[=:]\s*\S+|://[^/\s@:]+:[^/\s@]+@)"
+)
+
+
 def check_sensitive(value):
-    # Do not silently redact material covered by a proof hash.
-    if isinstance(value, dict):
-        for key, child in value.items():
-            normalized = re.sub("[^a-z]", "", key.lower())
-            if normalized in {"authorization", "apikey", "accesskey", "password", "secret",
-                              "clientsecret", "token", "accesstoken", "refreshtoken", "cookie",
-                              "privatekey", "credentials", "headers", "setcookie", "ciphertext"}:
-                raise ValueError("В доказательстве есть закрытые поля")
-            check_sensitive(child)
-    elif isinstance(value, list):
-        for child in value:
-            check_sensitive(child)
-    elif isinstance(value, str) and re.search(
-        r"(?i)(?:\bBearer\s+\S+|\bsk-[\w-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|"
-        r"\b(?:api[_-]?key|password|access_token)\s*[=:]\s*\S+|://[^/\s@:]+:[^/\s@]+@)", value
-    ):
-        raise ValueError("В доказательстве обнаружены признаки секрета")
+    # Proof bundles repeat the same text and field names in many snapshots.
+    # Share successful checks only within this traversal.
+    pending = [value]
+    checked_keys, checked_text, checked_containers = set(), set(), set()
+    while pending:
+        current = pending.pop()
+        if isinstance(current, str):
+            if current not in checked_text:
+                if _SENSITIVE_VALUE.search(current):
+                    raise ValueError('В доказательстве обнаружены признаки секрета')
+                if len(checked_text) < 1024:
+                    checked_text.add(current)
+            continue
+        if not isinstance(current, (list, dict)) or id(current) in checked_containers:
+            continue
+        checked_containers.add(id(current))
+        if isinstance(current, dict):
+            for key in current:
+                if key not in checked_keys:
+                    if _NORMALIZE_KEY.sub('', key.lower()) in _SENSITIVE_KEYS:
+                        raise ValueError('В доказательстве есть закрытые поля')
+                    checked_keys.add(key)
+            pending.extend(current.values())
+        else:
+            pending.extend(current)
 
 
 def capture_issues(db, project_id):
