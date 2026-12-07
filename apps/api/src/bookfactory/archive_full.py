@@ -1468,6 +1468,11 @@ def export_archive(
     potential = db.scalars(select(Run).where(Run.project_id == project_id)).all()
     from .scene_pipeline_intent import ScenePipelineIntent
     all_project_run_ids = {run.id for run in potential}
+    from .scene_pipeline_preflight import SceneLocalCheckpoint
+    local_checkpoints=db.scalars(select(SceneLocalCheckpoint).where(or_(SceneLocalCheckpoint.project_id==project_id,
+        SceneLocalCheckpoint.run_id.in_(all_project_run_ids)))).all()
+    if any(point.project_id!=project_id or point.run_id not in all_project_run_ids for point in local_checkpoints):
+        raise HTTPException(409,'Контрольная точка локального этапа не связана с проектом')
     # Never silently discard an experimental plan, dispatch, wire event or
     # response receipt while the portable proof package is unfinished.
     from .scene_stage_evidence import SceneStageEvidence, archive_receipt_lock
@@ -1479,13 +1484,15 @@ def export_archive(
     pipeline_intents = db.scalars(select(ScenePipelineIntent).where(or_(ScenePipelineIntent.project_id == project_id,
         ScenePipelineIntent.run_id.in_(all_project_run_ids))).order_by(ScenePipelineIntent.id)).all()
     local_ids = {row.run_id for row in pipeline_intents}
+    if any(point.run_id not in local_ids for point in local_checkpoints):
+        raise HTTPException(409,'Контрольная точка не связана с конвейером')
     # A missing immutable intent must never silently discard a recorded local node.
     marked_ids = {run.id for run in potential if isinstance(run.routing,dict)
                   and (run.routing.get('scene_pipeline') == 'local-preflight-v1'
                        or any(isinstance(step,dict) and step.get('role') == PREFLIGHT_ROLE for step in (run.steps or [])))}
     if marked_ids != local_ids:
         raise HTTPException(409,'Неполная история сценового конвейера')
-    if (stage_evidence or local_ids or any(h['kind'] in {'scene_preflight','scene_pipeline_intent','scene_stage_evidence'} for h in history)) and not include_evidence:
+    if (stage_evidence or local_checkpoints or local_ids or any(h['kind'] in {'scene_preflight','scene_pipeline_intent','scene_stage_evidence'} for h in history)) and not include_evidence:
         raise HTTPException(409, 'Для истории локальных проверок необходим архив с доказательствами')
     if local_ids:
         from .portable_scene_preflight import capture as capture_preflight
@@ -1595,8 +1602,18 @@ def export_archive(
                     for step in run.steps:
                         if isinstance(step,dict) and step.get('role') == PREFLIGHT_ROLE:
                             revision = db.get(Revision,step.get('revision_id'))
+                            points=[point for point in local_checkpoints if point.run_id==run.id
+                                    and point.stage_index==step.get('stage_index')]
+                            if len(points)>1: raise ValueError('Повторная контрольная точка локального этапа')
+                            initial=intent.intent.get('initial_routing',{}) if isinstance(intent.intent,dict) else {}
+                            if initial.get('local_checkpoint_method')=='scene-local-checkpoint-v1' and len(points)!=1:
+                                raise ValueError('Не найдена контрольная точка локального этапа')
                             history.append({'id':uid(),'kind':'scene_preflight',
-                                            'data':{'archived_scene_preflight':capture_preflight(run,step,revision,intent)}})
+                                            'data':{'archived_scene_preflight':capture_preflight(run,step,revision,intent,
+                                                                                               points[0] if points else None)}})
+                    if any(point.run_id==run.id and not any(isinstance(step,dict) and step.get('role')==PREFLIGHT_ROLE
+                            and step.get('stage_index')==point.stage_index for step in run.steps) for point in local_checkpoints):
+                        raise ValueError('Контрольная точка потеряла исходный локальный этап')
         except (OperationalError,ValueError,TypeError,KeyError,AttributeError) as exc:
             raise HTTPException(409, 'Нельзя перенести историю локальных проверок без потерь') from exc
     if any(row.project_id!=project_id or row.run_id not in local_ids for row in stage_evidence):
@@ -3053,6 +3070,17 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                        if h.kind == 'scene_pipeline_intent' and h.id == bundle['intent_id']]
             if len(intents) != 1 or intents[0].get('run_id') != bundle['run_id']:
                 raise ValueError('Не найдено намерение локальной проверки')
+            initial_route=intents[0].get('intent',{}).get('initial_routing',{})
+            marker=initial_route.get('local_checkpoint_method') if isinstance(initial_route,dict) else None
+            if marker is not None and (marker!='scene-local-checkpoint-v1' or 'checkpoint' not in bundle):
+                raise ValueError('Не найдена контрольная точка локальной проверки')
+            if 'checkpoint' in bundle:
+                checkpoint_id=bundle['checkpoint']['id']
+                owners=[h for h in data.history if h.kind=='scene_preflight' and isinstance(h.data,dict)
+                        and isinstance(h.data.get('archived_scene_preflight'),dict)
+                        and isinstance(h.data['archived_scene_preflight'].get('checkpoint'),dict)
+                        and h.data['archived_scene_preflight']['checkpoint'].get('id')==checkpoint_id]
+                if len(owners)!=1: raise ValueError('Повторная контрольная точка локального этапа')
             initial=intents[0].get('intent',{}).get('initial_source')
             if record.get('source_snapshot') != initial:
                 # A preflight for a generated revision must be tied to the

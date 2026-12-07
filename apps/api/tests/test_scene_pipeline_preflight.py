@@ -50,6 +50,71 @@ def test_local_stage_runs_before_extraction_without_network(trace_job,monkeypatc
         assert run.stage==2 and run.steps[-1]['role']=='extractor' and run.steps[-1]['transport']=='test'
 
 
+def test_local_checkpoint_survives_archive_and_rejects_tampering(trace_job,monkeypatch,tmp_path):
+    from bookfactory import scene_stage_evidence as proof
+    client,factory,project,_,old_id,_=trace_job
+    monkeypatch.setattr(proof,'ENABLED',True)
+    run_id,_=start_local(client,factory,old_id,project)
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        point=s.scalar(select(local.SceneLocalCheckpoint).where(local.SceneLocalCheckpoint.run_id==run_id))
+        assert point and local.checkpoint_matches(s,run,run.steps[0])
+        saved=copy.deepcopy(run.steps[0]); saved['output']['word_count']+=1
+        assert not local.checkpoint_matches(s,run,saved)
+    exported=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+    assert exported.status_code==200,exported.text
+    with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
+        data=json.loads(archive.read('project.json'))
+    bundle=next(h['data']['archived_scene_preflight'] for h in data['history'] if h['kind']=='scene_preflight')
+    assert bundle['checkpoint']['record_hash']==bundle['record_hash']
+    from bookfactory.archive_full import Archive, validate_archive
+    stripped=copy.deepcopy(data)
+    next(h['data']['archived_scene_preflight'] for h in stripped['history'] if h['kind']=='scene_preflight').pop('checkpoint')
+    with pytest.raises(ValueError): validate_archive(Archive.model_validate(stripped),allow_original_canon=True)
+    from bookfactory.portable_scene_preflight import verify as verify_preflight
+    with factory() as s:
+        run=s.get(jobs.Run,run_id); revision=s.get(literature.Revision,run.source['scene_revision_id'])
+        altered=copy.deepcopy(bundle); altered['checkpoint']['record_hash']='0'*64
+        with pytest.raises(ValueError): verify_preflight(altered,project,revision)
+    restored,engine=client_for(tmp_path/'local-checkpoint.db')
+    try:
+        result=post_archive(restored,exported.content)
+        assert result.status_code==201,result.text
+        assert restored.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
+    finally:
+        restored.close(); engine.dispose()
+
+
+def test_checkpointed_run_cannot_send_when_worker_evidence_disabled(trace_job,monkeypatch):
+    from bookfactory import scene_stage_evidence as proof
+    client,factory,project,_,old_id,_=trace_job
+    monkeypatch.setattr(proof,'ENABLED',True)
+    run_id,_=start_local(client,factory,old_id,project)
+    jobs.execute.run(run_id)
+    monkeypatch.setattr(proof,'ENABLED',False)
+    calls=[]; monkeypatch.setattr(jobs,'call',lambda *args,**kwargs:calls.append(True))
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status=='paused_stale' and run.stage==1
+    assert calls==[]
+
+
+def test_local_checkpoint_failure_pauses_without_advancing(trace_job,monkeypatch):
+    from bookfactory import scene_stage_evidence as proof
+    client,factory,project,_,old_id,_=trace_job
+    monkeypatch.setattr(proof,'ENABLED',True)
+    run_id,_=start_local(client,factory,old_id,project)
+    def broken(*_args): raise ValueError('injected failure')
+    monkeypatch.setattr(local,'checkpoint',broken)
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status=='paused_stale' and run.stage==0 and run.steps==[]
+        assert not s.scalars(select(local.SceneLocalCheckpoint).where(local.SceneLocalCheckpoint.run_id==run_id)).all()
+
+
 def test_forged_dynamic_graph_stops_worker_before_any_model_call(trace_job,monkeypatch):
     client,factory,project,_,old_id,_=trace_job
     run_id,_=start_local(client,factory,old_id,project)

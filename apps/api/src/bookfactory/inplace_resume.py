@@ -54,6 +54,12 @@ def current_evidence(db,run,*,reconstruct=True):
     from . import jobs, providers, scene_pipeline_preflight, scene_review_provenance, scene_stage_evidence, scene_writer_provenance
     try:
         sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
+        if run.routing.get('local_checkpoint_method') is not None:
+            if (run.routing.get('local_checkpoint_method')!='scene-local-checkpoint-v1'
+                or not scene_stage_evidence.ENABLED or not isinstance(run.steps,list)
+                or any(not scene_pipeline_preflight.checkpoint_matches(db,run,step)
+                       for step in run.steps if isinstance(step,dict) and step.get('role')==scene_pipeline_preflight.ROLE)):
+                return False
         if isinstance(run.routing,dict) and run.routing.get('provisional_base'):
             from . import scene_edit_resume
             return bool(scene_stage_evidence.ENABLED and scene_writer_provenance.ENABLED
@@ -134,7 +140,7 @@ def current_evidence(db,run,*,reconstruct=True):
             rebuilt=copy.deepcopy(scratch.routing); source=copy.deepcopy(scratch.source)
         finally:
             savepoint.rollback()
-        fields=('bindings','configuration','preset','sources','software_version','version',
+        fields=('bindings','configuration','preset','sources','software_version','version','local_checkpoint_method',
                 'triage_method','extraction_span_method','fact_state_review_method')
         from .writer_resume import author_identity, equivalent_source
         return bool(equivalent_source(run.source,source,author_identity(db,run)) and rebuilt.get('sequence')==sequence[1:]
