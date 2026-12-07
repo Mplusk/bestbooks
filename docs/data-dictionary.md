@@ -80,6 +80,7 @@ erDiagram
     scene_pipeline_intents
     scene_resume_intents
     scene_stage_evidence
+    semantic_pair_releases
     semantic_pair_tasks
     stage_attempt_dispatches
     stage_attempt_plans
@@ -291,6 +292,8 @@ erDiagram
     editorial_runs ||--o{ scene_resume_intents : "origin_run_id"
     literature_projects ||--o{ scene_resume_intents : "project_id"
     editorial_runs ||--o{ scene_resume_intents : "run_id"
+    literature_projects ||--o{ semantic_pair_releases : "project_id"
+    semantic_pair_tasks ||--o{ semantic_pair_releases : "task_id"
     literature_projects ||--o{ semantic_pair_tasks : "project_id"
     literature_scenes ||--o{ semantic_pair_tasks : "scene_id"
     stage_attempt_plans ||--o{ stage_attempt_dispatches : "plan_id"
@@ -1327,6 +1330,17 @@ erDiagram
 | `data` | JSON | нет | — |
 | `data_hash` | VARCHAR(64) | нет | — |
 
+## semantic_pair_releases
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `task_id` | VARCHAR(36) | нет | semantic_pair_tasks.id |
+| `fence` | INTEGER | нет | — |
+| `attestation` | VARCHAR(2000) | нет | — |
+| `created_at` | INTEGER | нет | — |
+
 ## semantic_pair_tasks
 
 | Столбец | Тип | NULL | Ключ или ссылка |
@@ -1540,6 +1554,3 @@ erDiagram
 | `layer` | VARCHAR(24) | нет | — |
 | `plan_id` | VARCHAR(36) | да | literature_planning_documents.id |
 | `pov_id` | VARCHAR(36) | да | world_entities.id |
-# semantic_pair_releases
-
-Неизменяемая операторская аттестация об остановке всех старых исполнителей для проверки различий фактов с неизвестным исходом. Поля `id`, `project_id`, `task_id`, `fence`, `attestation`, `created_at`; одна запись на задачу. Достоверность аттестации приложение не проверяет, статус задачи остаётся `unknown_remote_outcome`. Пока архивный перенос аттестации не реализован, экспорт проекта с такой записью блокируется.

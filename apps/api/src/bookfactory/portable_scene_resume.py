@@ -4,6 +4,29 @@ from . import archive_evidence, literature, scene_resume
 from .jobs import Run
 
 
+def verified_writer_identity(bundle, writer):
+    """Recover a writer identity only from the linked immutable archive receipt."""
+    entries=writer.get('entries',[]) if isinstance(writer,dict) else []
+    transitions=[x for x in entries if isinstance(x,dict) and x.get('kind')=='transition']
+    receipts=[x for x in entries if isinstance(x,dict) and x.get('kind')=='receipt']
+    intent=bundle.get('intent',{}) if isinstance(bundle,dict) else {}
+    if (len(transitions)!=1 or len(receipts)!=1 or not isinstance(intent,dict)
+        or transitions[0].get('id')!=intent.get('writer_transition_id')
+        or transitions[0].get('data_hash')!=intent.get('writer_transition_hash')
+        or writer.get('run_id')!=bundle.get('origin_run_id') or writer.get('project_id')!=bundle.get('project_id')
+        or not isinstance(transitions[0].get('data'),dict)
+        or transitions[0]['data'].get('after_source')!=bundle.get('source')
+        or not isinstance(receipts[0].get('data'),dict)):
+        raise ValueError('Не найдено доказательство автора')
+    raw=receipts[0]['data'].get('response')
+    if not isinstance(raw,dict) or raw.get('provider') not in {'openai','deepseek','gigachat','ollama'}:
+        raise ValueError('Не подтверждён провайдер автора')
+    identity={key:raw.get(key) for key in ('provider','model','actual_model')}
+    if any(not isinstance(value,str) or not value.strip() for value in identity.values()):
+        raise ValueError('Не подтверждена модель автора')
+    return {'role':'writer','status':'succeeded',**identity}
+
+
 def verify_writer_review_links(bundle, writer, stages):
     """Bind applied review to the original author and verified extraction."""
     from .jobs import quality_identity_overlap
@@ -19,8 +42,10 @@ def verify_writer_review_links(bundle, writer, stages):
             any(isinstance(start,dict) and start.get('role')=='style_reviewer' for start in entries(stage,'start'))]
     qualities=[stage for stage in stages if entries(stage,'quality_result') and
                any(isinstance(start,dict) and start.get('role')=='quality' for start in entries(stage,'start'))]
+    verifiers=[stage for stage in stages if entries(stage,'quality_result') and
+               any(isinstance(start,dict) and start.get('role')=='quality_verifier' for start in entries(stage,'start'))]
     if not reviews:
-        if styles or qualities: raise ValueError('Не найдена проверка канона перед стилем')
+        if styles or qualities or verifiers: raise ValueError('Не найдена проверка канона перед стилем')
         return True
     if (len(extracts)!=1 or len(reviews)!=1 or len(writer_starts)!=1
         or not isinstance(writer_starts[0],dict) or not isinstance(author,dict) or not author.get('actual_model')):
@@ -42,7 +67,7 @@ def verify_writer_review_links(bundle, writer, stages):
         or quality_identity_overlap({'model':author['actual_model']},{'model':actual['actual_model']})):
         raise ValueError('Проверку выполнила модель автора')
     if len(styles)>1: raise ValueError('Повторная история проверки стиля')
-    if qualities and len(styles)!=1: raise ValueError('Не найдена проверка стиля перед литературной оценкой')
+    if (qualities or verifiers) and len(styles)!=1: raise ValueError('Не найдена проверка стиля перед литературной оценкой')
     if styles:
         style=styles[0]; style_starts=entries(style,'start'); style_receipts=entries(style,'receipt')
         continuity_result=entries(review,'review_result')
@@ -59,6 +84,7 @@ def verify_writer_review_links(bundle, writer, stages):
             or quality_identity_overlap({'model':author['actual_model']},{'model':style_actual['actual_model']})):
             raise ValueError('Проверку стиля выполнила модель автора')
     if len(qualities)>1: raise ValueError('Повторная история литературной оценки')
+    if verifiers and len(qualities)!=1: raise ValueError('Не найдена первичная литературная оценка')
     if qualities:
         quality=qualities[0]; quality_starts=entries(quality,'start'); quality_receipts=entries(quality,'receipt')
         style_result=entries(styles[0],'review_result')
@@ -74,6 +100,23 @@ def verify_writer_review_links(bundle, writer, stages):
         if (not isinstance(quality_actual,dict) or not quality_actual.get('actual_model')
             or quality_identity_overlap({'model':author['actual_model']},{'model':quality_actual['actual_model']})):
             raise ValueError('Литературную оценку выполнила модель автора')
+    if len(verifiers)>1: raise ValueError('Повторная история независимой оценки')
+    if verifiers:
+        verifier=verifiers[0]; starts=entries(verifier,'start'); receipts=entries(verifier,'receipt')
+        primary=entries(qualities[0],'quality_result')
+        if (len(starts)!=1 or len(receipts)!=1 or len(primary)!=1
+            or not all(isinstance(x,dict) for x in (starts[0],receipts[0],primary[0]))
+            or type(verifier.get('fence')) is not int or verifier['fence']<=qualities[0]['fence']
+            or starts[0].get('source')!=bundle['source']
+            or starts[0].get('accepted_revision_id')!=writer_starts[0].get('accepted_revision_id')
+            or not isinstance(starts[0].get('predecessor_snapshot'),list)
+            or sum(step==primary[0].get('record') for step in starts[0]['predecessor_snapshot'])!=1):
+            raise ValueError('Независимая оценка не связана с первичной')
+        actual=receipts[0].get('response')
+        if (not isinstance(actual,dict) or not actual.get('actual_model')
+            or quality_identity_overlap({'model':author['actual_model']},{'model':actual['actual_model']})
+            or quality_identity_overlap({'model':quality_actual['actual_model']},{'model':actual['actual_model']})):
+            raise ValueError('Модель независимой оценки не отличается от автора и критика')
     return True
 
 

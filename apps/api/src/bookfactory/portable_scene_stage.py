@@ -7,14 +7,14 @@ from .archive_evidence import check_sensitive
 from .semantic_raw_receipt import MAX_RAW_RESPONSE_BYTES, verify_wire
 
 
-def capture(rows,intent,revision,after_revision=None,editor_entry=None,accepted_revision=None):
+def capture(rows,intent,revision,after_revision=None,editor_entry=None,accepted_revision=None,*,verified_author=None):
     entries=[{'id':row.id,'project_id':row.project_id,'run_id':row.run_id,'fence':row.fence,
               'kind':row.kind,'data':copy.deepcopy(row.data),'data_hash':row.data_hash} for row in rows]
     start=next((x for x in entries if x['kind']=='start'),None)
     if not start: raise ValueError('Не найден старт попытки')
     bundle={'method':'scene-stage-evidence-history-v1','id':start['id'],'project_id':start['project_id'],
             'run_id':start['run_id'],'fence':start['fence'],'entries':entries}
-    verify(bundle,intent,revision,after_revision,editor_entry,accepted_revision)
+    verify(bundle,intent,revision,after_revision,editor_entry,accepted_revision,verified_author=verified_author)
     return bundle
 
 
@@ -51,8 +51,8 @@ def capture_style_after_writer(rows,intent,revision,continuity,extractor,writer,
     return bundle
 
 
-def verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepted_revision=None):
-    return _verify(bundle,intent,revision,after_revision,editor_entry,accepted_revision)
+def verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepted_revision=None,*,verified_author=None):
+    return _verify(bundle,intent,revision,after_revision,editor_entry,accepted_revision,verified_author=verified_author)
 
 
 def verify_extractor_after_writer(bundle,intent,revision,writer,original_revision,accepted_revision=None):
@@ -312,7 +312,7 @@ def verify_style_after_writer(bundle,intent,revision,continuity,extractor,writer
     return _verify(bundle,intent,revision,accepted_revision=accepted_revision,authorized_source=first[0]['source'])
 
 
-def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepted_revision=None,*,authorized_source=None):
+def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepted_revision=None,*,authorized_source=None,verified_author=None):
     if (not isinstance(bundle,dict) or set(bundle)!={'method','id','project_id','run_id','fence','entries'}
         or bundle['method']!='scene-stage-evidence-history-v1' or not isinstance(bundle['entries'],list)
         or type(bundle['fence']) is not int or bundle['fence']<1 or not isinstance(intent,dict)):
@@ -362,9 +362,9 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
     if 'plan' not in kinds:
         if len(kinds)!=1: raise ValueError('Неполная история попытки')
         return True
-    if ('wire' in kinds or 'receipt' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'transition' in kinds or 'extract_result' in kinds or 'review_result' in kinds or 'quality_result' in kinds) and 'dispatch' not in kinds:
+    if ('wire' in kinds or 'receipt' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'transition' in kinds or 'extract_result' in kinds or 'review_result' in kinds or 'quality_result' in kinds or 'final_result' in kinds) and 'dispatch' not in kinds:
         raise ValueError('Нет подтверждения отправки')
-    if ('transition' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'extract_result' in kinds or 'review_result' in kinds or 'quality_result' in kinds) and 'receipt' not in kinds:
+    if ('transition' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'extract_result' in kinds or 'review_result' in kinds or 'quality_result' in kinds or 'final_result' in kinds) and 'receipt' not in kinds:
         raise ValueError('Нет исходного ответа для истории перехода')
     plan=kinds['plan']; p=plan['data']; source=p.get('source'); routing=p.get('routing'); binding=p.get('binding')
     if any(p.get(key)!=start.get(key) for key in ('project_id','run_id','scene_id','fence','stage_index','role',
@@ -473,7 +473,20 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
         if value.get('method')=='scene-quality-result-v1':
             verify_primary(p,raw,value['record'],revision)
         else:
-            verify_independent(p,raw,value['record'],revision)
+            verify_independent(p,raw,value['record'],revision,verified_author=verified_author)
+    final=kinds.get('final_result')
+    if final:
+        value=final['data']; validation=value.get('validation')
+        if (not quality or quality['data'].get('method')!='scene-quality-verifier-result-v1'
+            or set(value)!={'method','quality_id','quality_hash','source_hash','validation'}
+            or value.get('method')!='scene-final-result-v1' or value.get('quality_id')!=quality['id']
+            or value.get('quality_hash')!=quality['data_hash'] or value.get('source_hash')!=literature.manifest_hash(source)
+            or not isinstance(validation,dict) or set(validation)!={'id','project_id','scene_id','revision_id','status','coverage','issues'}
+            or validation.get('project_id')!=source.get('project_id') or validation.get('scene_id')!=source.get('scene_id')
+            or validation.get('revision_id')!=revision.id or validation.get('status') not in {'PASS','FAIL','INCONCLUSIVE'}
+            or not isinstance(validation.get('id'),str) or not validation['id']
+            or not isinstance(validation.get('coverage'),dict) or not isinstance(validation.get('issues'),list)):
+            raise ValueError('Итоговая проверка не связана с литературной оценкой')
     candidate=kinds.get('edit_candidate')
     if candidate:
         value=candidate['data']

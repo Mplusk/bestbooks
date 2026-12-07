@@ -27,7 +27,7 @@ def verify_primary(plan,raw,record,revision):
     return True
 
 
-def verify_independent(plan,raw,record,revision):
+def verify_independent(plan,raw,record,revision,*,verified_author=None):
     """Recompute both blind LQE assessments and require distinct models."""
     from types import SimpleNamespace
     from . import lqe_independent
@@ -48,7 +48,7 @@ def verify_independent(plan,raw,record,revision):
             or revision.text!=source['text'] or revision.sha256!=literature.digest(revision.text)):
             raise ValueError('Independent LQE does not match the request')
         frozen=SimpleNamespace(source=source,routing=routing,steps=[*previous,record])
-        primary,_,checked=lqe_independent.assess(frozen,record)
+        primary,_,checked=lqe_independent.assess(frozen,record,verified_author=verified_author)
         if (record.get('verification_quality')!=checked
             or record.get('verified_quality_hash')!=literature.manifest_hash(primary)):
             raise ValueError('Independent LQE does not match its saved result')

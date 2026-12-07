@@ -75,12 +75,18 @@ def earlier(run):
     return terminal[0], rows
 
 
-def assess(run, checker):
+def assess(run, checker, *, verified_author=None):
     if (run.routing.get("quality_verifier_method") != BLIND_REVIEW_METHOD
             or checker.get("independent_review_method") != BLIND_REVIEW_METHOD):
         raise ValueError("Литературная проверка проведена по устаревшей методике")
     primary, rows = earlier(run)
     creators = [s for s in run.steps if s.get("role") in {"writer", "editor"} and s.get("status") == "succeeded"]
+    if not creators and verified_author is not None:
+        if (not isinstance(verified_author,dict) or verified_author.get('role')!='writer'
+            or verified_author.get('status')!='succeeded' or not verified_author.get('provider')
+            or not model_name(verified_author.get('model')) or not model_name(verified_author.get('actual_model'))):
+            raise ValueError('Не подтверждена модель автора')
+        creators=[verified_author]
     if creators:
         author = creators[-1]
         if (not different_models(author, primary) or not model_name(author.get("actual_model"))

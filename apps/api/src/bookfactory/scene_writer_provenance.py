@@ -4,12 +4,13 @@ Callers must lock the Project/Run and revalidate the current draft head. The
 portable verifier is shared with archive export. Multi-edit chains deliberately
 remain unsupported until their complete archive dependency graph is portable.
 """
+import os
 from sqlalchemy import select
 
 from . import literature, scene_pipeline_intent, scene_stage_evidence
 
-# Experimental, limited to local preflight; never enables a model call.
-ENABLED = False
+# This opt-in must match in all processes and remains off by default.
+ENABLED = os.getenv('BOOKFACTORY_SCENE_WRITER_PIPELINE_ENABLED','false').strip().casefold()=='true'
 
 
 def provider_receipt(record):

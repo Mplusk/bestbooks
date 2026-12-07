@@ -15,6 +15,24 @@ from . import literature, scene_pipeline_intent, scene_stage_evidence, scene_wri
 METHOD = 'writer-resume-v1'
 
 
+def author_identity(db, origin, *, require_current=True):
+    """Return only the original author identified by a verified writer receipt."""
+    if not origin or not scene_writer_provenance.valid_single_writer_history(
+        db,origin,origin.source,origin.stage,origin.fence,require_current=require_current):
+        raise ValueError('Не подтверждён исходный автор')
+    rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+        scene_stage_evidence.SceneStageEvidence.run_id==origin.id)).all()
+    transitions=[x for x in rows if x.kind=='transition']
+    receipts=[x for x in rows if x.kind=='receipt' and len(transitions)==1 and x.fence==transitions[0].fence]
+    raw=receipts[0].data.get('response') if len(receipts)==1 and isinstance(receipts[0].data,dict) else None
+    if not scene_writer_provenance.provider_receipt(raw) or not isinstance(raw,dict):
+        raise ValueError('Не подтверждён ответ автора')
+    identity={key:raw.get(key) for key in ('provider','model','actual_model')}
+    if any(not isinstance(value,str) or not value.strip() for value in identity.values()):
+        raise ValueError('Не подтверждена фактическая модель автора')
+    return {'role':'writer','status':'succeeded',**identity}
+
+
 def reviewers_resolved_independent(db, origin, routing):
     """Screen every configured reviewer/fallback against the writer's actual model.
 
@@ -220,6 +238,43 @@ def style_predecessor(db, current, origin):
                                  .with_for_update(skip_locked=True).execution_options(populate_existing=True))
         if not validation or any(getattr(validation,k)!=saved[k] for k in
             ('id','project_id','scene_id','revision_id','status','coverage','issues')): return False
+        revision=db.get(literature.Revision,current.source['scene_revision_id'])
+        accepted_id=starts[0].data.get('accepted_revision_id')
+        accepted=db.get(literature.Revision,accepted_id) if accepted_id else None
+        portable=capture_intent(db,intent,current,revision)
+        capture_stage(group,portable,revision,accepted_revision=accepted)
+        return True
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return False
+
+
+def quality_predecessor(db, current, origin):
+    """Replay the primary literary result and its reviewed inputs."""
+    from .portable_scene_pipeline_intent import capture as capture_intent
+    from .portable_scene_stage import capture as capture_stage
+    from . import scene_review_provenance
+    try:
+        if not style_predecessor(db,current,origin): return False
+        intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+            scene_pipeline_intent.ScenePipelineIntent.run_id==current.id))
+        rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+            scene_stage_evidence.SceneStageEvidence.run_id==current.id)).all()
+        quality=[x for x in rows if x.kind=='quality_result' and isinstance(x.data,dict)
+                 and x.data.get('method')=='scene-quality-result-v1']
+        styles=[x for x in rows if x.kind=='review_result' and isinstance(x.data,dict)
+                and x.data.get('method')=='scene-style-result-v1']
+        if not intent or len(quality)!=1 or len(styles)!=1: return False
+        result=quality[0]; group=[x for x in rows if x.fence==result.fence]
+        starts=[x for x in group if x.kind=='start']; receipts=[x for x in group if x.kind=='receipt']
+        if (len(starts)!=1 or len(receipts)!=1 or styles[0].fence>=result.fence
+            or starts[0].data.get('role')!='quality' or starts[0].data.get('source')!=current.source
+            or type(starts[0].data.get('stage_index')) is not int or starts[0].data['stage_index']>=current.stage
+            or not isinstance(starts[0].data.get('predecessor_snapshot'),list)
+            or sum(step==styles[0].data.get('record') for step in starts[0].data['predecessor_snapshot'])!=1): return False
+        raw=receipts[0].data.get('response'); record=result.data.get('record')
+        if (not scene_writer_provenance.provider_receipt(raw) or not isinstance(raw,dict)
+            or not scene_review_provenance.different_writer_model(db,origin,{'model':raw.get('actual_model')})
+            or not isinstance(record,dict) or sum(step==record for step in current.steps)!=1): return False
         revision=db.get(literature.Revision,current.source['scene_revision_id'])
         accepted_id=starts[0].data.get('accepted_revision_id')
         accepted=db.get(literature.Revision,accepted_id) if accepted_id else None

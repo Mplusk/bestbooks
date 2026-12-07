@@ -1507,7 +1507,15 @@ def export_archive(
                         portable_intent=capture_pipeline_intent(db,intent,run,initial_revision)
                         stage_source=starts[0].data.get('source') if len(starts)==1 else None
                         if stage_source==intent.intent.get('initial_source'):
-                            bundle=capture_stage(group,portable_intent,initial_revision,target,editor,accepted_revision)
+                            verified_author=None
+                            if len(starts)==1 and starts[0].data.get('role')=='quality_verifier':
+                                from .scene_resume import SceneResumeIntent
+                                resume=db.scalar(select(SceneResumeIntent).where(SceneResumeIntent.run_id==run.id))
+                                if resume is not None and isinstance(resume.intent,dict) and resume.intent.get('version')=='writer-resume-v1':
+                                    from .writer_resume import author_identity
+                                    verified_author=author_identity(db,db.get(Run,resume.origin_run_id),require_current=False)
+                            bundle=capture_stage(group,portable_intent,initial_revision,target,editor,accepted_revision,
+                                                 verified_author=verified_author)
                         else:
                             stage_revision=db.get(Revision,stage_source.get('scene_revision_id')) if isinstance(stage_source,dict) else None
                             if not stage_revision:
@@ -2626,7 +2634,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                 if len(parent_runs)!=1 or not isinstance(parent_runs[0].get('steps'),list):
                     raise ValueError('Не найдена история продолженного запуска')
                 completed=[s for s in parent_runs[0]['steps'] if isinstance(s,dict)
-                           and s.get('role') in {'continuity_reviewer','style_reviewer','quality'} and s.get('status')=='succeeded'
+                           and s.get('role') in {'continuity_reviewer','style_reviewer','quality','quality_verifier'} and s.get('status')=='succeeded'
                            and s.get('target_revision_id')==bundle['source'].get('scene_revision_id')]
                 review_entries=[e.get('data') for stage in new_stages for e in stage.get('entries',[])
                                 if isinstance(e,dict) and e.get('kind') in {'review_result','quality_result'}]
@@ -2635,6 +2643,13 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                            and all(entry['record'].get(key)==step.get(key) for key in ('role','status','target_revision_id'))
                            for entry in review_entries)!=1:
                         raise ValueError('Не найден результат проверки продолженного запуска')
+                final_steps=[s for s in parent_runs[0]['steps'] if isinstance(s,dict) and s.get('role')=='final_validate']
+                finals=[e.get('data') for stage in new_stages for e in stage.get('entries',[])
+                        if isinstance(e,dict) and e.get('kind')=='final_result']
+                if final_steps and (len(final_steps)!=1 or len(finals)!=1 or not isinstance(finals[0],dict)
+                    or not isinstance(finals[0].get('validation'),dict)
+                    or finals[0]['validation'].get('status')!=final_steps[0].get('status')):
+                    raise ValueError('Не найден результат итоговой проверки продолженного запуска')
                 verify_writer_review_links(bundle,writers[0],new_stages)
             if bundle['target_stage'] in (2,3):
                 prior=[h for h in data.history if h.kind=='review_reuse_intent'
@@ -2770,7 +2785,24 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             accepted_revision=revs.get(accepted_id) if isinstance(accepted_id,str) else None
             initial=intents[0].get('intent',{}).get('initial_source')
             if source==initial:
-                verify_stage_evidence(bundle,intents[0],revision,target,editors[0] if len(editors)==1 else None,accepted_revision)
+                verified_author=None
+                if start.get('role')=='quality_verifier':
+                    resumes=[h.data.get('archived_scene_resume_intent') for h in data.history
+                        if h.kind=='scene_resume_intent' and isinstance(h.data.get('archived_scene_resume_intent'),dict)
+                        and h.data['archived_scene_resume_intent'].get('run_id')==bundle['run_id']
+                        and h.data['archived_scene_resume_intent'].get('intent',{}).get('version')=='writer-resume-v1']
+                    if len(resumes)>1: raise ValueError('Повторная история продолжения автора')
+                    if resumes:
+                        writers=[h.data.get('archived_scene_stage_evidence') for h in data.history
+                            if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
+                            and h.data['archived_scene_stage_evidence'].get('run_id')==resumes[0]['origin_run_id']
+                            and any(isinstance(e,dict) and e.get('id')==resumes[0]['intent'].get('writer_transition_id')
+                                    for e in h.data['archived_scene_stage_evidence'].get('entries',[]))]
+                        if len(writers)!=1: raise ValueError('Не найдена история автора')
+                        from .portable_scene_resume import verified_writer_identity
+                        verified_author=verified_writer_identity(resumes[0],writers[0])
+                verify_stage_evidence(bundle,intents[0],revision,target,editors[0] if len(editors)==1 else None,
+                                      accepted_revision,verified_author=verified_author)
             else:
                 predecessors=[h.data.get('archived_scene_stage_evidence') for h in data.history
                     if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
@@ -2873,6 +2905,11 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                         raise ValueError('Не найден сохранённый результат литературной оценки')
             from .portable_story_event import FACT_FIELDS
             for entry in entries:
+                if entry.get('kind')=='final_result':
+                    embedded=entry['data']['validation']; saved=reports.get(embedded['id'])
+                    if (not saved or any(getattr(saved,key)!=embedded[key] for key in
+                        ('scene_id','revision_id','status','coverage','issues'))):
+                        raise ValueError('Не найден сохранённый итоговый отчёт')
                 if entry.get('kind')=='review_result':
                     embedded=entry['data']['validation']; saved=reports.get(embedded['id'])
                     if (not saved or any(getattr(saved,key)!=embedded[key] for key in
