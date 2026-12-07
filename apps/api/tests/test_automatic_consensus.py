@@ -368,7 +368,7 @@ def test_automatic_audit_rechecks_gate_between_count_and_generate(monkeypatch):
     monkeypatch.setattr(chapter_audits, 'SessionLocal', Factory())
     monkeypatch.setattr(gate, 'enabled', lambda _: gate.AUTO_CONSENSUS_PROMOTION_AVAILABLE)
     monkeypatch.setattr(chapter_audits, 'require_automatic_source', lambda *_: None)
-    monkeypatch.setattr(chapter_audits.chapter_audit_ledger, 'reserve', lambda *_: 'synthetic-plan')
+    monkeypatch.setattr(chapter_audits.chapter_audit_ledger, 'reserve', lambda *_, **_kw: 'synthetic-plan')
     monkeypatch.setattr(chapter_audits, 'claim', lambda *_: work)
     monkeypatch.setattr(chapter_audits, 'get_binding', lambda *_: (
         NS(provider='openai'), NS(input_limit=64000, output_limit=8000), 'responses'))
@@ -434,7 +434,7 @@ def test_rate_limit_does_not_repeat_automatic_audit(automatic, monkeypatch):
     monkeypatch.setattr(gate, 'enabled', lambda _: gate.AUTO_CONSENSUS_PROMOTION_AVAILABLE)
     monkeypatch.setattr(chapter_audits, 'require_automatic_source', lambda *_: None)
     monkeypatch.setattr(chapter_audits, 'claim', lambda *_: work)
-    monkeypatch.setattr(chapter_audits.chapter_audit_ledger, 'reserve', lambda *_: 'synthetic-plan')
+    monkeypatch.setattr(chapter_audits.chapter_audit_ledger, 'reserve', lambda *_, **_kw: 'synthetic-plan')
     monkeypatch.setattr(chapter_audits, 'get_binding', lambda *_: (
         NS(provider='openai'), NS(input_limit=64000, output_limit=8000), 'responses'))
     monkeypatch.setattr(chapter_audits, 'adapter', lambda *_: api)
