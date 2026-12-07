@@ -3269,6 +3269,15 @@ def execute(id):
                 r.status,r.error,r.lease = 'paused_stale','Не подтверждён снимок сценового конвейера',0
                 log(db,r)
                 return
+            if r.routing.get('editor_next_cycle_method') is not None:
+                from . import scene_editor_resume
+                if (r.routing.get('editor_next_cycle_method')!=scene_editor_resume.NEXT_METHOD
+                    or not scene_editor_resume.NEXT_AVAILABLE or not scene_editor_resume.ENABLED
+                    or not scene_editor_resume.ORIGINAL_AVAILABLE
+                    or not scene_editor_resume.next_scope_matches(r.project_id)):
+                    r.status,r.error,r.lease='paused_stale','Второй редакторский цикл отключён для этого проекта',0
+                    log(db,r)
+                    return
             if r.routing.get('lqe_resume_guard_method') is not None:
                 from . import lqe_resume_link
                 if not lqe_resume_link.valid(db,r):

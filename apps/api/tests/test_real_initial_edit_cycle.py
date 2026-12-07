@@ -74,6 +74,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             monkeypatch.setattr(scene_editor_resume,'ORIGINAL_AVAILABLE',True)
         if case in {104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139}:
             monkeypatch.setattr(scene_editor_resume,'NEXT_AVAILABLE',True)
+            monkeypatch.setattr(scene_editor_resume,'NEXT_PROJECT_ID',project)
     if case>=80:
         # Diagnostic names and exception types only; all transport is synthetic.
         from bookfactory import scene_edit_resume, scene_review_provenance, specialist_source_guard
