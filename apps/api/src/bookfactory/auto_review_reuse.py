@@ -99,7 +99,7 @@ def queue_auto_review(db, data, key):
             from . import scene_resume
             row=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==existing.id))
             value=row.intent if row and isinstance(row.intent,dict) else {}
-            link_ok=bool(row and row.project_id==data.project_id and row.scene_id==data.scene_id
+            link_ok=bool(row and row.project_id==data.project_id and value.get('scene_id')==data.scene_id
                 and row.origin_run_id==existing.retry_of and row.target_stage==3
                 and value.get('version')=='scene-resume-continuity-v1' and value.get('run_id')==existing.id
                 and value.get('key_hash')==hashlib.sha256(key.encode()).hexdigest()
