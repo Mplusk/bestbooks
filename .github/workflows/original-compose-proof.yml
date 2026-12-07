@@ -1,0 +1,22 @@
+name: Original regression compose proof
+on:
+  push:
+    branches: [codex/regression-original-env-check]
+permissions: {contents: read}
+jobs:
+  compose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      DATABASE_URL: postgresql://test:test@localhost/test
+      REDIS_URL: redis://localhost
+      APP_SECRET: local-test-only
+      POSTGRES_DB: test
+      POSTGRES_USER: test
+      POSTGRES_PASSWORD: local-test-only
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: |
+          docker compose config --format json | python scripts/check-editor-pipeline-compose.py false false
+          BOOKFACTORY_EDITOR_PIPELINE_ENABLED=true BOOKFACTORY_ORIGINAL_REGRESSION_ENABLED=true docker compose config --format json | python scripts/check-editor-pipeline-compose.py true true
+          python -m unittest discover -s scripts/tests -p test_editor_pipeline_compose.py
