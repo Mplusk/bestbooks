@@ -1001,7 +1001,7 @@ def capture_edit_candidate(db, run, fence, record):
 
 def verify_first_regression(plan, raw, editor, record):
     """Recompute the first, same-baseline regression without trusting PASS."""
-    from .lqe_regression import PairReview, evaluate_pair
+    from .lqe_regression import PairReview, evaluate_pinned_pair
     from .planning import different_models
     from .lqe_independent import model_name
     source=plan.get('source'); routing=plan.get('routing'); edit=editor.get('record') if isinstance(editor,dict) else None
@@ -1033,17 +1033,8 @@ def verify_first_regression(plan, raw, editor, record):
         or payload.get('targets')!=edit.get('targets')):
         raise ValueError('Regression request does not compare the frozen versions')
     values=routing.get('configuration',{}).get('policies',{}).get('values',{})
-    verdict=evaluate_pair(source['text'],candidate,edit['targets'],label,output,
-        uncertainty=values.get('lqe_uncertainty',2),require_fix=True,weights=values.get('lqe_weights'),
-        thresholds=values.get('lqe_thresholds'),minimum=values.get('lqe_minimum',90))
-    if verdict.get('status')=='PASS':
-        side='quote_b' if label=='A' else 'quote_a'
-        for item in output['targets']:
-            quote=edit['target_quotes'][item['index']]; evidence=item[side]
-            start,offset=source['text'].find(quote),source['text'].find(evidence)
-            if start<0 or start!=source['text'].rfind(quote) or start>=offset+len(evidence) or offset>=start+len(quote):
-                verdict.update(status='INCONCLUSIVE',reasons=['Цитата критика не подтверждает исходное замечание'])
-                break
+    verdict=evaluate_pinned_pair(source['text'],candidate,edit['targets'],edit['target_quotes'],label,output,
+        target_source=source['text'],require_fix=True,policy=values)
     expected=copy.deepcopy(report)
     expected['comparisons'].append({'reference_revision_id':source['scene_revision_id'],'candidate_label':label,
         'reviewer':record['provider'],'model':record.get('actual_model') or record['model'],
