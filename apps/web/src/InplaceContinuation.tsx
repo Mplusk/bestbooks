@@ -5,7 +5,9 @@ type Availability = {available: boolean; stage_index: number; reason: string; re
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 /** A preview only; the server rechecks the full evidence and route on POST. */
-export function InplaceContinuation({runId, onQueued}: {runId: string; onQueued: () => void}) {
+export function InplaceContinuation({runId, kind = 'write', onQueued}: {
+  runId: string; kind?: 'write' | 'review'; onQueued: () => void;
+}) {
   const [opened, setOpened] = useState(false);
   const [availability, setAvailability] = useState<Availability | null>(null);
   const [error, setError] = useState('');
@@ -71,7 +73,7 @@ export function InplaceContinuation({runId, onQueued}: {runId: string; onQueued:
       const response = await api<unknown>('/jobs/' + encodeURIComponent(runId) + '/resume-here/' + pendingStage.current, {
         method: 'POST', headers: {'Idempotency-Key': key.current},
       });
-      if (!object(response) || response.id !== runId || response.kind !== 'write'
+      if (!object(response) || response.id !== runId || response.kind !== kind
         || !['queued', 'running', 'waiting_retry', 'succeeded', 'paused_user', 'paused_stale', 'paused_review',
           'paused_provider', 'failed', 'unknown_remote_outcome', 'cancelled'].includes(String(response.status)))
         throw new Error('Ответ о продолжении не подтверждён');

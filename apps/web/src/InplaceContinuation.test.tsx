@@ -21,6 +21,26 @@ it('checks availability and continues the same task only after the user acts', a
   expect(sessionStorage.length).toBe(0);
 });
 
+it('continues a review only when the server returns the same review task', async () => {
+  const fetcher = vi.fn(async (_url: string, init?: RequestInit) => json(init?.method === 'POST'
+    ? {...job, kind: 'review'} : {...available, stage_index: 2}));
+  vi.stubGlobal('fetch', fetcher);
+  const onQueued = vi.fn(); render(<InplaceContinuation runId="task/1" kind="review" onQueued={onQueued} />);
+  fireEvent.click(screen.getByText('Продолжение с сохранённого этапа'));
+  fireEvent.click(await screen.findByRole('button', {name: 'Продолжить с этого этапа'}));
+  await waitFor(() => expect(onQueued).toHaveBeenCalledOnce());
+  expect(fetcher.mock.calls[1][0]).toBe('/api/v1/jobs/task%2F1/resume-here/2');
+});
+
+it('does not confirm a review continuation if the server responds with a write task', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => json(init?.method === 'POST' ? job : available)));
+  const onQueued = vi.fn(); render(<InplaceContinuation runId="task/1" kind="review" onQueued={onQueued} />);
+  fireEvent.click(screen.getByText('Продолжение с сохранённого этапа'));
+  fireEvent.click(await screen.findByRole('button', {name: 'Продолжить с этого этапа'}));
+  expect((await screen.findByRole('alert')).textContent).toContain('не подтверждён');
+  expect(onQueued).not.toHaveBeenCalled();
+});
+
 it('does not offer a continuation when the server disabled it', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => json({available: false, stage_index: 3, reason_code: 'disabled', reason: 'Продолжение отключено'})));
   render(<InplaceContinuation runId="task/1" onQueued={vi.fn()} />);

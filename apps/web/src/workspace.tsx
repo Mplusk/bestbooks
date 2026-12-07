@@ -1154,7 +1154,7 @@ export function RunsPage() {
               <TaskStageGraph key={selected} runId={selected} />
               {details.data.status === 'unknown_remote_outcome' && <BatchWriterRecovery key={selected} runId={selected} />}
               {(details.data.status === 'unknown_remote_outcome' || details.data.status === 'waiting_disclosure') && <BatchDisclosureRecovery key={selected} runId={selected} />}
-              {details.data.kind === 'write' && details.data.status === 'paused_user' && <InplaceContinuation key={selected} runId={selected}
+              {(details.data.kind === 'write' || details.data.kind === 'review') && details.data.status === 'paused_user' && <InplaceContinuation key={selected} runId={selected} kind={details.data.kind}
                 onQueued={() => { void client.invalidateQueries({queryKey: ['job', selected]}); void client.invalidateQueries({queryKey: ['jobs']}); }} />}
               {details.data.kind === 'correction_review' && <CorrectionIssueHistory key={selected} jobId={selected} />}
               <TaskGuidance job={details.data} bookId={taskBook} currentRevisionId={taskScene.data?.revision_id} onDecision={taskScene.data ? (id, mode) => {
