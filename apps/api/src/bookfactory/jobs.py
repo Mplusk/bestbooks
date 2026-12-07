@@ -1490,7 +1490,7 @@ def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origi
             passes=specialists.passes(selected)
             if data.scene_pipeline and data.branch_id is not None and passes:
                 from . import scene_branch_specialist_provenance
-                if not scene_branch_specialist_provenance.ENABLED or campaign_marker is not None:
+                if not scene_branch_specialist_provenance.ENABLED:
                     raise HTTPException(409,'Экспертные проходы в конвейере ветки пока недоступны')
             if data.branch_id is None or not data.scene_pipeline or passes:
                 routing["specialists"] = extra

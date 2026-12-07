@@ -3,7 +3,7 @@
 This never starts a task or grants a restored project permission to proceed.
 Only the initial writer pipeline is supported; editing branches fail closed.
 """
-from . import literature, scene_pipeline_intent
+from . import literature, scene_pipeline_intent, lqe_specialists
 
 
 def _provider_transport(receipt):
@@ -26,8 +26,13 @@ def verify(run, project_id, revisions, history):
         or not isinstance(steps, list) or source.get('project_id') != project_id
         or source.get('scene_id') != run.get('scene_id')):
         raise ValueError('Источник пакетного запуска повреждён')
-    sequence = ['writer', ROLE, 'extractor', 'continuity_reviewer', 'style_reviewer', 'quality', 'quality_verifier']
-    if (routing.get('sequence') != sequence or routing.get('specialists')
+    bindings = routing.get('bindings', {})
+    if not isinstance(bindings, dict):
+        raise ValueError('Назначения пакетного запуска повреждены')
+    passes = lqe_specialists.passes(bindings)
+    sequence = ['writer', ROLE, 'extractor', 'continuity_reviewer', 'style_reviewer', *passes, 'quality', 'quality_verifier']
+    if (routing.get('sequence') != sequence
+        or (bool(passes) != bool(routing.get('specialists')))
         or len(steps) != len(sequence) + 1
         or [step.get('role') if isinstance(step, dict) else None for step in steps] != [*sequence, 'final_validate']):
         raise ValueError('История содержит неподдерживаемые проходы или правки')
@@ -44,7 +49,7 @@ def verify(run, project_id, revisions, history):
     immutable = ('bindings', 'configuration', 'preset', 'sources', 'software_version', 'local_checkpoint_method',
                  'specialist_guard_method', 'lqe_resume_guard_method', 'review_extractor_guard_method',
                  'review_defer_final_method', 'editor_regression_guard_method',
-                 'scene_branch_pipeline', 'branch_writer_guard_method', 'batch_draft')
+                 'scene_branch_pipeline', 'branch_writer_guard_method', 'batch_draft', 'specialists')
     if (frozen.get('scene_id') != run.get('scene_id') or frozen.get('self_style_candidate_method') != style_provisional.METHOD
         or any(initial_route.get(k) != routing.get(k) for k in immutable)
         or initial_route.get('sequence') != sequence or intent.get('run_status') != 'succeeded'
@@ -89,13 +94,18 @@ def verify(run, project_id, revisions, history):
         raise ValueError('Нет старта писателя')
     accepted_id = start[0].get('accepted_revision_id')
     accepted = revisions.get(accepted_id) if accepted_id else None
-    w, x, c, s, q, v = (selected[r] for r in roles)
+    w, x, c, s, q, v = (selected[r] for r in ('writer','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'))
     portable_scene_stage.verify(w, intent, original, revision, accepted_revision=accepted)
     portable_scene_stage.verify_extractor_after_writer(x, intent, revision, w, original, accepted)
     portable_scene_stage.verify_continuity_after_writer(c, intent, revision, x, w, original, accepted)
     portable_scene_stage.verify_style_after_writer(s, intent, revision, c, x, w, original, accepted)
     portable_scene_stage.verify_quality_after_writer(q, intent, revision, s, c, x, w, original, accepted)
     portable_scene_stage.verify_quality_verifier_after_writer(v, intent, revision, q, s, c, x, w, original, accepted)
+    if passes:
+        specialists = [selected[role_name] for role_name in passes]
+        portable_scene_stage.verify_specialists_after_writer(specialists, intent, revision, s, c, x, w, original, accepted)
+        portable_scene_stage.verify_specialists_before_quality(q, specialists, intent, revision, s, c, x, w, original, accepted)
+        portable_scene_stage.verify_specialists_before_quality(v, specialists, intent, revision, s, c, x, w, original, accepted)
     final_rows = entries(v, 'final_result')
     final_step = steps[-1]
     final_output = final_step.get('output') if isinstance(final_step, dict) else None
@@ -119,7 +129,8 @@ def verify(run, project_id, revisions, history):
         portable_scene_final_checkpoint.verify(points[0], project_id, revision, SimpleNamespace(**final_output))
     by_role = {}
     result_kind = {'extractor':'extract_result', 'continuity_reviewer':'review_result',
-                   'style_reviewer':'review_result', 'quality':'quality_result', 'quality_verifier':'quality_result'}
+                   'style_reviewer':'review_result', 'quality':'quality_result', 'quality_verifier':'quality_result',
+                   **{role_name:'special_result' for role_name in passes}}
     for role_name in roles:
         matches = [z for z in steps if isinstance(z, dict) and z.get('role') == role_name]
         receipts = entries(selected[role_name], 'receipt')

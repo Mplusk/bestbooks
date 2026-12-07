@@ -87,13 +87,14 @@ def test_specialist_public_preflight_fails_closed(monkeypatch):
     run=SimpleNamespace(kind='write',source={'branch_id':'branch'},routing=route)
     assert guard.route_supported(None,run)
     import copy
+    batch_route=copy.deepcopy(route); batch_route['batch_draft']={'id':'synthetic'}
+    assert guard.route_supported(None,SimpleNamespace(kind='write',source=run.source,routing=batch_route))
     for mutate in (
         lambda r: r['bindings']['plot_expert'].update(model='glm-5.3',resolved_model='glm-5.3'),
         lambda r: r['bindings']['plot_expert'].update(model='deepseek',resolved_model='deepseek'),
         lambda r: r['bindings']['plot_expert'].update(provider='google'),
         lambda r: r['bindings']['plot_expert'].update(resolved_model=None),
         lambda r: r['bindings']['plot_expert'].update(fallbacks=[binding('other')]),
-        lambda r: r.update(batch_draft={'id':'unsupported'}),
         lambda r: r.update(sequence=r['sequence'][:-1]),
         lambda r: r['bindings'].pop('literary_critic'),
     ):
