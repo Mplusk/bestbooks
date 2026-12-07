@@ -4,8 +4,8 @@ import { RevisionPlans } from './RevisionPlans';
 import { ChapterDashboard } from './ChapterDashboard';
 import { SeriesDrift } from './SeriesDrift';
 import { TextSuggestions } from './TextSuggestions';
-import { useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useLocation, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, json, type Book, type Scene } from './api';
 import { jobStatus } from './jobStatus';
@@ -35,6 +35,7 @@ type Audit = {
 const enc = encodeURIComponent;
 export function Chapters() {
   const { id = '' } = useParams();
+  const location = useLocation();
   const base = '/projects/' + enc(id);
   const qc = useQueryClient();
   const [book, setBook] = useState(''),
@@ -66,6 +67,10 @@ export function Chapters() {
     queryFn: () => api<Campaign[]>('/campaigns?project_id=' + enc(id)),
     refetchInterval: 5000,
   });
+  useEffect(() => {
+    if (location.hash === '#campaigns' && !campaigns.isLoading)
+      document.getElementById('campaigns')?.scrollIntoView?.({ block: 'start' });
+  }, [location.hash, campaigns.isLoading]);
   const current = chapters.data?.find((c) => c.id === selected);
   const orderedChosen = current?.scene_ids.filter((s) => chosen.includes(s)) ?? [];
   const selectionStart = current && orderedChosen.length ? current.scene_ids.indexOf(orderedChosen[0]) : -1;
@@ -343,7 +348,7 @@ export function Chapters() {
           )}
         </section>
       </div>
-      <section className="panel campaign-history">
+      <section id="campaigns" className="panel campaign-history">
         <h2>Запуски кампаний</h2>
         {campaigns.error ? (
           <p className="error">Не удалось загрузить кампании.</p>

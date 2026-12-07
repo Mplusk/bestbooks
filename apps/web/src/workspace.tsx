@@ -1084,7 +1084,15 @@ export function RunsPage() {
     enabled: !!selected && !!taskProject && !!taskSceneId && !details.data?.branch_id,
   });
   const taskBook = taskScene.data?.book_id || routeParams.get('book') || '';
-  const taskActions = details.data ? availableJobActions(details.data.status, details.data.error, details.data.kind, details.data.routing_snapshot) : [];
+  const batchMarked = !!details.data?.routing_snapshot && Object.hasOwn(details.data.routing_snapshot, 'batch_draft');
+  const taskCampaigns = useQuery({
+    queryKey: ['campaigns', taskProject],
+    queryFn: () => api<{id:string; job_id:string|null; workflow_mode?:string}[]>(`/campaigns?project_id=${urlId(taskProject)}`),
+    enabled: !!selected && !!taskProject && batchMarked, refetchInterval: 5000,
+  });
+  const campaignManaged = batchMarked && !!taskCampaigns.data?.some(c => c.job_id === selected && c.workflow_mode === 'batch_draft');
+  const campaignUnknown = batchMarked && !taskCampaigns.data;
+  const taskActions = details.data && !campaignManaged && !campaignUnknown ? availableJobActions(details.data.status, details.data.error, details.data.kind, details.data.routing_snapshot) : [];
   const draft = (route.state as { comparisonDraft?: { project?: string; book?: string; scene?: string; revision?: string; quote?: string; comment?: string } } | null)?.comparisonDraft;
   const comparisonDraft = kind === 'compare' && draft && draft.project === project && draft.book === book && draft.scene === scene
     && typeof draft.revision === 'string' && typeof draft.quote === 'string' && draft.quote ? draft : null;
@@ -1151,13 +1159,14 @@ export function RunsPage() {
               </p>
               <TaskModelTrace job={details.data} />
               <TaskUsageSummary job={details.data} />
-              <TaskStageGraph key={selected} runId={selected} />
-              {details.data.status === 'unknown_remote_outcome' && <BatchWriterRecovery key={selected} runId={selected} />}
-              {(details.data.status === 'unknown_remote_outcome' || details.data.status === 'waiting_disclosure') && <BatchDisclosureRecovery key={selected} runId={selected} />}
-              {(details.data.kind === 'write' || details.data.kind === 'review') && details.data.status === 'paused_user' && <InplaceContinuation key={selected} runId={selected} kind={details.data.kind}
+              <TaskStageGraph key={'graph:'+selected} runId={selected} />
+              {details.data.status === 'unknown_remote_outcome' && <BatchWriterRecovery key={'writer:'+selected} runId={selected} />}
+              {(details.data.status === 'unknown_remote_outcome' || details.data.status === 'waiting_disclosure') && <BatchDisclosureRecovery key={'disclosure:'+selected} runId={selected} />}
+              {!campaignManaged && !campaignUnknown && (details.data.kind === 'write' || details.data.kind === 'review') && details.data.status === 'paused_user' && <InplaceContinuation key={'continuation:'+selected} runId={selected} kind={details.data.kind}
                 onQueued={() => { void client.invalidateQueries({queryKey: ['job', selected]}); void client.invalidateQueries({queryKey: ['jobs']}); }} />}
-              {details.data.kind === 'correction_review' && <CorrectionIssueHistory key={selected} jobId={selected} />}
-              <TaskGuidance job={details.data} bookId={taskBook} currentRevisionId={taskScene.data?.revision_id} onDecision={taskScene.data ? (id, mode) => {
+              {details.data.kind === 'correction_review' && <CorrectionIssueHistory key={'issues:'+selected} jobId={selected} />}
+              {(campaignManaged || campaignUnknown) && <p role="status">{campaignUnknown ? (taskCampaigns.error ? 'Не удалось проверить связь задачи с кампанией. ' : 'Проверяем связь задачи с кампанией. ') : 'Этой задачей управляет кампания. '}<Link to={`/projects/${urlId(taskProject)}/chapters#campaigns`}>Открыть управление кампанией</Link></p>}
+              <TaskGuidance job={details.data} campaignManaged={campaignManaged || campaignUnknown} bookId={taskBook} currentRevisionId={taskScene.data?.revision_id} onDecision={taskScene.data ? (id, mode) => {
                 setDecisionFocus(old => ({ run: selected, id, mode, serial: (old?.serial || 0) + 1 }));
                 window.setTimeout(() => document.getElementById('extraction-decisions')?.scrollIntoView?.({ block: 'start' }), 0);
               } : undefined} />
