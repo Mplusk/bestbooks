@@ -24,7 +24,7 @@ def db_has_queued_specialist_run(factory, project, scene):
 
 
 @pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'), reason='PostgreSQL required')
-@pytest.mark.parametrize('scenario', ['complete', 'extra', 'specialist_synthetic', 'advisory_synthetic', 'batch_advisory_synthetic', 'guided_advisory', 'semi_auto_advisory', 'specialist_invalid', 'batch_specialist_synthetic', 'cancel', 'guided', 'semi_auto', 'batch_draft', 'portable_synthetic', 'writer_resume', 'writer_resume_stale', 'writer_resume_unknown', 'guided_pause', 'semi_auto_pause', 'guided_unknown', 'semi_auto_unknown', 'inplace_1', 'inplace_2', 'inplace_3', 'inplace_4', 'inplace_5', 'inplace_6', 'inplace_stale', 'inplace_unknown', 'inplace_rotated', 'inplace_campaign', 'inplace_final', 'inplace_final_stale', 'inplace_final_unknown', 'inplace_final_rotated', 'inplace_final_disabled', 'inplace_final_tampered', 'inplace_final_rollback'])
+@pytest.mark.parametrize('scenario', ['complete', 'extra', 'specialist_synthetic', 'advisory_synthetic', 'batch_advisory_synthetic', 'guided_advisory', 'semi_auto_advisory', 'specialist_invalid', 'batch_specialist_synthetic', 'cancel', 'guided', 'semi_auto', 'batch_draft', 'portable_synthetic', 'writer_resume', 'writer_resume_stale', 'writer_resume_unknown', 'guided_pause', 'semi_auto_pause', 'guided_unknown', 'semi_auto_unknown', 'inplace_1', 'inplace_2', 'inplace_3', 'inplace_4', 'inplace_5', 'inplace_6', 'inplace_stale', 'inplace_unknown', 'inplace_rotated', 'inplace_campaign', 'inplace_final', 'inplace_final_stale', 'inplace_final_unknown', 'inplace_final_rotated', 'inplace_final_disabled', 'inplace_final_tampered', 'inplace_final_rollback', 'inplace_final_full_profile', 'complete_full_profile'])
 def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, monkeypatch, tmp_path, scenario):
     client, factory, project, _, old_id, _ = trace_job
     install(factory, monkeypatch)
@@ -86,8 +86,19 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                          linguist='glm-5.3', audience_expert='glm-5.3', final_reviewer='deepseek-v4-pro')
         if scenario == 'batch_specialist_synthetic':
             roles['linguist'] = 'extra-expert-2'
-        db.add(providers.Profile(scope='book:' + book, preset='custom',
-            bindings={role: {'connection_id': connection_id, 'model': model} for role, model in roles.items()}))
+        if scenario in ('inplace_final_full_profile','complete_full_profile'):
+            roles.update(planner='extra-expert',architect='extra-expert',editor='kimi-k3.1-pro',
+                         regression_reviewer='extra-expert-2')
+        if scenario=='inplace_final_full_profile':
+            db.add(providers.Connection(id='fallback-connection',provider='ollama',name='Synthetic fallback',generation=1))
+            db.flush()
+            db.add(providers.Catalog(connection_id='fallback-connection',model='extra-expert-2',name='Synthetic',
+                raw={},methods=[],probes={'resolved/chatCompletions':'extra-expert-2',
+                    'chatCompletions/structured':{'result':'supported','generation':1}}))
+        configured={role:{'connection_id':connection_id,'model':model} for role,model in roles.items()}
+        if scenario=='inplace_final_full_profile':
+            configured['writer']['fallbacks']=[{'connection_id':'fallback-connection','model':'extra-expert-2'}]
+        db.add(providers.Profile(scope='book:' + book,preset='custom',bindings=configured))
         branch_id = branch.id
     # Capability metadata is synthetic; the profile and all routing selection are real.
     from bookfactory import capabilities
@@ -96,7 +107,8 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
     from types import SimpleNamespace
     def binding(_db, selected):
         model = selected['model']
-        return (SimpleNamespace(id=connection_id, provider='ollama', generation=_db.get(providers.Connection, connection_id).generation),
+        chosen_connection=selected['connection_id']
+        return (SimpleNamespace(id=chosen_connection, provider='ollama', generation=_db.get(providers.Connection, chosen_connection).generation),
                 SimpleNamespace(model=model, input_limit=64000, output_limit=32000,
                                 probes={'resolved/chatCompletions': model}), 'chatCompletions')
     monkeypatch.setattr(jobs, 'get_binding', binding)
@@ -165,13 +177,44 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             assert run.steps == []
             return
 
+    if scenario in ('inplace_final_full_profile','complete_full_profile'):
+        from bookfactory import inplace_resume
+        with factory() as db:
+            current=db.get(jobs.Run,run_id)
+            saved=copy.deepcopy(current.routing)
+            assert 'provider' not in saved['bindings']['planner']
+            assert 'provider' not in saved['bindings']['architect']
+            assert inplace_resume._routing_current(db,current)
+            if scenario=='complete_full_profile':
+                assert saved['bindings']['writer']['model']==saved['bindings']['style_reviewer']['model']
+            for role in ('writer','extractor','literary_critic','editor','regression_reviewer','quality_verifier'):
+                bad=copy.deepcopy(saved);bad['bindings'][role].pop('credential_generation',None)
+                current.routing=bad
+                assert not inplace_resume._routing_current(db,current),role
+            if scenario=='inplace_final_full_profile':
+                bad=copy.deepcopy(saved);bad['bindings']['writer']['fallbacks'][0].pop('credential_generation')
+                current.routing=bad
+                assert not inplace_resume._routing_current(db,current)
+                current.routing=saved
+                fallback=db.get(providers.Connection,'fallback-connection');fallback.generation+=1
+                assert not inplace_resume._routing_current(db,current)
+                fallback.generation-=1
+            current.routing=saved
+            profile=db.scalar(select(providers.Profile).where(providers.Profile.scope=='book:'+book))
+            old_profile=copy.deepcopy(profile.bindings)
+            changed=copy.deepcopy(old_profile);changed['planner']['model']='extra-expert-2'
+            profile.bindings=changed
+            assert not inplace_resume._routing_current(db,current)
+            profile.bindings=old_profile
+            assert inplace_resume._routing_current(db,current)
+
     # Follow the same frozen profile through the actual dispatcher and workers.
     # The adapter is synthetic, and its receipt must remain marked transport=test.
     from bookfactory import dispatcher, inplace_resume, style_confirmation_worker as worker
     from bookfactory.adapters import Result
     monkeypatch.setattr(dispatcher, 'SessionLocal', factory)
     monkeypatch.setattr(worker, 'SessionLocal', factory)
-    if not scenario.startswith('inplace_'):
+    if not scenario.startswith('inplace_') and scenario!='complete_full_profile':
         monkeypatch.setattr(inplace_resume, '_routing_current', lambda *_: True)
     monkeypatch.setattr(specialist_source_guard, 'current_binding', lambda *_: True)
     monkeypatch.setattr(scene_writer_provenance, 'provider_receipt',

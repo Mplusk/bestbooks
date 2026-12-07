@@ -197,9 +197,30 @@ def _routing_current(db,run):
                 return isinstance(saved,list) and len(saved)==len(current) and all(contains(a,b) for a,b in zip(saved,current))
             return saved==current
         if any(role not in frozen or not contains(frozen[role],choice) for role,choice in profile['bindings'].items()): return False
-        # Review jobs freeze operational metadata only for the reviewers and
-        # extractor. The whole assignment profile was compared above.
-        checked_roles = jobs.PIPELINES['review'] if run.kind == 'review' else frozen
+        # The complete declared profile was compared above. Write jobs freeze
+        # operational metadata only for participating or future editor roles;
+        # unrelated planner/architect entries are intentionally left raw.
+        if run.kind == 'review':
+            checked_roles = jobs.PIPELINES['review']
+        elif run.kind == 'write':
+            from . import lqe_specialists
+            required=set(jobs.PIPELINES['write']) | {'quality','quality_verifier'}
+            required.update(role for role in ('editor','regression_reviewer','regression_previous','regression_original') if role in frozen)
+            required.update(lqe_specialists.passes(frozen))
+            required.add(lqe_specialists.terminal(frozen))
+            sequence=routing.get('sequence')
+            if not isinstance(sequence,list): return False
+            required.update(role for role in sequence if role in frozen)
+            # Never silently skip an extra binding carrying frozen metadata.
+            markers={'provider','credential_generation','resolved_model','capability_revision','catalog_output_limit'}
+            for role,choice in frozen.items():
+                if not isinstance(choice,dict) or not isinstance(choice.get('fallbacks',[]),list): return False
+                targets=[choice,*choice.get('fallbacks',[])]
+                if any(not isinstance(target,dict) for target in targets): return False
+                if any(markers.intersection(target) for target in targets): required.add(role)
+            checked_roles=required
+        else:
+            checked_roles = frozen
         for role in checked_roles:
             choice = frozen.get(role)
             if not isinstance(choice,dict) or not isinstance(choice.get('fallbacks',[]),list): return False
