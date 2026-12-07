@@ -4,27 +4,31 @@ from . import style_confirmation_journal as journal, style_confirmation_runner a
 METHOD='style-self-candidate-v1'
 
 
+class StyleRouteError(ValueError):
+    """Safe user-facing explanation of an unusable explicit verifier route."""
+
+
 def verifier_route(routing):
     """Use the explicitly assigned critic when present; never silently replace it."""
     bindings=routing.get('bindings',{})
     if not isinstance(bindings,dict):
-        raise ValueError('Не найдены назначения моделей')
+        raise StyleRouteError('Не найдены назначения моделей')
     if 'literary_critic' in bindings:
         role='literary_critic'
     else:
         role=routing.get('quality_verifier_role')
         if not isinstance(role,str):
-            raise ValueError('Не назначен независимый литературный проверяющий')
+            raise StyleRouteError('Не назначен независимый литературный проверяющий')
     binding=bindings.get(role) if role=='literary_critic' else bindings.get('quality_verifier')
     if (not isinstance(binding,dict) or binding.get('fallbacks') or binding.get('provider') not in runner.ALLOWED
         or not binding.get('model') or not binding.get('resolved_model') or not binding.get('family')):
-        raise ValueError('Назначение независимого проверяющего не подтверждено или содержит резервные модели')
+        raise StyleRouteError('Назначение независимого проверяющего не подтверждено или содержит резервные модели')
     names=runner._identity_names(binding)
     for producer in ('writer','style_reviewer','extractor'):
         other=bindings.get(producer)
         if (not isinstance(other,dict) or not other.get('model') or not other.get('resolved_model')
             or not names.isdisjoint(runner._identity_names(other))):
-            raise ValueError('Модель проверяющего совпадает с моделью автора или извлечения фактов')
+            raise StyleRouteError('Модель проверяющего совпадает с моделью автора или извлечения фактов')
     return role,binding
 
 

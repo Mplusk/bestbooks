@@ -71,6 +71,8 @@ def frozen_inputs(db,run):
                'plan':plan}
         check_sensitive(value)
         return value
+    except style_provisional.StyleRouteError:
+        raise
     except (ValueError,TypeError,KeyError,AttributeError,IndexError) as exc:
         raise ValueError('Style source or independent reviewer could not be confirmed') from exc
 

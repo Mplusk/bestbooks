@@ -9,7 +9,7 @@ from test_style_confirmation_contract import example
 
 
 def test_style_verifier_uses_explicit_critic_without_changing_assignments():
-    from bookfactory.style_provisional import verifier_route
+    from bookfactory.style_provisional import StyleRouteError, verifier_route
     def binding(model):
         return {'provider':'ollama','model':model,'resolved_model':model,'family':'test','fallbacks':[]}
     bindings={'writer':binding('glm-5.3'),'style_reviewer':binding('glm-5.3'),
@@ -28,7 +28,11 @@ def test_style_verifier_uses_explicit_critic_without_changing_assignments():
         verifier_route(routing)
     bindings['literary_critic']=binding('kimi-k3.1-pro')
     bindings['literary_critic']['provider']='gemini'
-    with pytest.raises(ValueError,match='не подтверждено'):
+    with pytest.raises(StyleRouteError,match='не подтверждено'):
+        verifier_route(routing)
+    bindings['literary_critic']=binding('kimi-k3.1-pro')
+    bindings['literary_critic']['resolved_model']=None
+    with pytest.raises(StyleRouteError,match='не подтверждено'):
         verifier_route(routing)
 
 

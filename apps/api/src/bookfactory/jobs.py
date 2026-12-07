@@ -3347,7 +3347,14 @@ def execute(id):
                     # validation or an automatic transition.
                     pass
                 else:
-                    r.status,r.error,r.lease='paused_review','Для проверки нужна другая модель, чем автор текста',0
+                    reason='Для проверки нужна другая модель, чем автор текста'
+                    if (role=='style_reviewer' and writer_predecessor and style_provisional.journal.ENABLED
+                        and style_provisional.runner.ENABLED):
+                        try:
+                            style_provisional.verifier_route(r.routing)
+                        except style_provisional.StyleRouteError as exc:
+                            reason=str(exc)
+                    r.status,r.error,r.lease='paused_review',reason,0
                     log(db,r)
                     return
         if role == "proposal_reviewer":
