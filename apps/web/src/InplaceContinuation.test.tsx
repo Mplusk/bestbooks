@@ -46,3 +46,17 @@ it('retries an uncertain response with the same key and original stage', async (
   expect(calls.map(call => call[0])).toEqual(['/api/v1/jobs/task%2F1/resume-here/3', '/api/v1/jobs/task%2F1/resume-here/3']);
   expect(new Headers(calls[0][1]?.headers).get('Idempotency-Key')).toBe(new Headers(calls[1][1]?.headers).get('Idempotency-Key'));
 });
+
+it('recovers the original request after reload even when the current stage has changed', async () => {
+  const key = 'b01f45a5-d454-47e3-ab09-d8f84f23f10a';
+  sessionStorage.setItem('bookfactory.inplace-resume.v1:task/1', JSON.stringify({key, stage: 3}));
+  const fetcher = vi.fn(async (_url: string, init?: RequestInit) => init?.method === 'POST' ? json(job)
+    : json({available: false, stage_index: 5, reason_code: 'not_paused', reason: 'Задача продолжилась'}));
+  vi.stubGlobal('fetch', fetcher);
+  const onQueued = vi.fn(); render(<InplaceContinuation runId="task/1" onQueued={onQueued} />);
+  fireEvent.click(screen.getByText('Продолжение с сохранённого этапа'));
+  fireEvent.click(await screen.findByRole('button', {name: 'Проверить отправку с прежним ключом'}));
+  await waitFor(() => expect(onQueued).toHaveBeenCalledOnce());
+  expect(fetcher.mock.calls[1][0]).toBe('/api/v1/jobs/task%2F1/resume-here/3');
+  expect(new Headers(fetcher.mock.calls[1][1]?.headers).get('Idempotency-Key')).toBe(key);
+});
