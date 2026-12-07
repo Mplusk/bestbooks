@@ -3154,7 +3154,9 @@ def execute(id):
             if (isinstance(r.routing,dict) and r.routing.get('review_defer_final_method')==review_final_stage.METHOD
                 and r.kind=='review' and isinstance(r.routing.get('sequence'),list)
                 and type(r.stage) is int and r.stage==len(r.routing['sequence'])):
-                if not scene_pipeline_intent.valid(db,r,pipeline_intent):
+                from . import scene_execution_dag
+                if (not scene_pipeline_intent.valid(db,r,pipeline_intent)
+                    or not scene_execution_dag.terminal_allowed(r,pipeline_intent.intent)):
                     r.status,r.error,r.lease='paused_stale','Не подтверждён снимок сценового конвейера',0
                     log(db,r)
                     return
@@ -3265,7 +3267,7 @@ def execute(id):
         if pipeline_intent is not None:
             from . import scene_execution_dag
             graph=pipeline_intent.intent.get('execution_graph')
-            if isinstance(graph,dict) and graph.get('version')==scene_execution_dag.VERSION:
+            if isinstance(graph,dict) and graph.get('version') in scene_execution_dag.EDGE_VERSIONS:
                 try:
                     active_graph=scene_execution_dag.active_graph(graph,r.kind,
                         pipeline_intent.intent.get('initial_routing'),r.routing)
@@ -4404,6 +4406,10 @@ def execute(id):
                 r.stage += 1
                 sequence = r.routing.get("sequence", PIPELINES[r.kind])
                 if r.stage == len(sequence):
+                    if pipeline_intent is not None:
+                        from . import scene_execution_dag
+                        if not scene_execution_dag.terminal_allowed(r, pipeline_intent.intent):
+                            raise HTTPException(409, 'Не подтверждены этапы до итоговой проверки')
                     from . import review_final_stage
                     if (r.kind=='review' and role=='style_reviewer' and
                         r.routing.get('review_defer_final_method')==review_final_stage.METHOD):

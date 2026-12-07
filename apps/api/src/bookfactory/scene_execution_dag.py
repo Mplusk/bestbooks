@@ -1,12 +1,10 @@
-"""Versioned execution graph for the frozen initial scene pipeline.
-
-Only the local-preflight -> extractor transition is executed here. Other
-nodes remain under their existing stage-specific guards until migrated.
-"""
+"""Frozen scene execution plan. Individual stages also verify their evidence."""
 from . import lqe_specialists
 
-VERSION = 'scene-execution-dag-v2'
+VERSION = 'scene-execution-dag-v3'
+V2 = 'scene-execution-dag-v2'
 V1 = 'scene-execution-dag-v1'
+EDGE_VERSIONS = {V2, VERSION}
 LOCAL = 'scene_local_preflight'
 
 
@@ -14,7 +12,7 @@ def nodes_for(sequence,version):
     nodes=[]
     for index, role in enumerate(sequence):
         transition = ('current_local_preflight' if role == 'extractor' else 'legacy_guard')
-        if version == VERSION:
+        if version in EDGE_VERSIONS:
             previous=sequence[index-1] if index else None
             transition = ('source_current' if index == 0 else
                           'current_local_preflight' if role == 'extractor' else
@@ -31,6 +29,34 @@ def nodes_for(sequence,version):
                       'requires':[] if index == 0 else [f'{index-1}:{sequence[index-1]}'],
                       'transition':transition})
     return nodes
+
+
+def edit_review_roles(bindings):
+    return [LOCAL, 'extractor', 'continuity_reviewer', 'style_reviewer',
+            *lqe_specialists.passes(bindings), 'quality', 'quality_verifier']
+
+
+def _plan(kind, sequence, bindings, version):
+    nodes = nodes_for(sequence, version)
+    result = {'version': version, 'kind': kind, 'nodes': nodes}
+    if version != VERSION:
+        return result
+    result['terminal'] = {
+        'id': 'final_validate',
+        'requires': [nodes[-1]['id']],
+        'transition': 'current_style_result' if kind == 'review' else 'current_independent_quality_result',
+    }
+    result['edit_branch'] = None
+    if kind == 'write':
+        result['edit_branch'] = {
+            'entry': 'quality_verifier',
+            'condition': 'grounded_findings_and_budget',
+            'stages': ['editor', 'regression_previous'],
+            'optional': 'regression_original',
+            'retry_condition': 'regression_pass_revision_current',
+            'retry_stages': edit_review_roles(bindings),
+        }
+    return result
 
 
 def compile_graph(kind, routing, version=VERSION):
@@ -50,8 +76,9 @@ def compile_graph(kind, routing, version=VERSION):
         expected += ['quality','quality_verifier']
     if sequence != expected:
         raise ValueError('Unsupported graph sequence')
-    if version not in {V1,VERSION}: raise ValueError('Unknown graph version')
-    return {'version':version, 'kind':kind, 'nodes':nodes_for(sequence,version)}
+    if version not in {V1, V2, VERSION}:
+        raise ValueError('Unknown graph version')
+    return _plan(kind, sequence, bindings, version)
 
 
 def valid_frozen_graph(graph, kind, routing):
@@ -67,7 +94,7 @@ def extraction_transition(db, run, graph):
         index=run.stage
         sequence=run.routing['sequence']
         nodes=graph['nodes']
-        if (graph.get('version') not in {V1,VERSION} or type(index) is not int or index < 1
+        if (graph.get('version') not in {V1, V2, VERSION} or type(index) is not int or index < 1
             or index >= len(nodes) or index >= len(sequence)
             or nodes[index] != {'id':f'{index}:extractor','role':'extractor',
                 'requires':[f'{index-1}:{LOCAL}'],'transition':'current_local_preflight'}
@@ -85,10 +112,10 @@ def extraction_transition(db, run, graph):
 def active_graph(graph,kind,initial,routing):
     """Expand an allowed edit branch into unique per-iteration DAG nodes."""
     from .scene_pipeline_intent import valid_stage_extensions
-    if (not valid_frozen_graph(graph,kind,initial) or graph.get('version') != VERSION
+    if (not valid_frozen_graph(graph,kind,initial) or graph.get('version') not in EDGE_VERSIONS
         or not valid_stage_extensions(initial,routing,kind)):
         raise ValueError('Unsupported graph expansion')
-    return {'version':VERSION,'kind':kind,'nodes':nodes_for(routing['sequence'],VERSION)}
+    return _plan(kind, routing['sequence'], initial['bindings'], graph['version'])
 
 
 def transition(db,run,graph):
@@ -97,9 +124,9 @@ def transition(db,run,graph):
     try:
         index=run.stage
         nodes=graph['nodes']; sequence=run.routing['sequence']
-        if (graph.get('version') != VERSION or type(index) is not int
+        if (graph.get('version') not in EDGE_VERSIONS or type(index) is not int
             or not 0 <= index < len(nodes) or len(nodes) != len(sequence)
-            or nodes != nodes_for(sequence,VERSION)):
+            or nodes != nodes_for(sequence,graph['version'])):
             return 'stop'
         if index == 0:
             return 'allow' if nodes[0]['transition']=='source_current' else 'stop'
@@ -136,3 +163,32 @@ def transition(db,run,graph):
         return 'allow'
     except (ValueError,TypeError,KeyError,IndexError,AttributeError):
         return 'stop'
+
+
+def terminal_allowed(run, intent):
+    """Check the materialized prefix before entering the local gate or editing."""
+    from . import literature, scene_pipeline_intent
+    try:
+        frozen = intent.get('execution_graph')
+        if frozen is None or frozen.get('version') in {V1, V2}:
+            return True  # Historic runs retain their terminal contract.
+        graph = active_graph(frozen, run.kind, intent['initial_routing'], run.routing)
+        if not scene_pipeline_intent.valid_stage_cursor(run, intent['initial_routing'], at_end=True):
+            return False
+        terminal = graph['terminal']
+        sequence = run.routing['sequence']
+        predecessor_role = 'style_reviewer' if run.kind == 'review' else 'quality_verifier'
+        predecessor_index = len(sequence) - 1
+        if terminal['requires'] != [f'{predecessor_index}:{predecessor_role}']:
+            return False
+        if any(step.get('status') == 'unknown_remote_outcome' or step.get('error') == 'unknown_remote_outcome'
+               for step in run.steps):
+            return False
+        predecessor = next(step for step in run.steps if step.get('stage_index') == predecessor_index
+                           and step['status'] in {'succeeded', 'reused'})
+        return (predecessor.get('revision_id') == run.source['scene_revision_id']
+                and predecessor.get('source_manifest_hash') == literature.manifest_hash(run.source)
+                and bool(predecessor.get('validation_id') if run.kind == 'review'
+                         else isinstance(predecessor.get('verification_quality'), dict)))
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, StopIteration):
+        return False

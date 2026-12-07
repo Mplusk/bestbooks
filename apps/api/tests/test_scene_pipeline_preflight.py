@@ -34,6 +34,14 @@ def test_local_stage_runs_before_extraction_without_network(trace_job,monkeypatc
     monkeypatch.setattr(jobs,'adapter',lambda _c:Transport())
     jobs.execute.run(run_id)
     assert calls==[]
+    visible = client.get(P + f'/jobs/{run_id}/stage-graph')
+    assert visible.status_code == 200
+    projected_graph = visible.json()['execution_graph']
+    assert projected_graph['plan_version'] == 'scene-execution-dag-v3'
+    assert projected_graph['nodes'][-1] == {'id': 'final:pending', 'type': 'server_validation',
+                                            'index': None, 'phase': 'final', 'state': 'waiting',
+                                            'result_recorded': False}
+    assert projected_graph['edges'][-1] == {'from': 'stage:3', 'to': 'final:pending', 'kind': 'execution_order'}
     with factory() as s:
         run=s.get(jobs.Run,run_id)
         assert run.stage==1 and run.status=='queued'
@@ -44,7 +52,7 @@ def test_local_stage_runs_before_extraction_without_network(trace_job,monkeypatc
         assert local.verify(step,run.source,run.project_id,run.scene_id,0,s.get(literature.Revision,step['revision_id']))
         intent=s.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run_id))
         graph=intent.intent['execution_graph']
-        assert graph['version']=='scene-execution-dag-v2'
+        assert graph['version']=='scene-execution-dag-v3'
         assert graph['nodes'][1]=={'id':'1:extractor','role':'extractor',
                                    'requires':['0:scene_local_preflight'],'transition':'current_local_preflight'}
     jobs.execute.run(run_id)
@@ -68,7 +76,7 @@ def test_graph_rejects_unknown_decision_before_model_call(trace_job,monkeypatch)
     assert calls==[]
 
 
-def test_v2_worker_stops_when_extractor_has_no_confirmed_result(trace_job,monkeypatch):
+def test_worker_stops_when_extractor_has_no_confirmed_result(trace_job,monkeypatch):
     client,factory,project,_,old_id,_=trace_job
     run_id,_=start_local(client,factory,old_id,project)
     calls=[]

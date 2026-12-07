@@ -97,3 +97,31 @@ def test_v1_frozen_graph_remains_valid_without_interpretation_as_v2():
         assert False, 'v1 unexpectedly upgraded'
     except ValueError:
         pass
+
+
+def test_v2_remains_executable_without_a_v3_terminal_contract():
+    routing, _ = setup_graph()
+    old_graph = dag.compile_graph('write', routing, dag.V2)
+    active = dag.active_graph(old_graph, 'write', routing, routing)
+    assert old_graph == active and 'terminal' not in active
+    assert dag.terminal_allowed(None, {'execution_graph': old_graph})
+
+
+def test_terminal_requires_complete_current_prefix_and_rejects_unknown_outcomes():
+    routing, graph = setup_graph()
+    source = {'scene_revision_id': 'rev', 'text': 'Синтетический текст'}
+    sequence = routing['sequence']
+    steps = [record(role, index, source) for index, role in enumerate(sequence)]
+    steps[-1]['verification_quality'] = {'status': 'PASS'}
+    run = SimpleNamespace(kind='write', stage=len(sequence), steps=steps, routing=routing, source=source)
+    intent = {'execution_graph': graph, 'initial_routing': routing}
+    assert graph['terminal']['requires'] == ['5:quality_verifier']
+    assert graph['edit_branch']['retry_stages'][1] == 'extractor'
+    assert dag.terminal_allowed(run, intent)
+    run.steps = steps[1:]
+    assert not dag.terminal_allowed(run, intent)
+    run.steps = [*steps[:2], {**steps[2], 'status': 'unknown_remote_outcome'}, *steps[2:]]
+    assert not dag.terminal_allowed(run, intent)
+    run.steps = steps
+    run.source = {**source, 'scene_revision_id': 'changed'}
+    assert not dag.terminal_allowed(run, intent)

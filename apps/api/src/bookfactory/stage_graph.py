@@ -1,8 +1,9 @@
-"""Read-only view of a run's recorded sequence, not a workflow executor."""
+"""Public view of recorded results and the run's frozen execution plan."""
 
 import re
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .db import get_db
@@ -130,13 +131,45 @@ def describe(run):
                             "Проверки, не привязанные к позиции этапа, в список не входят."]}
 
 
+def include_frozen_plan(db, run, projection):
+    from . import scene_execution_dag, scene_pipeline_intent
+
+    row = db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+        scene_pipeline_intent.ScenePipelineIntent.run_id == run.id))
+    if not row or not isinstance(row.intent, dict):
+        return projection
+    frozen = row.intent.get('execution_graph')
+    if not isinstance(frozen, dict) or frozen.get('version') != scene_execution_dag.VERSION:
+        return projection
+    if not scene_pipeline_intent.valid(db, run, row):
+        raise ValueError('Frozen execution plan is inconsistent')
+    plan = scene_execution_dag.active_graph(frozen, run.kind, row.intent['initial_routing'], run.routing)
+    graph = projection['execution_graph']
+    graph['plan_version'] = plan['version']
+    graph['edit_branch'] = plan['edit_branch']
+    projection['limitations'] = ['Текущая доступность продолжения проверяется при запуске выбранного этапа.']
+    if any(node['type'] == 'server_validation' for node in graph['nodes']):
+        return projection
+    if run.routing['sequence'][-1] not in {'style_reviewer', 'quality_verifier'}:
+        return projection  # The latest planned stage belongs to a pending edit.
+    final_state = 'waiting'
+    if run.stage == len(run.routing['sequence']):
+        final_state = ('queued' if run.status == 'queued' else 'paused' if run.status in _PAUSED
+                       else 'stopped' if run.status in {'cancelled', 'failed'} else 'unknown')
+    graph['nodes'].append({'id': 'final:pending', 'type': 'server_validation', 'index': None,
+                           'phase': 'final', 'state': final_state, 'result_recorded': False})
+    graph['edges'].append({'from': f"stage:{len(run.routing['sequence']) - 1}",
+                           'to': 'final:pending', 'kind': 'execution_order'})
+    return projection
+
+
 @router.get("/jobs/{run_id}/stage-graph")
 def get_stage_graph(run_id: str, db: Session = Depends(get_db)):
     run = db.get(Run, run_id)
     if not run:
         raise HTTPException(404, "Запуск не найден")
     try:
-        return describe(run)
+        return include_frozen_plan(db, run, describe(run))
     except ValueError as exc:
         raise HTTPException(409, "Сохранённая последовательность запуска повреждена") from exc
 

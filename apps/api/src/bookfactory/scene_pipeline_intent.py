@@ -50,7 +50,7 @@ def valid_stage_extensions(initial, routing, kind):
     reviewer order must never be treated as an authorised execution plan.
     Actual predecessor receipts are checked separately before dispatch.
     """
-    from . import lqe_specialists
+    from .scene_execution_dag import edit_review_roles
     if not isinstance(initial,dict) or not isinstance(routing,dict):
         return False
     original, sequence = initial.get('sequence'), routing.get('sequence')
@@ -69,8 +69,7 @@ def valid_stage_extensions(initial, routing, kind):
     bindings=initial.get('bindings')
     if not isinstance(bindings,dict):
         return False
-    review=[ROLE,'extractor','continuity_reviewer','style_reviewer',
-            *lqe_specialists.passes(bindings),'quality','quality_verifier']
+    review=edit_review_roles(bindings)
     pos=0
     while pos<len(suffix):
         if suffix[pos]!='editor': return False
@@ -87,7 +86,7 @@ def valid_stage_extensions(initial, routing, kind):
     return True
 
 
-def valid_stage_cursor(run, initial_routing=None):
+def valid_stage_cursor(run, initial_routing=None, *, at_end=False):
     """Reject skipped, duplicated and out-of-order completed executable nodes.
 
     This verifies the structural prefix only; provenance of every response is
@@ -95,7 +94,13 @@ def valid_stage_cursor(run, initial_routing=None):
     """
     if not isinstance(run.routing,dict) or not isinstance(run.steps,list): return False
     seq=run.routing.get('sequence')
-    if not isinstance(seq,list) or type(run.stage) is not int or not 0<=run.stage<len(seq): return False
+    if not isinstance(seq, list) or type(run.stage) is not int:
+        return False
+    if at_end:
+        if not seq or run.stage != len(seq):
+            return False
+    elif not 0 <= run.stage < len(seq):
+        return False
     successes=[0]*len(seq)
     completed={}
     last=-1

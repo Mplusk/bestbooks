@@ -49,6 +49,8 @@ export function TaskStageGraph({ runId }: { runId: string }) {
     queryFn: () => api<unknown>('/jobs/' + encodeURIComponent(runId) + '/stage-graph'), refetchInterval: 5000 });
   const graph = isGraph(q.data, runId) ? q.data : null;
   const execution = graph && object(graph.execution_graph) ? graph.execution_graph : null;
+  const frozenPlan = execution?.plan_version === 'scene-execution-dag-v3';
+  const editBranch = frozenPlan && object(execution?.edit_branch);
   const finalChecks = execution && Array.isArray(execution.nodes)
     ? execution.nodes.filter((v: unknown): v is Record<string, unknown> => object(v) && v.type === 'server_validation') : [];
   return <section aria-label="Последовательность этапов задачи" className="task-stage-graph">
@@ -59,7 +61,8 @@ export function TaskStageGraph({ runId }: { runId: string }) {
     <ReviewCheckpointResume key={runId} runId={runId}/>
     <ReviewCheckpointResume key={runId+'-style'} runId={runId} stage={2}/>
     {graph && ['succeeded','paused_user','cancelled'].includes(graph.run_status) && <ReviewStageSelection key={runId+'-stages'} runId={runId}/>}
-    <p>Показан сохранённый порядок, не полный граф зависимостей. Произвольное возобновление и актуальность результатов здесь не подтверждаются.</p>
+    {frozenPlan ? <p>Показан сохранённый маршрут задачи до итоговой проверки.</p>
+      : <p>Для этого запуска доступен сохранённый порядок, не полный граф зависимостей.</p>}
     {q.isLoading && <p role="status">Загружаем этапы…</p>}
     {q.isFetching && !q.isLoading && graph && <p role="status">Обновляем последовательность; пока показаны последние полученные данные.</p>}
     {q.error ? <div role="alert"><p>Не удалось загрузить последовательность. Состояние этапов неизвестно.</p>
@@ -88,14 +91,16 @@ export function TaskStageGraph({ runId }: { runId: string }) {
             </>}
           </li>)}
         </ol>}
+        {editBranch && <p>Если подтверждённые замечания требуют правки и лимит не исчерпан, задача переходит к редактору. После успешного сравнения повторяются локальная проверка, извлечение фактов и проверки обновлённого текста.</p>}
         {finalChecks.length > 0 && <div><h3>Итоговая проверка сервера</h3>
           {finalChecks.map((check, index) => <p key={index}>
-            {check.result_recorded !== true ? 'Запись проверки неполная.'
+            {check.id === 'final:pending' ? states[String(check.state)] || states.unknown
+              : check.result_recorded !== true ? 'Запись проверки неполная.'
               : check.recorded_status === 'PASS' ? 'В истории записано: пройдена.'
               : check.recorded_status === 'FAIL' ? 'В истории записано: не пройдена.'
               : check.recorded_status === 'INCONCLUSIVE' ? 'В истории записано: недостаточно данных.'
               : 'Результат в истории не распознан.'}
-            {' '}Актуальность результата нужно проверять отдельно.
+            {check.result_recorded === true && ' Актуальность результата нужно проверять отдельно.'}
           </p>)}
         </div>}
         <p>Идентификаторы моделей и транспорт показаны по сохранённым метаданным и не являются независимым подтверждением вызова.</p>
