@@ -19,6 +19,8 @@
 | GET | `/api/v1/jobs` | Jobs |
 | POST | `/api/v1/jobs` | Queue |
 | GET | `/api/v1/jobs/{id}` | Job |
+| GET | `/api/v1/jobs/{id}/batch-writer-recovery` | Batch Writer Recovery |
+| POST | `/api/v1/jobs/{id}/batch-writer-recovery` | Batch Writer Attestation |
 | GET | `/api/v1/jobs/{id}/events` | Events |
 | GET | `/api/v1/jobs/{id}/issues` | Job Issues |
 | POST | `/api/v1/jobs/{id}/{action}` | Action |
