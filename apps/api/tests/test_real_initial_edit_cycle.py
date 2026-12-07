@@ -17,10 +17,10 @@ from test_scene_resume import v2_real_migrations  # noqa:F401
 from test_lqe_regression import passing_review
 
 
-@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,8,9,10,11,12,13])
+@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,8,9,10,11,12,13])
 def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target,request):
     case=target
-    guarded=70<=target<=99
+    guarded=70<=target<=102
     if guarded:
         target=7 if case<=79 or case==94 or case>=96 else 13 if case==95 else 12 if case>=86 else case-72
         if trace_job[1].kw['bind'].dialect.name!='postgresql': pytest.skip('requires PostgreSQL triggers')
@@ -100,17 +100,17 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             calls.append(model)
             if guarded and (model=='regression' or case>=80 and len(calls)>=8):
                 self.on_semantic_wire('openai_responses',instruction,payload,args[1],{})
-                if case==77 or case==88 and len(calls)==11:
+                if case==77 or case==88 and len(calls)==11 or case==100 and model=='regression' and calls.count('regression')==2:
                     import sqlalchemy as sa
                     with factory.begin() as s:
                         for sql,params in [('UPDATE literature_projects SET title=:v WHERE id=:id',{'v':'blocked','id':project}),
                                            ('UPDATE provider_connections SET generation=generation+1 WHERE id=:id',{'id':connection_id})]:
                             with pytest.raises(sa.exc.DBAPIError):
                                 with s.begin_nested(): s.execute(sa.text(sql),params)
-                if case==79 or case==90 and len(calls)==11:
+                if case==79 or case==90 and len(calls)==11 or case==101 and model=='regression' and calls.count('regression')==2:
                     from bookfactory import scene_editor_resume
                     monkeypatch.setattr(scene_editor_resume,'ENABLED',False)
-                if case==76 or case==91 and len(calls)==11:
+                if case==76 or case==91 and len(calls)==11 or case==102 and model=='regression' and calls.count('regression')==2:
                     from bookfactory.adapters import ProviderError
                     raise ProviderError('unknown_remote_outcome')
             if model=='selected': output={'facts':[]}
@@ -234,6 +234,15 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                 assert preview.status_code==200 and preview.json()['available'],preview.text
                 resumed=client.post(P+f'/jobs/{run_id}/resume-here/8',headers={'Idempotency-Key':'resume-original'})
                 assert resumed.status_code==202,resumed.text
+            if case in {101,102}:
+                jobs.execute.run(run_id)
+                with factory() as db:
+                    stopped=db.get(jobs.Run,run_id)
+                    assert stopped.status=='unknown_remote_outcome',(stopped.status,stopped.error)
+                    assert db.get(literature.Scene,scene).revision_id==stopped.source['scene_revision_id']
+                jobs.execute.run(run_id)
+                assert calls.count('regression')==2
+                return
             for _ in range(7):
                 jobs.execute.run(run_id)
                 with factory() as db:
