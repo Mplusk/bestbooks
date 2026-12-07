@@ -15,7 +15,7 @@ from test_batch_draft_executor_synthetic import test_two_scene_executor_with_exp
 from test_batch_source_guard_postgres import install_batch_guard
 
 
-@pytest.mark.parametrize('scenario',['continuity','continuity_many','continuity_disabled_between','continuity_soft','continuity_hard'])
+@pytest.mark.parametrize('scenario',['continuity','continuity_many','continuity_disabled_between','continuity_guard_missing','continuity_soft','continuity_hard'])
 def test_two_scene_disclosure_and_writer_on_postgres(postgres, monkeypatch, tmp_path,scenario):
     # This exercises the actual 0073/0076 database guard, not a SQLite mock.
     # Provider identities remain explicitly simulated by the shared fixture.

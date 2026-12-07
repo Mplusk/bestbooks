@@ -3068,6 +3068,10 @@ def execute(id):
                 # The durable writer fence below keeps them effective after
                 # this transaction commits and until the provider returns.
                 from . import batch_source_guard
+                if not batch_source_guard.installed(db):
+                    r.status,r.error,r.lease='paused_review','Защита контекста PostgreSQL недоступна',0
+                    log(db,r)
+                    return
                 if not batch_source_guard.lock(db,r.project_id):
                     return
                 try:
