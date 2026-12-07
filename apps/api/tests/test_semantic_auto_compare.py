@@ -52,11 +52,12 @@ def test_selects_only_direct_small_revision_and_existing_neighbor(site):
     with factory() as db: assert auto._candidate(db,ids['scene'],ids['after']) is None
 
 
-def test_candidate_rejects_duplicate_pass_reports_and_unknown_pair(site):
+@pytest.mark.parametrize('status',['PASS','FAIL','INCONCLUSIVE'])
+def test_candidate_rejects_competing_reports_and_unknown_pair(site,status):
     _,_,factory=site; ids=seed(factory)
     with factory.begin() as db:
         db.add(literature.Validation(id=str(uuid4()),project_id=ids['project'],scene_id=ids['scene'],
-            revision_id=ids['after'],status='PASS',coverage={},issues=[]))
+            revision_id=ids['after'],status=status,coverage={},issues=[]))
     with factory() as db: assert auto._candidate(db,ids['scene'],ids['after']) is None
     with factory.begin() as db:
         for row in db.scalars(select(literature.Validation).where(literature.Validation.revision_id==ids['after'])):

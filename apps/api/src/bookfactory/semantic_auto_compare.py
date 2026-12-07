@@ -81,9 +81,11 @@ def _candidate(db,scene_id,after_id):
     if (not before_report or before_report.project_id!=project.id or before_report.scene_id!=scene.id
         or before_report.revision_id!=before.id or before_report.status!='PASS'): return None
     reports=db.scalars(select(literature.Validation).where(literature.Validation.project_id==project.id,
-        literature.Validation.scene_id==scene.id,literature.Validation.revision_id==after.id,
-        literature.Validation.status=='PASS').order_by(literature.Validation.id).limit(2)).all()
-    if len(reports)!=1: return None
+        literature.Validation.scene_id==scene.id,literature.Validation.revision_id==after.id)
+        .order_by(literature.Validation.id).limit(2)).all()
+    # Do not silently select a PASS while a competing failed/inconclusive
+    # report exists for the same version, regardless of timestamp.
+    if len(reports)!=1 or reports[0].status!='PASS': return None
     # Never automatically reissue any comparison for this revision pair, even
     # when another pair of reports is selected or the former outcome is unknown.
     prior=db.scalar(select(semantic_pair_tasks.SemanticPairTask.id).where(
