@@ -35,17 +35,23 @@ def semantic_raw_response_scope(callback, wire_callback=None):
         _semantic_raw_response.reset(token)
 
 
+def _legacy_review_checkpoints(run, role):
+    """Use the legacy journal only for an ordinary review with a frozen sequence."""
+    return (stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE and run.kind == 'review'
+            and role in {'continuity_reviewer', 'style_reviewer'}
+            and isinstance(run.routing.get('sequence'), list)
+            and run.routing.get('scene_pipeline') != scene_pipeline_intent.METHOD)
+
+
 @contextmanager
 def _review_checkpoint_scope(run, fence, role, binding, deferred_raw=None):
     callbacks = None
     reuse_callback = None
     raw_token = wire_token = None
     from . import scene_stage_evidence
-    pipeline_proof = (scene_stage_evidence.ENABLED and role in scene_stage_evidence.ROLES
-                      and run.routing.get('scene_pipeline') == scene_pipeline_intent.METHOD)
-    if pipeline_proof and (run.routing.get('review_reuse') or
-        (stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE and run.kind == 'review'
-         and role in {'continuity_reviewer','style_reviewer'})):
+    protected = run.routing.get('scene_pipeline') == scene_pipeline_intent.METHOD
+    pipeline_proof = scene_stage_evidence.ENABLED and role in scene_stage_evidence.ROLES and protected
+    if protected and run.routing.get('review_reuse'):
         raise ProviderError('checkpoint_protocol_conflict')
     if pipeline_proof:
         from . import specialist_source_guard
@@ -98,10 +104,7 @@ def _review_checkpoint_scope(run, fence, role, binding, deferred_raw=None):
                     return None
                 return review_reuse.verified_candidate(db,current,target_plan,role,binding,payload,prompt,schema)
         reuse_callback = lookup
-    # Historical runs without an explicit frozen sequence retain their old
-    # pipeline behaviour and are not represented as checkpoint evidence.
-    if (stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE and run.kind == "review" and isinstance(run.routing.get("sequence"), list)
-        and role in {"continuity_reviewer", "style_reviewer"}):
+    if _legacy_review_checkpoints(run, role):
         from .stage_checkpoints import prepare_review_attempt, confirm_review_dispatch
         callbacks = (
             lambda payload, prompt, schema: prepare_review_attempt(run.id, fence, role, binding, payload, prompt, schema),
@@ -4176,8 +4179,7 @@ def execute(id):
             record["status"] = "model_version_changed"
             record["reason"] = "Версию модели нельзя подтвердить: настройки заняты. Результат не применён."
         record["stage_index"] = r.stage
-        if (stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE and r.kind == "review"
-            and role in {"continuity_reviewer", "style_reviewer"} and isinstance(r.routing.get("sequence"), list)):
+        if _legacy_review_checkpoints(r, role):
             record["attempt_fence"] = fence
         record["fallback_index"] = next_index
         record["revision_id"] = r.source["scene_revision_id"]
@@ -4559,7 +4561,7 @@ def execute(id):
                                     (scene_stage_evidence.capture_continuity_result if role=='continuity_reviewer' else scene_stage_evidence.capture_style_result)(db,r,fence,record)
                                 except (ValueError,TypeError,KeyError,AttributeError) as exc:
                                     raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
-                        if private_reuse is None and r.kind == "review" and stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE:
+                        if private_reuse is None and _legacy_review_checkpoints(r, role):
                             from .stage_checkpoints import finish_review_attempt
                             from sqlalchemy.exc import SQLAlchemyError
                             try:

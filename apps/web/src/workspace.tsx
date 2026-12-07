@@ -726,6 +726,7 @@ const roleLabels: Record<string, string> = {
   architect: 'Архитектор',
   planner: 'Планирование',
   writer: 'Написание',
+  scene_local_preflight: 'Локальная проверка текста',
   extractor: 'Извлечение фактов',
   continuity_reviewer: 'Проверка канона',
   style_reviewer: 'Проверка стиля',
@@ -1144,7 +1145,7 @@ export function RunsPage() {
           {details.data && (
             <div className="job-detail">
               <p>
-                {jobStatus(details.data.status)}
+                {details.data.error === 'checkpoint_protocol_conflict' ? 'Остановлена перед отправкой' : jobStatus(details.data.status)}
                 {details.data.stage !== 'done' && ` · ${roleLabels[details.data.stage] || details.data.stage}`}
               </p>
               <TaskModelTrace job={details.data} />
@@ -1178,7 +1179,7 @@ export function RunsPage() {
                   . Доступны пауза и отмена.
                 </p>
               )}
-              {details.data.error && <ErrorBox error={details.data.error} />}{' '}
+              {details.data.error && details.data.error !== 'checkpoint_protocol_conflict' && <ErrorBox error={details.data.error} />}{' '}
               <JobPreview id={selected} status={details.data.status} preview={details.data.preview} />
               <RecheckExtraction key={selected} job={details.data} onQueued={id=>{
                 if (activeView.current === view) navigate(taskUrl(id, taskProject, taskBook));

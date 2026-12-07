@@ -274,10 +274,12 @@ def test_experimental_ledger_preserves_rejected_extraction(trace_job,monkeypatch
         restored.close(); engine.dispose()
 
 
-def test_experimental_ledger_records_extraction_and_both_reviewers(trace_job,monkeypatch,tmp_path):
-    from bookfactory import scene_stage_evidence as proof
+@pytest.mark.parametrize('recover_before_delivery', [False, True])
+def test_experimental_ledger_records_extraction_and_both_reviewers(trace_job,monkeypatch,tmp_path,recover_before_delivery):
+    from bookfactory import scene_stage_evidence as proof, stage_checkpoints
     client,factory,project,_,old_id,_=trace_job
     monkeypatch.setattr(proof,'ENABLED',True)
+    monkeypatch.setattr(stage_checkpoints,'REVIEW_CHECKPOINTS_AVAILABLE',True)
     run_id,_=start_local(client,factory,old_id,project)
     calls=[]
     class Transport:
@@ -296,7 +298,23 @@ def test_experimental_ledger_records_extraction_and_both_reviewers(trace_job,mon
             return Result(json.dumps(output,ensure_ascii=False),'version-'+model,'fixture',{})
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _c:Transport())
-    for _ in range(4): jobs.execute.run(run_id)
+    for _ in range(2): jobs.execute.run(run_id)
+    if recover_before_delivery:
+        from bookfactory.adapters import ProviderError
+
+        def pre_delivery_conflict(*_args, **_kwargs):
+            raise ProviderError('checkpoint_protocol_conflict')
+
+        with monkeypatch.context() as conflict:
+            conflict.setattr(jobs, '_review_checkpoint_scope', pre_delivery_conflict)
+            jobs.execute.run(run_id)
+        assert calls == ['selected']
+        with factory() as s:
+            run = s.get(jobs.Run, run_id)
+            assert (run.status, run.error, run.stage) == ('paused_provider', 'checkpoint_protocol_conflict', 2)
+        resumed = client.post(P + f'/jobs/{run_id}/resume')
+        assert resumed.status_code == 200 and resumed.json()['id'] == run_id, resumed.text
+    for _ in range(2): jobs.execute.run(run_id)
     assert calls==['selected','reviewer','reviewer2']
     index = client.get(P + f'/jobs/{run_id}/scene-checkpoint-inputs')
     assert index.status_code == 200, index.text
@@ -307,7 +325,11 @@ def test_experimental_ledger_records_extraction_and_both_reviewers(trace_job,mon
         run=s.get(jobs.Run,run_id)
         rows=s.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id)).all()
         assert {row.data['role'] for row in rows if row.kind=='start'}=={'extractor','continuity_reviewer','style_reviewer'}
-        for fence in (1,2,3):
+        assert not s.scalar(select(stage_checkpoints.StageCheckpoint.id).where(stage_checkpoints.StageCheckpoint.run_id==run_id))
+        assert all('attempt_fence' not in step for step in run.steps)
+        complete_fences = {row.fence for row in rows if row.kind == 'receipt'}
+        assert len(complete_fences) == 3
+        for fence in complete_fences:
             group=[row for row in rows if row.fence==fence]
             role=next(row for row in group if row.kind=='start').data['role']
             expected=({'start','plan','dispatch','receipt'} | ({'extract_result'} if role=='extractor' else set())
@@ -340,7 +362,7 @@ def test_experimental_ledger_records_extraction_and_both_reviewers(trace_job,mon
         assert repeat.status_code==200,repeat.text
         with zipfile.ZipFile(io.BytesIO(repeat.content)) as archive:
             data=json.loads(archive.read('project.json'))
-        assert len([h for h in data['history'] if h['kind']=='scene_stage_evidence'])==3
+        assert len([h for h in data['history'] if h['kind']=='scene_stage_evidence'])==3+recover_before_delivery
         assert len([h for h in data['history'] if h['kind']=='scene_final_checkpoint'])==1
         from sqlalchemy.orm import Session
         with Session(engine) as s:
@@ -392,6 +414,7 @@ def test_incompatible_review_and_pipeline_ledgers_stop_before_network(trace_job,
     monkeypatch.setattr(stage_checkpoints,'REVIEW_CHECKPOINTS_AVAILABLE',True)
     with factory() as s:
         run=s.get(jobs.Run,run_id)
+        run.routing = {**run.routing, 'review_reuse': {'plan_id': 'another-protocol'}}
         binding=run.routing['bindings']['continuity_reviewer']
         with pytest.raises(ProviderError,match='checkpoint_protocol_conflict'):
             with jobs._review_checkpoint_scope(run,1,'continuity_reviewer',binding):
