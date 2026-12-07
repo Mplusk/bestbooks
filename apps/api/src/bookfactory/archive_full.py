@@ -2620,8 +2620,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                              if isinstance(entry,dict) and entry.get('kind')=='transition'
                              and entry.get('id')==bundle['intent']['writer_transition_id']]
                 if (len(transitions)!=1 or transitions[0].get('data_hash')!=bundle['intent']['writer_transition_hash']
-                    or not isinstance(transitions[0].get('data'),dict)
-                    or transitions[0]['data'].get('after_source')!=bundle['source']):
+                    or not isinstance(transitions[0].get('data'),dict)):
                     raise ValueError('Не найдено доказательство исходного написания')
                 writers=[stage for stage in stages if any(isinstance(entry,dict) and entry.get('id')==transitions[0]['id']
                                                            for entry in stage.get('entries',[]))]
@@ -2629,7 +2628,8 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                             if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
                             and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']]
                 if len(writers)!=1: raise ValueError('Не найдена история автора')
-                from .portable_scene_resume import verify_writer_review_links
+                from .portable_scene_resume import verified_writer_identity, verify_writer_review_links
+                verified_writer_identity(bundle,writers[0])
                 parent_runs=[h.data for h in data.history if h.kind=='run' and h.data.get('origin_ref')==bundle['run_id']]
                 if len(parent_runs)!=1 or not isinstance(parent_runs[0].get('steps'),list):
                     raise ValueError('Не найдена история продолженного запуска')

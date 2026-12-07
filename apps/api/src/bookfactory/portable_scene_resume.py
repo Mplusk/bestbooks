@@ -15,7 +15,6 @@ def verified_writer_identity(bundle, writer):
         or transitions[0].get('data_hash')!=intent.get('writer_transition_hash')
         or writer.get('run_id')!=bundle.get('origin_run_id') or writer.get('project_id')!=bundle.get('project_id')
         or not isinstance(transitions[0].get('data'),dict)
-        or transitions[0]['data'].get('after_source')!=bundle.get('source')
         or not isinstance(receipts[0].get('data'),dict)):
         raise ValueError('Не найдено доказательство автора')
     raw=receipts[0]['data'].get('response')
@@ -24,6 +23,9 @@ def verified_writer_identity(bundle, writer):
     identity={key:raw.get(key) for key in ('provider','model','actual_model')}
     if any(not isinstance(value,str) or not value.strip() for value in identity.values()):
         raise ValueError('Не подтверждена модель автора')
+    from .writer_resume import equivalent_source
+    if not equivalent_source(transitions[0]['data'].get('after_source'),bundle.get('source'),identity):
+        raise ValueError('История автора не соответствует источнику продолжения')
     return {'role':'writer','status':'succeeded',**identity}
 
 
