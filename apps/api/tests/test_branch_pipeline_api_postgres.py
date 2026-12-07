@@ -24,10 +24,13 @@ def db_has_queued_specialist_run(factory, project, scene):
 
 
 @pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'), reason='PostgreSQL required')
-@pytest.mark.parametrize('scenario', ['complete', 'extra', 'specialist_synthetic', 'advisory_synthetic', 'batch_advisory_synthetic', 'guided_advisory', 'semi_auto_advisory', 'specialist_invalid', 'batch_specialist_synthetic', 'cancel', 'guided', 'semi_auto', 'batch_draft', 'portable_synthetic', 'writer_resume', 'writer_resume_stale', 'writer_resume_unknown', 'guided_pause', 'semi_auto_pause', 'guided_unknown', 'semi_auto_unknown', 'inplace_1', 'inplace_2', 'inplace_3', 'inplace_4', 'inplace_5', 'inplace_6', 'inplace_stale', 'inplace_unknown', 'inplace_rotated', 'inplace_campaign'])
+@pytest.mark.parametrize('scenario', ['complete', 'extra', 'specialist_synthetic', 'advisory_synthetic', 'batch_advisory_synthetic', 'guided_advisory', 'semi_auto_advisory', 'specialist_invalid', 'batch_specialist_synthetic', 'cancel', 'guided', 'semi_auto', 'batch_draft', 'portable_synthetic', 'writer_resume', 'writer_resume_stale', 'writer_resume_unknown', 'guided_pause', 'semi_auto_pause', 'guided_unknown', 'semi_auto_unknown', 'inplace_1', 'inplace_2', 'inplace_3', 'inplace_4', 'inplace_5', 'inplace_6', 'inplace_stale', 'inplace_unknown', 'inplace_rotated', 'inplace_campaign', 'inplace_final', 'inplace_final_stale', 'inplace_final_unknown', 'inplace_final_rotated', 'inplace_final_disabled', 'inplace_final_tampered', 'inplace_final_rollback'])
 def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, monkeypatch, tmp_path, scenario):
     client, factory, project, _, old_id, _ = trace_job
     install(factory, monkeypatch)
+    if scenario.startswith('inplace_final'):
+        from bookfactory import branch_final_stage
+        monkeypatch.setattr(branch_final_stage, 'ENABLED', True)
     for module in (scene_branch_contract, scene_stage_evidence, scene_writer_provenance,
                    specialist_source_guard, style_confirmation_journal, style_confirmation_runner):
         monkeypatch.setattr(module, 'ENABLED', True)
@@ -242,7 +245,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
     if scenario.startswith('inplace_'):
         from bookfactory import scene_resume
         monkeypatch.setattr(scene_resume, 'ENABLED', True)
-        stage = int(scenario[-1]) if scenario[-1].isdigit() else 2
+        stage = 7 if scenario.startswith('inplace_final') else int(scenario[-1]) if scenario[-1].isdigit() else 2
         for _ in range(stage):
             jobs.execute.run(run_id)
         with factory() as db:
@@ -250,14 +253,21 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             assert state.stage == stage, (state.status, state.error, state.steps)
             prefix = copy.deepcopy(state.steps)
         assert client.post(P + f'/jobs/{run_id}/pause').status_code == 200
-        if scenario == 'inplace_stale':
+        if scenario in ('inplace_stale', 'inplace_final_stale'):
             with factory.begin() as db:
                 db.get(literature.Project, project).title = 'Изменённый источник'
-        if scenario == 'inplace_unknown':
+        if scenario in ('inplace_unknown', 'inplace_final_unknown'):
             with factory.begin() as db:
                 state = db.get(jobs.Run, run_id)
                 state.steps = [*state.steps, {'role':'extractor', 'stage_index':stage,
                                               'status':'unknown_remote_outcome'}]
+        if scenario == 'inplace_final_disabled':
+            monkeypatch.setattr(branch_final_stage, 'ENABLED', False)
+        if scenario == 'inplace_final_tampered':
+            with factory.begin() as db:
+                state=db.get(jobs.Run,run_id)
+                scene_stage_evidence._append(db,project,run_id,state.fence+1,'start',
+                                             {'role':'quality_verifier','stage_index':6})
         if scenario == 'inplace_campaign':
             from bookfactory.campaigns import Campaign
             with factory.begin() as db:
@@ -266,7 +276,8 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                     kind='write', job_id=run_id, status='paused_user'))
         preview = client.get(P + f'/jobs/{run_id}/resume-here')
         assert preview.status_code == 200, preview.text
-        if scenario in ('inplace_stale', 'inplace_unknown', 'inplace_campaign'):
+        if scenario in ('inplace_stale', 'inplace_unknown', 'inplace_campaign', 'inplace_final_stale',
+                        'inplace_final_unknown', 'inplace_final_disabled', 'inplace_final_tampered'):
             assert preview.json()['available'] is False
             assert client.post(P + f'/jobs/{run_id}/resume-here/{stage}',
                 headers={'Idempotency-Key':'branch-inplace'}).status_code == 409
@@ -279,7 +290,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         assert client.post(P + f'/jobs/{run_id}/resume-here/{stage}',
                            headers={'Idempotency-Key':'branch-inplace'}).json()['id'] == run_id
         before = list(calls)
-        if scenario == 'inplace_rotated':
+        if scenario in ('inplace_rotated', 'inplace_final_rotated'):
             with factory.begin() as db:
                 db.get(providers.Connection, connection_id).generation += 1
             jobs.execute.run(run_id)
@@ -288,19 +299,40 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                 assert state.status == 'paused_stale' and state.steps == prefix
             assert calls == before
             return
+        if scenario == 'inplace_final_rollback':
+            with factory() as db:
+                previous_ids=set(db.scalars(select(literature.Validation.id).where(literature.Validation.scene_id==scene)))
+            def reject_final(*_a,**_kw): raise ValueError('synthetic checkpoint failure')
+            monkeypatch.setattr(scene_stage_evidence,'capture_final_result',reject_final)
+            jobs.execute.run(run_id)
+            with factory() as db:
+                state=db.get(jobs.Run,run_id)
+                assert state.status=='paused_review' and state.steps==prefix
+                assert set(db.scalars(select(literature.Validation.id).where(literature.Validation.scene_id==scene)))==previous_ids
+            assert calls==before
+            return
         jobs.execute.run(run_id)
         with factory() as db:
             state = db.get(jobs.Run, run_id)
-            assert state.stage == stage + 1 and state.steps[:stage] == prefix, (state.status, state.error, state.steps)
+            assert state.stage == (stage if stage == 7 else stage + 1) and state.steps[:stage] == prefix, (state.status, state.error, state.steps)
             assert state.source['branch_id'] == branch_id
-            if stage == 6:
+            if stage in (6, 7):
                 assert state.steps[-1]['role'] == 'final_validate' and state.steps[-1]['status'] != 'PASS'
+            if stage == 7:
+                assert calls == before  # The final gate is local: no model may be called.
         assert calls.count('glm-5.3') == 1
+        if stage == 7:
+            from bookfactory import portable_inplace_resume
+            with factory() as db:
+                decision=db.scalar(select(inplace_resume.InplaceResumeDecision).where(
+                    inplace_resume.InplaceResumeDecision.run_id==run_id))
+                assert portable_inplace_resume.capture(decision,db.get(jobs.Run,run_id))['stage']==7
         archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
         assert archive.status_code == 200, archive.text
         from bookfactory.archive_full import Archive, validate_archive
         with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
-            altered = Archive.model_validate_json(zipped.read('project.json'))
+            original_bytes=zipped.read('project.json')
+            altered = Archive.model_validate_json(original_bytes)
         decision = next(item.data['archived_scene_inplace_resume'] for item in altered.history
                         if item.kind == 'scene_inplace_resume')
         decision['snapshot']['source']['branch_id'] = 'forged'
@@ -313,7 +345,21 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         try:
             result = post_archive(restored, archive.content)
             assert result.status_code == 201, result.text
-            assert restored.get(P + f'/projects/{project}/archive-export?include_evidence=true').status_code == 200
+            replay=restored.get(P + f'/projects/{project}/archive-export?include_evidence=true')
+            assert replay.status_code == 200, replay.text
+            if stage==7:
+                with zipfile.ZipFile(io.BytesIO(replay.content)) as zipped:
+                    replay_data=json.loads(zipped.read('project.json'))
+                original_data=json.loads(original_bytes)
+                for kind,field in (('scene_stage_evidence','archived_scene_stage_evidence'),
+                                   ('scene_inplace_resume','archived_scene_inplace_resume'),
+                                   ('scene_final_checkpoint','archived_scene_final_checkpoint')):
+                    def own(data):
+                        values=[h['data'][field] for h in data['history'] if h['kind']==kind
+                                and field in h['data'] and (h['data'][field].get('run_id')==run_id
+                                or h['data'][field].get('record',{}).get('run_id')==run_id)]
+                        return sorted(values,key=lambda v:json.dumps(v,ensure_ascii=False,sort_keys=True))
+                    assert own(original_data) and own(original_data)==own(replay_data),kind
         finally:
             restored.close(); engine.dispose()
         return

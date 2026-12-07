@@ -158,6 +158,10 @@ def attach(db: Session, run):
             or run.routing.get('branch_writer_guard_method')!=scene_branch_contract.WRITER_FENCE_METHOD):
             raise ValueError('Не включена защищённая запись ветки')
         run.routing={**run.routing,'specialist_guard_method':'specialist-source-fence-v1'}
+        from . import branch_final_stage, scene_branch_inplace_resume
+        if (branch_final_stage.ENABLED and run.routing.get('sequence')==scene_branch_inplace_resume.SEQUENCE
+            and not run.routing.get('specialists') and not run.routing.get('batch_draft')):
+            run.routing={**run.routing,'branch_defer_final_method':branch_final_stage.METHOD}
     if run.kind=='review' and review_final_stage.ENABLED:
         if not scene_stage_evidence.ENABLED or not specialist_source_guard.ENABLED:
             raise ValueError('Для отложенной итоговой проверки нужны доказательства и защита источника')
@@ -214,7 +218,7 @@ def valid(db: Session, run, intent=None):
             or initial.get('scene_pipeline') != METHOD or run.routing.get('scene_pipeline') != METHOD
             or not isinstance(initial.get('sequence'),list) or not isinstance(run.routing.get('sequence'),list)
             or not valid_stage_extensions(initial,run.routing,run.kind)
-            or any(initial.get(key) != run.routing.get(key) for key in ('bindings','configuration','preset','sources','software_version','local_checkpoint_method','specialist_guard_method','lqe_resume_guard_method','review_extractor_guard_method','review_defer_final_method','editor_regression_guard_method','scene_branch_pipeline','branch_writer_guard_method','branch_observations_method','batch_draft'))
+            or any(initial.get(key) != run.routing.get(key) for key in ('bindings','configuration','preset','sources','software_version','local_checkpoint_method','specialist_guard_method','lqe_resume_guard_method','review_extractor_guard_method','review_defer_final_method','branch_defer_final_method','editor_regression_guard_method','scene_branch_pipeline','branch_writer_guard_method','branch_observations_method','batch_draft'))
             or not non_google_routes(run.routing)):
             return False
         graph=value.get('execution_graph')
