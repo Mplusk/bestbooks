@@ -80,6 +80,11 @@ def current_evidence(db,run,*,reconstruct=True):
                 or any(not scene_pipeline_preflight.checkpoint_matches(db,run,step)
                        for step in run.steps if isinstance(step,dict) and step.get('role')==scene_pipeline_preflight.ROLE)):
                 return False
+        from . import scene_edit_resume
+        if (type(run.stage) is int and run.stage in scene_edit_resume.NEXT_EARLY_RESUME_STAGES
+            and sequence==(scene_edit_resume.NEXT_SEQUENCE[:run.stage+1] if run.stage in {15,16,17}
+                           else scene_edit_resume.NEXT_SEQUENCE)):
+            return scene_edit_resume.valid_second_early_resume(db,run,reconstruct=reconstruct)
         if isinstance(run.routing,dict) and run.routing.get('provisional_base'):
             from . import scene_edit_resume, scene_editor_resume
             if run.routing.get('editor_regression_guard_method')==scene_editor_resume.GUARD_METHOD:

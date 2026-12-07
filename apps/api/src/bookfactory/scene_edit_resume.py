@@ -13,6 +13,8 @@ SEQUENCE=[*INITIAL,'editor','regression_previous',*INITIAL]
 ORIGINAL_SEQUENCE=[*INITIAL,'editor','regression_previous','regression_original',*INITIAL]
 NEXT_SEQUENCE=[*ORIGINAL_SEQUENCE,'editor','regression_previous','regression_original',*INITIAL]
 NEXT_RESUME_STAGES={21:'style_reviewer',22:'quality',23:'quality_verifier'}
+NEXT_EARLY_RESUME_STAGES={15:'editor',16:'regression_previous',17:'regression_original',
+                          18:'scene_local_preflight',19:'extractor',20:'continuity_reviewer'}
 POSTEDIT_ROLES={'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
 
 
@@ -52,15 +54,26 @@ def valid_boundary(db, run, *, active_fence=None, reconstruct=False):
 
 def valid_second_review_resume(db,run,*,reconstruct=True):
     """Resume a specific unstarted second-cycle review only with its proof."""
+    return _valid_second_resume(db,run,NEXT_RESUME_STAGES,reconstruct=reconstruct)
+
+
+def valid_second_early_resume(db,run,*,reconstruct=True):
+    """Resume one explicitly supported, unstarted second-cycle boundary."""
+    return _valid_second_resume(db,run,NEXT_EARLY_RESUME_STAGES,reconstruct=reconstruct)
+
+
+def _valid_second_resume(db,run,stages,*,reconstruct=True):
     from . import jobs, lqe_edits, providers, scene_editor_resume, scene_writer_provenance, specialist_source_guard, scene_next_review_provenance
     from .inplace_resume import _routing_current
     try:
         routing=run.routing if isinstance(run.routing,dict) else {}
+        expected_sequence=(NEXT_SEQUENCE[:run.stage+1] if type(run.stage) is int and run.stage in {15,16,17}
+                           else NEXT_SEQUENCE)
         if (not scene_editor_resume.ENABLED or not scene_editor_resume.NEXT_AVAILABLE or not scene_edit_provenance.ENABLED
             or not scene_stage_evidence.ENABLED or not scene_writer_provenance.ENABLED
             or not specialist_source_guard.installed(db) or run.kind!='write' or run.status not in {'paused_user','queued'}
-            or run.error is not None or type(run.stage) is not int or run.stage not in NEXT_RESUME_STAGES
-            or routing.get('sequence')!=NEXT_SEQUENCE or NEXT_SEQUENCE[run.stage]!=NEXT_RESUME_STAGES[run.stage]
+            or run.error is not None or type(run.stage) is not int or run.stage not in stages
+            or routing.get('sequence')!=expected_sequence or NEXT_SEQUENCE[run.stage]!=stages[run.stage]
             or not isinstance(run.source,dict) or run.source.get('branch_id') is not None
             or routing.get('editor_next_cycle_method')!=scene_editor_resume.NEXT_METHOD
             or routing.get('editor_regression_guard_method')!=scene_editor_resume.GUARD_METHOD
@@ -71,12 +84,26 @@ def valid_second_review_resume(db,run,*,reconstruct=True):
         intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
             scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
         if not intent or not scene_pipeline_intent.valid(db,run,intent): return False
+        checks={15:scene_edit_provenance.valid_first_verifier_before_next_edit,
+                16:scene_editor_resume.next_candidate,
+                17:scene_editor_resume.next_original_candidate,
+                18:scene_edit_provenance.valid_second_edit_transition,
+                19:scene_edit_provenance.valid_second_extractor_boundary,
+                20:scene_edit_provenance.valid_second_extraction_predecessor,
+                21:scene_edit_provenance.valid_second_continuity_predecessor,
+                22:scene_next_review_provenance.valid,23:scene_next_review_provenance.valid}
+        attempts=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+            scene_stage_evidence.SceneStageEvidence.run_id==run.id,
+            scene_stage_evidence.SceneStageEvidence.kind=='start')).all()
+        if any(isinstance(row.data,dict) and row.data.get('stage_index')==run.stage for row in attempts): return False
+        if run.stage==18 and db.scalar(select(scene_pipeline_preflight.SceneLocalCheckpoint.id).where(
+            scene_pipeline_preflight.SceneLocalCheckpoint.run_id==run.id,
+            scene_pipeline_preflight.SceneLocalCheckpoint.stage_index==run.stage)) is not None: return False
         initial_source=intent.intent['initial_source']; initial_routing=intent.intent['initial_routing']
         if (initial_routing.get('sequence')!=INITIAL or routing.get('provisional_base')!=initial_source.get('scene_revision_id')
             or {k:v for k,v in routing.items() if k not in {'sequence','provisional_base'}}!=
                {k:v for k,v in initial_routing.items() if k!='sequence'}
-            or not (scene_edit_provenance.valid_second_continuity_predecessor(db,run) if run.stage==21
-                    else scene_next_review_provenance.valid(db,run))
+            or not checks[run.stage](db,run)
             or not providers.try_lock_model_configuration(db) or not _routing_current(db,run)): return False
         if not reconstruct:
             preview=jobs.scene_context(db,run.project_id,run.scene_id,run.source.get('branch_id'),
