@@ -3254,6 +3254,9 @@ def execute(id):
                           and scene_edit_provenance.valid_second_edit_transition(db,r))
                          or (sequence[r.stage]==PREFLIGHT_ROLE and scene_edit_provenance.ENABLED
                           and scene_edit_provenance.valid_single_edit_transition(db,r))
+                         or (sequence[r.stage]=='extractor' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                             and sequence[:r.stage].count('editor')>=2
+                             and scene_edit_provenance.valid_second_extractor_boundary(db,r))
                          or (sequence[r.stage]=='extractor' and scene_edit_provenance.ENABLED
                              and scene_edit_provenance.valid_extractor_after_edit(
                                  db,r,r.source,r.stage,r.fence+1,require_current=True))
@@ -3405,9 +3408,12 @@ def execute(id):
                 return
         if (pipeline_intent is not None and r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
             and r.routing.get('provisional_base') is not None):
-            from . import scene_edit_resume, scene_editor_resume
-            if (not scene_editor_resume.ENABLED or role in scene_edit_resume.POSTEDIT_ROLES
-                and not scene_edit_resume.valid_boundary(db,r)):
+            from . import scene_edit_resume, scene_editor_resume, scene_edit_provenance
+            second_extract=(role=='extractor' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                            and r.routing.get('sequence',[])[:r.stage].count('editor')>=2)
+            boundary=(scene_edit_provenance.valid_second_extractor_boundary(db,r) if second_extract
+                      else scene_edit_resume.valid_boundary(db,r) if role in scene_edit_resume.POSTEDIT_ROLES else True)
+            if not scene_editor_resume.ENABLED or not boundary:
                 r.status,r.error,r.lease='paused_stale','Не подтверждены источник и зависимости после правки',0
                 log(db,r)
                 return
@@ -4039,12 +4045,22 @@ def execute(id):
                                     .with_for_update(skip_locked=True).execution_options(populate_existing=True)).all()
                                 if len(locked_facts)!=len(ids):
                                     return
+                        second_extract=(role=='extractor' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                                        and r.routing.get('sequence',[])[:r.stage].count('editor')>=2)
                         check={'extractor':scene_edit_provenance.valid_extractor_after_edit,
                                'continuity_reviewer':scene_edit_provenance.valid_extraction_predecessor,
                                'style_reviewer':scene_edit_provenance.valid_continuity_predecessor}[role]
-                        if not check(db,r,r.source,r.stage,fence,require_current=True):
-                            r.status='unknown_remote_outcome' if error=='unknown_remote_outcome' else 'paused_stale'
-                            r.error,r.lease='Зависимости этапа изменились до применения ответа',0
+                        valid=(scene_edit_provenance.valid_second_extractor_boundary(db,r,active_fence=fence)
+                               if second_extract else check(db,r,r.source,r.stage,fence,require_current=True))
+                        if not valid:
+                            if second_extract:
+                                from . import specialist_source_guard
+                                stuck=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
+                                    specialist_source_guard.SpecialistSourceFence.run_id==r.id,
+                                    specialist_source_guard.SpecialistSourceFence.fence==fence).with_for_update(skip_locked=True))
+                                if stuck is not None and stuck.status=='running': stuck.status='unknown_remote_outcome'
+                            r.status='unknown_remote_outcome' if second_extract or error=='unknown_remote_outcome' else 'paused_stale'
+                            r.error,r.lease=('unknown_remote_outcome' if second_extract else 'Зависимости этапа изменились до применения ответа'),0
                             log(db,r)
                             return
         if provisional_accepted is not None and error != 'unknown_remote_outcome':
@@ -4118,9 +4134,12 @@ def execute(id):
                         or not candidate or not inplace_resume._routing_current(db,r)):
                         raise ValueError('Previous regression or baseline changed')
                 if postedit_guard and role not in {'editor','regression_previous','regression_original'}:
-                    from . import scene_edit_resume
-                    if not scene_edit_resume.valid_boundary(db,r,active_fence=fence):
-                        raise ValueError('Post-edit predecessor changed')
+                    from . import scene_edit_resume, scene_edit_provenance
+                    second_extract=(role=='extractor' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                                    and r.routing.get('sequence',[])[:r.stage].count('editor')>=2)
+                    valid=(scene_edit_provenance.valid_second_extractor_boundary(db,r,active_fence=fence)
+                           if second_extract else scene_edit_resume.valid_boundary(db,r,active_fence=fence))
+                    if not valid: raise ValueError('Post-edit predecessor changed')
                 if not postedit_guard and role=='extractor' and not scene_pipeline_preflight.extraction_allowed(db,r):
                     raise ValueError('Extractor preflight changed')
                 if not postedit_guard and role=='continuity_reviewer':

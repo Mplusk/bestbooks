@@ -190,6 +190,11 @@ def _checked_origin(db, plan, delivery, *, provisional_scope=False):
         if (not scene_writer_provenance.ENABLED or not (
             _branch_specialist_source(db,run,role,p.get('fence'),p.get('stage_index'),require_current=False)
             or
+            role=='extractor' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and run.routing.get('sequence',[])[:p.get('stage_index',0)].count('editor')>=2
+            and scene_edit_provenance.valid_second_extractor_boundary(db,run,active_fence=p.get('fence'),
+                provisional_scope=provisional_scope,allow_result=provisional_scope)
+            or
             role=='regression_original' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
             and scene_editor_resume.next_original_candidate(db,run,active_fence=p.get('fence'),
                 provisional_scope=provisional_scope,allow_result=provisional_scope)
@@ -261,6 +266,10 @@ def start_attempt(db,run,fence,role,binding):
         from . import scene_writer_provenance, scene_review_provenance, scene_edit_provenance, scene_editor_resume
         if (not scene_writer_provenance.ENABLED or not (
             _branch_specialist_source(db,run,role,fence,run.stage,require_current=True)
+            or
+            role=='extractor' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and run.routing.get('sequence',[])[:run.stage].count('editor')>=2
+            and scene_edit_provenance.valid_second_extractor_boundary(db,run,active_fence=fence,provisional_scope=True)
             or
             role=='regression_original' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
             and scene_editor_resume.next_original_candidate(db,run,active_fence=fence,provisional_scope=True)
@@ -334,6 +343,10 @@ def prepare(run_id, fence, role, binding, payload, prompt, schema):
             from . import scene_writer_provenance, scene_review_provenance, scene_edit_provenance, scene_editor_resume
             if (not scene_writer_provenance.ENABLED or not (
                 _branch_specialist_source(db,run,role,fence,run.stage,require_current=True)
+                or
+                role=='extractor' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                and run.routing.get('sequence',[])[:run.stage].count('editor')>=2
+                and scene_edit_provenance.valid_second_extractor_boundary(db,run,active_fence=fence)
                 or
                 role=='regression_original' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
                 and scene_editor_resume.next_original_candidate(db,run,active_fence=fence)
@@ -462,6 +475,13 @@ def wire(run_id, fence, value):
                            else scene_editor_resume.original_candidate(db,run,active_fence=fence))
                 predecessors=bool(scene_editor_resume.ENABLED and scene_editor_resume.ORIGINAL_AVAILABLE
                                   and candidate and inplace_resume._routing_current(db,run))
+            elif (run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                  and run.routing.get('sequence',[])[:run.stage].count('editor')>=2 and plan.data.get('role')=='extractor'):
+                from . import scene_edit_provenance, scene_editor_resume, inplace_resume
+                from . import scene_pipeline_preflight
+                predecessors=(scene_editor_resume.NEXT_AVAILABLE and scene_edit_provenance.valid_second_extractor_boundary(db,run,active_fence=fence)
+                              and inplace_resume._routing_current(db,run)
+                              and scene_pipeline_preflight.extraction_allowed(db,run) is True)
             elif (run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
                   and run.routing.get('provisional_base') is not None
                   and plan.data.get('role') in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}):
@@ -641,7 +661,9 @@ def capture_extractor_result(db,run,fence,record):
     plan=_checked_row(db,run.id,fence,'plan')
     dispatch=_checked_row(db,run.id,fence,'dispatch')
     receipt=_checked_row(db,run.id,fence,'receipt')
-    _checked_origin(db,plan,dispatch)
+    second=(run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and run.routing.get('sequence',[])[:run.stage].count('editor')>=2)
+    _checked_origin(db,plan,dispatch,provisional_scope=second)
     if (receipt.project_id!=run.project_id or receipt.data.get('plan_id')!=plan.id
         or receipt.data.get('plan_hash')!=plan.data_hash or receipt.data.get('dispatch_id')!=dispatch.id
         or receipt.data.get('dispatch_hash')!=dispatch.data_hash):
