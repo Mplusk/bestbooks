@@ -3,6 +3,7 @@ on:
   push:
     branches-ignore:
       - deploy-ready
+      - codex/migration-rollback-guards
   pull_request:
   workflow_dispatch:
 permissions:
