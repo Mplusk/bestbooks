@@ -2755,6 +2755,16 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             runs=[h.data for h in data.history if h.kind=='run' and h.data.get('origin_ref') in {bundle['run_id'],bundle['origin_run_id']}]
             if len(runs)!=2 or any(x.get('scene_id')!=revision.scene_id for x in runs):
                 raise ValueError('Не найдены запуски истории возобновления')
+            if bundle['intent'].get('version')=='scene-resume-paused-v2':
+                origins=[x for x in runs if x.get('origin_ref')==bundle['origin_run_id']]
+                attempts=[h for h in data.history if h.kind=='scene_stage_evidence'
+                          and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
+                          and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['origin_run_id']]
+                if (len(origins)!=1 or origins[0].get('status')!='cancelled' or origins[0].get('stage')!=1
+                    or not isinstance(origins[0].get('steps'),list) or len(origins[0]['steps'])!=1
+                    or origins[0]['steps'][0].get('role')!='scene_local_preflight'
+                    or origins[0]['steps'][0].get('status')!='succeeded' or attempts):
+                    raise ValueError('Остановленный источник продолжения не подтверждён')
             from .scene_resume import _v2_review_route
             if _v2_review_route(bundle['routing']) and bundle['target_stage']==1:
                 preflights=[h.data.get('archived_scene_preflight') for h in data.history

@@ -83,9 +83,20 @@ def _v2_preflight_valid(db, run):
     return method is None or method=='scene-local-checkpoint-v1' and local.checkpoint_matches(db,run,record)
 
 
+def _v2_unstarted_extractor(db,run):
+    """Only a pause before any extractor attempt can be transferred."""
+    from . import scene_stage_evidence
+    from .campaigns import Campaign
+    return bool(run.stage==1 and isinstance(run.steps,list) and len(run.steps)==1
+                and not db.scalar(select(scene_stage_evidence.SceneStageEvidence.id).where(
+                    scene_stage_evidence.SceneStageEvidence.run_id==run.id).limit(1))
+                and not db.scalar(select(Campaign.id).where(Campaign.job_id==run.id).limit(1)))
+
+
 def _snapshot(origin, current, target, key):
+    paused=(origin.status=='paused_user' and target==1 and _v2_review_route(origin.routing))
     if (origin.id == current.id or origin.project_id != current.project_id or origin.scene_id != current.scene_id
-        or origin.kind != 'review' or current.kind != 'review' or origin.status != 'succeeded' or origin.error is not None
+        or origin.kind != 'review' or current.kind != 'review' or (origin.status != 'succeeded' and not paused) or origin.error is not None
         or not known_origin_history(origin)
         or current.retry_of != origin.id or not isinstance(origin.source,dict) or origin.source != current.source
         or not isinstance(origin.routing,dict) or not isinstance(current.routing,dict)
@@ -99,7 +110,7 @@ def _snapshot(origin, current, target, key):
         raise ValueError('Маршрут изменился')
     if current.stage != (0 if target == 0 else 1) or len(current.steps) != (0 if target == 0 else 1):
         raise ValueError('Неподходящий префикс этапов')
-    return {'version':'scene-resume-v1','project_id':origin.project_id,'scene_id':origin.scene_id,
+    return {'version':'scene-resume-paused-v2' if paused else 'scene-resume-v1','project_id':origin.project_id,'scene_id':origin.scene_id,
             'origin_run_id':origin.id,'run_id':current.id,'target_stage':target,
             'source_hash':literature.manifest_hash(current.source),'routing_hash':literature.manifest_hash(current.routing),
             'origin_steps_hash':literature.manifest_hash(origin.steps),
@@ -126,16 +137,17 @@ def valid(db, current, row, *, require_enabled=True, require_current_config=True
             from . import writer_resume
             return bool((not require_enabled or ENABLED) and origin and writer_resume.valid(
                 db,origin,current,row,require_current=require_current_config))
+        paused=isinstance(value,dict) and value.get('version')=='scene-resume-paused-v2'
         if ((require_enabled and not ENABLED) or not origin or not isinstance(value,dict)
             or set(value)!={'version','project_id','scene_id','origin_run_id','run_id','target_stage',
                 'source_hash','routing_hash','origin_steps_hash','body_hash','instructions_hash','prefix','key_hash'}
             or literature.manifest_hash(value)!=row.intent_hash
-            or value.get('version')!='scene-resume-v1' or value.get('project_id')!=current.project_id
+            or value.get('version') not in {'scene-resume-v1','scene-resume-paused-v2'} or value.get('project_id')!=current.project_id
             or value.get('scene_id')!=current.scene_id or value.get('origin_run_id')!=origin.id
             or value.get('run_id')!=current.id or value.get('target_stage')!=row.target_stage
             or row.project_id!=current.project_id or row.run_id!=current.id
             or current.retry_of!=origin.id or origin.project_id!=current.project_id or origin.scene_id!=current.scene_id
-            or origin.kind!='review' or current.kind!='review' or origin.status!='succeeded' or origin.error is not None
+            or origin.kind!='review' or current.kind!='review' or origin.status!=('cancelled' if paused else 'succeeded') or origin.error is not None
             or not isinstance(current.instructions,str) or current.instructions!=origin.instructions
             or value.get('body_hash')!=current.body_hash
             or value.get('instructions_hash')!=hashlib.sha256(current.instructions.encode()).hexdigest()
@@ -161,6 +173,8 @@ def valid(db, current, row, *, require_enabled=True, require_current_config=True
                 if require_current_config:
                     from . import specialist_source_guard
                     if not specialist_source_guard.installed(db): return False
+        if paused and (row.target_stage!=1 or not _v2_review_route(current.routing)
+                       or not _v2_unstarted_extractor(db,origin)): return False
         if row.target_stage:
             if len(value['prefix'])!=1: return False
             if not _v2_review_route(current.routing) and not jobs.valid_reused_extraction(db,current,value['prefix'][0]): return False
@@ -231,17 +245,19 @@ def resume_options(run_id: str, db=Depends(get_db)):
                 'Список предварительный и не подтверждает актуальность или право на публикацию.']}
     if origin.kind=='review' and _v2_review_route(origin.routing):
         from . import scene_pipeline_intent
-        basic=bool(ENABLED and origin.status=='succeeded' and origin.error is None
+        basic=bool(ENABLED and origin.status in {'succeeded','paused_user'} and origin.error is None
                    and isinstance(origin.source,dict) and not origin.source.get('branch_id')
                    and known_origin_history(origin) and scene_pipeline_intent.valid(db,origin)
                    and _v2_preflight_valid(db,origin))
+        paused=origin.status=='paused_user'
+        if paused and not _v2_unstarted_extractor(db,origin): basic=False
         from . import scene_stage_evidence, specialist_source_guard
         reuse=bool(basic and scene_stage_evidence.ENABLED
                    and origin.routing.get('local_checkpoint_method')=='scene-local-checkpoint-v1'
                    and origin.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'
                    and specialist_source_guard.installed(db))
         return {'method':'review-resume-v2-options-v1','run_id':run_id,
-                'options':[{'stage_index':0,'role':'scene_local_preflight','candidate':basic,
+                'options':[{'stage_index':0,'role':'scene_local_preflight','candidate':bool(basic and not paused),
                     'completed_result_recorded':any(isinstance(s,dict) and s.get('role')=='scene_local_preflight'
                         and s.get('status')=='succeeded' for s in origin.steps),
                     'reason':('Проверка начнётся заново с локального этапа; прежние результаты не переносятся.' if basic
@@ -395,6 +411,8 @@ def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_leng
                 or not specialist_source_guard.installed(db)
                 or not _v2_preflight_valid(db,origin) or current.source!=origin.source):
                 raise ValueError('Не подтверждена исходная локальная контрольная точка')
+            if origin.status=='paused_user' and not _v2_unstarted_extractor(db,origin):
+                raise ValueError('Приостановленное извлечение уже выполнялось или входит в кампанию')
             local.checkpoint(db,current,origin.steps[0])
             current.steps=[copy.deepcopy(origin.steps[0])]; current.stage=1
         intent=_snapshot(origin,current,stage_index,idempotency_key)
@@ -411,6 +429,9 @@ def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_leng
                 raise ValueError('Настройки модели изменились')
         db.add(SceneResumeIntent(project_id=current.project_id,run_id=current.id,origin_run_id=origin.id,
             target_stage=stage_index,intent=intent,intent_hash=literature.manifest_hash(intent)))
+        if intent['version']=='scene-resume-paused-v2':
+            origin.status,origin.error,origin.due,origin.lease='cancelled',None,0,0
+            jobs.log(db,origin)
         db.flush()
     except (ValueError,TypeError,KeyError,AttributeError) as exc:
         db.rollback()
