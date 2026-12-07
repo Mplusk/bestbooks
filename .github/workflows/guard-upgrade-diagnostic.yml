@@ -1,0 +1,79 @@
+name: Disposable populated PostgreSQL upgrade diagnostic
+on:
+  push:
+    branches: [codex/guard-upgrade-diagnostic]
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg17@sha256:feb68f4f15446397d8cac7f4fe48fe4586de83160d1fc48b46283312d1a33966
+        env:
+          POSTGRES_USER: bookfactory
+          POSTGRES_PASSWORD: local-test-only
+          POSTGRES_DB: bookfactory
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bookfactory -d bookfactory"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://bestbooks_runtime:local-test-only@localhost:5432/bookfactory
+      PUBLIC_URL: https://testserver
+      APP_SECRET: MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=
+      BOOKFACTORY_BLOCK_GOOGLE_API: 'true'
+      BOOKFACTORY_SCENE_WRITER_PIPELINE_ENABLED: 'true'
+      BOOKFACTORY_SCENE_SPECIALIST_PIPELINE_ENABLED: 'false'
+      BOOKFACTORY_SCENE_RESUME_ENABLED: 'false'
+      BF_DIAGNOSTIC_FIXTURE: /tmp/bf-upgrade-diagnostic.json
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - name: Install locked dependencies
+        run: |
+          python3 -m venv /tmp/bookfactory-uv
+          /tmp/bookfactory-uv/bin/pip install uv==0.13.12
+          /tmp/bookfactory-uv/bin/uv sync --frozen --extra test --directory apps/api
+      - name: Provision isolated runtime and migration roles
+        run: |
+          apps/api/.venv/bin/python - <<'PY'
+          import psycopg
+          conn=psycopg.connect('postgresql://bookfactory:local-test-only@localhost:5432/bookfactory',autocommit=True)
+          for statement in (
+            'CREATE EXTENSION IF NOT EXISTS vector',
+            'CREATE EXTENSION IF NOT EXISTS pg_trgm',
+            "CREATE ROLE bestbooks_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'local-test-only'",
+            "CREATE ROLE bestbooks_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'local-test-only'",
+            'ALTER DATABASE bookfactory OWNER TO bestbooks_migrator',
+            'ALTER SCHEMA public OWNER TO bestbooks_migrator',
+            'REVOKE ALL ON SCHEMA public FROM PUBLIC',
+            'GRANT USAGE ON SCHEMA public TO bestbooks_runtime',
+            'ALTER DEFAULT PRIVILEGES FOR ROLE bestbooks_migrator IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO bestbooks_runtime',
+            'ALTER DEFAULT PRIVILEGES FOR ROLE bestbooks_migrator IN SCHEMA public GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO bestbooks_runtime'):
+              conn.execute(statement)
+          conn.close()
+          PY
+      - name: Migrate to 0078 and seed using old application as runtime
+        run: |
+          set -euo pipefail
+          (cd apps/api && DATABASE_URL=postgresql+psycopg://bestbooks_migrator:local-test-only@localhost:5432/bookfactory .venv/bin/alembic upgrade 0078_scene_local_checkpoints)
+          apps/api/.venv/bin/python -c "import psycopg; psycopg.connect('postgresql://bestbooks_migrator:local-test-only@localhost:5432/bookfactory',autocommit=True).execute('REVOKE INSERT, UPDATE, DELETE ON TABLE alembic_version FROM bestbooks_runtime')"
+          mkdir -p "$RUNNER_TEMP/old"
+          git archive 0ac1641 | tar -x -C "$RUNNER_TEMP/old"
+          PYTHONPATH="$RUNNER_TEMP/old/apps/api/src" BOOKFACTORY_SPECIALIST_SOURCE_GUARD_ENABLED=false apps/api/.venv/bin/python .github/specialist-upgrade-diagnostic.py seed
+      - name: Upgrade populated database to 0079
+        run: |
+          set -euo pipefail
+          (cd apps/api && DATABASE_URL=postgresql+psycopg://bestbooks_migrator:local-test-only@localhost:5432/bookfactory .venv/bin/alembic upgrade head)
+          (cd apps/api && DATABASE_URL=postgresql+psycopg://bestbooks_migrator:local-test-only@localhost:5432/bookfactory .venv/bin/alembic check)
+          apps/api/.venv/bin/python scripts/verify-db-runtime.py
+      - name: Test existing DAG, archive and role with gate off and on
+        run: |
+          set -euo pipefail
+          PYTHONPATH=apps/api/src BOOKFACTORY_SPECIALIST_SOURCE_GUARD_ENABLED=false apps/api/.venv/bin/python .github/specialist-upgrade-diagnostic.py gate 0
+          PYTHONPATH=apps/api/src BOOKFACTORY_SPECIALIST_SOURCE_GUARD_ENABLED=true apps/api/.venv/bin/python .github/specialist-upgrade-diagnostic.py gate 1
+          PYTHONPATH=apps/api/src BOOKFACTORY_SPECIALIST_SOURCE_GUARD_ENABLED=true apps/api/.venv/bin/python .github/specialist-upgrade-diagnostic.py guards

@@ -3,6 +3,7 @@ on:
   push:
     branches-ignore:
       - deploy-ready
+      - codex/guard-upgrade-diagnostic
   pull_request:
   workflow_dispatch:
 permissions:
