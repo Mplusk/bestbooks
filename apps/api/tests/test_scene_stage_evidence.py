@@ -807,6 +807,15 @@ def test_synthetic_first_regression_transition_stays_inert_and_preserves_canon(t
             resumed=client.post(P+f'/jobs/{run_id}/resume')
             assert resumed.status_code==200,resumed.text
             assert calls==['synthetic']
+            # Even after a successful resume, executor must recheck the
+            # editor dependency before any regression network dispatch.
+            with monkeypatch.context() as broken:
+                broken.setattr(scene_edit_provenance,'valid_editor_before_regression',lambda *_:False)
+                jobs.execute.run(run_id)
+            with factory.begin() as s:
+                run=s.get(jobs.Run,run_id)
+                assert run.status=='paused_stale' and run.stage==1 and calls==['synthetic']
+                run.status='queued'; run.error=None
             fail_regression_once[0]=True
             jobs.execute.run(run_id)
             with factory() as s:
