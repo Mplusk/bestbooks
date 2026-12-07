@@ -309,6 +309,13 @@ def test_experimental_ledger_records_extraction_and_both_reviewers(trace_job,mon
     with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
         payload=json.loads(archive.read('project.json'))
     assert len([h for h in payload['history'] if h['kind']=='scene_final_checkpoint'])==1
+    from bookfactory.archive_full import Archive, validate_archive
+    altered=copy.deepcopy(payload)
+    next(h for h in altered['history'] if h['kind']=='scene_final_checkpoint')['data']['archived_scene_final_checkpoint']['record']['revision_id']='wrong'
+    with pytest.raises(ValueError): validate_archive(Archive.model_validate(altered),allow_original_canon=True)
+    missing=copy.deepcopy(payload)
+    missing['history']=[h for h in missing['history'] if h['kind']!='scene_final_checkpoint']
+    with pytest.raises(ValueError): validate_archive(Archive.model_validate(missing),allow_original_canon=True)
     restored,engine=client_for(tmp_path/'review-evidence.db')
     try:
         result=post_archive(restored,exported.content)
@@ -318,6 +325,7 @@ def test_experimental_ledger_records_extraction_and_both_reviewers(trace_job,mon
         with zipfile.ZipFile(io.BytesIO(repeat.content)) as archive:
             data=json.loads(archive.read('project.json'))
         assert len([h for h in data['history'] if h['kind']=='scene_stage_evidence'])==3
+        assert len([h for h in data['history'] if h['kind']=='scene_final_checkpoint'])==1
         from sqlalchemy.orm import Session
         with Session(engine) as s:
             assert s.scalar(select(jobs.Run.id)) is None
