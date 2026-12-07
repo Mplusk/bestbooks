@@ -4141,6 +4141,11 @@ export interface components {
             reuse_expected_revision_id?: string | null;
             /** Reuse Extraction Run Id */
             reuse_extraction_run_id?: string | null;
+            /**
+             * Review Cache
+             * @description Только для review основной ветки с книгой, ревизией и ключом: reuse_only запрещает новую полную проверку при отсутствии совпадения; reuse_or_fresh разрешает её. После успешного reuse проверка стиля всё равно может вызвать модель.
+             */
+            review_cache?: ("reuse_only" | "reuse_or_fresh") | null;
             /** Routing Override */
             routing_override?: {
                 [key: string]: components["schemas"]["Binding"];

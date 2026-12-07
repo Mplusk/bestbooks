@@ -3983,6 +3983,22 @@
             ],
             "title": "Reuse Extraction Run Id"
           },
+          "review_cache": {
+            "anyOf": [
+              {
+                "enum": [
+                  "reuse_only",
+                  "reuse_or_fresh"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Только для review основной ветки с книгой, ревизией и ключом: reuse_only запрещает новую полную проверку при отсутствии совпадения; reuse_or_fresh разрешает её. После успешного reuse проверка стиля всё равно может вызвать модель.",
+            "title": "Review Cache"
+          },
           "routing_override": {
             "anyOf": [
               {
