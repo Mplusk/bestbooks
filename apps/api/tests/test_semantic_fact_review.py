@@ -25,8 +25,8 @@ def output(source,previous=None,verdict='SUPPORTED'):
     return {'source_hash':literature.manifest_hash(source),
             'reviewed_output_hash':literature.manifest_hash(previous) if previous is not None else None,
             'assessments':[{'item_hash':item['item_hash'],'verdict':verdict,
-                'before_quote':item['before']['quote'] if item['before'] else None,
-                'after_quote':item['after']['quote'] if item['after'] else None,'reason':'Проверка по цитатам.'}
+                'before_quote':item['before']['quote'] if item['before'] else item.get('before_excerpt'),
+                'after_quote':item['after']['quote'] if item['after'] else item.get('after_excerpt'),'reason':'Проверка по цитатам.'}
                 for item in source['items']]}
 
 
@@ -41,6 +41,53 @@ def test_two_synthetic_assessments_never_authorize_reuse():
     assert not result['can_reuse_checks'] and not result['canon_changed']
     second=output(source,first,'INCONCLUSIVE')
     assert review.combine(source,first,second)['items'][0]['agreement']=='disagreement_or_inconclusive'
+
+
+def test_identical_extractions_still_review_changed_text_without_authorizing_reuse():
+    from bookfactory.semantic_pair_runner import _fact_agreement
+    before,after,assessment=data()
+    before.text='На рассвете Тим осторожно поднял письмо.'
+    after.text='На рассвете Тим бережно поднял письмо.'
+    before.sha256=literature.digest(before.text); after.sha256=literature.digest(after.text)
+    assessment['before_revision_hash']=before.sha256; assessment['after_revision_hash']=after.sha256
+    fact={'subject':'Тим','predicate':'поднял','value':'письмо','holder':None,
+          'basis_event_id':None,'modality':'narrated_observation'}
+    old={'output':{'facts':[{**fact,'quote':before.text}]}}
+    new={'output':{'facts':[{**fact,'quote':after.text}]}}
+    assessment['fact_difference']=semantic_diff_guard._fact_difference(old,new)
+    source=review.build_source(before,after,assessment)
+    assert source['method']==review.NO_DIFF_METHOD
+    item=source['items'][0]
+    assert item['kind']=='no_detected_fact_difference'
+    assert item['before_excerpt'] in before.text and item['after_excerpt'] in after.text
+    def answer(previous=None, verdict='SUPPORTED'):
+        return {'source_hash':literature.manifest_hash(source),
+                'reviewed_output_hash':literature.manifest_hash(previous) if previous else None,
+                'assessments':[{'item_hash':item['item_hash'],'verdict':verdict,
+                    'before_quote':item['before_excerpt'],'after_quote':item['after_excerpt'],
+                    'reason':'В изменённом фрагменте действие сохраняется.'}]}
+    first=answer(); second=answer(first)
+    # Test transports are never treated as proof; merely saying "provider"
+    # here exercises classification, not an actual provider response.
+    evidence=[{'comparison':value,'record':{'transport':'test'}} for value in (first,second)]
+    result=_fact_agreement(source,evidence)
+    assert result['items'][0]['agreement']=='both_supported_unverified'
+    assert result['can_reuse_checks'] is False and result['canon_changed'] is False
+    assert all(stage['state']=='STALE' for stage in result['invalidation_plan']['stages'])
+    for row in evidence: row['record']['transport']='provider'
+    result=_fact_agreement(source,evidence)
+    assert result['items'][0]['agreement']=='no_difference_supported_by_two_models'
+    assert result['invalidation_plan']['confirmed_item_hashes']==[]
+    assert result['can_reuse_checks'] is False
+    bad=answer(first); bad['assessments'][0]['after_quote']='письмо'
+    with pytest.raises(ValueError): review.combine(source,first,bad)
+    disagree=review.combine(source,first,answer(first,'INCONCLUSIVE'))
+    assert disagree['items'][0]['agreement']=='disagreement_or_inconclusive'
+
+
+def test_unchanged_review_requires_a_bounded_unique_edit_excerpt():
+    with pytest.raises(ValueError):
+        review._edit_excerpt('a'*10000,5000,5001)
 
 
 def test_invalidation_plan_distinguishes_confirmed_and_unverified():
@@ -107,12 +154,23 @@ def test_fact_manifest_matches_actual_test_transport(monkeypatch):
     assert all(record[k]==v for k,v in runner._fact_manifest(source).items())
 
 
-def test_two_fact_reviews_are_bound_and_test_responses_never_authorize(monkeypatch):
+@pytest.mark.parametrize('same_facts',[False,True])
+def test_two_fact_reviews_are_bound_and_test_responses_never_authorize(monkeypatch,same_facts):
     import copy
     from types import SimpleNamespace
     from bookfactory import jobs, semantic_pair_runner as runner
     from semantic_test_identity import permit_test_identities
-    before,after,assessment=data(); fact_source=review.build_source(before,after,assessment)
+    before,after,assessment=data()
+    if same_facts:
+        before.text='На рассвете Тим осторожно поднял письмо.'; after.text='На рассвете Тим бережно поднял письмо.'
+        before.sha256=literature.digest(before.text); after.sha256=literature.digest(after.text)
+        assessment['before_revision_hash']=before.sha256; assessment['after_revision_hash']=after.sha256
+        fact={'subject':'Тим','predicate':'поднял','value':'письмо','holder':None,
+              'basis_event_id':None,'modality':'narrated_observation'}
+        assessment['fact_difference']=semantic_diff_guard._fact_difference(
+            {'output':{'facts':[{**fact,'quote':before.text}]}},
+            {'output':{'facts':[{**fact,'quote':after.text}]}})
+    fact_source=review.build_source(before,after,assessment)
     snapshot={'before_revision_id':before.id,'after_revision_id':after.id,'before_text':before.text,
               'after_text':after.text,'fact_review_source':fact_source}
     routes=[({'provider':'ollama','model':'a','family':'x'},SimpleNamespace(provider='ollama')),
@@ -393,7 +451,8 @@ def test_semantic_release_migration_is_immutable(monkeypatch):
         engine.dispose()
 
 
-def test_synthetic_fact_job_survives_two_archives_inertly(tmp_path,monkeypatch):
+@pytest.mark.parametrize('same_facts',[False,True])
+def test_synthetic_fact_job_survives_two_archives_inertly(tmp_path,monkeypatch,same_facts):
     import io,json,zipfile
     from sqlalchemy import select
     from sqlalchemy.orm import sessionmaker
@@ -410,10 +469,15 @@ def test_synthetic_fact_job_survives_two_archives_inertly(tmp_path,monkeypatch):
         project=source.post('/api/v1/projects',json={'title':'Мир'}).json()['id']
         book=source.post(f'/api/v1/projects/{project}/books',json={'title':'Книга'}).json()['id']
         old_text='Тим решил показать письмо Соне.'; new_text='Тим показал письмо Соне.'
+        if same_facts:
+            old_text='На рассвете Тим осторожно поднял письмо.'
+            new_text='На рассвете Тим бережно поднял письмо.'
         scene=source.post(f'/api/v1/projects/{project}/books/{book}/scenes',json={'title':'Сцена','text':old_text}).json()
         base={'subject':'Тим','predicate':'показывает','value':'письмо Соне','holder':None,'basis_event_id':None}
         facts=[{**base,'modality':'plan','quote':old_text},
                {**base,'modality':'narrated_observation','quote':new_text}]
+        if same_facts:
+            facts=[{**base,'modality':'narrated_observation','quote':text} for text in (old_text,new_text)]
         with sf.begin() as db:
             old_saved=literature.save_ai_extractions(db,project,scene['id'],scene['revision_id'],[facts[0]])
         updated=source.put(f'/api/v1/projects/{project}/scenes/{scene["id"]}',
@@ -442,6 +506,7 @@ def test_synthetic_fact_job_survives_two_archives_inertly(tmp_path,monkeypatch):
                 'after_extraction_hash':literature.manifest_hash(extractors[1]),
                 'fact_difference':semantic_diff_guard._fact_difference(*extractors)}
             fact_source=review.build_source(before,after,assessment)
+            if same_facts: assert fact_source['method']==review.NO_DIFF_METHOD
             snapshot.update(fact_review_source=fact_source,fact_review_bundles=bundles)
             routes={'continuity_reviewer':{'provider':'ollama','model':'a','family':'x'},
                     'style_reviewer':{'provider':'deepseek','model':'b','family':'x'}}

@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import literature, revision_impact
 
 METHOD='semantic-fact-assessments-v1'
+NO_DIFF_METHOD='semantic-fact-no-difference-v1'
 NON_GOOGLE=frozenset({'openai','deepseek','gigachat','ollama'})
 INSTRUCTION=('Проверь каждое конкретное различие в приведённых редакциях. '
              'Различай намерение, предположение, знание и совершённое событие. '
@@ -49,9 +50,24 @@ def _unique_quote(fact,text):
     return quote
 
 
+def _edit_excerpt(text, start, end):
+    """Pin a short unique excerpt around the entire edited interval."""
+    if not text or not 0 <= start <= end <= len(text):
+        raise ValueError('Missing text for semantic comparison')
+    # Never expand a long surrounding manuscript into the model output.
+    for padding in (48, 96, 192, 384, 768, 1536, 3072):
+        left, right = max(0, start-padding), min(len(text), end+padding)
+        excerpt = text[left:right]
+        if len(excerpt) > 4096:
+            break
+        if excerpt.strip() and text.count(excerpt) == 1:
+            return excerpt
+    raise ValueError('Edited passage has no bounded unique quotation')
+
+
 def build_source(before,after,assessment):
     """Prepare immutable candidates; the caller must freshly verify both reports."""
-    revision_impact.analyze(before,after)
+    impact=revision_impact.analyze(before,after)
     if (not isinstance(assessment,dict) or assessment.get('method')!='reviewed-semantic-impact-v1'
         or assessment.get('status')!='observed' or assessment.get('can_reuse_checks') is not False
         or assessment.get('before_revision_id')!=before.id or assessment.get('after_revision_id')!=after.id
@@ -78,14 +94,32 @@ def build_source(before,after,assessment):
         candidates.append({'kind':'changed','before':old,'after':new})
     candidates.extend({'kind':'removed','before':old,'after':None} for old in removed)
     candidates.extend({'kind':'added','before':None,'after':new} for new in added)
-    if not candidates or len(candidates)>100: raise ValueError('No bounded reviewed differences')
-    items=[]
-    for candidate in candidates:
-        _unique_quote(candidate['before'],before.text); _unique_quote(candidate['after'],after.text)
-        items.append({'item_hash':literature.manifest_hash(candidate),**candidate})
+    if len(candidates)>100: raise ValueError('No bounded reviewed differences')
+    if not candidates:
+        # Matching extractions are not proof of unchanged meaning. Ask both
+        # independent reviewers to inspect the actual edited passages, with a
+        # distinct version so historical evidence keeps its old interpretation.
+        change=impact['change']
+        if not change:
+            raise ValueError('No text change to assess')
+        candidate={'kind':'no_detected_fact_difference', 'before':None, 'after':None,
+                   'before_excerpt':_edit_excerpt(before.text,change['before_start'],change['before_end']),
+                   'after_excerpt':_edit_excerpt(after.text,change['after_start'],change['after_end']),
+                   'question':'Проверенные извлечения совпадают. Сравни изменённый фрагмент и установи, '
+                              'не изменились ли события, намерения, знание, отрицание или другие важные факты. '
+                              'SUPPORTED означает, что значимых изменений не обнаружено; при нехватке данных '
+                              'укажи INCONCLUSIVE. Скопируй обе точные цитаты из before_excerpt и after_excerpt.'}
+        items=[{'item_hash':literature.manifest_hash(candidate),**candidate}]
+        method=NO_DIFF_METHOD
+    else:
+        items=[]
+        for candidate in candidates:
+            _unique_quote(candidate['before'],before.text); _unique_quote(candidate['after'],after.text)
+            items.append({'item_hash':literature.manifest_hash(candidate),**candidate})
+        method=METHOD
     if len({item['item_hash'] for item in items})!=len(items): raise ValueError('Duplicate reviewed difference')
     items.sort(key=lambda x:x['item_hash'])
-    return {'method':METHOD,'scene_id':before.scene_id,'before_revision_id':before.id,'after_revision_id':after.id,
+    return {'method':method,'scene_id':before.scene_id,'before_revision_id':before.id,'after_revision_id':after.id,
             'before_text':before.text,'after_text':after.text,'before_sha256':before.sha256,'after_sha256':after.sha256,
             'before_report_id':assessment['before_report_id'],'after_report_id':assessment['after_report_id'],
             'before_run_id':assessment['before_run_id'],'after_run_id':assessment['after_run_id'],
@@ -95,6 +129,7 @@ def build_source(before,after,assessment):
 
 def validate_output(source,output,previous=None):
     """Require exact coverage and quotes; second output commits to first."""
+    if source.get('method') not in (METHOD,NO_DIFF_METHOD): raise ValueError('Unknown fact comparison method')
     parsed=ReviewOutput.model_validate(output).model_dump()
     if parsed['source_hash']!=literature.manifest_hash(source): raise ValueError('Wrong source hash')
     if parsed['reviewed_output_hash']!=(literature.manifest_hash(previous) if previous is not None else None):
@@ -107,8 +142,15 @@ def validate_output(source,output,previous=None):
         raise ValueError('Incomplete or duplicate assessments')
     for answer in responses:
         item=expected[answer['item_hash']]
-        if (not answer['reason'].strip() or answer['before_quote']!=_unique_quote(item['before'],source['before_text'])
-            or answer['after_quote']!=_unique_quote(item['after'],source['after_text'])):
+        if source['method']==NO_DIFF_METHOD:
+            if item.get('kind')!='no_detected_fact_difference': raise ValueError('Invalid unchanged candidate')
+            old_quote,new_quote=item.get('before_excerpt'),item.get('after_excerpt')
+            if (not isinstance(old_quote,str) or not old_quote.strip() or source['before_text'].count(old_quote)!=1
+                or not isinstance(new_quote,str) or not new_quote.strip() or source['after_text'].count(new_quote)!=1):
+                raise ValueError('Invalid edited passage')
+        else:
+            old_quote,new_quote=_unique_quote(item['before'],source['before_text']),_unique_quote(item['after'],source['after_text'])
+        if (not answer['reason'].strip() or answer['before_quote']!=old_quote or answer['after_quote']!=new_quote):
             raise ValueError('Assessment lacks exact quotations')
     return parsed
 
@@ -122,8 +164,10 @@ def combine(source,first,second):
     for item in source['items']:
         a,b=(r[item['item_hash']] for r in reviewers)
         agreement='both_supported_unverified' if a['verdict']==b['verdict']=='SUPPORTED' else 'disagreement_or_inconclusive'
-        rows.append({'item_hash':item['item_hash'],'status':'needs_review','agreement':agreement,'first':a,'second':b})
-    result={'method':METHOD,'source_hash':literature.manifest_hash(source),'items':rows,
+        row={'item_hash':item['item_hash'],'status':'needs_review','agreement':agreement,'first':a,'second':b}
+        if source['method']==NO_DIFF_METHOD: row['kind']=item['kind']
+        rows.append(row)
+    result={'method':source['method'],'source_hash':literature.manifest_hash(source),'items':rows,
             'can_reuse_checks':False,'canon_changed':False,
             'limitations':['Происхождение и независимость ответов этим модулем не подтверждены.',
                            'Даже согласие моделей не подтверждает полноту извлечения.',
