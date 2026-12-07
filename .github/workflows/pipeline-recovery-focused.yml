@@ -36,3 +36,4 @@ jobs:
         run: |
           .venv/bin/python -c 'import psycopg; psycopg.connect("postgresql://bookfactory:local-test-only@localhost:5432/bookfactory", autocommit=True).execute("CREATE EXTENSION IF NOT EXISTS vector")'
           .venv/bin/python -m pytest -vv -x tests/test_batch_disclosure_recovery_postgres.py tests/test_batch_disclosure_recovery_http.py tests/test_batch_disclosure.py tests/test_batch_source_guard_postgres.py
+          .venv/bin/python -m pytest -vv -x tests/test_semi_auto_local_preflight_postgres.py tests/test_semi_auto_local_preflight.py tests/test_qualification.py
