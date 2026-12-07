@@ -101,7 +101,7 @@ from celery import Celery
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 from sqlalchemy import (
     JSON,
     ForeignKey,
@@ -1942,6 +1942,43 @@ def job_issues(id: str, db: Session = Depends(get_db)):
         return {"items": run_issues(db, run), "scope": "exact_omission_source"}
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         raise HTTPException(409, "История замечаний повреждена или не подтверждена") from exc
+
+
+class BatchWriterAttestation(BaseModel):
+    fence_id: str = Field(min_length=1,max_length=36)
+    confirmed_stopped: StrictBool
+    attestation: str = Field(min_length=30,max_length=2000)
+
+
+@router.get('/jobs/{id}/batch-writer-recovery')
+def batch_writer_recovery(id: str, db: Session = Depends(get_db)):
+    from .batch_disclosure import BatchWriterFence, BatchWriterFenceRelease
+    run=find(db,id)
+    literature.project(db,run.project_id)
+    rows=db.scalars(select(BatchWriterFence).where(BatchWriterFence.run_id==id,
+        BatchWriterFence.project_id==run.project_id,
+        BatchWriterFence.status.in_(('running','unknown_remote_outcome')))).all()
+    if run.status!='unknown_remote_outcome' or len(rows)!=1 or run.fence not in (rows[0].fence,rows[0].fence+1):
+        return {'available':False}
+    release=db.scalar(select(BatchWriterFenceRelease).where(BatchWriterFenceRelease.fence_id==rows[0].id))
+    return {'available':True,'fence_id':rows[0].id,'attested':bool(release)}
+
+
+@router.post('/jobs/{id}/batch-writer-recovery')
+def batch_writer_attestation(id: str, body: BatchWriterAttestation, db: Session = Depends(get_db)):
+    from .batch_disclosure import BatchWriterFence, attest_stopped_writer
+    run=find(db,id)
+    literature.project(db,run.project_id,writable=True)
+    fence=db.get(BatchWriterFence,body.fence_id)
+    if not fence or fence.run_id!=run.id or fence.project_id!=run.project_id:
+        raise HTTPException(404,'Подтверждение для этого задания не найдено')
+    try:
+        release=attest_stopped_writer(db,fence.id,body.attestation,body.confirmed_stopped)
+        db.commit()
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(409,str(exc)) from exc
+    return {'fence_id':fence.id,'release_id':release.id,'status':'unknown_remote_outcome','retried':False}
 
 
 @router.post("/jobs/{id}/{action}")
