@@ -678,9 +678,9 @@ def audit_chapter(audit_id):
             if not fits:
                 raise ProviderError("context_overflow_required")
             require_automatic_dispatch(work)
-            if work.get('automatic_campaign_id'):
+            if work.get('automatic_campaign_id') or literary:
                 attempt_transport = chapter_audit_ledger.transport_label(api)
-                attempt_plan = chapter_audit_ledger.reserve(work, system, payload, schema, output_limit, attempt_transport)
+                attempt_plan = chapter_audit_ledger.reserve(work, system, payload, schema, output_limit, attempt_transport, session_factory=SessionLocal)
             result = api.generate(
                 work["binding"]["model"],
                 work["binding"]["family"],
@@ -690,7 +690,7 @@ def audit_chapter(audit_id):
                 schema,
             )
             if attempt_plan:
-                chapter_audit_ledger.receipt(work, attempt_plan, result, attempt_transport)
+                chapter_audit_ledger.receipt(work, attempt_plan, result, attempt_transport, session_factory=SessionLocal)
                 attempt_receipt = True
             report_schema = lqe_chapters.ChapterQuality if literary else ChapterReport
             try:
@@ -712,6 +712,8 @@ def audit_chapter(audit_id):
                 report["_passage_method"] = chapter_quotes.METHOD
             report["_actual_model"] = result.model
             report["_response_id"] = result.response_id
+            if literary and attempt_plan:
+                report["_ledger_fence"] = work["fence"]
             if not literary:
                 report["_transport"] = chapter_audit_ledger.transport_label(api)
                 report["_requested_model"] = work["binding"]["model"]
