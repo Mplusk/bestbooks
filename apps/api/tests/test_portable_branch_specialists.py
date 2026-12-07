@@ -65,3 +65,39 @@ def test_branch_specialist_predecessors_remain_read_only_and_fail_closed(monkeyp
     assert not proof.valid_predecessors(object(),run,6,require_current=True)
     for rows in ([],[SimpleNamespace(fence=3,kind='receipt'),SimpleNamespace(fence=3,kind='receipt')]):
         with pytest.raises(ValueError): proof.find_receipt(rows,3)
+
+
+def test_specialist_public_preflight_fails_closed(monkeypatch):
+    from types import SimpleNamespace
+    from bookfactory import scene_branch_specialist_provenance as guard, scene_branch_contract
+    from bookfactory import scene_specialist_provenance, scene_stage_evidence, scene_writer_provenance, specialist_source_guard
+    for module in (guard, scene_branch_contract, scene_specialist_provenance, scene_stage_evidence, scene_writer_provenance):
+        monkeypatch.setattr(module, 'ENABLED', True)
+    monkeypatch.setattr(specialist_source_guard, 'installed', lambda _db: True)
+    def binding(model):
+        return {'provider':'ollama', 'model':model, 'resolved_model':model, 'family':'test', 'fallbacks':[]}
+    bindings={'writer':binding('glm-5.3'), 'extractor':binding('glm-5.3-flash'),
+              'continuity_reviewer':binding('deepseek'), 'style_reviewer':binding('glm-5.3'),
+              'plot_expert':binding('plot'), 'literary_critic':binding('kimi'),
+              'quality':binding('kimi'), 'quality_verifier':binding('deepseek')}
+    route={'bindings':bindings, 'scene_branch_pipeline':scene_branch_contract.METHOD,
+           'branch_writer_guard_method':scene_branch_contract.WRITER_FENCE_METHOD, 'specialists':{'test':True},
+           'sequence':['writer','scene_local_preflight','extractor','continuity_reviewer','style_reviewer',
+                       'plot_expert','quality','quality_verifier']}
+    run=SimpleNamespace(kind='write',source={'branch_id':'branch'},routing=route)
+    assert guard.route_supported(None,run)
+    import copy
+    for mutate in (
+        lambda r: r['bindings']['plot_expert'].update(model='glm-5.3',resolved_model='glm-5.3'),
+        lambda r: r['bindings']['plot_expert'].update(model='deepseek',resolved_model='deepseek'),
+        lambda r: r['bindings']['plot_expert'].update(provider='google'),
+        lambda r: r['bindings']['plot_expert'].update(resolved_model=None),
+        lambda r: r['bindings']['plot_expert'].update(fallbacks=[binding('other')]),
+        lambda r: r.update(batch_draft={'id':'unsupported'}),
+        lambda r: r.update(sequence=r['sequence'][:-1]),
+        lambda r: r['bindings'].pop('literary_critic'),
+    ):
+        changed=copy.deepcopy(route); mutate(changed)
+        assert not guard.route_supported(None,SimpleNamespace(kind='write',source=run.source,routing=changed))
+    monkeypatch.setattr(guard, 'ENABLED', False)
+    assert not guard.route_supported(None,run)

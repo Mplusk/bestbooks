@@ -1487,7 +1487,9 @@ def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origi
         if extra:
             passes=specialists.passes(selected)
             if data.scene_pipeline and data.branch_id is not None and passes:
-                raise HTTPException(409,'Экспертные проходы в конвейере ветки пока недоступны')
+                from . import scene_branch_specialist_provenance
+                if not scene_branch_specialist_provenance.ENABLED or campaign_marker is not None:
+                    raise HTTPException(409,'Экспертные проходы в конвейере ветки пока недоступны')
             if data.branch_id is None or not data.scene_pipeline or passes:
                 routing["specialists"] = extra
                 routing["sequence"][-2:] = [*passes, "quality", "quality_verifier"]
@@ -1667,9 +1669,11 @@ def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origi
         retry_of=retry_of,
     )
     if data.scene_pipeline and data.branch_id is not None:
-        from . import style_provisional
+        from . import style_provisional, scene_branch_specialist_provenance
         if quality_identity_overlap(routing['bindings']['writer'],routing['bindings']['style_reviewer']) and not style_provisional.eligible(db,r):
             raise HTTPException(409,'Для совпадающих автора и стилиста нужно подтверждённое назначение независимого критика')
+        if routing.get('specialists') and not scene_branch_specialist_provenance.route_supported(db,r):
+            raise HTTPException(409,'Маршрут экспертов не подтверждён: проверьте защиту и независимые назначения моделей')
     if data.comparison:
         r.steps = [lqe_edits.prepare_comparison(db, r, data.comparison)]
     if data.reuse_extraction_run_id:
@@ -3435,7 +3439,13 @@ def execute(id):
         binding = primary["fallbacks"][next_index] if next_index is not None else primary
         if (scene_stage_evidence.ENABLED and pipeline_intent is not None and role in specialists.ROLES):
             from .lqe_independent import independent_source_author
-            if not independent_source_author(r.source,binding,actual=False):
+            if r.routing.get('scene_branch_pipeline') and r.routing.get('specialists'):
+                from . import scene_review_provenance, scene_branch_specialist_provenance
+                independent=(scene_branch_specialist_provenance.valid_predecessors(db,r,r.fence+1,require_current=True)
+                             and scene_review_provenance.different_writer_model(db,r,binding))
+            else:
+                independent=independent_source_author(r.source,binding,actual=False)
+            if not independent:
                 r.status,r.error,r.lease='paused_review','Для специалиста нужна модель, независимая от автора',0
                 log(db,r)
                 return

@@ -17,14 +17,24 @@ from test_job_model_trace import trace_job  # noqa: F401
 from test_style_confirmation_journal_postgres import install
 
 
+def db_has_queued_specialist_run(factory, project, scene):
+    with factory() as db:
+        return bool(db.scalars(select(jobs.Run).where(jobs.Run.project_id==project, jobs.Run.scene_id==scene,
+            jobs.Run.kind=='write', jobs.Run.status=='queued')).all())
+
+
 @pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'), reason='PostgreSQL required')
-@pytest.mark.parametrize('scenario', ['complete', 'extra', 'cancel', 'guided', 'semi_auto', 'batch_draft', 'portable_synthetic', 'writer_resume', 'writer_resume_stale', 'writer_resume_unknown', 'guided_pause', 'semi_auto_pause', 'guided_unknown', 'semi_auto_unknown', 'inplace_1', 'inplace_2', 'inplace_3', 'inplace_4', 'inplace_5', 'inplace_6', 'inplace_stale', 'inplace_unknown', 'inplace_rotated', 'inplace_campaign'])
+@pytest.mark.parametrize('scenario', ['complete', 'extra', 'specialist_synthetic', 'specialist_invalid', 'cancel', 'guided', 'semi_auto', 'batch_draft', 'portable_synthetic', 'writer_resume', 'writer_resume_stale', 'writer_resume_unknown', 'guided_pause', 'semi_auto_pause', 'guided_unknown', 'semi_auto_unknown', 'inplace_1', 'inplace_2', 'inplace_3', 'inplace_4', 'inplace_5', 'inplace_6', 'inplace_stale', 'inplace_unknown', 'inplace_rotated', 'inplace_campaign'])
 def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, monkeypatch, tmp_path, scenario):
     client, factory, project, _, old_id, _ = trace_job
     install(factory, monkeypatch)
     for module in (scene_branch_contract, scene_stage_evidence, scene_writer_provenance,
                    specialist_source_guard, style_confirmation_journal, style_confirmation_runner):
         monkeypatch.setattr(module, 'ENABLED', True)
+    if scenario in ('specialist_synthetic', 'specialist_invalid'):
+        from bookfactory import scene_branch_specialist_provenance, scene_specialist_provenance
+        monkeypatch.setattr(scene_branch_specialist_provenance, 'ENABLED', True)
+        monkeypatch.setattr(scene_specialist_provenance, 'ENABLED', True)
     with factory() as db:
         book = db.get(literature.Scene, db.get(jobs.Run, old_id).scene_id).book_id
     scene = client.post(P + f'/projects/{project}/books/{book}/scenes',
@@ -66,8 +76,8 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                  'literary_critic': 'kimi-k3.1-pro'}
         if scenario.startswith(('writer_resume', 'inplace_')):
             roles['style_reviewer'] = 'extra-expert'
-        if scenario == 'extra':
-            roles['plot_expert'] = 'extra-expert'
+        if scenario in ('extra', 'specialist_synthetic', 'specialist_invalid'):
+            roles['plot_expert'] = 'glm-5.3' if scenario == 'specialist_invalid' else 'extra-expert'
         db.add(providers.Profile(scope='book:' + book, preset='custom',
             bindings={role: {'connection_id': connection_id, 'model': model} for role, model in roles.items()}))
         branch_id = branch.id
@@ -115,6 +125,10 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
     if scenario == 'extra':
         assert response.status_code == 409 and 'Экспертные проходы' in response.text, response.text
         return
+    if scenario == 'specialist_invalid':
+        assert response.status_code == 409, response.text
+        assert not db_has_queued_specialist_run(factory, project, scene)
+        return
     assert response.status_code == (200 if scenario.startswith(('guided', 'semi_auto')) or scenario in ('batch_draft', 'portable_synthetic') else 202), response.text
     if scenario == 'cancel':
         run_id = response.json()['id']
@@ -128,13 +142,13 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         run = db.get(jobs.Run, response.json()['id'])
         assert run.routing['bindings']['quality']['model'] == 'kimi-k3.1-pro'
         assert run.routing['bindings']['literary_critic']['model'] == 'kimi-k3.1-pro'
-        assert 'specialists' not in run.routing
+        assert bool(run.routing.get('specialists')) == (scenario == 'specialist_synthetic')
         assert scene_pipeline_intent.valid(db, run)
         intent = db.query(scene_pipeline_intent.ScenePipelineIntent).filter_by(run_id=run.id).one()
         if not scenario.startswith(('writer_resume', 'inplace_')):
             assert intent.intent['self_style_candidate_method'] == 'style-self-candidate-v1'
             from bookfactory.batch_draft_guard import validate_routes
-            validate_routes(run, db=db)
+            if scenario != 'specialist_synthetic': validate_routes(run, db=db)
         run_id = run.id
 
     # Follow the same frozen profile through the actual dispatcher and workers.
@@ -183,6 +197,10 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                     'input_hash': body['input_hash'], 'coverage': 'COMPLETE', 'findings': [], 'omissions': []})
             elif model == 'glm-5.3-flash':
                 output = json.dumps({'facts': []})
+            elif scenario == 'specialist_synthetic' and model == 'extra-expert':
+                output = json.dumps({'coverage': {'criterion': 'plot', 'status': 'CHECKED',
+                    'quote': 'Кот у окна.', 'reason': 'Тест'},
+                    'checks': [{'name': 'contradictions', 'status': 'CLEAR'}], 'findings': []}, ensure_ascii=False)
             elif schema and 'coverage' in schema.get('properties', {}):
                 from bookfactory.lqe_metrics import KEYS
                 output = json.dumps({'spelling': 'CLEAR', 'punctuation': 'CLEAR', 'contradictions': 'CLEAR',
@@ -492,6 +510,44 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         assert next(row for row in rows if row.kind == 'raw').data['transport'] == 'test'
         assert db.get(jobs.Run, run_id).status == 'paused_review'
     assert calls.count('kimi-k3.1-pro') == 1
+    if scenario == 'specialist_synthetic':
+        # Synthetic transport stays test-only; an identity bypass is restricted to this fixture.
+        from bookfactory import style_confirmation_apply, portable_scene_stage
+        from bookfactory.portable_style_confirmation import capture as capture_confirmation
+        def synthetic_bundle(db, task, revision):
+            rows = db.scalars(select(style_confirmation_journal.StyleConfirmationEvidence).where(
+                style_confirmation_journal.StyleConfirmationEvidence.task_id == task.id)).all()
+            return capture_confirmation(task, rows, None, revision)
+        monkeypatch.setattr(style_confirmation_apply, '_bundle', synthetic_bundle)
+        with pytest.raises(ValueError):
+            with factory.begin() as db: style_confirmation_apply.apply(db, confirmations[0])
+        monkeypatch.setattr(portable_scene_stage, 'verify_style_after_writer', lambda *_a, **_kw: True)
+        with factory.begin() as db: style_confirmation_apply.apply(db, confirmations[0])
+        for expected_stage, expected_role in ((6, 'plot_expert'), (7, 'quality'), (8, 'quality_verifier')):
+            jobs.execute.run(run_id)
+            with factory() as db:
+                current = db.get(jobs.Run, run_id)
+                assert current.stage == expected_stage, (current.status, current.error, current.stage, calls)
+                stage_records=[step for step in current.steps if step.get('stage_index') == expected_stage - 1]
+                assert len(stage_records) == 1 and stage_records[0]['role'] == expected_role
+                assert stage_records[0]['status'] == 'succeeded' and stage_records[0]['transport'] == 'test'
+                if expected_role == 'quality_verifier':
+                    final = current.steps[-1]
+                    assert final['role'] == 'final_validate' and final['status'] in {'FAIL','INCONCLUSIVE'}
+        assert calls.count('extra-expert') == 1
+        assert calls.count('kimi-k3.1-pro') == 2  # independent style check and literary critic
+        archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
+        assert archive.status_code == 200, archive.text
+        from test_restore_original_ids import client_for, post_archive
+        restored, engine = client_for(tmp_path / 'specialist-profile.db')
+        try:
+            response = post_archive(restored, archive.content)
+            assert response.status_code == 201, response.text
+            replay = restored.get(P + f'/projects/{project}/archive-export?include_evidence=true')
+            assert replay.status_code == 200, replay.text
+        finally:
+            restored.close(); engine.dispose()
+        return
     if scenario == 'portable_synthetic':
         # Even if the first application gate is replaced in the test, the
         # portable chain must reject a synthetic confirmation as authority.

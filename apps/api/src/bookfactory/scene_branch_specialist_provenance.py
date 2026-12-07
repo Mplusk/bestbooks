@@ -8,6 +8,39 @@ from . import (literature, lqe_specialists, scene_pipeline_intent, scene_review_
 ENABLED=os.getenv('BOOKFACTORY_BRANCH_SPECIALISTS_ENABLED','false').strip().casefold()=='true'
 
 
+def route_supported(db,run):
+    """Reject unsupported specialist routes before the first provider call."""
+    from . import jobs, scene_branch_contract, specialist_source_guard
+    try:
+        route=run.routing
+        bindings=route['bindings']
+        passes=lqe_specialists.passes(bindings)
+        roles=['writer','extractor','continuity_reviewer','style_reviewer',*passes,'quality','quality_verifier']
+        prefix=['writer','scene_local_preflight','extractor','continuity_reviewer','style_reviewer']
+        if (not ENABLED or not scene_specialist_provenance.ENABLED or not scene_stage_evidence.ENABLED
+            or not scene_writer_provenance.ENABLED or not scene_branch_contract.ENABLED
+            or not specialist_source_guard.installed(db) or run.kind!='write' or not run.source.get('branch_id')
+            or route.get('scene_branch_pipeline')!=scene_branch_contract.METHOD
+            or route.get('branch_writer_guard_method')!=scene_branch_contract.WRITER_FENCE_METHOD
+            or not passes or not route.get('specialists') or route.get('provisional_base') or route.get('batch_draft')
+            or route.get('sequence')!=prefix+passes+['quality','quality_verifier']
+            or lqe_specialists.terminal(bindings)!='literary_critic'
+            or bindings.get('quality')!=bindings.get('literary_critic')):
+            return False
+        for role in roles:
+            b=bindings.get(role)
+            if (not isinstance(b,dict) or b.get('provider') not in {'ollama','openai','deepseek','gigachat'}
+                or b.get('fallbacks') or not b.get('model') or not b.get('resolved_model') or not b.get('family')):
+                return False
+        writer=bindings['writer']; verifier=bindings['quality_verifier']; critic=bindings['quality']
+        if any(jobs.quality_identity_overlap(bindings[role],writer)
+               or jobs.quality_identity_overlap(bindings[role],verifier)
+               or jobs.quality_identity_overlap(bindings[role],critic) for role in passes):
+            return False
+        return True
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return False
+
 def valid_predecessors(db,run,fence,*,require_current,completing_guard_id=None):
     """Check the complete writer/style and prior specialist chain under its fence."""
     from .portable_scene_pipeline_intent import capture as capture_intent

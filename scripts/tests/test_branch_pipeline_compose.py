@@ -27,3 +27,15 @@ class ComposeBranchPipeline(unittest.TestCase):
         self.assertIn('BOOKFACTORY_BRANCH_PIPELINE_ENABLED=false', (root / '.env.example').read_text(encoding='utf-8').splitlines())
         self.assertIn('BOOKFACTORY_BRANCH_PIPELINE_ENABLED: ${BOOKFACTORY_BRANCH_PIPELINE_ENABLED:-false}',
                       (root / 'compose.yaml').read_text(encoding='utf-8'))
+
+    def test_branch_specialists_opt_in_is_shared_and_off_by_default(self):
+        root = Path(__file__).parents[2]
+        flag = 'BOOKFACTORY_BRANCH_SPECIALISTS_ENABLED'
+        self.assertIn(flag + '=false', (root / '.env.example').read_text(encoding='utf-8').splitlines())
+        self.assertIn(flag + ': ${' + flag + ':-false}', (root / 'compose.yaml').read_text(encoding='utf-8'))
+        for expected in ('true', 'false'):
+            compose = {'services': {name: {'environment': {flag: expected}} for name in ('api', 'worker', 'scheduler')}}
+            module.check(compose, expected, flag)
+            compose['services']['worker']['environment'][flag] = 'false' if expected == 'true' else 'true'
+            with self.assertRaises(ValueError):
+                module.check(compose, expected, flag)
