@@ -28,4 +28,4 @@ jobs:
       - working-directory: apps/api
         run: |
           .venv/bin/python -c 'import psycopg; psycopg.connect("postgresql://bookfactory:local-test-only@localhost:5432/bookfactory", autocommit=True).execute("CREATE EXTENSION IF NOT EXISTS vector")'
-          .venv/bin/python -c 'import bookfactory.main; import pytest; raise SystemExit(pytest.main(["-vv","-s","-x",*[f"tests/test_real_initial_edit_cycle.py::test_real_existing_scene_reaches_postedit_review[{n}]" for n in [105]],"tests/test_editor_ancestry.py","tests/test_editor_ancestry_archive.py"]))'
+          .venv/bin/python -c 'import bookfactory.main; import pytest; raise SystemExit(pytest.main(["-vv","-s","-x",*[f"tests/test_real_initial_edit_cycle.py::test_real_existing_scene_reaches_postedit_review[{n}]" for n in [106]],"tests/test_editor_ancestry.py","tests/test_editor_ancestry_archive.py"]))'
