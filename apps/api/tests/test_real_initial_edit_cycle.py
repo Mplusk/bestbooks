@@ -78,6 +78,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                 return _f(db,run,*args,**kwargs)
             monkeypatch.setattr(scene_review_provenance,name,no_wrong_chain)
         for module,name in ((scene_edit_resume,'valid_boundary'),(specialist_source_guard,'complete'),
+                            (proof,'capture_edit_candidate'),(proof,'_checked_origin'),
                             (jobs,'call'),
                             (proof,'receipt_in_transaction'),(proof,'capture_extractor_result'),
                             (proof,'capture_continuity_result'),(proof,'capture_style_result'),
@@ -94,6 +95,19 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                     traceback.print_exc()
                     raise
             monkeypatch.setattr(module,name,diagnostic)
+        if case==105:
+            from bookfactory import lqe_edits
+            for module,name in ((scene_edit_provenance,'valid_first_verifier_before_next_edit'),
+                                (scene_edit_provenance,'valid_quality_predecessor'),
+                                (lqe_edits,'repeated_reason'),(lqe_edits,'repair_limit_reason'),
+                                (lqe_edits,'cross_run_repair_reason')):
+                check=getattr(module,name)
+                def trace_check(*args,_f=check,_name=name,**kwargs):
+                    result=_f(*args,**kwargs)
+                    if (result is False or isinstance(result,str)):
+                        print('synthetic next cycle check:',_name,repr(result),kwargs)
+                    return result
+                monkeypatch.setattr(module,name,trace_check)
     calls=[]
     class Transport:
         attempt_log=[]
