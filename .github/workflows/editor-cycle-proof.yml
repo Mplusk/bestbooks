@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test_case: [122]
+        test_case: [123]
     timeout-minutes: 35
     services:
       postgres:
