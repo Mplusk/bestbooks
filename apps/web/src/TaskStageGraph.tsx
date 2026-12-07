@@ -6,6 +6,7 @@ import './TaskStageGraph.css';
 import { useState } from 'react';
 import { ShadowDagPhases } from './ShadowDagPhases';
 import { ReviewCheckpointResume } from './ReviewCheckpointResume';
+import { ReviewStageSelection } from './ReviewStageSelection';
 
 type SavedResult = { source: string; origin_run_id: string | null; transport: string;
   provider: string | null; actual_model: string | null };
@@ -57,6 +58,7 @@ export function TaskStageGraph({ runId }: { runId: string }) {
     </details>
     <ReviewCheckpointResume key={runId} runId={runId}/>
     <ReviewCheckpointResume key={runId+'-style'} runId={runId} stage={2}/>
+    {graph?.run_status==='succeeded' && <ReviewStageSelection key={runId+'-stages'} runId={runId}/>}
     <p>Показан сохранённый порядок, не полный граф зависимостей. Произвольное возобновление и актуальность результатов здесь не подтверждаются.</p>
     {q.isLoading && <p role="status">Загружаем этапы…</p>}
     {q.isFetching && !q.isLoading && graph && <p role="status">Обновляем последовательность; пока показаны последние полученные данные.</p>}

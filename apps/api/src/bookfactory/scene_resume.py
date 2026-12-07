@@ -15,6 +15,30 @@ router = APIRouter(tags=['scene resume'])
 ENABLED = os.getenv('BOOKFACTORY_SCENE_RESUME_ENABLED','false').strip().casefold()=='true'
 
 
+def known_origin_history(run):
+    """Reject unknown deliveries even when the run's headline says success.
+
+    This only detects stored uncertainty. It does not validate stage evidence,
+    model identity, the current source, or grant permission to resume.
+    """
+    unsafe={'unknown_remote_outcome','attempt_budget_exhausted','retry_after_unrepresentable'}
+    def blocked(value):
+        return value is not None and (not isinstance(value,str) or value in unsafe)
+    if (blocked(getattr(run,'status',None)) or blocked(getattr(run,'error',None))
+        or not isinstance(getattr(run,'steps',None),list)):
+        return False
+    for step in run.steps:
+        if not isinstance(step,dict) or blocked(step.get('status')) or blocked(step.get('error')):
+            return False
+        attempts=step.get('attempts',[])
+        if attempts is None: attempts=[]
+        if not isinstance(attempts,list): return False
+        for attempt in attempts:
+            if not isinstance(attempt,dict) or any(blocked(attempt.get(key)) for key in ('status','error','outcome')):
+                return False
+    return True
+
+
 class SceneResumeIntent(Base):
     __tablename__ = 'scene_resume_intents'
     __table_args__ = (UniqueConstraint('run_id', name='uq_scene_resume_run'),)
@@ -36,6 +60,7 @@ def _immutable(*_args):
 def _snapshot(origin, current, target, key):
     if (origin.id == current.id or origin.project_id != current.project_id or origin.scene_id != current.scene_id
         or origin.kind != 'review' or current.kind != 'review' or origin.status != 'succeeded' or origin.error is not None
+        or not known_origin_history(origin)
         or current.retry_of != origin.id or not isinstance(origin.source,dict) or origin.source != current.source
         or not isinstance(origin.routing,dict) or not isinstance(current.routing,dict)
         or not review_reuse.non_google_routes(current.routing) or type(target) is not int or target not in range(4)
@@ -69,6 +94,7 @@ def valid(db, current, row, *, require_enabled=True, require_current_config=True
         with db.no_autoflush:
             origin=db.scalar(select(jobs.Run).where(jobs.Run.id==row.origin_run_id)
                 .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        if not origin or not known_origin_history(origin): return False
         if isinstance(value,dict) and value.get('version')=='writer-resume-v1':
             from . import writer_resume
             return bool((not require_enabled or ENABLED) and origin and writer_resume.valid(
@@ -110,6 +136,49 @@ def valid(db, current, row, *, require_enabled=True, require_current_config=True
         return False
 
 
+@router.get('/jobs/{run_id}/resume-options')
+def resume_options(run_id: str, db=Depends(get_db)):
+    """List narrow existing paths, not a promise that a checkpoint is valid."""
+    from . import jobs, review_reuse_chain
+    origin=db.get(jobs.Run,run_id)
+    if not origin: raise HTTPException(404,'Задание не найдено')
+    literature.project(db,origin.project_id)
+    names=('extractor','continuity_reviewer','style_reviewer','final_validate')
+    options=[]
+    route=origin.routing if isinstance(origin.routing,dict) else {}
+    sequence=route.get('sequence')
+    history=origin.steps if isinstance(origin.steps,list) else []
+    basic=bool(ENABLED and origin.kind=='review' and origin.status=='succeeded' and origin.error is None
+               and isinstance(origin.source,dict) and not origin.source.get('branch_id')
+               and sequence==list(names[:3]) and known_origin_history(origin)
+               and review_reuse.non_google_routes(route))
+    checkpoints={}
+    if basic and review_reuse.REVIEW_REUSE_ENABLED and stage_checkpoints.REVIEW_CHECKPOINTS_AVAILABLE:
+        summary=stage_checkpoints.list_checkpoints(origin.id,db)
+        checkpoints={item['stage_index']:item for item in summary['checkpoints']
+                     if item.get('resume_candidate') and item.get('transport')=='provider'}
+    # This GET only filters obvious impossibilities. POST rebuilds all source,
+    # route and evidence under locks before it creates or enqueues anything.
+    for index,name in enumerate(names):
+        records=[step for step in history if isinstance(step,dict) and step.get('role')==name
+                 and (step.get('status')=='succeeded' if index<3 else step.get('status') in {'PASS','FAIL','INCONCLUSIVE'})]
+        available=basic and len(records)==1
+        if index>=1:
+            extractors=[step for step in history if isinstance(step,dict) and step.get('role')=='extractor'
+                        and jobs.reusable_extractor_identity(origin,step)]
+            available=available and len(extractors)==1
+        if index>=2: available=available and 1 in checkpoints
+        if index>=3: available=available and review_reuse_chain.ENABLED and 2 in checkpoints
+        options.append({'stage_index':index,'role':name,'candidate':bool(available),
+                        'completed_result_recorded':len(records)==1,
+                        'reason':('Для запуска требуется повторная проверка зависимостей и текущих настроек.' if available
+                                  else 'Этап или необходимые условия повторного использования не подтверждены.')})
+    return {'method':'review-resume-options-v1','run_id':run_id,'options':options,'executable_graph':False,
+            'limitations':['Показаны только четыре ограниченных этапа завершённой проверки основной ветки.',
+                           'Это предварительный список, не подтверждение актуальности или права повторного использования.',
+                           'Другие этапы, редактирование и произвольное ветвление пока не поддерживаются.']}
+
+
 @router.post('/jobs/{run_id}/resume-from/{stage_index}',status_code=202)
 def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_length=1,max_length=128), db=Depends(get_db)):
     """Resume review at indices 0..3; unsupported stages fail closed."""
@@ -132,6 +201,8 @@ def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_leng
         raise HTTPException(409,'Возобновление этого конвейера пока недоступно')
     if type(stage_index) is not int or stage_index not in range(4):
         raise HTTPException(409,'Этап пока не поддерживается')
+    if not known_origin_history(origin):
+        raise HTTPException(409,'История исходной задачи содержит неизвестный исход или исчерпанный лимит попыток')
     if origin.kind=='write':
         if stage_index!=1:
             raise HTTPException(409,'Доступно только продолжение после написания')

@@ -17,6 +17,28 @@ from test_private_workspace import P, site, login  # noqa:F401
 from test_job_model_trace import trace_job  # noqa:F401
 
 
+@pytest.mark.parametrize('bad',[
+    {'status':'unknown_remote_outcome'},
+    {'status':'succeeded','attempts':[{'outcome':'unknown_remote_outcome'}]},
+    {'status':'succeeded','attempts':[{'error':'attempt_budget_exhausted'}]},
+])
+def test_postgres_unknown_origin_never_creates_resume(postgres,monkeypatch,bad):
+    client,app,project,old_id,starts=build(postgres,monkeypatch)
+    app.include_router(scene_resume.router,prefix='/api/v1')
+    monkeypatch.setattr(scene_resume,'ENABLED',True)
+    with postgres.begin() as s:
+        run=s.get(jobs.Run,old_id);run.steps=[bad]
+    try:
+        for stage in range(4):
+            result=client.post(f'/api/v1/jobs/{old_id}/resume-from/{stage}',headers={'Idempotency-Key':f'unknown-{stage}'})
+            assert result.status_code==409 and 'неизвестный исход' in result.text
+        with postgres() as s:
+            assert not s.scalar(select(scene_resume.SceneResumeIntent.id))
+            assert not s.scalar(select(jobs.Run.id).where(jobs.Run.retry_of==old_id))
+        assert starts==[]
+    finally: client.close()
+
+
 def test_same_resume_key_is_serialized(postgres,monkeypatch):
     client,app,project,old_id,_=build(postgres,monkeypatch)
     app.include_router(scene_resume.router,prefix='/api/v1')

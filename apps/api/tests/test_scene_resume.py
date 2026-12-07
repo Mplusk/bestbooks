@@ -79,6 +79,92 @@ def test_unsupported_target_fails_before_creating_run(site,monkeypatch):
         assert len(s.scalars(select(jobs.Run)).all())==1
 
 
+@pytest.mark.parametrize('bad',[
+    {'status':'unknown_remote_outcome'}, {'status':'succeeded','error':'unknown_remote_outcome'},
+    {'status':'succeeded','attempts':[{'outcome':'unknown_remote_outcome'}]},
+    {'status':'succeeded','attempts':[{'error':'attempt_budget_exhausted'}]},
+    {'status':'succeeded','attempts':'corrupt'}, {'status':'succeeded','attempts':[{'error':{}}]},
+])
+@pytest.mark.parametrize('target',[0,1,2,3])
+def test_unknown_origin_never_creates_any_resume_or_calls_provider(site,monkeypatch,bad,target):
+    client,mailbox,factory=site; login(client,mailbox)
+    monkeypatch.setattr(scene_resume,'ENABLED',True)
+    project=client.post(P+'/projects',json={'title':'Проект'}).json()['id']
+    book=client.post(P+f'/projects/{project}/books',json={'title':'Книга'}).json()['id']
+    scene=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Сцена','text':'Текст.'}).json()['id']
+    with factory.begin() as s:
+        old=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene,kind='review',body_hash='a'*64,
+                     status='succeeded',source={},routing={},steps=[bad]);s.add(old);s.flush();old_id=old.id
+    monkeypatch.setattr(jobs,'start',lambda *_a,**_k:pytest.fail('Unknown origin must not start a run'))
+    result=client.post(P+f'/jobs/{old_id}/resume-from/{target}',headers={'Idempotency-Key':'unknown'})
+    assert result.status_code==409 and 'неизвестный исход' in result.text
+    with factory() as s:
+        assert not s.scalar(select(scene_resume.SceneResumeIntent.id))
+        assert len(s.scalars(select(jobs.Run.id)).all())==1
+
+
+def test_known_origin_history_rejects_malformed_and_accepts_real_attempt_shapes():
+    value=SimpleNamespace(status='succeeded',error=None,steps=[
+        {'role':'writer','status':'succeeded','attempts':[{'operation':'generate','attempt':1}]},
+        {'role':'final_validate','status':'PASS'}])
+    assert scene_resume.known_origin_history(value)
+    value.steps.append({'status':['unknown_remote_outcome']})
+    assert not scene_resume.known_origin_history(value)
+
+
+def test_review_resume_options_are_owner_scoped_read_only_and_only_candidates(site,monkeypatch):
+    client,mailbox,factory=site
+    assert client.get(P+'/jobs/missing/resume-options').status_code==401
+    login(client,mailbox)
+    monkeypatch.setattr(scene_resume,'ENABLED',True)
+    from bookfactory import review_reuse
+    monkeypatch.setattr(review_reuse,'REVIEW_REUSE_ENABLED',False)
+    project=client.post(P+'/projects',json={'title':'Проект'}).json()['id']
+    book=client.post(P+f'/projects/{project}/books',json={'title':'Книга'}).json()['id']
+    scene=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Сцена','text':'Текст.'}).json()
+    names=['extractor','continuity_reviewer','style_reviewer']
+    bindings={role:{'provider':'ollama','model':role} for role in names}
+    # Labels below are fabricated metadata, not a real provider response.
+    steps=[{'role':role,'stage_index':index,'status':'succeeded','provider':'ollama','model':role,
+            'actual_model':role,'transport':'provider'} for index,role in enumerate(names)]
+    steps.append({'role':'final_validate','status':'PASS'})
+    with factory.begin() as s:
+        old=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene['id'],kind='review',body_hash='a'*64,
+            status='succeeded',source={'branch_id':None},routing={'sequence':names,'bindings':bindings},steps=steps)
+        s.add(old);s.flush();old_id=old.id
+    monkeypatch.setattr(jobs,'start',lambda *_a,**_k:pytest.fail('GET must not start a run'))
+    result=client.get(P+f'/jobs/{old_id}/resume-options')
+    assert result.status_code==200,result.text
+    data=result.json(); assert data['executable_graph'] is False
+    assert [row['role'] for row in data['options']]==[*names,'final_validate']
+    assert [row['candidate'] for row in data['options']]==[True,True,False,False]
+    assert all(row['completed_result_recorded'] for row in data['options'])
+    assert all(isinstance(row['reason'],str) and row['reason'] for row in data['options'])
+    assert all('провер' in row['reason'] for row in data['options'] if row['candidate'])
+    # Explicitly fabricated checkpoint metadata exercises only selection;
+    # POST still performs the real preflight and these are not provider proofs.
+    from bookfactory import review_reuse_chain, stage_checkpoints
+    monkeypatch.setattr(review_reuse,'REVIEW_REUSE_ENABLED',True)
+    monkeypatch.setattr(stage_checkpoints,'REVIEW_CHECKPOINTS_AVAILABLE',True)
+    monkeypatch.setattr(review_reuse_chain,'ENABLED',True)
+    checkpoints=[{'stage_index':1,'transport':'provider','resume_candidate':True},
+                 {'stage_index':2,'transport':'test','resume_candidate':True}]
+    monkeypatch.setattr(stage_checkpoints,'list_checkpoints',lambda *_:{'checkpoints':checkpoints})
+    data=client.get(P+f'/jobs/{old_id}/resume-options').json()
+    assert [row['candidate'] for row in data['options']]==[True,True,True,False]
+    checkpoints[1]['transport']='provider'
+    data=client.get(P+f'/jobs/{old_id}/resume-options').json()
+    assert [row['candidate'] for row in data['options']]==[True,True,True,True]
+    with factory.begin() as s:
+        run=s.get(jobs.Run,old_id); altered=copy.deepcopy(run.steps)
+        altered[0]['error']='unknown_remote_outcome'; run.steps=altered
+    result=client.get(P+f'/jobs/{old_id}/resume-options').json()
+    assert not any(row['candidate'] for row in result['options'])
+    with factory() as s:
+        assert not s.scalar(select(scene_resume.SceneResumeIntent.id))
+        assert len(s.scalars(select(jobs.Run.id)).all())==1
+
+
 def test_resume_migration_prevents_modification_and_downgrade(site,monkeypatch):
     import importlib.util
     from pathlib import Path
@@ -166,6 +252,19 @@ def test_review_resume_materializes_checkpoint_without_model_call(trace_job,monk
         recovered=client.post(P+f'/jobs/{old_id}/resume-from/{target}',headers={'Idempotency-Key':'new-resume'})
         assert recovered.status_code==202 and recovered.json()['id']==new_id
     assert not calls
+    if target==0:
+        # A previous queued request can be looked up idempotently after origin
+        # corruption, but its worker must not contact a model on that basis.
+        with factory.begin() as s:
+            s.get(jobs.Run,old_id).error='unknown_remote_outcome'
+        recovered=client.post(P+f'/jobs/{old_id}/resume-from/{target}',headers={'Idempotency-Key':'new-resume'})
+        assert recovered.status_code==202 and recovered.json()['id']==new_id
+        jobs.execute.run(new_id)
+        with factory.begin() as s:
+            current=s.get(jobs.Run,new_id)
+            assert current.status=='paused_review' and current.stage==0 and not calls
+            current.status='queued';current.error=None
+            s.get(jobs.Run,old_id).error=None
     if target==2:
         from bookfactory import providers
         with factory.begin() as s:
