@@ -16,7 +16,7 @@ from test_job_model_trace import trace_job  # noqa:F401
 from test_lqe_regression import passing_review
 
 
-@pytest.mark.parametrize('target',[8,9,10,11,12,13])
+@pytest.mark.parametrize('target',[7,8,9,10,11,12,13])
 def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target):
     client,factory,project,connection_id,old_id,bindings=trace_job
     with factory.begin() as db:
@@ -82,8 +82,33 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
         prefix=copy.deepcopy(run.steps)
         assert sum(step.get('role')=='editor' for step in run.steps)==1
         assert sum(step.get('role')=='extractor' for step in run.steps)==(2 if target>=10 else 1)
-        assert db.get(literature.Scene,scene).revision_id!=run.source['scene_revision_id']
+        assert (db.get(literature.Scene,scene).revision_id==run.source['scene_revision_id']) == (target==7)
     assert client.post(P+f'/jobs/{run_id}/pause').status_code==200
+    if target==7:
+        from bookfactory import scene_editor_resume
+        with factory.begin() as db:
+            run=db.get(jobs.Run,run_id)
+            assert scene_editor_resume.candidate(db,run)
+            steps=copy.deepcopy(run.steps)
+            changed=copy.deepcopy(steps); changed[-1]['candidate']+=' подмена'
+            run.steps=changed
+            assert not scene_editor_resume.candidate(db,run)
+            run.steps=steps
+            run.error='unknown_remote_outcome'
+            assert not scene_editor_resume.candidate(db,run)
+            run.error=None
+            savepoint=db.begin_nested()
+            try:
+                proof._append(db,project,run_id,run.fence+1,'start',{'role':'regression_previous'})
+                assert not scene_editor_resume.candidate(db,run)
+            finally:
+                savepoint.rollback()
+            with monkeypatch.context() as no_synthetic_receipt:
+                # Synthetic transport must never become provider evidence.
+                no_synthetic_receipt.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:False)
+                assert not scene_editor_resume.candidate(db,run)
+        assert calls.count('editor')==1 and calls.count('regression')==0
+        return
     if target in (8,9,10,11,12,13):
         from sqlalchemy import event
         before_calls=list(calls); writes=[]; engine=factory.kw['bind']
