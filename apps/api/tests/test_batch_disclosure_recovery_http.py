@@ -38,6 +38,16 @@ def test_unknown_disclosure_recovery_requires_owner_csrf_and_explicit_attestatio
     token=client.headers.pop('X-CSRF-Token')
     assert client.post(url,json={**body,'confirmed_stopped':True}).status_code==403
     client.headers['X-CSRF-Token']=token
+    # SQLite fixture deliberately bypasses ORM immutability to test corruption;
+    # PostgreSQL prevents this UPDATE at the database trigger itself.
+    from sqlalchemy import text
+    with factory.begin() as db:
+        db.execute(text("UPDATE batch_disclosure_wires SET data_sha256='bad' WHERE id='wire'"))
+    assert client.post(url,json={**body,'confirmed_stopped':True}).status_code==409
+    with factory.begin() as db:
+        assert not db.scalars(select(batch_disclosure.BatchDisclosureRelease)).all()
+        db.execute(text("UPDATE batch_disclosure_wires SET data_sha256=:hash WHERE id='wire'"),
+                   {'hash':literature.manifest_hash({'synthetic':True})})
     result=client.post(url,json={**body,'confirmed_stopped':True})
     assert result.status_code==200,result.text
     assert result.json()['status']=='unknown_remote_outcome' and result.json()['retried'] is False
