@@ -65,7 +65,7 @@ it('confirms pinned quality checks and retries only unconfirmed submissions with
   expect(keys[1]).toBe(keys[2]);
 });
 
-it('offers explicit review cache modes, blocks instructions and keeps the mode and key on retry', async () => {
+it.each([false, true])('keeps the review cache mode, pipeline (%s) and key on retry', async (guarded) => {
   const fetch=vi.fn()
     .mockResolvedValueOnce(Response.json({bindings:{extractor:{model:'e'},continuity_reviewer:{model:'c'},style_reviewer:{model:'s'}}}))
     .mockRejectedValueOnce(new Error('Ответ потерян'))
@@ -75,6 +75,7 @@ it('offers explicit review cache modes, blocks instructions and keeps the mode a
     <BatchScenes project="p" book="book" scenes={[{id:'a',title:'a',text:'текст',revision_id:'v1',status:'draft'}]} />
   </MemoryRouter></QueryClientProvider>);
   fireEvent.click(screen.getByText('Проверить несколько сцен'));
+  if (guarded) fireEvent.click(screen.getByLabelText('Защищённый конвейер сцены'));
   fireEvent.change(screen.getByLabelText('Повторное использование проверки'),{target:{value:'reuse_or_fresh'}});
   expect(screen.getByText(/Проверка стиля может вызвать модель даже при совпадении/)).toBeTruthy();
   fireEvent.click(screen.getByText('Выбрать все с текстом'));
@@ -90,5 +91,7 @@ it('offers explicit review cache modes, blocks instructions and keeps the mode a
   const posts=fetch.mock.calls.filter(([url])=>url==='/api/v1/jobs');
   expect(posts).toHaveLength(2);
   expect(JSON.parse(posts[0][1].body).review_cache).toBe('reuse_or_fresh');
+  expect(JSON.parse(posts[0][1].body).scene_pipeline).toBe(guarded ? 'local-preflight-v1' : undefined);
+  expect(posts[0][1].body).toBe(posts[1][1].body);
   expect(posts[0][1].headers.get('Idempotency-Key')).toBe(posts[1][1].headers.get('Idempotency-Key'));
 });

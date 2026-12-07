@@ -6,7 +6,7 @@ import { specialistRoles } from './specialistRoles';
 
 type Item = Pick<Scene, 'id' | 'title' | 'revision_id' | 'text' | 'status'>;
 type CacheMode = '' | 'reuse_only' | 'reuse_or_fresh';
-type Entry = { scene: Item; instructions: string; key: string; cache: CacheMode; job?: string; error?: string };
+type Entry = { scene: Item; instructions: string; key: string; cache: CacheMode; guarded: boolean; job?: string; error?: string };
 const reviewRoles: Record<string, string> = {
   extractor: 'Извлечение фактов',
   continuity_reviewer: 'Канон',
@@ -18,6 +18,7 @@ export function BatchScenes({ project, book, scenes }: { project: string; book: 
   const [kind, setKind] = useState('review');
   const [common, setCommon] = useState('');
   const [cache, setCache] = useState<CacheMode>('');
+  const [guarded, setGuarded] = useState(false);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [selected, select] = useState<string[]>([]);
   const [batch, setBatch] = useState<Entry[]>([]);
@@ -61,6 +62,7 @@ export function BatchScenes({ project, book, scenes }: { project: string; book: 
               expected_revision_id: row.scene.revision_id,
               kind,
               instructions: row.instructions,
+              ...(row.guarded ? { scene_pipeline: 'local-preflight-v1' } : {}),
               ...(row.cache ? { review_cache: row.cache } : {}),
             }),
             headers: { 'Idempotency-Key': row.key },
@@ -94,6 +96,10 @@ export function BatchScenes({ project, book, scenes }: { project: string; book: 
               <option value="quality">Литературное качество (LQE)</option>
             </select>
           </label>
+          {kind === 'review' && <label>
+            <input type="checkbox" checked={guarded} onChange={(e) => setGuarded(e.target.checked)} />
+            Защищённый конвейер сцены
+          </label>}
           {kind === 'review' && <label>
             Повторное использование проверки
             <select value={cache} onChange={(e) => setCache(e.target.value as CacheMode)}>
@@ -154,6 +160,7 @@ export function BatchScenes({ project, book, scenes }: { project: string; book: 
                   scene,
                   instructions: instructions(scene.id),
                   cache: kind === 'review' ? cache : '',
+                  guarded: kind === 'review' && guarded,
                   key: crypto.randomUUID(),
                 })),
               )
@@ -165,6 +172,7 @@ export function BatchScenes({ project, book, scenes }: { project: string; book: 
       ) : (
         <>
           <h3>{kind === 'review' ? 'Факты, канон и стиль' : 'Литературное качество (LQE)'}</h3>
+          {batch[0]?.guarded && <p>Защищённый конвейер сцены с сохранением результатов этапов.</p>}
           {batch[0]?.cache && <p>{batch[0].cache === 'reuse_only' ? 'Только подтверждённое совпадение; если его нет, полная проверка не запускается.' : 'При отсутствии совпадения разрешена новая проверка.'} Проверка стиля может вызвать модель.</p>}
           <p>
             Выбрано сцен — {batch.length}. Каждая получит отдельную задачу. Оставьте страницу открытой до
