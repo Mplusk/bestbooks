@@ -51,7 +51,7 @@ def shape(value,project_id):
     expert_writer=bool(s['source'].get('branch_id') and expert_sequence and value['stage']<len(expert_sequence))
     initial=sequence==['scene_local_preflight','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'] and value['stage']<=5
     review=(sequence==['scene_local_preflight','extractor','continuity_reviewer','style_reviewer']
-            and value['stage']==2 and s['source'].get('branch_id') is None)
+            and value['stage'] in (1,2,3) and s['source'].get('branch_id') is None)
     from .scene_edit_resume import SEQUENCE as EDIT_SEQUENCE, ORIGINAL_SEQUENCE
     edited=(sequence==EDIT_SEQUENCE and value['stage']>=8 or sequence==ORIGINAL_SEQUENCE and value['stage']>=9)
     pending_editor=sequence==EDIT_SEQUENCE[:8] and value['stage']==7
@@ -175,15 +175,17 @@ def verify(value,project_id,revisions,history):
                     raise ValueError('Этап не связан с предыдущими результатами')
         if s['routing']['sequence']==['scene_local_preflight','extractor','continuity_reviewer','style_reviewer']:
             from .specialist_source_guard import verify_archive as verify_fence
-            extract=[group for group in groups if any(isinstance(entry,dict) and entry.get('kind')=='extract_result'
-                     and entry.get('data',{}).get('record')==s['steps'][1] for entry in group.get('entries',[]))]
-            if len(extract)!=1: raise ValueError('Не найдена защита извлечения')
-            verify_fence(extract[0])
-            if (not isinstance(extract[0].get('source_fence_history'),dict)
-                or extract[0]['source_fence_history'].get('status')!='completed'
-                or extract[0]['source_fence_history'].get('release') is not None
-                or type(extract[0].get('fence')) is not int or extract[0]['fence']>value['fence']):
-                raise ValueError('Исход извлечения не подтверждён')
+            for index,kind in ((1,'extract_result'),(2,'review_result')):
+                if stage<=index: continue
+                matches=[group for group in groups if any(isinstance(entry,dict) and entry.get('kind')==kind
+                         and entry.get('data',{}).get('record')==s['steps'][index] for entry in group.get('entries',[]))]
+                if len(matches)!=1: raise ValueError('Не найдена защита этапа')
+                verify_fence(matches[0])
+                if (not isinstance(matches[0].get('source_fence_history'),dict)
+                    or matches[0]['source_fence_history'].get('status')!='completed'
+                    or matches[0]['source_fence_history'].get('release') is not None
+                    or type(matches[0].get('fence')) is not int or matches[0]['fence']>value['fence']):
+                    raise ValueError('Исход этапа не подтверждён')
             for group in groups:
                 starts=[entry.get('data') for entry in group.get('entries',[]) if isinstance(entry,dict)
                         and entry.get('kind')=='start' and isinstance(entry.get('data'),dict)]
