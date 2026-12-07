@@ -28,6 +28,10 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
         request.getfixturevalue('v2_real_migrations')
     client,factory,project,connection_id,old_id,bindings=trace_job
     with factory.begin() as db:
+        if guarded:
+            # Explicit synthetic capability; no provider limits are inferred.
+            for catalog in db.scalars(select(providers.Catalog)).all():
+                catalog.input_limit=64000
         book=db.get(literature.Scene,db.get(jobs.Run,old_id).scene_id).book_id
         for model in ('writer','editor','regression'):
             db.add(providers.Catalog(connection_id=connection_id,model=model,name=model,input_limit=64000 if guarded else None,raw={},methods=[],probes={
@@ -264,7 +268,12 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
     jobs.execute.run(run_id)
     with factory() as db:
         run=db.get(jobs.Run,run_id)
-        assert run.stage==target+1 and run.steps[:target]==prefix,(run.stage,run.status,run.error,calls)
+        budgets=[row.data.get('wire',{}) for row in db.scalars(select(proof.SceneStageEvidence).where(
+            proof.SceneStageEvidence.run_id==run_id,proof.SceneStageEvidence.kind=='wire')).all()]
+        if guarded and case>=80:
+            print('synthetic post-edit wire budgets:',[(v.get('requested_model'),v.get('input_bound_bytes'),
+                  v.get('effective_input_cap'),v.get('reserved_output_tokens')) for v in budgets])
+        assert run.stage==target+1 and run.steps[:target]==prefix,(run.stage,run.status,run.error,calls,budgets)
         if target==13:
             assert run.steps[-1]['role']=='final_validate',(run.status,run.error,run.steps[-1])
             assert run.steps[-1]['status']=='INCONCLUSIVE'
