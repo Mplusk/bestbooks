@@ -329,6 +329,12 @@ def test_batch_campaign_pause_preserves_disclosure(postgres,monkeypatch,case):
     source_changed={'value':False}
     monkeypatch.setattr(jobs,'current_run_source',lambda _db,run: {**run.source,'text':'changed'} if source_changed['value'] else run.source)
     monkeypatch.setattr(literature,'scene_step_identity',lambda _run,_role,step:step)
+    # Explicit fixture-only verifier shim; saved receipts remain transport=test.
+    verify_result=scene_disclosure.validate_result
+    def synthetic_identity(snapshot,binding,result):
+        assert result.get('transport')=='test'
+        return verify_result(snapshot,binding,{**result,'transport':'provider'})
+    monkeypatch.setattr(scene_disclosure,'validate_result',synthetic_identity)
     with postgres() as db:
         project=literature.create_project(literature.ProjectCreate(title='Тест паузы'),db)['id']
         book=literature.create_book(project,literature.BookCreate(title='Книга'),db)['id']
@@ -388,15 +394,20 @@ def test_batch_campaign_pause_preserves_disclosure(postgres,monkeypatch,case):
         first=claim()
         assert first and first['ordinal']==1
         pause()
+        with postgres() as db:
+            assert db.get(jobs.Run,'target').status=='waiting_disclosure'
+            assert db.get(campaigns.Campaign,'campaign').status=='pause_requested'
         if case=='stale_inflight': source_changed['value']=True
         finish(first,None if case=='unknown_inflight' else results[0])
+        with postgres() as db: campaigns.tick_campaigns(db)
         with postgres() as db:
             task=db.get(batch_disclosure.BatchDisclosureTask,'task')
-            assert db.get(jobs.Run,'target').status=='paused_user'
             if case in {'stale_inflight','unknown_inflight'}:
                 assert task.status==('paused_stale' if case=='stale_inflight' else 'unknown_remote_outcome')
+                assert db.get(campaigns.Campaign,'campaign').status==('paused_user' if case=='stale_inflight' else 'paused_provider')
                 assert db.scalar(select(batch_disclosure.BatchDisclosureResult.id)) is None
                 return
+            assert db.get(jobs.Run,'target').status=='paused_user'
             assert task.status=='queued' and task.ordinal==2
             assert len(db.scalars(select(batch_disclosure.BatchDisclosureResult)).all())==1
         assert claim() is None

@@ -1554,6 +1554,26 @@ def tick_campaigns(db: Session):
                 if run.status == "running":
                     run.status = "pause_requested"
                 elif run.status in ("queued", "waiting_retry", "waiting_disclosure"):
+                    if run.status == 'waiting_disclosure':
+                        from . import batch_disclosure
+                        task_id=db.scalar(select(batch_disclosure.BatchDisclosureTask.id)
+                            .join(batch_disclosure.BatchDisclosureIntent,
+                                  batch_disclosure.BatchDisclosureTask.intent_id==batch_disclosure.BatchDisclosureIntent.id)
+                            .where(batch_disclosure.BatchDisclosureIntent.run_id==run.id))
+                        if task_id:
+                            task=db.scalar(select(batch_disclosure.BatchDisclosureTask)
+                                .where(batch_disclosure.BatchDisclosureTask.id==task_id)
+                                .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+                            # Never touch the run while an issued request holds
+                            # its durable source fence. A busy task may be in
+                            # the middle of acquiring that fence.
+                            if not task or task.status=='running':
+                                continue
+                            if task.status=='unknown_remote_outcome':
+                                obj.status='paused_provider'
+                                obj.reason='Неизвестен исход проверки контекста; автоматический повтор запрещён.'
+                                db.commit()
+                                continue
                     run.status = "paused_user"
                     obj.status = "paused_user"
                 elif run.status == "succeeded":

@@ -369,7 +369,7 @@ def verify_history(snapshot, first, second):
     return {'status': 'historical_unverified', 'can_disclose': False}
 
 
-def assert_current(db, run, intent, allow_paused=False):
+def assert_current(db, run, intent):
     """Recheck live inputs while caller owns a short database transaction.
 
     This performs no network call and does not by itself authorize a dispatch.
@@ -385,8 +385,7 @@ def assert_current(db, run, intent, allow_paused=False):
     if (intent.snapshot_sha256 != literature.manifest_hash(snapshot)
         or intent.project_id != run.project_id or intent.run_id != run.id
         or snapshot['target_source'] != run.source or run.stage != 0
-        or run.status not in ({'queued','waiting_disclosure','running','pause_requested','paused_user'}
-                              if allow_paused else {'queued','waiting_disclosure','running','pause_requested'})):
+        or run.status not in {'queued','waiting_disclosure','running','pause_requested'}):
         raise ValueError('Исходные данные раскрытия изменились')
     batch_draft_guard.validate_campaign_pins(db, run)
     marker = run.routing.get('batch_draft') or {}
@@ -679,9 +678,7 @@ def finish(db, task_id, fence, *, result=None, raw_response=None, error=False):
                     .with_for_update(skip_locked=True).execution_options(populate_existing=True))
     try:
         if not run or run.project_id != project.id: raise ValueError('Нет запуска')
-        # The dispatch is already fenced; pausing stops the next request,
-        # but must not discard a valid response that has already arrived.
-        assert_current(db,run,intent,True)
+        assert_current(db,run,intent)
     except (ValueError,TypeError,KeyError,AttributeError):
         task.status,task.error,task.lease = 'paused_stale','Исходный снимок или настройки изменились',0
         return task

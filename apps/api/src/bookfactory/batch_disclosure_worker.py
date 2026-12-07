@@ -40,8 +40,7 @@ def run(task_id):
             current = db.get(jobs.Run,intent.run_id)
             if task.status != 'running' or task.fence != work['fence']:
                 return
-            # A committed dispatch may complete while its campaign is paused.
-            batch_disclosure.assert_current(db,current,intent,True)
+            batch_disclosure.assert_current(db,current,intent)
             binding = work['binding']
             connection, model, family = providers.get_binding(db,binding)
             if (connection.provider not in batch_disclosure.PROVIDERS
