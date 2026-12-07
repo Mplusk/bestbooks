@@ -40,7 +40,8 @@ def test_self_review_is_inert_until_independent_confirmation_and_archive(trace_j
         book=db.get(literature.Scene,db.get(jobs.Run,old_id).scene_id).book_id
     scene=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Новая','text':''}).json()['id']
     def binding(model):
-        return {'provider':'ollama','model':model,'resolved_model':model,'family':'test','fallbacks':[]}
+        return {'provider':'ollama','model':model,'resolved_model':model,'family':'test','fallbacks':[],
+                'input_limit':64000}
     bindings={'writer':binding('glm-5.3'),'extractor':binding('glm-5.3-flash'),
               'continuity_reviewer':binding('deepseek-v4-pro'),'style_reviewer':binding('glm-5.3'),
               'quality':binding('kimi-k3.1-pro'),'quality_verifier':binding('deepseek-v4-pro')}
