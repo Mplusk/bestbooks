@@ -190,6 +190,9 @@ def _checked_origin(db, plan, delivery):
         if (not scene_writer_provenance.ENABLED or not (
             _branch_specialist_source(db,run,role,p.get('fence'),p.get('stage_index'),require_current=False)
             or
+            role=='editor' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and scene_edit_provenance.valid_first_verifier_before_next_edit(db,run,active_fence=p.get('fence'))
+            or
             role=='extractor' and not run.routing.get('provisional_base') and scene_writer_provenance.valid_extractor_after_writer(
                 db,run,source,p.get('stage_index'),p.get('fence'),require_current=False)
             or role=='extractor' and scene_edit_provenance.ENABLED and scene_edit_provenance.valid_extractor_after_edit(
@@ -249,6 +252,9 @@ def start_attempt(db,run,fence,role,binding):
         from . import scene_writer_provenance, scene_review_provenance, scene_edit_provenance
         if (not scene_writer_provenance.ENABLED or not (
             _branch_specialist_source(db,run,role,fence,run.stage,require_current=True)
+            or
+            role=='editor' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+            and scene_edit_provenance.valid_first_verifier_before_next_edit(db,run,active_fence=fence,provisional_scope=True)
             or
             role=='extractor' and not run.routing.get('provisional_base') and scene_writer_provenance.valid_extractor_after_writer(
                 db,run,run.source,run.stage,fence,require_current=True)
@@ -313,6 +319,9 @@ def prepare(run_id, fence, role, binding, payload, prompt, schema):
             from . import scene_writer_provenance, scene_review_provenance, scene_edit_provenance
             if (not scene_writer_provenance.ENABLED or not (
                 _branch_specialist_source(db,run,role,fence,run.stage,require_current=True)
+                or
+                role=='editor' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                and scene_edit_provenance.valid_first_verifier_before_next_edit(db,run,active_fence=fence)
                 or
                 role=='extractor' and not run.routing.get('provisional_base') and scene_writer_provenance.valid_extractor_after_writer(
                     db,run,run.source,run.stage,fence,require_current=True)
@@ -415,7 +424,11 @@ def wire(run_id, fence, value):
             raise ValueError('Scene stage transport builder changed')
         if guarded:
             from . import scene_specialist_provenance
-            if run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1' and plan.data.get('role')=='regression_previous':
+            if run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1' and plan.data.get('role')=='editor':
+                from . import scene_edit_provenance, scene_editor_resume, inplace_resume
+                predecessors=(scene_editor_resume.NEXT_AVAILABLE and scene_edit_provenance.valid_first_verifier_before_next_edit(db,run,active_fence=fence)
+                              and inplace_resume._routing_current(db,run))
+            elif run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1' and plan.data.get('role')=='regression_previous':
                 from . import scene_editor_resume, inplace_resume
                 predecessors=(scene_editor_resume.ENABLED and scene_editor_resume.candidate(db,run,active_fence=fence)
                               and inplace_resume._routing_current(db,run))
@@ -534,6 +547,7 @@ def receipt_in_transaction(db,run_id,fence,raw,*,wait):
         and not (plan.data.get('role') in {'extractor','continuity_reviewer','style_reviewer'} and plan.data.get('routing',{}).get('review_extractor_guard_method')=='review-extractor-source-fence-v1')
         and not (plan.data.get('role') in {'writer','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier',*lqe_specialists.ROLES} and plan.data.get('routing',{}).get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1')
         and not (plan.data.get('role') in {'regression_previous','regression_original'} and plan.data.get('routing',{}).get('editor_regression_guard_method')=='editor-regression-source-fence-v1')
+        and not (plan.data.get('role')=='editor' and plan.data.get('routing',{}).get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1')
         and not (plan.data.get('role') in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
                  and plan.data.get('routing',{}).get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
                  and plan.data.get('routing',{}).get('provisional_base') is not None)):

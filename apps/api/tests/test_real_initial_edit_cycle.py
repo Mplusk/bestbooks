@@ -17,10 +17,10 @@ from test_scene_resume import v2_real_migrations  # noqa:F401
 from test_lqe_regression import passing_review
 
 
-@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,8,9,10,11,12,13])
+@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,8,9,10,11,12,13])
 def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target,request):
     case=target
-    guarded=70<=target<=103
+    guarded=70<=target<=104
     if guarded:
         target=7 if case<=79 or case==94 or case>=96 else 13 if case==95 else 12 if case>=86 else case-72
         if trace_job[1].kw['bind'].dialect.name!='postgresql': pytest.skip('requires PostgreSQL triggers')
@@ -65,6 +65,8 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
         monkeypatch.setattr(scene_editor_resume,'ENABLED',case!=94)
         if case>=97:
             monkeypatch.setattr(scene_editor_resume,'ORIGINAL_AVAILABLE',True)
+        if case==104:
+            monkeypatch.setattr(scene_editor_resume,'NEXT_AVAILABLE',True)
     if case>=80:
         # Diagnostic names and exception types only; all transport is synthetic.
         from bookfactory import scene_edit_resume, scene_review_provenance, specialist_source_guard
@@ -111,6 +113,9 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                 if case==79 or case==90 and len(calls)==11 or case==101 and model=='regression' and calls.count('regression')==2:
                     from bookfactory import scene_editor_resume
                     monkeypatch.setattr(scene_editor_resume,'ENABLED',False)
+                if case==104 and model=='editor' and calls.count('editor')==2:
+                    from bookfactory.adapters import ProviderError
+                    raise ProviderError('unknown_remote_outcome')
                 if case==76 or case==91 and len(calls)==11 or case==102 and model=='regression' and calls.count('regression')==2:
                     from bookfactory.adapters import ProviderError
                     raise ProviderError('unknown_remote_outcome')
@@ -122,7 +127,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             elif len(calls) in ({2,3,10,11} if case>=97 else {2,3,9,10}):
                 findings=([{'severity':'major','category':'STYLE','quote':'маленький фонарь',
                     'message':'Лишнее определение ослабляет ритм','suggestion':'Убрать определение'}] if len(calls)==3 else [{'severity':'major','category':'STYLE','quote':'Почтальон поправил сумку',
-                    'message':'Фраза требует уточнения','suggestion':'Уточнить действие'}] if case==103 and len(calls)==11 else [])
+                    'message':'Фраза требует уточнения','suggestion':'Уточнить действие'}] if case in {103,104} and len(calls)==11 else [])
                 output={'findings':findings,'summary':'Проверка','extraction_span_assessments':[{'span_id':'S1',
                     'status':'NO_SIGNIFICANT_FACTS','reason':'Тест','extracted_quotes':[],'omissions':[]}]}
                 if model=='reviewer': output.update(extraction_coverage={'status':'PASS','reason':'Тест'},
@@ -250,12 +255,18 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                 with factory() as db:
                     run=db.get(jobs.Run,run_id)
                     if run.status!='queued': break
-            if case==103:
+            if case in {103,104}:
                 with factory() as db:
                     run=db.get(jobs.Run,run_id)
                     assert run.stage==15 and run.status=='queued',(run.stage,run.status,run.error,calls)
                     assert run.routing['sequence'][15]=='editor'
                     assert scene_edit_provenance.valid_first_verifier_before_next_edit(db,run)
+                    with db.no_autoflush:
+                        old_fence=run.fence; old_status=run.status
+                        run.status='running'; run.fence=old_fence+1
+                        assert scene_edit_provenance.valid_first_verifier_before_next_edit(db,run,active_fence=run.fence)
+                        assert not scene_edit_provenance.valid_first_verifier_before_next_edit(db,run)
+                        run.status=old_status; run.fence=old_fence
                     proven=scene_edit_provenance.valid_first_verifier_before_next_edit(db,run,return_proof=True)
                     from bookfactory import portable_scene_stage
                     previous=next(row for row in proven['verifier']['entries'] if row['kind']=='start')
@@ -297,8 +308,19 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                 jobs.execute.run(run_id)
                 with factory() as db:
                     stopped=db.get(jobs.Run,run_id)
-                    assert stopped.status=='paused_stale' and 'Нет подтверждённой цепочки' in stopped.error
-                assert calls.count('editor')==1
+                    if case==103:
+                        assert stopped.status=='paused_stale' and 'Нет подтверждённой цепочки' in stopped.error
+                    else:
+                        assert stopped.status=='unknown_remote_outcome',(stopped.status,stopped.error,calls)
+                        fence=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
+                            specialist_source_guard.SpecialistSourceFence.run_id==run_id,
+                            specialist_source_guard.SpecialistSourceFence.fence==stopped.fence))
+                        assert fence and fence.status=='unknown_remote_outcome'
+                        assert db.get(literature.Scene,scene).revision_id==stopped.routing['provisional_base']
+                assert calls.count('editor')==(1 if case==103 else 2)
+                if case==104:
+                    jobs.execute.run(run_id)
+                    assert calls.count('editor')==2
                 return
             with factory() as db:
                 run=db.get(jobs.Run,run_id)

@@ -11,6 +11,9 @@ from . import scene_edit_provenance, scene_initial_provenance, scene_pipeline_in
 ENABLED = os.getenv('BOOKFACTORY_EDITOR_PIPELINE_ENABLED','false').strip().casefold()=='true'
 ORIGINAL_AVAILABLE = os.getenv('BOOKFACTORY_ORIGINAL_REGRESSION_ENABLED','false').strip().casefold()=='true'
 GUARD_METHOD = 'editor-regression-source-fence-v1'
+# Test-only until the full two-cycle archive and final gate are proved.
+NEXT_AVAILABLE = False
+NEXT_METHOD = 'editor-next-cycle-prototype-v1'
 
 
 def unsupported_cursor(run):
@@ -21,7 +24,8 @@ def unsupported_cursor(run):
         or type(run.stage) is not int or not 0<=run.stage<len(sequence)):
         return False
     role=sequence[run.stage]
-    return role=='regression_original' and not ORIGINAL_AVAILABLE or role=='editor' and run.stage!=6
+    return (role=='regression_original' and not ORIGINAL_AVAILABLE or role=='editor' and run.stage!=6
+            and not (NEXT_AVAILABLE and routing.get('editor_next_cycle_method')==NEXT_METHOD))
 
 
 def candidate(db, run, *, active_fence=None):

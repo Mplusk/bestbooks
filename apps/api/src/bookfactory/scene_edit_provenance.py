@@ -304,7 +304,7 @@ def valid_quality_predecessor(db,run,source,stage_index,fence,*,require_current,
         return False
 
 
-def valid_first_verifier_before_next_edit(db,run,*,return_proof=False):
+def valid_first_verifier_before_next_edit(db,run,*,return_proof=False,active_fence=None,provisional_scope=False):
     """Read-only proof of the first cycle's verifier, never a dispatch permit.
 
     This is the first building block for a later editor cycle. The caller must
@@ -319,15 +319,25 @@ def valid_first_verifier_before_next_edit(db,run,*,return_proof=False):
     try:
         sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
         if (not ENABLED or run.kind!='write' or run.error is not None
-            or run.status not in {'queued','paused_user'} or not isinstance(sequence,list)
+            or run.status not in ({'running','pause_requested'} if active_fence is not None else {'queued','paused_user'})
+            or active_fence is not None and (type(active_fence) is not int or active_fence!=run.fence)
+            or not isinstance(sequence,list)
             or type(run.stage) is not int or run.stage<1 or run.stage>=len(sequence)
             or sequence[run.stage]!='editor' or sequence[run.stage-1]!='quality_verifier'
             or not isinstance(run.steps,list) or len(run.steps)!=run.stage): return False
-        if not valid_quality_predecessor(db,run,run.source,run.stage,run.fence+1,require_current=True): return False
+        if not valid_quality_predecessor(db,run,run.source,run.stage,run.fence+1,require_current=True,
+                                         provisional_scope=provisional_scope): return False
+        from . import lqe_edits
+        if (not lqe_edits.targets(run) or lqe_edits.repeated_reason(run) or lqe_edits.repair_limit_reason(run)
+            or lqe_edits.cross_run_repair_reason(db,run)): return False
         intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
             scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
         rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
             scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
+        attempts=[r for r in rows if r.kind=='start' and isinstance(r.data,dict)
+                  and r.data.get('stage_index')==run.stage]
+        if (active_fence is None and attempts or active_fence is not None and
+            (len(attempts)>1 or attempts and attempts[0].fence!=active_fence)): return False
         edits=[r for r in rows if r.kind=='edit_candidate']
         transitions=[r for r in rows if r.kind=='transition']
         if len(edits)!=1 or len(transitions)!=1: return False

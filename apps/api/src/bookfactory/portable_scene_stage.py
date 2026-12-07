@@ -529,7 +529,7 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
         or start['stage_index']<0 or start['stage_index']>=len(sequence)
         or sequence[start['stage_index']]!=start.get('role') or start.get('role') not in scene_stage_evidence.ROLES
         or sequence[:len(initial_routing['sequence'])]!=initial_routing['sequence']
-        or any(routing.get(k)!=initial_routing.get(k) for k in ('bindings','configuration','preset','sources','software_version','local_checkpoint_method','specialist_guard_method','lqe_resume_guard_method','review_extractor_guard_method','editor_regression_guard_method','scene_branch_pipeline','branch_writer_guard_method','batch_draft'))
+        or any(routing.get(k)!=initial_routing.get(k) for k in ('bindings','configuration','preset','sources','software_version','local_checkpoint_method','specialist_guard_method','lqe_resume_guard_method','review_extractor_guard_method','editor_regression_guard_method','editor_next_cycle_method','scene_branch_pipeline','branch_writer_guard_method','batch_draft'))
         or not scene_stage_evidence.scene_pipeline_intent.non_google_routes(routing)
         or not isinstance(binding,dict) or not isinstance(start.get('predecessor_snapshot'),list)):
         raise ValueError('Старт попытки не соответствует исходному запуску')

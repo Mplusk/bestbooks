@@ -60,6 +60,7 @@ def _review_checkpoint_scope(run, fence, role, binding, deferred_raw=None):
             if (role in {'extractor','continuity_reviewer','style_reviewer'} and run.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'
                 or role in {'writer','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier',*specialists.ROLES} and run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'
                 or role in {'regression_previous','regression_original'} and run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
+                or role=='editor' and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
                 or role in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
                    and run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
                    and run.routing.get('provisional_base') is not None):
@@ -3243,7 +3244,9 @@ def execute(id):
                 sequence=r.routing.get('sequence',[])
                 permitted=(scene_stage_evidence.ENABLED and scene_writer_provenance.ENABLED
                     and isinstance(sequence,list) and type(r.stage) is int and 0<=r.stage<len(sequence)
-                    and ((sequence[r.stage]==PREFLIGHT_ROLE and scene_edit_provenance.ENABLED
+                    and ((sequence[r.stage]=='editor' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
+                          and scene_edit_provenance.valid_first_verifier_before_next_edit(db,r))
+                         or (sequence[r.stage]==PREFLIGHT_ROLE and scene_edit_provenance.ENABLED
                           and scene_edit_provenance.valid_single_edit_transition(db,r))
                          or (sequence[r.stage]=='extractor' and scene_edit_provenance.ENABLED
                              and scene_edit_provenance.valid_extractor_after_edit(
@@ -4060,7 +4063,8 @@ def execute(id):
             return
         postedit_guard=bool(isinstance(r.routing,dict) and r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
                             and r.routing.get('provisional_base') is not None
-                            and role in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'})
+                            and (role in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
+                                 or role=='editor' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'))
         guarded_review=bool(not error and isinstance(r.routing,dict) and (
             role in {'extractor','continuity_reviewer','style_reviewer'} and r.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'
             or role in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier',*specialists.ROLES} and r.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'
@@ -4079,6 +4083,11 @@ def execute(id):
                 wire=scene_stage_evidence._checked_row(db,r.id,fence,'wire')
                 if len(deferred_raw)!=1 or (not postedit_guard and current_run_source(db,r)!=r.source):
                     raise ValueError('Extractor source changed')
+                if role=='editor' and r.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1':
+                    from . import scene_editor_resume, inplace_resume, scene_edit_provenance
+                    if (not scene_editor_resume.NEXT_AVAILABLE or not scene_edit_provenance.valid_first_verifier_before_next_edit(db,r,active_fence=fence)
+                        or not inplace_resume._routing_current(db,r)):
+                        raise ValueError('Previous editorial cycle changed')
                 if role=='regression_previous':
                     from . import scene_editor_resume, inplace_resume
                     if (not scene_editor_resume.ENABLED or not scene_editor_resume.candidate(db,r,active_fence=fence)
