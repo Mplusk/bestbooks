@@ -240,6 +240,8 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
             specialist_source_guard.SpecialistSourceFence.run_id==run_id))
         rows=db.scalars(select(evidence.SceneStageEvidence).where(evidence.SceneStageEvidence.run_id==run_id)).all()
         kinds={row.kind for row in rows}
+        from bookfactory.auto_review_reuse import _unresolved_delivery
+        assert _unresolved_delivery(db, [run]) is fail_after_receipt
         assert run.status!='paused_stale',(run.error,calls,sorted(kinds),run.steps,phases)
         assert db.get(literature.Scene,scene_id).revision_id==original
         if fail_after_receipt:
