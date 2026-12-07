@@ -204,6 +204,18 @@ def _current_view(db, row):
     return _view(row,current=current)
 
 
+@router.get('/projects/{project_id}/scenes/{scene_id}/semantic-fact-availability')
+def fact_availability(project_id: str, scene_id: str, db: Session = Depends(get_db)):
+    """Report availability without creating a task or contacting a model."""
+    literature.project(db, project_id)
+    literature.scene(db, project_id, scene_id)
+    if not SEMANTIC_FACT_REVIEW_ENABLED:
+        return {'available': False, 'reason': 'Независимая проверка фактов пока отключена настройкой сервера.'}
+    if not fact_review_barrier_supported(db):
+        return {'available': False, 'reason': 'Не подтверждена серверная защита исходных данных.'}
+    return {'available': True, 'reason': 'Сервер повторно проверит версии, отчёты и настройки перед запуском.'}
+
+
 @router.post('/projects/{project_id}/scenes/{scene_id}/semantic-pair', status_code=202)
 def start(project_id:str, scene_id:str, body:Start, idempotency_key:str=Header(min_length=1,max_length=128), db:Session=Depends(get_db)):
     literature.project(db, project_id, True)

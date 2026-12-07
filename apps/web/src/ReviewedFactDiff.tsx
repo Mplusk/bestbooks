@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
+import { SemanticFactCheck } from './SemanticFactCheck';
 
 type Fact = {subject:string; predicate:string; value:string; modality:string; holder:string|null; basis_event_id:string|null; quote:string};
 type Difference = {observation:'changed'|'no_difference_detected'; added:Fact[]; removed:Fact[]; added_count:number; removed_count:number; truncated:boolean};
@@ -45,12 +46,13 @@ function parse(value:unknown, beforeId:string, afterId:string, beforeReport:stri
 export function ReviewedFactDiff({projectId,sceneId,beforeId,afterId,beforeText,afterText,disabled}:
   {projectId:string;sceneId:string;beforeId:string;afterId:string;beforeText:string;afterText:string;disabled:boolean}) {
   const [result,setResult]=useState<Difference|null>(null),[message,setMessage]=useState(''),[busy,setBusy]=useState(false);
+  const [reports,setReports]=useState<{before:string;after:string}|null>(null);
   const generation=useRef(0);
-  useEffect(()=>{generation.current++;setResult(null);setMessage('');setBusy(false);},[projectId,sceneId,beforeId,afterId,beforeText,afterText,disabled]);
+  useEffect(()=>{generation.current++;setResult(null);setReports(null);setMessage('');setBusy(false);},[projectId,sceneId,beforeId,afterId,beforeText,afterText,disabled]);
   useEffect(()=>()=>{generation.current++;},[]);
   async function check() {
     const token=++generation.current;
-    setResult(null);setMessage('');setBusy(true);
+    setResult(null);setReports(null);setMessage('');setBusy(true);
     const path=`/projects/${encodeURIComponent(projectId)}/scenes/${encodeURIComponent(sceneId)}`;
     try {
       const checks=await api<unknown>(path+'/checks');
@@ -68,7 +70,7 @@ export function ReviewedFactDiff({projectId,sceneId,beforeId,afterId,beforeText,
       const latest=await api<unknown>(path);
       if (!object(latest) || latest.id!==sceneId || latest.revision_id!==afterId || latest.text!==afterText)
         throw new Error('Версия сцены изменилась. Обновите редактор.');
-      if(token===generation.current)setResult(parsed);
+      if(token===generation.current){setResult(parsed);setReports({before:String(old.id),after:String(current.id)});}
     } catch (error) {if(token===generation.current)setMessage(error instanceof Error?error.message:'Не удалось сравнить факты.');}
     finally {if(token===generation.current)setBusy(false);}
   }
@@ -88,6 +90,9 @@ export function ReviewedFactDiff({projectId,sceneId,beforeId,afterId,beforeText,
         {result.added.length>0 && <><h5>В текущей версии</h5>{list(result.added)}</>}
         {result.truncated && <p>Показаны первые 50 фактов каждой группы. Полные результаты доступны в отчётах проверок.</p>}
       </>}
+      {reports && !result.truncated && <SemanticFactCheck projectId={projectId} sceneId={sceneId}
+        beforeId={beforeId} afterId={afterId} beforeReport={reports.before} afterReport={reports.after}
+        beforeText={beforeText} afterText={afterText} disabled={disabled}/>}
     </div>}
   </section>;
 }

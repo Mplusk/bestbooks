@@ -12849,6 +12849,56 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/scenes/{scene_id}/semantic-fact-availability": {
+      "get": {
+        "description": "Report availability without creating a task or contacting a model.",
+        "operationId": "fact_availability_api_v1_projects__project_id__scenes__scene_id__semantic_fact_availability_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Fact Availability",
+        "tags": [
+          "semantic-pair"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/scenes/{scene_id}/semantic-guard-evidence-compare": {
       "get": {
         "description": "Recheck inert recorded inputs, never the current validity of a scene.",
