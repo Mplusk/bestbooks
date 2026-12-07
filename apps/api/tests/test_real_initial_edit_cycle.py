@@ -17,6 +17,13 @@ from test_scene_resume import v2_real_migrations  # noqa:F401
 from test_lqe_regression import passing_review
 
 
+def archived_stage_manifest(payload):
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        data=json.loads(archive.read('project.json'))
+    return {entry['id']:entry['data']['archived_scene_stage_evidence'] for entry in data['history']
+            if entry['kind']=='scene_stage_evidence' and 'archived_scene_stage_evidence' in entry['data']}
+
+
 @pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,8,9,10,11,12,13])
 def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target,request):
     case=target
@@ -419,6 +426,49 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                         forged,next_regression=portable_proof['regression'],next_editor=portable_proof['previous']['editor'],
                                         after_revision=db.get(literature.Revision,continued.source['scene_revision_id']),**first)
                             assert calls.count('regression')==4
+                            if case==109:
+                                archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                                assert archive.status_code==200,archive.text
+                                from test_restore_original_ids import client_for,post_archive
+                                restored,engine=client_for(tmp_path/'two-editor-cycles.db')
+                                try:
+                                    imported=post_archive(restored,archive.content)
+                                    assert imported.status_code==201,imported.text
+                                    repeated=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                                    assert repeated.status_code==200,repeated.text
+                                    assert archived_stage_manifest(repeated.content)==archived_stage_manifest(archive.content)
+                                finally:
+                                    restored.close();engine.dispose()
+                                with zipfile.ZipFile(io.BytesIO(archive.content)) as source_zip:
+                                    members={name:source_zip.read(name) for name in source_zip.namelist()}
+                                document=json.loads(members['project.json'])
+                                bundles=[h['data']['archived_scene_stage_evidence'] for h in document['history']
+                                    if h['kind']=='scene_stage_evidence' and 'archived_scene_stage_evidence' in h['data']]
+                                original=next(b for b in bundles if any(e['kind']=='start' and e['data'].get('stage_index')==17 for e in b['entries']))
+                                outer=next(e for e in original['entries'] if e['kind']=='regression')
+                                previous=next(e for e in outer['data']['previous_bundle']['entries'] if e['kind']=='regression')
+                                previous['data']['record']['regression']['status']='REJECT'
+                                previous['data_hash']=literature.manifest_hash(previous['data'])
+                                outer['data_hash']=literature.manifest_hash(outer['data'])
+                                from bookfactory.archive_full import Archive,validate_archive
+                                with pytest.raises(ValueError,match='История предыдущего сравнения не совпадает'):
+                                    validate_archive(Archive.model_validate(document),allow_original_canon=True)
+                                members['project.json']=json.dumps(document,ensure_ascii=False).encode()
+                                import hashlib
+                                manifest=json.loads(members['manifest.json'])
+                                manifest['sha256']=hashlib.sha256(members['project.json']).hexdigest()
+                                members['manifest.json']=json.dumps(manifest,ensure_ascii=False).encode()
+                                corrupted=io.BytesIO()
+                                with zipfile.ZipFile(corrupted,'w',zipfile.ZIP_DEFLATED) as target_zip:
+                                    for name,content in members.items(): target_zip.writestr(name,content)
+                                rejected,engine=client_for(tmp_path/'two-editor-tamper.db')
+                                try:
+                                    result=post_archive(rejected,corrupted.getvalue())
+                                    assert result.status_code in {400,409,422},result.text
+                                    assert 'Контрольная сумма не совпадает' not in result.text
+                                    assert rejected.get(P+f'/projects/{project}').status_code==404
+                                finally:
+                                    rejected.close();engine.dispose()
                             if case in {110,111,112,113,114,115,116}:
                                 with factory() as db:
                                     ready=db.get(jobs.Run,run_id)
@@ -491,6 +541,19 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                                     if case==114:
                                         jobs.execute.run(run_id)
                                         assert calls.count('selected')==3
+                                if case==110:
+                                    second_archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                                    assert second_archive.status_code==200,second_archive.text
+                                    from test_restore_original_ids import client_for,post_archive
+                                    restored,engine=client_for(tmp_path/'two-editor-preflight.db')
+                                    try:
+                                        imported=post_archive(restored,second_archive.content)
+                                        assert imported.status_code==201,imported.text
+                                        repeated=restored.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+                                        assert repeated.status_code==200,repeated.text
+                                        assert archived_stage_manifest(repeated.content)==archived_stage_manifest(second_archive.content)
+                                    finally:
+                                        restored.close();engine.dispose()
                 return
             with factory() as db:
                 run=db.get(jobs.Run,run_id)
