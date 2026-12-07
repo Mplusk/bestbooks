@@ -76,13 +76,13 @@ def valid_extractor_predecessor(db,run,source,stage_index,fence,*,require_curren
         return False
 
 
-def valid_continuity_predecessor(db,run,source,stage_index,fence,*,require_current):
+def valid_continuity_predecessor(db,run,source,stage_index,fence,*,require_current,completing_guard_id=None):
     """Verify the complete writer, extraction and continuity evidence chain."""
     from .portable_scene_pipeline_intent import capture as capture_intent
     from .portable_scene_stage import (capture as capture_stage, capture_extractor_after_writer,
                                        capture_continuity_after_writer)
     try:
-        if not valid_extractor_predecessor(db,run,source,stage_index,fence,require_current=require_current):
+        if not valid_extractor_predecessor(db,run,source,stage_index,fence,require_current=require_current,completing_guard_id=completing_guard_id):
             return False
         intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
             scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))

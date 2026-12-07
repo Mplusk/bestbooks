@@ -42,12 +42,20 @@ def confirmed_current(db,run,result):
             .execution_options(populate_existing=True))
         scene=db.get(literature.Scene,run.scene_id)
         revision=db.get(literature.Revision,run.source.get('scene_revision_id'))
-        main=db.scalar(select(Branch).where(Branch.project_id==run.project_id,Branch.is_main.is_(True)))
-        head=db.get(BranchHead,(main.id,run.scene_id)) if main else None
+        branch_id=run.source.get('branch_id')
+        branch=db.scalar(select(Branch).where(Branch.project_id==run.project_id,
+            Branch.id==branch_id if branch_id else Branch.is_main.is_(True)))
+        head=db.get(BranchHead,(branch.id,run.scene_id)) if branch else None
+        if branch_id:
+            from . import scene_branch_contract
+            intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
+            scope_ok=bool(intent and scene_branch_contract.current(db,run,intent.intent.get('branch_ancestry')))
+        else:
+            scope_ok=bool(scene and revision and scene.revision_id==revision.id
+                          and head and head.accepted_revision_id==scene.accepted_revision_id)
         if (not task or task.project_id!=run.project_id or task.run_id!=run.id or task.scene_id!=run.scene_id
-            or not scene or not head or not revision or scene.revision_id!=revision.id
-            or head.draft_revision_id!=revision.id or head.accepted_revision_id!=scene.accepted_revision_id
-            or task.input.get('accepted_revision_id')!=scene.accepted_revision_id
+            or not scene or not head or not revision or not scope_ok or head.draft_revision_id!=revision.id
+            or task.input.get('accepted_revision_id')!=head.accepted_revision_id
             or task.input.get('source')!=run.source or jobs.current_run_source(db,run)!=run.source
             or not inplace_resume._routing_current(db,run)
             or not specialist_source_guard.current_binding(db,task.input.get('binding'),task.input.get('route_role'))):
@@ -78,7 +86,7 @@ def apply(db,task_id):
             scene_stage_evidence.SceneStageEvidence.kind=='review_result'))):
         raise ValueError('Кандидат стиля изменён или уже применён')
     validation_id=literature.save_ai_review(db,run.project_id,run.scene_id,revision.id,
-                                            'style_reviewer',original['output'],None)
+                                            'style_reviewer',original['output'],run.source.get('branch_id'))
     record={**copy.deepcopy(original),'status':'succeeded','validation_id':validation_id}
     validation=db.get(literature.Validation,validation_id)
     snapshot={key:getattr(validation,key) for key in ('id','project_id','scene_id','revision_id','status','coverage','issues')}

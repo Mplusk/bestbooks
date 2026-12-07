@@ -58,7 +58,7 @@ def _review_checkpoint_scope(run, fence, role, binding, deferred_raw=None):
                      lambda payload,prompt,schema: scene_stage_evidence.dispatch(run.id,fence,payload,prompt,schema))
         def capture_raw(raw):
             if (role in {'extractor','continuity_reviewer'} and run.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'
-                or role in {'writer','extractor','continuity_reviewer'} and run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'):
+                or role in {'writer','extractor','continuity_reviewer','style_reviewer'} and run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'):
                 from .semantic_raw_receipt import MAX_RAW_RESPONSE_BYTES
                 if (deferred_raw is None or deferred_raw or not isinstance(raw,dict)
                     or not isinstance(raw.get('raw_response'),str)
@@ -3869,9 +3869,9 @@ def execute(id):
             r.due, r.lease = now() + 5, 0
             log(db, r)
             return
-        guarded_review=bool(not error and role in {'extractor','continuity_reviewer'} and isinstance(r.routing,dict)
-            and (r.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'
-                 or r.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'))
+        guarded_review=bool(not error and isinstance(r.routing,dict) and (
+            role in {'extractor','continuity_reviewer'} and r.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'
+            or role in {'extractor','continuity_reviewer','style_reviewer'} and r.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'))
         if guarded_review:
             from . import specialist_source_guard, scene_pipeline_preflight
             from sqlalchemy.exc import SQLAlchemyError as ExtractorFenceDBError
@@ -3897,6 +3897,11 @@ def execute(id):
                         predecessor=review_v2_evidence.predecessor(db,r,completing_guard_id=guard.id)
                     if not predecessor:
                         raise ValueError('Extractor predecessor changed')
+                if role=='style_reviewer':
+                    from . import scene_review_provenance
+                    if not scene_review_provenance.valid_continuity_predecessor(
+                        db,r,r.source,r.stage,fence,require_current=True,completing_guard_id=guard.id):
+                        raise ValueError('Continuity predecessor changed')
                 resume=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
                 if resume is not None and not scene_resume.valid(db,r,resume,completing_guard_id=guard.id):
                     raise ValueError('Extractor continuation changed')

@@ -36,10 +36,15 @@ def eligible(db,run):
     try:
         routing=run.routing
         if (not journal.ENABLED or not runner.ENABLED or not journal.installed(db)
-            or run.kind!='write' or run.source.get('branch_id') is not None
+            or run.kind!='write'
             or routing.get('provisional_base')
             or routing.get('sequence',[])[:5]!=['writer','scene_local_preflight','extractor','continuity_reviewer','style_reviewer']):
             return False
+        if run.source.get('branch_id') is not None:
+            from . import scene_branch_contract
+            if routing.get('branch_writer_guard_method')!=scene_branch_contract.WRITER_FENCE_METHOD:
+                return False
+            scene_branch_contract.capture(db,run)
         bindings=routing['bindings']; writer=bindings['writer']; style=bindings['style_reviewer']
         extractor=bindings['extractor']; _,verifier=verifier_route(routing)
         if any(not isinstance(binding,dict) or binding.get('fallbacks') or binding.get('provider') not in runner.ALLOWED
