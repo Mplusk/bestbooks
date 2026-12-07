@@ -23,6 +23,8 @@ def verify_specialist(plan,raw,record,revision):
             or any(record.get(k)!=raw.get(k) for k in ('provider','model','actual_model','transport','response_id'))
             or record.get('source_hash')!=plan['request_hash'] or record.get('prompt_sha256')!=plan['prompt_hash']
             or record.get('schema_sha256')!=plan['schema_hash']
+            or raw.get('source_hash')!=plan['request_hash'] or raw.get('prompt_sha256')!=plan['prompt_hash']
+            or raw.get('schema_sha256')!=plan['schema_hash']
             or record.get('target_revision_id')!=source['scene_revision_id']
             or record.get('source_manifest_hash')!=literature.manifest_hash(source)
             or not revision or revision.id!=source['scene_revision_id'] or revision.scene_id!=source['scene_id']
