@@ -18,9 +18,14 @@ def capture(run,record,revision,intent,checkpoint=None):
             'run_id':run.id,'intent_id':intent.id,'record':copy.deepcopy(record),'record_hash':literature.manifest_hash(record)}
     if checkpoint is not None:
         if (checkpoint.project_id!=run.project_id or checkpoint.run_id!=run.id or checkpoint.stage_index!=index
-            or checkpoint.record!=record or checkpoint.record_hash!=literature.manifest_hash(record)):
+            or checkpoint.record_hash!=literature.manifest_hash(checkpoint.record)):
             raise ValueError('Повреждена контрольная точка локального этапа')
-        bundle['checkpoint']={'id':checkpoint.id,'stage_index':index,'record_hash':checkpoint.record_hash}
+        point={'id':checkpoint.id,'stage_index':index,'record_hash':checkpoint.record_hash}
+        if checkpoint.record!=record:
+            if not local.valid_resume_envelope(checkpoint.record,record):
+                raise ValueError('Повреждена связь локального продолжения')
+            point['resume_ref']=copy.deepcopy(checkpoint.record['resume_ref'])
+        bundle['checkpoint']=point
     return bundle
 
 
@@ -33,10 +38,17 @@ def verify(bundle, project_id, revision):
         raise ValueError('Повреждена история локальной проверки')
     record=bundle['record']
     point=bundle.get('checkpoint')
-    if 'checkpoint' in bundle and (not isinstance(point,dict) or set(point)!={'id','stage_index','record_hash'}
-        or not isinstance(point.get('id'),str) or not point['id'] or point.get('stage_index')!=record.get('stage_index')
-        or point.get('record_hash')!=bundle.get('record_hash')):
-        raise ValueError('Повреждена контрольная точка локальной проверки')
+    if 'checkpoint' in bundle:
+        if (not isinstance(point,dict) or set(point) not in ({'id','stage_index','record_hash'},
+                {'id','stage_index','record_hash','resume_ref'}) or not isinstance(point.get('id'),str)
+            or not point['id'] or point.get('stage_index')!=record.get('stage_index')):
+            raise ValueError('Повреждена контрольная точка локальной проверки')
+        if 'resume_ref' in point:
+            envelope={'method':local.RESUME_ENVELOPE,'record':record,'resume_ref':point['resume_ref']}
+            if not local.valid_resume_envelope(envelope,record) or point['record_hash']!=literature.manifest_hash(envelope):
+                raise ValueError('Повреждена связь локального продолжения')
+        elif point.get('record_hash')!=bundle.get('record_hash'):
+            raise ValueError('Повреждена контрольная точка локальной проверки')
     if (literature.manifest_hash(record) != bundle.get('record_hash')
         or not local.verify(record,record.get('source_snapshot'),project_id,bundle.get('scene_id'),record.get('stage_index'),revision)):
         raise ValueError('История локальной проверки не соответствует версии сцены')
