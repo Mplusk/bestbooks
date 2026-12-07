@@ -77,7 +77,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
     from types import SimpleNamespace
     def binding(_db, selected):
         model = selected['model']
-        return (SimpleNamespace(id=connection_id, provider='ollama', generation=1),
+        return (SimpleNamespace(id=connection_id, provider='ollama', generation=_db.get(providers.Connection, connection_id).generation),
                 SimpleNamespace(model=model, input_limit=64000, output_limit=32000,
                                 probes={'resolved/chatCompletions': model}), 'chatCompletions')
     monkeypatch.setattr(jobs, 'get_binding', binding)
