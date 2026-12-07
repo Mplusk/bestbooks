@@ -19,15 +19,16 @@ def test_runtime_guard_fails_closed_on_missing_or_altered_trigger():
         def __init__(self,rows): self.rows=rows
         def all(self): return self.rows
     class Session:
-        def __init__(self,rows,isolation='read committed'): self.rows=rows; self.isolation=isolation
+        def __init__(self,rows,isolation='read committed',fk=True): self.rows=rows; self.isolation=isolation; self.fk=fk
         def get_bind(self): return SimpleNamespace(dialect=SimpleNamespace(name='postgresql'))
-        def scalar(self,_statement): return self.isolation
+        def scalar(self,statement): return self.isolation if str(statement).startswith('SHOW ') else self.fk
         def execute(self,_statement): return Rows(self.rows)
     rows=[(table,b''.join(arg.encode()+b'\0' for arg in guard.arguments(table)))
           for table in guard.GUARD_TABLES]
     assert guard.installed(Session(rows)) is True
     assert guard.installed(Session(rows[:-1])) is False
     assert guard.installed(Session(rows,isolation='repeatable read')) is False
+    assert guard.installed(Session(rows,fk=False)) is False
     changed=list(rows); changed[0]=(changed[0][0],b'direct:incorrect\0')
     assert guard.installed(Session(changed)) is False
 
@@ -69,6 +70,16 @@ def test_runtime_guard_rejects_old_schema_before_dispatch(postgres,monkeypatch):
         conn.exec_driver_sql('RESET ROLE')
         conn.exec_driver_sql(f'DROP OWNED BY {role}')
         conn.exec_driver_sql(f'DROP ROLE {role}')
+        fk=conn.exec_driver_sql("""SELECT con.conname FROM pg_constraint con
+            JOIN pg_class child ON child.oid=con.conrelid
+            JOIN pg_namespace n ON n.oid=child.relnamespace
+            WHERE n.nspname=current_schema() AND child.relname='retrieval_vectors'
+              AND con.contype='f' AND con.confdeltype='c'""").scalar_one()
+        quoted_fk=conn.dialect.identifier_preparer.quote(fk)
+        conn.exec_driver_sql(f'ALTER TABLE retrieval_vectors DROP CONSTRAINT {quoted_fk}')
+        assert guard.installed(db) is False
+        conn.exec_driver_sql(f'ALTER TABLE retrieval_vectors ADD CONSTRAINT {quoted_fk} FOREIGN KEY (chunk_id) REFERENCES retrieval_chunks(id) ON DELETE CASCADE')
+        assert guard.installed(db) is True
         conn.exec_driver_sql('DROP TRIGGER semantic_source_guard_literature_scenes ON literature_scenes')
         assert guard.installed(db) is False
     assert client.post(path+'/semantic-pair',headers={'Idempotency-Key':'missing-trigger'},json=body).status_code==409

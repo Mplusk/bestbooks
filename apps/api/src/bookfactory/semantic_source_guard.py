@@ -16,6 +16,8 @@ GUARD_TABLES = frozenset((
     'omission_review_provenance','omission_canon_provenance','retrieval_builds',
     'historical_book_sources','restored_evidence','scene_stage_evidence',
     'auto_fact_state_origins','literature_restore_attestations',
+    'stage_attempt_plans','stage_attempt_dispatches','stage_checkpoints',
+    'stage_reuse_intents','stage_reuse_chain_intents','stage_reuse_decisions',
     'literature_revisions','literature_branch_heads','literature_chapter_scenes',
     'retrieval_chunks','retrieval_vectors',
 ))
@@ -33,6 +35,8 @@ PROJECT_ID = frozenset((
     'omission_review_provenance','omission_canon_provenance','retrieval_builds',
     'historical_book_sources','restored_evidence','scene_stage_evidence',
     'auto_fact_state_origins','literature_restore_attestations',
+    'stage_attempt_plans','stage_attempt_dispatches','stage_checkpoints',
+    'stage_reuse_intents','stage_reuse_chain_intents','stage_reuse_decisions',
 ))
 SCENE_ID = frozenset((
     'literature_revisions','literature_branch_heads','literature_chapter_scenes','retrieval_chunks',
@@ -61,6 +65,27 @@ def installed(db):
     if db.get_bind().dialect.name != 'postgresql':
         return False
     if db.scalar(text('SHOW transaction_isolation')) != 'read committed':
+        return False
+    # The only nested cascade exception depends on this exact, enforced FK:
+    # its guarded parent DELETE must be what invokes the vector DELETE.
+    fk_ok=db.scalar(text('''SELECT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_constraint AS fk
+        JOIN pg_catalog.pg_class AS child ON child.oid=fk.conrelid
+        JOIN pg_catalog.pg_class AS parent ON parent.oid=fk.confrelid
+        JOIN pg_catalog.pg_namespace AS cn ON cn.oid=child.relnamespace
+        JOIN pg_catalog.pg_namespace AS pn ON pn.oid=parent.relnamespace
+        WHERE cn.nspname=current_schema() AND pn.nspname=current_schema()
+          AND child.relname='retrieval_vectors' AND parent.relname='retrieval_chunks'
+          AND fk.contype='f' AND fk.confdeltype='c' AND fk.convalidated
+          AND fk.conkey=ARRAY[(SELECT attnum FROM pg_catalog.pg_attribute
+                              WHERE attrelid=child.oid AND attname='chunk_id' AND NOT attisdropped)]::smallint[]
+          AND fk.confkey=ARRAY[(SELECT attnum FROM pg_catalog.pg_attribute
+                               WHERE attrelid=parent.oid AND attname='id' AND NOT attisdropped)]::smallint[]
+          AND (SELECT count(*) FROM pg_catalog.pg_trigger AS ri WHERE ri.tgconstraint=fk.oid AND ri.tgisinternal)>=4
+          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger AS ri WHERE ri.tgconstraint=fk.oid
+                          AND ri.tgisinternal AND ri.tgenabled NOT IN ('O','A'))
+    )'''))
+    if fk_ok is not True:
         return False
     rows=db.execute(text('''SELECT c.relname, t.tgargs FROM pg_catalog.pg_trigger AS t
         JOIN pg_catalog.pg_class AS c ON c.oid=t.tgrelid
