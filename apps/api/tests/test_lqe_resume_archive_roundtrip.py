@@ -114,6 +114,10 @@ def test_synthetic_prefix_is_ineligible_under_production_receipt_policy(lqe_pref
 def test_synthetic_transport_roundtrip_and_tamper(lqe_prefix,tmp_path):
     client,factory,project,origin,calls=lqe_prefix
     before=list(calls)
+    options=client.get(P+f'/jobs/{origin}/resume-options')
+    assert options.status_code==200,options.text
+    assert options.json()['method']=='lqe-resume-options-v1' and options.json()['options'][0]['candidate']
+    assert calls==before
     created=client.post(P+f'/jobs/{origin}/resume-from/5',headers={'Idempotency-Key':'new-literary-run'})
     assert created.status_code==202,created.text
     new=created.json()['id']

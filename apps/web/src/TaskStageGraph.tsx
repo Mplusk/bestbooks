@@ -58,7 +58,7 @@ export function TaskStageGraph({ runId }: { runId: string }) {
     </details>
     <ReviewCheckpointResume key={runId} runId={runId}/>
     <ReviewCheckpointResume key={runId+'-style'} runId={runId} stage={2}/>
-    {graph?.run_status==='succeeded' && <ReviewStageSelection key={runId+'-stages'} runId={runId}/>}
+    {graph && ['succeeded','paused_user','cancelled'].includes(graph.run_status) && <ReviewStageSelection key={runId+'-stages'} runId={runId}/>}
     <p>Показан сохранённый порядок, не полный граф зависимостей. Произвольное возобновление и актуальность результатов здесь не подтверждаются.</p>
     {q.isLoading && <p role="status">Загружаем этапы…</p>}
     {q.isFetching && !q.isLoading && graph && <p role="status">Обновляем последовательность; пока показаны последние полученные данные.</p>}

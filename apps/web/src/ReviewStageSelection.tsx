@@ -8,15 +8,23 @@ const object=(value:unknown):value is Record<string,unknown>=>!!value && typeof 
 const names=['Извлечение фактов','Проверка канона','Проверка стиля','Итоговая проверка сервера'];
 const roles=['extractor','continuity_reviewer','style_reviewer','final_validate'];
 function parse(value:unknown,runId:string):Option[] | null {
-  if(!object(value) || value.method!=='review-resume-options-v1' || value.run_id!==runId
-     || value.executable_graph!==false || !Array.isArray(value.options) || value.options.length!==4) return null;
+  if(!object(value) || value.run_id!==runId || value.executable_graph!==false || !Array.isArray(value.options)) return null;
+  if(value.method==='lqe-resume-options-v1'){
+    if(value.options.length!==1)return null;
+    const item=value.options[0];
+    if(!object(item) || item.stage_index!==5 || item.role!=='quality_verifier' || typeof item.candidate!=='boolean'
+       || typeof item.completed_result_recorded!=='boolean' || typeof item.reason!=='string'
+       || (item.candidate && !item.completed_result_recorded))return null;
+    return value.options as Option[];
+  }
+  if(value.method!=='review-resume-options-v1' || value.options.length!==4) return null;
   if(!value.options.every((item:unknown,i:number)=>object(item) && item.stage_index===i && item.role===roles[i]
     && typeof item.candidate==='boolean' && typeof item.completed_result_recorded==='boolean'
     && typeof item.reason==='string' && (!item.candidate || item.completed_result_recorded))) return null;
   return value.options as Option[];
 }
 
-/** Review-only, advisory selection; every actual continuation is rechecked by POST. */
+/** Advisory selection; every actual continuation is rechecked by POST. */
 export function ReviewStageSelection({runId}:{runId:string}) {
   const [opened,setOpened]=useState(false),[options,setOptions]=useState<Option[]|null>(null);
   const [error,setError]=useState(''),[busy,setBusy]=useState(false),[pending,setPending]=useState<Pending|null>(null);
@@ -30,7 +38,7 @@ export function ReviewStageSelection({runId}:{runId:string}) {
       const raw=sessionStorage.getItem(storageKey);
       if(raw!==null){
         const saved:unknown=JSON.parse(raw);
-        if(!object(saved) || !Number.isSafeInteger(saved.stage) || (saved.stage as number)<0 || (saved.stage as number)>3
+        if(!object(saved) || !Number.isSafeInteger(saved.stage) || ![0,1,2,3,5].includes(saved.stage as number)
            || typeof saved.key!=='string' || !/^[0-9a-f-]{36}$/i.test(saved.key)
            || !(saved.taskId===null || (typeof saved.taskId==='string' && /^[a-z0-9-]{1,128}$/i.test(saved.taskId)))) throw new Error('invalid');
         pendingRef.current=saved as Pending;setPending(saved as Pending);
@@ -49,7 +57,7 @@ export function ReviewStageSelection({runId}:{runId:string}) {
   },[opened,runId]);
   async function submit(stage:number){
     if(busyRef.current || storageError || (pendingRef.current && pendingRef.current.stage!==stage)
-       || (!pendingRef.current && !options?.[stage]?.candidate)) return;
+       || (!pendingRef.current && !options?.find(option=>option.stage_index===stage)?.candidate)) return;
     const recovering=!!pendingRef.current, token=generation.current;
     busyRef.current=true;setBusy(true);setError('');
     try {
@@ -61,7 +69,7 @@ export function ReviewStageSelection({runId}:{runId:string}) {
       const response=await api<unknown>('/jobs/'+encodeURIComponent(runId)+'/resume-from/'+request.stage,
         {method:'POST',headers:{'Idempotency-Key':request.key}});
       if(!object(response) || typeof response.id!=='string' || !/^[a-z0-9-]{1,128}$/i.test(response.id)
-         || response.retry_of!==runId || response.kind!=='review')
+         || response.retry_of!==runId || response.kind!==(request.stage===5?'write':'review'))
         throw new Error('Ответ запуска не подтверждён.');
       request={...request,taskId:response.id};
       sessionStorage.setItem(storageKey,JSON.stringify(request));
@@ -74,17 +82,17 @@ export function ReviewStageSelection({runId}:{runId:string}) {
       if(alive.current && token===generation.current)setError(e instanceof Error?e.message:'Не удалось подтвердить запуск.');
     } finally {if(token===generation.current){busyRef.current=false;if(alive.current)setBusy(false);}}
   }
-  return <details onToggle={event=>setOpened(event.currentTarget.open)}><summary>Выбрать этап завершённой проверки</summary>
-    <p>Доступны только этапы завершённой проверки основной ветки. Список предварительный: сервер повторно проверит исходные данные, модели и доказательства при запуске. Это не полный граф и не разрешение на публикацию.</p>
+  return <details onToggle={event=>setOpened(event.currentTarget.open)}><summary>Выбрать этап продолжения</summary>
+    <p>Доступны отдельные этапы проверки основной ветки. Список предварительный: сервер повторно проверит исходные данные, модели и доказательства при запуске. Это не полный граф и не разрешение на публикацию.</p>
     {opened && !options && !error && <p role="status">Проверяем этапы…</p>}
     {opened && !options && pending?.taskId && <Link to={'/runs?run='+encodeURIComponent(pending.taskId)+'#task-details'}>Открыть созданную задачу</Link>}
     {opened && !options && pending && !pending.taskId && <button type="button" className="button" disabled={busy||storageError}
       onClick={()=>void submit(pending.stage)}>{busy?'Отправляем…':'Проверить отправку с прежним ключом'}</button>}
-    {options && <ol>{options.map((option,i)=><li key={i}><strong>{names[i]}</strong> · {option.completed_result_recorded?'Результат записан':'Результат не найден'}
+    {options && <ol>{options.map(option=><li key={option.stage_index}><strong>{option.stage_index===5?'Независимая литературная проверка':names[option.stage_index]}</strong> · {option.completed_result_recorded?(option.stage_index===5?'Предыдущие этапы записаны':'Результат записан'):'Предыдущие результаты не найдены'}
       <p>{option.reason}</p>
-      {pending?.taskId && pending.stage===i ? <Link to={'/runs?run='+encodeURIComponent(pending.taskId)+'#task-details'}>Открыть созданную задачу</Link> :
-        ((option.candidate && !pending) || (pending?.stage===i && !pending.taskId)) &&
-        <button type="button" className="button" disabled={busy||storageError} onClick={()=>void submit(i)}>
+      {pending?.taskId && pending.stage===option.stage_index ? <Link to={'/runs?run='+encodeURIComponent(pending.taskId)+'#task-details'}>Открыть созданную задачу</Link> :
+        ((option.candidate && !pending) || (pending?.stage===option.stage_index && !pending.taskId)) &&
+        <button type="button" className="button" disabled={busy||storageError} onClick={()=>void submit(option.stage_index)}>
           {busy?'Отправляем…':pending?'Проверить отправку с прежним ключом':'Начать с этого этапа'}
         </button>}
     </li>)}</ol>}

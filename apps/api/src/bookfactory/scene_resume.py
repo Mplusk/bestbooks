@@ -143,6 +143,48 @@ def resume_options(run_id: str, db=Depends(get_db)):
     origin=db.get(jobs.Run,run_id)
     if not origin: raise HTTPException(404,'Задание не найдено')
     literature.project(db,origin.project_id)
+    if origin.kind=='write':
+        from . import lqe_resume_link, scene_initial_provenance, scene_pipeline_intent, scene_pipeline_preflight, scene_stage_evidence, scene_writer_provenance, specialist_source_guard
+        route=origin.routing if isinstance(origin.routing,dict) else {}
+        steps=origin.steps if isinstance(origin.steps,list) else []
+        reasons=[]
+        if not ENABLED or not lqe_resume_link.ENABLED or not scene_stage_evidence.ENABLED or not scene_writer_provenance.ENABLED:
+            reasons.append('Продолжение литературной проверки отключено.')
+        elif not lqe_resume_link.storage_installed(db) or not specialist_source_guard.installed(db):
+            reasons.append('Защита источника или хранилище продолжения недоступны.')
+        if (origin.status!='paused_user' or origin.error is not None or origin.stage!=5
+            or not isinstance(origin.source,dict) or origin.source.get('branch_id') is not None
+            or route.get('sequence')!=list(scene_initial_provenance.SEQUENCE)
+            or route.get('specialists') or route.get('provisional_base') or not known_origin_history(origin)
+            or not scene_pipeline_intent.non_google_routes(route)):
+            reasons.append('Задача не остановлена перед независимой литературной проверкой или исход не подтверждён.')
+        sequence=scene_initial_provenance.SEQUENCE
+        complete=(len(steps)==5 and all(isinstance(step,dict) and step.get('role')==sequence[index]
+            and step.get('stage_index')==index and step.get('status')=='succeeded'
+            and step.get('error') is None for index,step in enumerate(steps)))
+        rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+            scene_stage_evidence.SceneStageEvidence.run_id==origin.id)).all()
+        receipts=[row for row in rows if row.kind=='receipt' and isinstance(row.data,dict)
+                  and scene_writer_provenance.provider_receipt(row.data.get('response'))]
+        intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent.id).where(
+            scene_pipeline_intent.ScenePipelineIntent.run_id==origin.id,
+            scene_pipeline_intent.ScenePipelineIntent.project_id==origin.project_id))
+        checkpoint=db.scalar(select(scene_pipeline_preflight.SceneLocalCheckpoint.id).where(
+            scene_pipeline_preflight.SceneLocalCheckpoint.run_id==origin.id,
+            scene_pipeline_preflight.SceneLocalCheckpoint.project_id==origin.project_id,
+            scene_pipeline_preflight.SceneLocalCheckpoint.stage_index==0))
+        if (not complete or len(receipts)!=4 or not intent or not checkpoint
+            or any(row.project_id!=origin.project_id for row in rows)
+            or not lqe_resume_link.known_terminal_attempt(rows)):
+            reasons.append('Не найдены все записи исходных этапов или есть неизвестная последующая попытка.')
+        from .campaigns import Campaign
+        if db.scalar(select(Campaign.id).where(Campaign.job_id==origin.id).limit(1)):
+            reasons.append('Продолжение кампании требует сохранения её состояния.')
+        return {'method':'lqe-resume-options-v1','run_id':run_id,'options':[{'stage_index':5,
+            'role':'quality_verifier','candidate':not reasons,'completed_result_recorded':bool(complete),
+            'reason':' '.join(reasons) if reasons else 'Предварительный кандидат; сервер повторно проверит исходные данные, маршрут и доказательства.'}],
+            'executable_graph':False,'limitations':['Поддержан только переход к независимой литературной проверке.',
+                'Список предварительный и не подтверждает актуальность или право на публикацию.']}
     names=('extractor','continuity_reviewer','style_reviewer','final_validate')
     options=[]
     route=origin.routing if isinstance(origin.routing,dict) else {}
