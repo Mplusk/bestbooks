@@ -406,6 +406,11 @@ def wire(run_id, fence, value):
                 from . import scene_editor_resume, inplace_resume
                 predecessors=(scene_editor_resume.ENABLED and scene_editor_resume.candidate(db,run,active_fence=fence)
                               and inplace_resume._routing_current(db,run))
+            elif run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1' and plan.data.get('role')=='regression_original':
+                from . import scene_editor_resume, inplace_resume
+                predecessors=(scene_editor_resume.ENABLED and scene_editor_resume.ORIGINAL_AVAILABLE
+                              and scene_editor_resume.original_candidate(db,run,active_fence=fence)
+                              and inplace_resume._routing_current(db,run))
             elif (run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
                   and run.routing.get('provisional_base') is not None
                   and plan.data.get('role') in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}):
@@ -511,7 +516,7 @@ def receipt_in_transaction(db,run_id,fence,raw,*,wait):
     if (specialist_source_guard.required(plan.data.get('routing'),plan.data.get('role'))
         and not (plan.data.get('role') in {'extractor','continuity_reviewer','style_reviewer'} and plan.data.get('routing',{}).get('review_extractor_guard_method')=='review-extractor-source-fence-v1')
         and not (plan.data.get('role') in {'writer','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'} and plan.data.get('routing',{}).get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1')
-        and not (plan.data.get('role')=='regression_previous' and plan.data.get('routing',{}).get('editor_regression_guard_method')=='editor-regression-source-fence-v1')
+        and not (plan.data.get('role') in {'regression_previous','regression_original'} and plan.data.get('routing',{}).get('editor_regression_guard_method')=='editor-regression-source-fence-v1')
         and not (plan.data.get('role') in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
                  and plan.data.get('routing',{}).get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
                  and plan.data.get('routing',{}).get('provisional_base') is not None)):
@@ -1163,6 +1168,54 @@ def capture_first_regression(db,run,fence,record):
         'plan_id':plan.id,'plan_hash':plan.data_hash,'receipt_id':response.id,'receipt_hash':response.data_hash,
         'editor_id':editor.id,'editor_hash':editor.data_hash,'editor_fence':editor.fence,
         'editor_data':copy.deepcopy(editor.data),'record':copy.deepcopy(record)})
+
+
+def capture_original_regression(db,run,fence,record):
+    """Store a baseline verdict together with its already verified first call."""
+    from . import lqe_edits, specialist_source_guard
+    from .portable_scene_pipeline_intent import capture as capture_intent
+    from .portable_scene_stage import capture as capture_stage
+    plan=_checked_row(db,run.id,fence,'plan'); delivery=_checked_row(db,run.id,fence,'dispatch')
+    response=_checked_row(db,run.id,fence,'receipt')
+    _,intent=_checked_origin(db,plan,delivery)
+    if (response.project_id!=run.project_id or response.data.get('plan_id')!=plan.id
+        or response.data.get('plan_hash')!=plan.data_hash or response.data.get('dispatch_id')!=delivery.id
+        or response.data.get('dispatch_hash')!=delivery.data_hash):
+        raise ValueError('Original regression receipt does not match plan')
+    editor_record=lqe_edits.editor_step(run)
+    rows=db.scalars(select(SceneStageEvidence).where(SceneStageEvidence.run_id==run.id)).all()
+    editors=[row for row in rows if row.kind=='edit_candidate' and isinstance(row.data,dict)
+             and row.data.get('record')==editor_record]
+    previous=[row for row in rows if row.kind=='regression' and isinstance(row.data,dict)
+              and row.fence<fence and row.data.get('record',{}).get('role')=='regression_previous']
+    if (len(editors)!=1 or len(previous)!=1 or editors[0].project_id!=run.project_id
+        or previous[0].project_id!=run.project_id or editors[0].fence>=previous[0].fence):
+        raise ValueError('Missing unique prior editor or regression')
+    editor=editors[0]; previous_row=previous[0]
+    editor_entry={key:copy.deepcopy(getattr(editor,key)) for key in ('id','project_id','run_id','fence','kind','data','data_hash')}
+    prior=[row for row in rows if row.fence==previous_row.fence]
+    starts=[row for row in prior if row.kind=='start']
+    if (len(starts)!=1 or starts[0].data.get('accepted_revision_id')!=plan.data.get('accepted_revision_id')
+        or starts[0].data.get('predecessor_snapshot')!=plan.data.get('predecessor_snapshot',[])[:-1]
+        or previous_row.data.get('record')!=plan.data.get('predecessor_snapshot',[])[-1]):
+        raise ValueError('First regression is not the direct predecessor')
+    revision=db.get(literature.Revision,run.source.get('scene_revision_id'))
+    accepted_id=plan.data.get('accepted_revision_id')
+    accepted=db.get(literature.Revision,accepted_id) if accepted_id else None
+    previous_bundle=capture_stage(prior,capture_intent(db,intent,run,revision),revision,
+                                  editor_entry=editor_entry,accepted_revision=accepted)
+    history=specialist_source_guard.archive_snapshot(db,previous_bundle)
+    if not history or history.get('status')!='completed':
+        raise ValueError('First comparison source fence is not completed')
+    previous_bundle['source_fence_history']=history
+    specialist_source_guard.verify_archive(previous_bundle)
+    verify_original_regression(plan.data,response.data.get('response'),editor.data,previous_row.data,record,
+                               ancestry=intent.intent.get('editor_ancestry'))
+    return _append(db,run.project_id,run.id,fence,'regression',{
+        'method':'scene-regression-original-candidate-v1','status':'unverified_candidate',
+        'plan_id':plan.id,'plan_hash':plan.data_hash,'receipt_id':response.id,'receipt_hash':response.data_hash,
+        'editor_id':editor.id,'editor_hash':editor.data_hash,'editor_fence':editor.fence,
+        'editor_data':copy.deepcopy(editor.data),'previous_bundle':previous_bundle,'record':copy.deepcopy(record)})
 
 
 def capture_edit_transition(db,run,fence,record,before_source,before_accepted,regression):

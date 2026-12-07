@@ -9,6 +9,7 @@ from sqlalchemy import select
 from . import scene_edit_provenance, scene_initial_provenance, scene_pipeline_intent
 
 ENABLED = os.getenv('BOOKFACTORY_EDITOR_PIPELINE_ENABLED','false').strip().casefold()=='true'
+ORIGINAL_AVAILABLE = False
 GUARD_METHOD = 'editor-regression-source-fence-v1'
 
 
@@ -20,7 +21,7 @@ def unsupported_cursor(run):
         or type(run.stage) is not int or not 0<=run.stage<len(sequence)):
         return False
     role=sequence[run.stage]
-    return role=='regression_original' or role=='editor' and run.stage!=6
+    return role=='regression_original' and not ORIGINAL_AVAILABLE or role=='editor' and run.stage!=6
 
 
 def candidate(db, run, *, active_fence=None):

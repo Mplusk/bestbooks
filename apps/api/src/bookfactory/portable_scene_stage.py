@@ -624,9 +624,12 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
     regression=kinds.get('regression')
     if regression:
         value=regression['data']
-        if (set(value)!={'method','status','plan_id','plan_hash','receipt_id','receipt_hash',
-                         'editor_id','editor_hash','editor_fence','editor_data','record'}
-            or value['method']!='scene-regression-candidate-v1' or value['status']!='unverified_candidate'
+        original=value.get('method')=='scene-regression-original-candidate-v1'
+        fields={'method','status','plan_id','plan_hash','receipt_id','receipt_hash',
+                'editor_id','editor_hash','editor_fence','editor_data','record'}
+        if (set(value)!=(fields|{'previous_bundle'} if original else fields)
+            or value['method'] not in {'scene-regression-candidate-v1','scene-regression-original-candidate-v1'}
+            or value['status']!='unverified_candidate'
             or value['plan_id']!=plan['id'] or value['plan_hash']!=plan['data_hash']
             or value['receipt_id']!=kinds['receipt']['id'] or value['receipt_hash']!=kinds['receipt']['data_hash']
             or not isinstance(editor_entry,dict) or editor_entry.get('kind')!='edit_candidate'
@@ -636,8 +639,27 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
             or literature.manifest_hash(editor_entry['data'])!=editor_entry['data_hash']
             or value['editor_data'].get('record') not in p['predecessor_snapshot']):
             raise ValueError('История проверки правки не связана с исходной правкой')
-        scene_stage_evidence.verify_first_regression(p,raw,value['editor_data'],value['record'],
-            ancestry=intent['intent'].get('editor_ancestry'))
+        if original:
+            previous=value.get('previous_bundle')
+            if (not isinstance(previous,dict) or previous.get('run_id')!=bundle['run_id']
+                or previous.get('project_id')!=bundle['project_id'] or type(previous.get('fence')) is not int
+                or previous['fence']>=bundle['fence']):
+                raise ValueError('Не найдена предыдущая проверка правки')
+            from .specialist_source_guard import verify_archive as verify_fence
+            verify_fence(previous)
+            if (not isinstance(previous.get('source_fence_history'),dict)
+                or previous['source_fence_history'].get('status')!='completed'):
+                raise ValueError('Не подтверждён исход предыдущего сравнения')
+            prior=[item for item in previous.get('entries',[]) if isinstance(item,dict) and item.get('kind')=='regression']
+            if (len(prior)!=1 or not isinstance(prior[0].get('data'),dict)
+                or prior[0]['data'].get('method')!='scene-regression-candidate-v1'):
+                raise ValueError('Не найдена первая оценка правки')
+            _verify(previous,intent,revision,editor_entry=editor_entry,accepted_revision=accepted_revision)
+            scene_stage_evidence.verify_original_regression(p,raw,value['editor_data'],prior[0]['data'],value['record'],
+                ancestry=intent['intent'].get('editor_ancestry'))
+        else:
+            scene_stage_evidence.verify_first_regression(p,raw,value['editor_data'],value['record'],
+                ancestry=intent['intent'].get('editor_ancestry'))
     transition=kinds.get('transition')
     if transition:
         t=transition['data']; after=t.get('after_source')
