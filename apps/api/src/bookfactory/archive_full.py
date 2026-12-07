@@ -3032,7 +3032,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                            and h.data['archived_scene_resume_intent'].get('intent',{}).get('version')=='scene-resume-extract-v3']
                     if len(links)!=1 or links[0].get('intent',{}).get('prefix')!=bundle['intent']['prefix'][:2]:
                         raise ValueError('Не найдена цепочка исходного извлечения')
-            if bundle['intent'].get('version')=='scene-resume-final-pending-v1':
+            if bundle['intent'].get('version') in ('scene-resume-final-pending-v1','scene-resume-final-terminal-v1'):
                 stages=[h.data.get('archived_scene_stage_evidence') for h in data.history
                         if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
                         and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['origin_run_id']]
@@ -3046,8 +3046,22 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     raise ValueError('Не найдены доказательства перенесённого стиля')
                 origins=[x for x in runs if x.get('origin_ref')==bundle['origin_run_id']]
                 projected=[{k:step.get(k) for k in ('role','status','target_revision_id')} for step in bundle['intent']['prefix']]
-                if (len(origins)!=1 or origins[0].get('status')!='cancelled' or origins[0].get('stage')!=4
-                    or origins[0].get('steps')!=projected):
+                if bundle['intent']['version']=='scene-resume-final-terminal-v1':
+                    points=[h.data.get('archived_scene_final_checkpoint') for h in data.history
+                            if h.kind=='scene_final_checkpoint' and isinstance(h.data.get('archived_scene_final_checkpoint'),dict)
+                            and h.data['archived_scene_final_checkpoint'].get('id')==bundle['intent']['final_checkpoint_id']]
+                    if len(points)!=1: raise ValueError('Не найдена итоговая контрольная точка источника')
+                    point=points[0]; record=point.get('record',{}); result=record.get('result',{})
+                    if (point.get('record_hash')!=bundle['intent']['final_checkpoint_hash']
+                        or record.get('run_id')!=bundle['origin_run_id'] or record.get('stage_index')!=4
+                        or record.get('source_snapshot')!=bundle['source'] or result.get('status')!='PASS'
+                        or len(origins)!=1 or origins[0].get('status')!='succeeded' or origins[0].get('stage')!=4
+                        or origins[0].get('steps')!=projected+[{'role':'final_validate','status':'PASS','target_revision_id':None}]
+                        or manifest_hash(bundle['intent']['prefix']+
+                            [{'role':'final_validate','status':'PASS','output':result}])!=bundle['intent']['origin_steps_hash']):
+                        raise ValueError('Не подтверждён завершённый источник финализации')
+                elif (len(origins)!=1 or origins[0].get('status')!='cancelled' or origins[0].get('stage')!=4
+                      or origins[0].get('steps')!=projected):
                     raise ValueError('Остановленный источник финализации не подтверждён')
                 reviews=[entry for stage in stages for entry in stage.get('entries',[]) if isinstance(entry,dict)
                          and entry.get('kind')=='review_result' and entry.get('data',{}).get('record')==bundle['intent']['prefix'][2]]

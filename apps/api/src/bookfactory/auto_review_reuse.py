@@ -100,10 +100,11 @@ def queue_auto_review(db, data, key):
             row=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==existing.id))
             value=row.intent if row and isinstance(row.intent,dict) else {}
             link_ok=bool(row and row.project_id==data.project_id and value.get('scene_id')==data.scene_id
-                and row.origin_run_id==existing.retry_of and row.target_stage==3
-                and value.get('version')=='scene-resume-continuity-v1' and value.get('run_id')==existing.id
+                and row.origin_run_id==existing.retry_of and (row.target_stage,value.get('version')) in
+                    ((3,'scene-resume-continuity-v1'),(4,'scene-resume-final-terminal-v1'))
+                and value.get('run_id')==existing.id
                 and value.get('project_id')==data.project_id and value.get('origin_run_id')==existing.retry_of
-                and value.get('target_stage')==3 and value.get('body_hash')==body_hash
+                and value.get('target_stage')==row.target_stage and value.get('body_hash')==body_hash
                 and value.get('key_hash')==hashlib.sha256(key.encode()).hexdigest()
                 and literature.manifest_hash(value)==row.intent_hash)
         if (existing.body_hash!=body_hash or existing.scene_id!=data.scene_id or existing.kind!='review'
@@ -133,8 +134,43 @@ def queue_auto_review(db, data, key):
     if unsafe:
         raise HTTPException(409,'В истории проверки есть неизвестный исход или исчерпанный лимит попыток')
     if data.scene_pipeline:
-        from . import scene_resume, review_v2_evidence
+        from . import scene_resume, review_v2_evidence, review_terminal_reuse
         if scene_resume.ENABLED:
+            # Prefer a complete, immutable PASS. A failure is rolled back and
+            # leaves the established continuity-to-style fallback available.
+            for origin in relevant:
+                if (origin.kind!='review' or origin.status!='succeeded' or origin.error is not None
+                    or origin.instructions or not scene_resume._v2_review_route(origin.routing)):
+                    continue
+                try:
+                    with db.begin_nested():
+                        evidence=review_terminal_reuse.proof(db,origin)
+                        if not evidence: continue
+                        current=scene_resume._resume_guarded_terminal(db,origin,key,requested_data=data)
+                        from . import scene_stage_evidence, scene_pipeline_intent, scene_checkpoint_key
+                        plans=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+                            scene_stage_evidence.SceneStageEvidence.run_id==origin.id,
+                            scene_stage_evidence.SceneStageEvidence.kind=='plan')).all()
+                        plans=[row for row in plans if isinstance(row.data,dict)
+                               and row.data.get('role')=='style_reviewer' and row.data.get('stage_index')==3]
+                        old_intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+                            scene_pipeline_intent.ScenePipelineIntent.run_id==origin.id))
+                        new_intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+                            scene_pipeline_intent.ScenePipelineIntent.run_id==current.id))
+                        if (len(plans)!=1 or not old_intent or not new_intent
+                            or literature.manifest_hash(plans[0].data)!=plans[0].data_hash
+                            or plans[0].data.get('request_builder_sha256')!=stage_checkpoints.review_request_contract_hash()):
+                            raise ValueError('Style request builder changed')
+                        saved=plans[0].data
+                        rebuilt={**saved,'run_id':current.id,'intent_id':new_intent.id,
+                            'intent_hash':new_intent.intent_hash,'source':current.source,'routing':current.routing,
+                            'predecessor_snapshot':current.steps[:3]}
+                        if scene_checkpoint_key.scene_input_hash(saved,old_intent.intent)!=scene_checkpoint_key.scene_input_hash(rebuilt,new_intent.intent):
+                            raise ValueError('Style input fingerprint changed')
+                    db.commit()
+                    return jobs.show(current,True)
+                except (HTTPException,ValueError,TypeError,KeyError,AttributeError):
+                    continue
             for origin in relevant:
                 if (origin.kind!='review' or origin.status!='succeeded' or origin.error is not None
                     or origin.instructions or not scene_resume._v2_review_route(origin.routing)):

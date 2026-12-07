@@ -290,6 +290,12 @@ def style(db,run,*,require_current_config=True,completing_guard_id=None):
             or not scene_resume.known_origin_history(run) or not isinstance(run.steps,list)
             or len(run.steps)<4): return None
         row=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==run.id))
+        if row and isinstance(row.intent,dict) and row.intent.get('version')=='scene-resume-final-terminal-v1':
+            from . import review_terminal_reuse
+            origin=db.scalar(select(jobs.Run).where(jobs.Run.id==row.origin_run_id)
+                             .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+            if not origin or not review_terminal_reuse.valid_link(db,run,row,origin,require_current_config=require_current_config):return None
+            return style(db,origin,require_current_config=require_current_config,completing_guard_id=completing_guard_id)
         if row and isinstance(row.intent,dict) and row.intent.get('version')=='scene-resume-final-pending-v1':
             origin=db.scalar(select(jobs.Run).where(jobs.Run.id==row.origin_run_id)
                              .with_for_update(skip_locked=True).execution_options(populate_existing=True))

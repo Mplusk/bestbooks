@@ -319,7 +319,7 @@ def test_v2_paused_origin_with_prior_attempt_is_not_transferred(trace_job,monkey
         assert not s.scalar(select(scene_resume.SceneResumeIntent.id))
 
 
-@pytest.mark.parametrize('failure',[None,'auto_cache','auto_unknown','auto_unproven','auto_builder_mismatch','auto_changed_profile','receipt','apply','style_receipt','style_apply','style_transport',
+@pytest.mark.parametrize('failure',[None,'auto_cache','auto_unknown','auto_unproven','auto_builder_mismatch','auto_changed_profile','terminal_auto','receipt','apply','style_receipt','style_apply','style_transport',
                                    'deferred_final','deferred_final_save','deferred_final_config','deferred_final_tamper'])
 def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatch,v2_real_migrations,failure,tmp_path):
     if not os.getenv('BOOKFACTORY_TEST_POSTGRES'): pytest.skip('Требуется PostgreSQL с защитой 0079')
@@ -332,7 +332,7 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
     from test_scene_pipeline_preflight import start_local
     client,factory,project,connection,old_id,_=trace_job
     monkeypatch.setattr(scene_resume,'ENABLED',True);monkeypatch.setattr(scene_stage_evidence,'ENABLED',True)
-    monkeypatch.setattr(review_final_stage,'ENABLED',isinstance(failure,str) and failure.startswith('deferred_final'))
+    monkeypatch.setattr(review_final_stage,'ENABLED',isinstance(failure,str) and (failure.startswith('deferred_final') or failure=='terminal_auto'))
     # Test-only identity shim; receipts and visible steps remain transport=test.
     actual_provider_receipt=scene_writer_provenance.provider_receipt
     monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda value:isinstance(value,dict) and value.get('transport')=='test')
@@ -567,6 +567,83 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
                 assert proof and proof['record']['transport']=='test' and proof['stage_index']==3
         if failure in {'style_receipt','style_apply','style_transport'}:
             jobs.execute.run(style_run)
+        if failure=='terminal_auto':
+            # Only the local final is synthetic. All stored remote receipts stay
+            # transport=test; normal provider-only qualification must reject them.
+            def synthetic_final(db,project_id,scene_id,revision_id,source,steps,run):
+                coverage={'kind':'final_validation','not_run':[],'branch_id':source.get('branch_id'),
+                          'source_manifest_hash':literature.manifest_hash(source)}
+                report=literature.Validation(id=literature.uid(),project_id=project_id,scene_id=scene_id,
+                    revision_id=revision_id,status='PASS',coverage=coverage,issues=[])
+                db.add(report);db.flush();return literature.validation_json(report)
+            monkeypatch.setattr(literature,'final_validate',synthetic_final)
+            jobs.execute.run(style_run)
+            with factory.begin() as s:
+                completed=s.get(jobs.Run,style_run)
+                assert completed.status=='succeeded' and completed.steps[-1]['status']=='PASS', (completed.status,completed.error)
+                assert all(step.get('transport') in (None,'local','test') for step in completed.steps)
+                s.get(jobs.Run,old_id).status='cancelled'
+                scene=s.get(literature.Scene,completed.scene_id)
+                body={'project_id':project,'scene_id':scene.id,'kind':'review','expected_book_id':scene.book_id,
+                      'expected_revision_id':scene.revision_id,'scene_pipeline':'local-preflight-v1','review_cache':'reuse_only'}
+            previous_calls=len(calls)
+            from bookfactory import review_terminal_reuse, stage_checkpoints
+            with monkeypatch.context() as context:
+                context.setattr(scene_writer_provenance,'provider_receipt',actual_provider_receipt)
+                with factory() as s: assert review_terminal_reuse.proof(s,s.get(jobs.Run,style_run)) is None
+                response=client.post(P+'/jobs',json=body,headers={'Idempotency-Key':'terminal-unproven'})
+                assert response.status_code==409,response.text
+            with monkeypatch.context() as context:
+                context.setattr(stage_checkpoints,'review_request_contract_hash',lambda:'f'*64)
+                response=client.post(P+'/jobs',json=body,headers={'Idempotency-Key':'terminal-builder'})
+                assert response.status_code==409,response.text
+            with factory.begin() as s: s.get(providers.Connection,connection).generation+=1
+            response=client.post(P+'/jobs',json=body,headers={'Idempotency-Key':'terminal-stale'})
+            assert response.status_code==409,response.text
+            with factory.begin() as s: s.get(providers.Connection,connection).generation-=1
+            with factory.begin() as s:
+                source=s.get(jobs.Run,style_run)
+                unknown=jobs.Run(id=literature.uid(),project_id=project,scene_id=source.scene_id,kind='review',
+                    body_hash='f'*64,status='failed',error='other',stage=3,source=source.source,routing=source.routing,
+                    steps=[{'role':'style_reviewer','status':'unknown_remote_outcome'}])
+                s.add(unknown); unknown_id=unknown.id
+            response=client.post(P+'/jobs',json=body,headers={'Idempotency-Key':'terminal-unknown'})
+            assert response.status_code==409,response.text
+            with factory.begin() as s: s.delete(s.get(jobs.Run,unknown_id))
+            assert len(calls)==previous_calls
+            response=client.post(P+'/jobs',json=body,headers={'Idempotency-Key':'terminal-cache'})
+            assert response.status_code==202,response.text
+            cached=response.json()['id']
+            repeat=client.post(P+'/jobs',json=body,headers={'Idempotency-Key':'terminal-cache'})
+            assert repeat.status_code==202 and repeat.json()['id']==cached
+            with factory() as s:
+                previous=s.get(jobs.Run,style_run); current=s.get(jobs.Run,cached)
+                link=s.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==cached))
+                assert previous.status=='succeeded' and current.stage==4 and current.steps==previous.steps[:4]
+                assert link.intent['version']=='scene-resume-final-terminal-v1' and scene_resume.valid(s,current,link)
+            jobs.execute.run(cached)
+            with factory() as s:
+                current=s.get(jobs.Run,cached)
+                assert current.status=='succeeded' and current.steps[-1]['status']=='PASS',(current.status,current.error)
+            assert len(calls)==previous_calls
+            archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+            assert archive.status_code==200,archive.text
+            with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped: copied=Archive.model_validate_json(zipped.read('project.json'))
+            validate_archive(copied,allow_original_canon=True)
+            bad=copied.model_copy(deep=True)
+            point=next(h for h in bad.history if h.kind=='scene_final_checkpoint' and
+                       h.data['archived_scene_final_checkpoint']['record']['run_id']==style_run)
+            bad.history.remove(point)
+            with pytest.raises(ValueError): validate_archive(bad,allow_original_canon=True)
+            from test_restore_original_ids import client_for,post_archive
+            restored,engine=client_for(tmp_path/'terminal-auto.db')
+            try:
+                result=post_archive(restored,archive.content)
+                assert result.status_code==201,result.text
+                assert restored.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
+            finally:
+                restored.close();engine.dispose()
+            return
         if isinstance(failure,str) and failure.startswith('deferred_final'):
             with factory() as s:
                 pending=s.get(jobs.Run,style_run)

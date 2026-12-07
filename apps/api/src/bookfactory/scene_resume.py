@@ -162,6 +162,10 @@ def valid(db, current, row, *, require_enabled=True, require_current_config=True
             from . import review_v2_evidence
             return bool((not require_enabled or ENABLED) and review_v2_evidence.valid_pending_final_link(
                 db,current,row,origin,require_current_config=require_current_config))
+        if isinstance(value,dict) and value.get('version')=='scene-resume-final-terminal-v1':
+            from . import review_terminal_reuse
+            return bool((not require_enabled or ENABLED) and review_terminal_reuse.valid_link(
+                db,current,row,origin,require_current_config=require_current_config))
         paused=isinstance(value,dict) and value.get('version')=='scene-resume-paused-v2'
         if ((require_enabled and not ENABLED) or not origin or not isinstance(value,dict)
             or set(value)!={'version','project_id','scene_id','origin_run_id','run_id','target_stage',
@@ -367,6 +371,33 @@ def resume_options(run_id: str, db=Depends(get_db)):
             'limitations':['Показаны только четыре ограниченных этапа завершённой проверки основной ветки.',
                            'Это предварительный список, не подтверждение актуальности или права повторного использования.',
                            'Другие этапы, редактирование и произвольное ветвление пока не поддерживаются.']}
+
+
+def _resume_guarded_terminal(db,origin,key,*,requested_data):
+    """Prepare a local-final continuation from a completed proof, without committing."""
+    from . import jobs, review_terminal_reuse, review_final_stage, specialist_source_guard
+    from . import scene_stage_evidence, scene_pipeline_preflight as local
+    origin=db.scalar(select(jobs.Run).where(jobs.Run.id==origin.id).with_for_update(skip_locked=True)
+                     .execution_options(populate_existing=True))
+    if (not origin or not ENABLED or not review_final_stage.ENABLED or not _v2_review_route(origin.routing)
+        or origin.status != 'succeeded' or origin.error is not None or not scene_stage_evidence.ENABLED
+        or not specialist_source_guard.installed(db) or not review_terminal_reuse.proof(db,origin)):
+        raise ValueError('Completed review is not reusable')
+    body=requested_data
+    if (body.project_id!=origin.project_id or body.scene_id!=origin.scene_id or body.kind!='review'
+        or body.instructions!=origin.instructions or body.scene_pipeline!='local-preflight-v1' or body.branch_id is not None):
+        raise ValueError('Continuation request differs')
+    current=jobs.start(db,body,key=key,retry_of=origin.id,commit=False)
+    current.routing=json.loads(json.dumps(current.routing,ensure_ascii=False,allow_nan=False))
+    if not _v2_preflight_valid(db,origin) or current.source!=origin.source:
+        raise ValueError('Local preflight changed')
+    local.checkpoint(db,current,origin.steps[0])
+    current.steps=copy.deepcopy(origin.steps[:4]); current.stage=4
+    intent=review_terminal_reuse.build_link(db,origin,current,key)
+    db.add(SceneResumeIntent(project_id=current.project_id,run_id=current.id,origin_run_id=origin.id,
+        target_stage=4,intent=intent,intent_hash=literature.manifest_hash(intent)))
+    db.flush()
+    return current
 
 
 def _resume_guarded_continuity(db,origin,key,*,requested_data=None):

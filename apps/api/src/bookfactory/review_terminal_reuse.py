@@ -1,0 +1,109 @@
+"""Immutable, evidence-backed reuse of a completed main-branch review.
+
+No provider request is made or inferred by this module. The original run and
+its receipts remain untouched; the continuation must rebuild its local final.
+"""
+import copy
+import hashlib
+
+from fastapi import HTTPException
+from sqlalchemy import select
+
+from . import literature
+
+METHOD = 'scene-resume-final-terminal-v1'
+
+
+def proof(db, origin, *, require_current_config=True):
+    from . import (jobs, review_final_stage, review_v2_evidence, scene_pipeline_intent,
+                   scene_pipeline_preflight, portable_scene_final_checkpoint)
+    from .campaigns import Campaign
+    try:
+        if (origin.kind != 'review' or origin.status != 'succeeded' or origin.error is not None
+            or not isinstance(origin.source, dict) or origin.source.get('branch_id') is not None
+            or origin.routing.get('review_defer_final_method') != review_final_stage.METHOD
+            or origin.stage != 4 or not isinstance(origin.steps, list) or len(origin.steps) != 5
+            or not isinstance(origin.steps[4], dict) or origin.steps[4].get('role') != 'final_validate'
+            or origin.steps[4].get('status') != 'PASS'
+            or not isinstance(origin.steps[4].get('output'), dict)
+            or origin.steps[4]['output'].get('status') != 'PASS'
+            or db.scalar(select(Campaign.id).where(Campaign.job_id == origin.id).limit(1))):
+            return None
+        style = review_v2_evidence.style(db, origin, require_current_config=require_current_config)
+        if not style or jobs.current_run_source(db, origin) != origin.source:
+            return None
+        result = origin.steps[4]['output']
+        revision = db.get(literature.Revision, origin.source.get('scene_revision_id'))
+        validation = db.scalar(select(literature.Validation).where(literature.Validation.id == result.get('id'))
+                               .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        intent = db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+            scene_pipeline_intent.ScenePipelineIntent.run_id == origin.id))
+        points = db.scalars(select(scene_pipeline_preflight.SceneLocalCheckpoint).where(
+            scene_pipeline_preflight.SceneLocalCheckpoint.run_id == origin.id,
+            scene_pipeline_preflight.SceneLocalCheckpoint.stage_index == 4)).all()
+        if len(points) != 1 or not scene_pipeline_intent.valid(db, origin, intent):
+            return None
+        portable_scene_final_checkpoint.capture(points[0], origin, intent, revision, validation)
+        return {'style_result_id': style['review_result_id'], 'style_result_hash': style['review_result_hash'],
+                'final_checkpoint_id': points[0].id, 'final_checkpoint_hash': points[0].record_hash}
+    except (HTTPException, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def build_link(db, origin, current, key):
+    from . import inplace_resume, jobs, providers, review_final_stage, scene_pipeline_intent, scene_resume
+    if (origin.id == current.id or current.retry_of != origin.id or origin.project_id != current.project_id
+        or origin.scene_id != current.scene_id or current.kind != 'review' or current.stage != 4
+        or current.steps != origin.steps[:4] or current.source != origin.source or current.routing != origin.routing
+        or current.instructions != origin.instructions or current.routing.get('review_defer_final_method') != review_final_stage.METHOD
+        or not scene_resume._v2_preflight_valid(db, current) or not scene_pipeline_intent.valid(db, current)
+        or not providers.try_lock_model_configuration(db) or not inplace_resume._routing_current(db, current)
+        or jobs.current_run_source(db, current) != current.source):
+        raise ValueError('Terminal review continuation changed')
+    evidence = proof(db, origin)
+    if not evidence:
+        raise ValueError('Terminal review evidence is not current')
+    return {'version': METHOD, 'project_id': current.project_id, 'scene_id': current.scene_id,
+            'origin_run_id': origin.id, 'run_id': current.id, 'target_stage': 4,
+            'source_hash': literature.manifest_hash(current.source),
+            'routing_hash': literature.manifest_hash(current.routing),
+            'origin_steps_hash': literature.manifest_hash(origin.steps), 'body_hash': current.body_hash,
+            'instructions_hash': hashlib.sha256(current.instructions.encode()).hexdigest(),
+            'key_hash': hashlib.sha256(key.encode()).hexdigest(), 'prefix': copy.deepcopy(current.steps),
+            **evidence}
+
+
+def valid_link(db, current, row, origin, *, require_current_config=True):
+    from . import inplace_resume, providers, review_final_stage, scene_pipeline_intent, scene_resume
+    try:
+        value = row.intent
+        fields = {'version','project_id','scene_id','origin_run_id','run_id','target_stage','source_hash','routing_hash',
+                  'origin_steps_hash','body_hash','instructions_hash','key_hash','prefix','style_result_id',
+                  'style_result_hash','final_checkpoint_id','final_checkpoint_hash'}
+        if (not isinstance(value, dict) or set(value) != fields or value['version'] != METHOD
+            or literature.manifest_hash(value) != row.intent_hash or row.target_stage != 4 or value['target_stage'] != 4
+            or origin.id == current.id or row.project_id != current.project_id or row.run_id != current.id or row.origin_run_id != origin.id
+            or current.retry_of != origin.id or (value['project_id'],value['scene_id'],value['run_id'],value['origin_run_id']) !=
+               (current.project_id,current.scene_id,current.id,origin.id)
+            or origin.status != 'succeeded' or origin.error is not None or len(origin.steps) != 5
+            or current.source != origin.source or current.routing != origin.routing or current.instructions != origin.instructions
+            or current.routing.get('review_defer_final_method') != review_final_stage.METHOD
+            or value['source_hash'] != literature.manifest_hash(current.source)
+            or value['routing_hash'] != literature.manifest_hash(current.routing)
+            or value['origin_steps_hash'] != literature.manifest_hash(origin.steps)
+            or value['body_hash'] != current.body_hash or not isinstance(current.request_key, str)
+            or value['instructions_hash'] != hashlib.sha256(current.instructions.encode()).hexdigest()
+            or value['key_hash'] != hashlib.sha256(current.request_key.encode()).hexdigest()
+            or not isinstance(current.steps, list) or value['prefix'] != origin.steps[:4]
+            or current.steps[:4] != value['prefix'] or current.stage != 4
+            or not scene_pipeline_intent.valid(db, current) or not scene_resume._v2_preflight_valid(db, current)):
+            return False
+        evidence = proof(db, origin, require_current_config=require_current_config)
+        if not evidence or any(value[key] != item for key, item in evidence.items()):
+            return False
+        if require_current_config and (not providers.try_lock_model_configuration(db)
+                                       or not inplace_resume._routing_current(db, current)):
+            return False
+        return True
+    except (HTTPException, ValueError, TypeError, KeyError, AttributeError):
+        return False
