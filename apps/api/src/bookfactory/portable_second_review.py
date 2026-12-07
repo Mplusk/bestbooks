@@ -32,14 +32,16 @@ def _report(result,reports,source):
     row=reports.get(saved['id'])
     get=lambda key: row.get(key) if isinstance(row,dict) else getattr(row,key,None)
     if (row is None or saved.get('project_id')!=source.get('project_id')
-        or any(get(key)!=saved.get(key) for key in ('id','scene_id','revision_id','status','coverage','issues'))):
+        or any(get(key)!=saved.get(key) for key in ('id','project_id','scene_id','revision_id','status','coverage','issues'))):
         raise ValueError('Исторический отчёт не совпадает с доказательством')
 
 
 def verify(continuity,stages,revision,extractor,original_bundle,prior,reports):
     """Verify a nonempty prefix of style, quality, and independent quality.
 
-    ``reports`` maps original historical validation IDs to archived rows.
+    ``reports`` maps original historical IDs to project-scoped validation rows.
+    Archive ValidationRecord omits project_id; callers must bind it to the
+    independently validated Archive.source_project_id before verification.
     The returned boolean is an evidence result, not a permission or a verdict.
     """
     from .jobs import quality_identity_overlap

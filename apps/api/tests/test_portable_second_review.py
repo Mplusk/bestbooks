@@ -52,7 +52,7 @@ def test_complete_prefixes_accept_synthetic_transport(monkeypatch,length):
 
 
 @pytest.mark.parametrize('fault',['source','snapshot','fence','role','incomplete','unresolved',
-                                  'first_editor','second_editor','same_critic','historical_id','self_style','duplicate'])
+                                  'first_editor','second_editor','same_critic','historical_id','historical_project','self_style','duplicate'])
 def test_invalid_or_ambiguous_evidence_is_rejected(monkeypatch,fault):
     continuity,stages,revision,extractor,original,prior,reports=scenario(monkeypatch)
     stages=copy.deepcopy(stages)
@@ -67,6 +67,7 @@ def test_invalid_or_ambiguous_evidence_is_rejected(monkeypatch,fault):
     if fault=='second_editor': verifier._one(stages[1],'receipt')['response']['actual_model']='editor-two'
     if fault=='same_critic': verifier._one(stages[2],'receipt')['response']['actual_model']='critic'
     if fault=='historical_id': verifier._one(stages[0],'review_result')['validation']['id']='forged'
+    if fault=='historical_project': reports['style_reviewer'].project_id='another-project'
     if fault=='self_style': verifier._one(stages[0],'review_result')['method']='scene-style-confirmed-result-v2'
     if fault=='duplicate': stages[0]['entries'].append(copy.deepcopy(stages[0]['entries'][0]))
     with pytest.raises(ValueError):
