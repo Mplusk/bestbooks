@@ -152,3 +152,56 @@ def predecessor(db,run,*,completing_guard_id=None):
         if not origin or not valid_link(db,run,row,origin,completing_guard_id=completing_guard_id): return False
         return True
     return bool(extractor(db,run))
+
+
+def continuity(db,run):
+    """Verify a continuity result and its possibly cross-run extractor chain.
+
+    This is a read-only prerequisite inspection, not authorization to reuse it.
+    """
+    from fastapi import HTTPException
+    from . import scene_resume,scene_writer_provenance,specialist_source_guard,lqe_independent
+    from .portable_scene_pipeline_intent import capture as capture_intent
+    from .portable_scene_stage import capture as capture_stage
+    try:
+        if (run.kind!='review' or not scene_resume._v2_review_route(run.routing)
+            or not scene_resume.known_origin_history(run) or not isinstance(run.steps,list)
+            or len(run.steps)<3 or not predecessor(db,run)): return None
+        record=run.steps[2]
+        if (not isinstance(record,dict) or record.get('role')!='continuity_reviewer'
+            or record.get('stage_index')!=2 or record.get('status')!='succeeded'
+            or not scene_writer_provenance.provider_receipt(record)
+            or not lqe_independent.independent_source_author(run.source,record)): return None
+        revision=db.get(literature.Revision,run.source.get('scene_revision_id'))
+        scene=db.get(literature.Scene,run.scene_id)
+        if not revision or not scene: return None
+        intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
+        portable=capture_intent(db,intent,run,revision)
+        rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
+        starts=[row for row in rows if row.kind=='start' and isinstance(row.data,dict)
+                and row.data.get('role')=='continuity_reviewer' and row.data.get('stage_index')==2]
+        if len(starts)!=1: return None
+        start=starts[0]; group=[row for row in rows if row.fence==start.fence];bykind={row.kind:row for row in group}
+        if (len(bykind)!=len(group) or not {'start','plan','dispatch','wire','receipt','review_result'} <= set(bykind)
+            or start.data.get('predecessor_snapshot')!=run.steps[:2]
+            or start.data.get('accepted_revision_id')!=scene.accepted_revision_id
+            or bykind['review_result'].data.get('record')!=record
+            or not scene_writer_provenance.provider_receipt(bykind['receipt'].data.get('response'))): return None
+        accepted=db.get(literature.Revision,scene.accepted_revision_id) if scene.accepted_revision_id else None
+        bundle=capture_stage(group,portable,revision,accepted_revision=accepted)
+        fence=specialist_source_guard.archive_snapshot(db,bundle)
+        if not fence or fence.get('status')!='completed' or fence.get('release') is not None: return None
+        snapshot=bykind['review_result'].data.get('validation')
+        fields=('id','project_id','scene_id','revision_id','status','coverage','issues')
+        if not isinstance(snapshot,dict) or set(snapshot)!=set(fields): return None
+        if any(isinstance(item,literature.Validation) and item.id==snapshot['id']
+               for items in (db.new,db.dirty,db.deleted) for item in items): return None
+        with db.no_autoflush:
+            validation=db.scalar(select(literature.Validation).where(literature.Validation.id==snapshot['id'])
+                                 .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        if not validation or any(getattr(validation,key)!=snapshot[key] for key in fields): return None
+        return {'run_id':run.id,'stage_index':2,'fence':start.fence,'intent_id':intent.id,
+                'review_result_id':bykind['review_result'].id,'review_result_hash':bykind['review_result'].data_hash,
+                'record':record,'validation':snapshot}
+    except (ValueError,TypeError,KeyError,AttributeError,HTTPException):
+        return None
