@@ -1181,7 +1181,7 @@ def review_retry_feedback(db, project_id, scene_id, source, prior):
     return retry_feedback(source["text"], report.issues)
 
 
-def start(db, data, key=None, retry_of=None, commit=True):
+def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origin_id=None):
     from sqlalchemy.exc import IntegrityError
 
     h = hashlib.sha256(data.model_dump_json(exclude_none=True).encode()).hexdigest()
@@ -1282,6 +1282,22 @@ def start(db, data, key=None, retry_of=None, commit=True):
             422, "Укажите сцену для сценовой задачи или выберите планирование серии без сцены"
         )
     source = scene_context(db, data.project_id, data.scene_id, data.branch_id)
+    verified_resume_author = None
+    if writer_resume_origin_id is not None:
+        if (data.kind!='write' or data.branch_id is not None or not data.scene_pipeline
+            or retry_of!=writer_resume_origin_id or not key):
+            raise HTTPException(409,'Неподходящий источник продолжения')
+        origin=db.scalar(select(Run).where(Run.id==writer_resume_origin_id)
+            .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        if not origin or origin.project_id!=data.project_id or origin.scene_id!=data.scene_id:
+            raise HTTPException(409,'Не подтверждён исходный запуск')
+        from .writer_resume import author_identity, equivalent_source
+        try:
+            verified_resume_author=author_identity(db,origin)
+            if not equivalent_source(origin.source,source,verified_resume_author):
+                raise ValueError('Изменился исходный снимок')
+        except (ValueError,TypeError,KeyError,AttributeError) as exc:
+            raise HTTPException(409,'Не подтверждён исходный автор или снимок') from exc
     if data.kind in {"review", "write"}:
         hidden = {field for item in source.get("accepted_scene_anchor_evidence", [])
                   for field in item.get("redacted_fields", [])}
@@ -1472,8 +1488,11 @@ def start(db, data, key=None, retry_of=None, commit=True):
         from .providers import require_operation
         participants = [bindings["quality"], *[bindings[role] for role in specialists.passes(bindings)]]
         from .lqe_independent import independent_source_author
-        if not all(independent_source_author(source, choice, actual=False) for choice in
-                   [bindings["quality"], *bindings["quality"].get("fallbacks", [])]):
+        choices=[bindings["quality"], *bindings["quality"].get("fallbacks", [])]
+        author_independent=(not any(quality_identity_overlap(verified_resume_author,choice) for choice in choices)
+                            if verified_resume_author is not None else
+                            all(independent_source_author(source,choice,actual=False) for choice in choices))
+        if not author_independent:
             raise HTTPException(409, "Для литературной оценки нужна подтверждённая модель, отличная от модели автора")
         if data.kind == "write" and "writer" in routing["sequence"]:
             author = bindings["writer"]

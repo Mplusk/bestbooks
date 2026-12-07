@@ -33,6 +33,21 @@ def author_identity(db, origin, *, require_current=True):
     return {'role':'writer','status':'succeeded',**identity}
 
 
+def equivalent_source(before, after, verified_author):
+    """Permit only freshly derived attribution for the same verified Ollama writer."""
+    if before==after: return True
+    if (not isinstance(before,dict) or not isinstance(after,dict) or not isinstance(verified_author,dict)
+        or before.get('provider')!='ollama' or after.get('provider')!='ollama'
+        or verified_author.get('provider')!='ollama' or before.get('ollama_author') is not None):
+        return False
+    from .lqe_independent import model_name
+    expected={'model':model_name(verified_author.get('model')),
+              'actual_model':model_name(verified_author.get('actual_model'))}
+    return bool(all(expected.values()) and after.get('ollama_author')==expected
+                and {k:v for k,v in before.items() if k!='ollama_author'}==
+                    {k:v for k,v in after.items() if k!='ollama_author'})
+
+
 def reviewers_resolved_independent(db, origin, routing):
     """Screen every configured reviewer/fallback against the writer's actual model.
 
@@ -68,7 +83,8 @@ def snapshot(db, origin, current, key, *, require_current=True, allow_consumed=F
         or origin.project_id != current.project_id or origin.scene_id != current.scene_id
         or not ((origin.status=='succeeded' and origin.error is None) or safe_paused)
         or current.retry_of != origin.id or not isinstance(origin.source, dict)
-        or not origin.source.get('text', '').strip() or origin.source != current.source
+        or not origin.source.get('text', '').strip()
+        or not equivalent_source(origin.source,current.source,author_identity(db,origin,require_current=require_current))
         or not isinstance(origin.routing, dict) or not isinstance(current.routing, dict)
         or not isinstance(origin.routing.get('sequence'), list)
         or not origin.routing['sequence'] or origin.routing['sequence'][0] != 'writer'

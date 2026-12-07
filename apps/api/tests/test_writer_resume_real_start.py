@@ -1,0 +1,149 @@
+"""HTTP writer continuation using jobs.start and synthetic model transport."""
+import copy
+import json
+import os
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+import pytest
+from sqlalchemy import select
+
+from bookfactory import jobs, literature, providers, scene_pipeline_intent, scene_resume
+from bookfactory import scene_stage_evidence as proof, scene_writer_provenance
+from bookfactory.adapters import Result
+from bookfactory.lqe_metrics import KEYS
+from test_private_workspace import P, site  # noqa:F401
+from test_job_model_trace import trace_job  # noqa:F401
+
+
+def test_source_rebaseline_allows_only_verified_ollama_attribution():
+    from bookfactory.writer_resume import equivalent_source
+    before={'provider':'ollama','text':'Текст','scene_revision_id':'rev'}
+    author={'provider':'ollama','model':'Writer:latest','actual_model':'models/writer:1'}
+    after={**before,'ollama_author':{'model':'writer:latest','actual_model':'writer:1'}}
+    assert equivalent_source(before,after,author)
+    for changed in ({**after,'text':'Подмена'}, {**after,'ollama_author':{'model':'writer:latest','actual_model':'other'}},
+                    {**after,'provider':'gemini'}, {**after,'extra':'value'}):
+        assert not equivalent_source(before,changed,author)
+    assert not equivalent_source(before,after,{**author,'provider':'gemini'})
+
+
+@pytest.mark.parametrize('variant',['stable','rotated','routing_changed','changed_revision','google','actual_mismatch',
+    pytest.param('concurrent',marks=pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required'))])
+def test_real_start_writer_continues_to_formal_gate(trace_job,monkeypatch,variant,tmp_path):
+    client,factory,project,connection_id,old_id,bindings=trace_job
+    with factory.begin() as db:
+        old=db.get(jobs.Run,old_id); book=db.get(literature.Scene,old.scene_id).book_id
+        db.add(providers.Catalog(connection_id=connection_id,model='writer',name='writer',raw={},methods=[],probes={
+            'responses/stream':{'result':'supported','generation':1},
+            'responses/structured':{'result':'supported','generation':1},'resolved/responses':'version-writer'}))
+        new_bindings=copy.deepcopy(bindings); new_bindings['writer']={'connection_id':connection_id,'model':'writer'}
+        db.add(providers.Profile(scope=project,preset='custom',bindings=new_bindings))
+    scene=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Новая','text':''}).json()['id']
+    docs=P+f'/projects/{project}/documents'
+    for kind in ('style','plan'):
+        document=client.post(docs,json={'kind':kind,'title':kind,'content':'Для теста'}).json()
+        assert client.post(docs+'/'+document['id']+'/approve').status_code==200
+    assert client.put(P+f'/projects/{project}/scenes/{scene}/scope',json={'plan_id':document['id']}).status_code==200
+    monkeypatch.setattr(proof,'ENABLED',True)
+    monkeypatch.setattr(scene_writer_provenance,'ENABLED',True)
+    monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:isinstance(receipt,dict) and receipt.get('transport')=='test')
+    monkeypatch.setattr(scene_resume,'ENABLED',True)
+    calls=[]
+    class Transport:
+        attempt_log=[]
+        def count_tokens(self,*args): return 1
+        def generate(self,model,family,*args,**kwargs):
+            calls.append(model)
+            if model=='writer': value='Тим увидел рассвет.'
+            elif model=='selected': value=json.dumps({'facts':[]},ensure_ascii=False)
+            elif model in {'reviewer','reviewer2'} and len(calls)<=4:
+                value={'findings':[],'summary':'Тест','extraction_span_assessments':[{'span_id':'S1',
+                    'status':'NO_SIGNIFICANT_FACTS','reason':'Тест','extracted_quotes':[],'omissions':[]}]}
+                if model=='reviewer': value.update(extraction_coverage={'status':'PASS','reason':'Тест'},
+                    plan_compliance={'status':'PASS','reason':'Тест','quote':'Тим увидел рассвет.'})
+                value=json.dumps(value,ensure_ascii=False)
+            else:
+                value=json.dumps({'coverage':[{'criterion':key,'status':'CHECKED','quote':'Тим увидел рассвет.',
+                    'reason':'Тест'} for key in KEYS],'findings':[],'spelling':'CLEAR','punctuation':'CLEAR',
+                    'contradictions':'CLEAR'},ensure_ascii=False)
+            actual='version-unexpected' if variant=='actual_mismatch' and model=='selected' else 'version-'+model
+            return Result(value,actual,'fixture',{})
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
+    created=client.post(P+'/jobs',json={'project_id':project,'scene_id':scene,'kind':'write',
+                         'scene_pipeline':'local-preflight-v1'},headers={'Idempotency-Key':'real-writer'})
+    assert created.status_code==202,created.text
+    origin_id=created.json()['id']; jobs.execute.run(origin_id)
+    with factory() as db:
+        origin=db.get(jobs.Run,origin_id)
+        assert origin.stage==1 and origin.status=='queued', (origin.status,origin.error)
+    assert client.post(P+f'/jobs/{origin_id}/pause').status_code==200
+    if variant in {'rotated','google'}:
+        with factory.begin() as db:
+            connection=db.get(providers.Connection,connection_id)
+            if variant=='rotated': connection.generation+=1
+            else: connection.provider='gemini'
+    elif variant=='routing_changed':
+        with factory.begin() as db:
+            changed=copy.deepcopy(new_bindings); changed['extractor']={'connection_id':connection_id,'model':'reviewer'}
+            db.add(providers.Profile(scope=project,preset='custom',bindings=changed))
+    elif variant=='changed_revision':
+        with factory() as db:
+            revision=db.get(literature.Scene,scene).revision_id
+        assert client.put(P+f'/projects/{project}/scenes/{scene}',json={'text':'Другой текст.','expected_revision_id':revision}).status_code==200
+    if variant=='concurrent':
+        barrier=Barrier(2,timeout=10)
+        def submit():
+            barrier.wait()
+            return client.post(P+f'/jobs/{origin_id}/resume-from/1',headers={'Idempotency-Key':'real-resume'})
+        with ThreadPoolExecutor(2) as pool:
+            responses=[future.result(timeout=15) for future in [pool.submit(submit),pool.submit(submit)]]
+        assert any(item.status_code==202 for item in responses)
+        assert all(item.status_code in {202,409} for item in responses)
+        assert len({item.json()['id'] for item in responses if item.status_code==202})==1
+        continued=next(item for item in responses if item.status_code==202)
+    else:
+        continued=client.post(P+f'/jobs/{origin_id}/resume-from/1',headers={'Idempotency-Key':'real-resume'})
+    if variant not in {'stable','actual_mismatch','concurrent'}:
+        assert continued.status_code==409,continued.text
+        with factory() as db:
+            assert db.get(jobs.Run,origin_id).status=='paused_user'
+            assert db.scalar(select(jobs.Run.id).where(jobs.Run.retry_of==origin_id)) is None
+        assert calls==['writer']
+        return
+    assert continued.status_code==202,continued.text
+    new_id=continued.json()['id']
+    with factory() as db:
+        run=db.get(jobs.Run,new_id)
+        assert run.source==jobs.scene_context(db,project,scene)
+        assert run.routing['sequence']==['scene_local_preflight','extractor','continuity_reviewer',
+                                         'style_reviewer','quality','quality_verifier']
+        assert db.scalar(select(scene_pipeline_intent.ScenePipelineIntent.id).where(
+            scene_pipeline_intent.ScenePipelineIntent.run_id==new_id))
+    for _ in range(6): jobs.execute.run(new_id)
+    with factory() as db:
+        run=db.get(jobs.Run,new_id)
+        if variant=='actual_mismatch':
+            assert run.status=='paused_stale' and run.stage==1
+            assert run.steps[-1]['status']=='model_version_changed' and run.steps[-1]['actual_model']=='version-unexpected'
+            assert db.get(literature.Scene,scene).accepted_revision_id is None
+            return
+        assert run.steps[-1]['role']=='final_validate' and run.steps[-1]['status']=='INCONCLUSIVE'
+        assert all(step.get('transport') in {None,'local','test'} for step in run.steps)
+        assert all(step.get('actual_model')=='version-'+step['model'] for step in run.steps if step.get('transport')=='test')
+        assert db.get(literature.Scene,scene).accepted_revision_id is None
+    assert calls.count('writer')==1
+    archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+    assert archive.status_code==200,archive.text
+    from test_restore_original_ids import client_for, post_archive
+    restored,engine=client_for(tmp_path/'real-start-resume.db')
+    try:
+        result=post_archive(restored,archive.content)
+        assert result.status_code==201,result.text
+        assert restored.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
+        from sqlalchemy.orm import Session
+        with Session(engine) as db:
+            assert db.scalar(select(jobs.Run.id)) is None
+    finally:
+        restored.close(); engine.dispose()

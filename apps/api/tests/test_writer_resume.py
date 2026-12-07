@@ -103,7 +103,7 @@ def test_continue_after_proven_writer_without_rewriting(trace_job, monkeypatch, 
                        'paused_provider' if scenario=='attempt_budget' else 'succeeded')
         origin.error=('unknown_remote_outcome' if scenario=='unknown_origin' else
                       'attempt_budget_exhausted' if scenario=='attempt_budget' else None)
-    def fake_start(db,data,key=None,retry_of=None,commit=True):
+    def fake_start(db,data,key=None,retry_of=None,commit=True,*,writer_resume_origin_id=None):
         origin=db.get(jobs.Run,retry_of); routing=copy.deepcopy(origin.routing); routing['sequence']=routing['sequence'][1:]
         run=jobs.Run(id=literature.uid(),project_id=data.project_id,scene_id=data.scene_id,kind='write',
                      body_hash='3'*64,status='queued',stage=0,source=copy.deepcopy(origin.source),routing=routing,

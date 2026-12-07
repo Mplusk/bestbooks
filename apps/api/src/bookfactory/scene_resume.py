@@ -140,9 +140,12 @@ def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_leng
             from .campaigns import Campaign
             if db.scalar(select(Campaign.id).where(Campaign.job_id==origin.id).limit(1)):
                 raise HTTPException(409,'Продолжение запуска кампании требует сохранения её состояния')
-        body=jobs.TaskInput(project_id=origin.project_id,scene_id=origin.scene_id,kind='write',instructions=origin.instructions)
+        from .scene_pipeline_intent import METHOD as PIPELINE_METHOD
+        body=jobs.TaskInput(project_id=origin.project_id,scene_id=origin.scene_id,kind='write',
+                            instructions=origin.instructions,scene_pipeline=PIPELINE_METHOD)
         try:
-            current=jobs.start(db,body,key=idempotency_key,retry_of=origin.id,commit=False)
+            current=jobs.start(db,body,key=idempotency_key,retry_of=origin.id,commit=False,
+                               writer_resume_origin_id=origin.id)
             value=writer_resume.snapshot(db,origin,current,idempotency_key)
             db.add(SceneResumeIntent(project_id=current.project_id,run_id=current.id,origin_run_id=origin.id,
                 target_stage=stage_index,intent=value,intent_hash=literature.manifest_hash(value)))
