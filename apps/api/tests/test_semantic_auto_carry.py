@@ -45,7 +45,7 @@ def seed_candidate(factory):
         db.add(head);db.flush();branch.canon_head_id=head.id
         task=pairs.SemanticPairTask(id=str(uuid4()),project_id=ids['project'],scene_id=scene.id,
             request_key=auto.KEY_PREFIX+'synthetic',body_hash='synthetic',
-            snapshot={'after_revision_id':ids['after']},routes={},configuration={},attempts=[],
+            snapshot={'project_id':ids['project'],'scene_id':scene.id,'after_revision_id':ids['after']},routes={},configuration={},attempts=[],
             result={},status='succeeded',created_at=1,due=0,lease=0,fence=1)
         db.add(task)
     return ids
@@ -64,6 +64,24 @@ def test_default_disabled_and_sqlite_fail_closed(site,monkeypatch):
     enable(monkeypatch)
     assert carry.tick(factory) is None
     with factory() as db: assert not db.scalars(select(carry.SemanticAutoCarryAttempt)).all()
+
+
+def test_candidate_reservation_is_durable_and_bounded(site):
+    _,_,factory=site
+    seed_candidate(factory)
+    for expected in range(1,4):
+        with factory.begin() as db:
+            _,reserved=carry._next(db,None)
+            assert reserved and reserved['attempt']==expected
+        with factory.begin() as db:
+            row=db.get(carry.SemanticAutoCarryAttempt,reserved['id'])
+            row.status='waiting';row.lease=0
+    with factory.begin() as db:
+        _,reserved=carry._next(db,None)
+        assert reserved is None
+    with factory() as db:
+        row=db.scalar(select(carry.SemanticAutoCarryAttempt))
+        assert row.attempts==3 and row.status=='blocked'
 
 
 @pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='Requires disposable PostgreSQL')
