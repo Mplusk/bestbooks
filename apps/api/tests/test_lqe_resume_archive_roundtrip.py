@@ -13,6 +13,8 @@ from bookfactory.lqe_metrics import KEYS
 from test_private_workspace import P, site  # noqa:F401
 from test_job_model_trace import trace_job  # noqa:F401
 
+_real_provider_receipt=scene_writer_provenance.provider_receipt
+
 
 @pytest.fixture
 def lqe_prefix(trace_job,monkeypatch):
@@ -96,6 +98,16 @@ def lqe_prefix(trace_job,monkeypatch):
 def test_synthetic_prefix_fixture(lqe_prefix):
     client,factory,project,origin,calls=lqe_prefix
     assert len(calls)==4
+
+
+def test_synthetic_prefix_is_ineligible_under_production_receipt_policy(lqe_prefix,monkeypatch):
+    from bookfactory import scene_initial_provenance
+    _,factory,_,origin,_=lqe_prefix
+    with monkeypatch.context() as production:
+        production.setattr(scene_writer_provenance,'provider_receipt',_real_provider_receipt)
+        with factory() as db:
+            run=db.get(jobs.Run,origin)
+            assert not scene_initial_provenance.valid(db,run,5,run.fence+1,require_current=True)
 
 
 @pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='Requires PostgreSQL with actual fencing triggers')
