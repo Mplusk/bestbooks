@@ -55,8 +55,8 @@ def verify_after_second_edit(bundle,intent,revision,accepted_revision,history,re
         if len(found)!=1 or not isinstance(found[0],dict): raise ValueError('Не найден старт этапа')
         return found[0]
     current=start(bundle); role=current.get('role'); index=current.get('stage_index')
-    if type(index) is not int or role not in {'extractor','continuity_reviewer','style_reviewer'}: raise ValueError('Неизвестный этап второй правки')
-    original_index=index-{'extractor':2,'continuity_reviewer':3,'style_reviewer':4}[role]
+    if type(index) is not int or role not in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}: raise ValueError('Неизвестный этап второй правки')
+    original_index=index-{'extractor':2,'continuity_reviewer':3,'style_reviewer':4,'quality':5,'quality_verifier':6}[role]
     def stage(idx,expected):
         found=[g for g in groups if start(g).get('stage_index')==idx and start(g).get('role')==expected]
         if len(found)!=1 or type(found[0].get('fence')) is not int or found[0]['fence']>=bundle['fence']:
@@ -90,5 +90,8 @@ def verify_after_second_edit(bundle,intent,revision,accepted_revision,history,re
     previous=stage(original_index+2,'extractor')
     if role=='continuity_reviewer': return verify_continuity_after_second_edit(bundle,revision,previous,original,prior)
     from .portable_second_review import verify as verify_reviews
-    continuity=stage(index-1,'continuity_reviewer')
-    return verify_reviews(continuity,[bundle],revision,previous,original,prior,reports)
+    continuity=stage(original_index+3,'continuity_reviewer')
+    if role=='style_reviewer': stages=[bundle]
+    elif role=='quality': stages=[stage(original_index+4,'style_reviewer'),bundle]
+    else: stages=[stage(original_index+4,'style_reviewer'),stage(original_index+5,'quality'),bundle]
+    return verify_reviews(continuity,stages,revision,previous,original,prior,reports)
