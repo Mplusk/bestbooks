@@ -154,6 +154,7 @@ def test_fact_review_duplicate_worker_does_not_repeat_delivery(postgres,monkeypa
         return scene_row,old,new,source
     monkeypatch.setattr(semantic_pair_tasks,'_source',fake_source)
     monkeypatch.setattr(semantic_pair_tasks,'SEMANTIC_FACT_REVIEW_ENABLED',True)
+    monkeypatch.setattr(semantic_pair_tasks,'fact_review_barrier_supported',lambda db:True)
     response=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'fact'},json={
         'before_revision_id':before_id,'after_revision_id':scene['revision_id'],
         'before_report_id':'report-a','after_report_id':'report-b'})
@@ -186,6 +187,10 @@ def test_fact_review_duplicate_worker_does_not_repeat_delivery(postgres,monkeypa
                     with pytest.raises(HTTPException) as blocked:
                         providers.rotate('not-used',providers.Rotate(api_key='synthetic-key-123'),db)
                     assert blocked.value.status_code==409
+                    monkeypatch.setattr(providers,'SessionLocal',postgres)
+                    monkeypatch.setattr(providers,'server_key',lambda name:'synthetic-key' if name=='openai' else None)
+                    providers.configured()
+                    assert db.get(providers.Connection,'env-openai') is None
             pool.submit(semantic_pair_tasks.execute,task).result(timeout=10)
             if edit_during_call:
                 changed=client.put(path,json={'text':'Изменённая версия',

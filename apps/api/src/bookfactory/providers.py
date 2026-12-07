@@ -257,6 +257,11 @@ def connection(db, id, lock=False):
 
 def configured():
     with SessionLocal.begin() as db:
+        # Do not let startup create a managed connection while a protected
+        # disclosure is in flight. Startup must remain available when the
+        # guard is busy, so defer creation instead of waiting or failing.
+        if db.get_bind().dialect.name == 'postgresql' and not try_lock_model_configuration(db):
+            return
         for provider in ("openai", "gemini"):
             if server_key(provider) and not db.scalar(
                 select(Connection.id).where(Connection.managed, Connection.provider == provider)

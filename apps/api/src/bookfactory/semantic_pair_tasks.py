@@ -1,5 +1,6 @@
 """Private queued comparison; results remain advisory and non-portable."""
 import copy
+import os
 import secrets
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -12,7 +13,11 @@ from .providers import effective, get_binding, require_operation
 
 router = APIRouter(tags=['semantic-pair'])
 # Disabled until PostgreSQL contention and portable evidence are verified.
-SEMANTIC_FACT_REVIEW_ENABLED = False
+SEMANTIC_FACT_REVIEW_ENABLED = os.getenv('BOOKFACTORY_SEMANTIC_FACT_REVIEW_ENABLED','false').strip().casefold() == 'true'
+
+
+def fact_review_barrier_supported(db):
+    return db.get_bind().dialect.name == 'postgresql'
 
 
 class SemanticPairTask(Base):
@@ -197,6 +202,8 @@ def start(project_id:str, scene_id:str, body:Start, idempotency_key:str=Header(m
         raise HTTPException(422,'Нужны оба отчёта проверенных фактов')
     if body.before_report_id and not SEMANTIC_FACT_REVIEW_ENABLED:
         raise HTTPException(409,'Независимая проверка различий пока недоступна')
+    if body.before_report_id and not fact_review_barrier_supported(db):
+        raise HTTPException(409,'Проверка различий требует PostgreSQL')
     body_data=body.model_dump()
     if body.before_report_id is None and body.after_report_id is None:
         body_data.pop('before_report_id'); body_data.pop('after_report_id')
@@ -272,6 +279,9 @@ def execute(task_id):
             return
         if _fact_reports(row.snapshot) is not None and not SEMANTIC_FACT_REVIEW_ENABLED:
             row.status='stale'; row.error='Независимая проверка различий пока недоступна'; row.lease=0
+            return
+        if _fact_reports(row.snapshot) is not None and not fact_review_barrier_supported(db):
+            row.status='stale'; row.error='Проверка различий требует PostgreSQL'; row.lease=0
             return
         row.status='running'; row.fence+=1; row.lease=jobs.now()+99
         fence=row.fence

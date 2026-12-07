@@ -210,6 +210,27 @@ def test_fact_job_is_disabled_without_explicit_opt_in(site,monkeypatch):
     assert response.status_code==409
 
 
+def test_fact_job_requires_postgres_even_when_enabled(site,monkeypatch):
+    from bookfactory import semantic_pair_tasks
+    from test_semantic_pair_tasks import ready
+    client,_factory,path,body,_routes=ready(site,monkeypatch)
+    monkeypatch.setattr(semantic_pair_tasks,'SEMANTIC_FACT_REVIEW_ENABLED',True)
+    body.update(before_report_id='ra',after_report_id='rb')
+    response=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'sqlite-denied'},json=body)
+    assert response.status_code==409 and 'PostgreSQL' in response.text
+
+
+@pytest.mark.parametrize(('value','expected'),[('false','False'),('true','True')])
+def test_fact_review_opt_in_is_explicit(value,expected):
+    import os,subprocess,sys
+    environment={**os.environ,'BOOKFACTORY_SEMANTIC_FACT_REVIEW_ENABLED':value,
+                 'BOOKFACTORY_BLOCK_GOOGLE_API':'true','DATABASE_URL':'sqlite://'}
+    result=subprocess.run([sys.executable,'-c',
+        'from bookfactory.semantic_pair_tasks import SEMANTIC_FACT_REVIEW_ENABLED; print(SEMANTIC_FACT_REVIEW_ENABLED)'],
+        env=environment,capture_output=True,text=True,timeout=30,check=True)
+    assert result.stdout.strip()==expected
+
+
 def test_fact_job_executes_two_synthetic_calls_without_reuse(site,monkeypatch):
     import copy
     from contextlib import nullcontext
@@ -220,6 +241,7 @@ def test_fact_job_executes_two_synthetic_calls_without_reuse(site,monkeypatch):
     permit_test_identities(monkeypatch)
     client,factory,path,body,_routes=ready(site,monkeypatch)
     monkeypatch.setattr(semantic_pair_tasks,'SEMANTIC_FACT_REVIEW_ENABLED',True)
+    monkeypatch.setattr(semantic_pair_tasks,'fact_review_barrier_supported',lambda db:True)
     original_source=semantic_pair_tasks._source
     def fake_source(db,project,scene,before_id,after_id,branch_id,fact_reports=None):
         scene_row,before,after,source=original_source(db,project,scene,before_id,after_id,branch_id)
