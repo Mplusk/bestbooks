@@ -1411,6 +1411,10 @@ def tick_campaigns(db: Session):
                 continue
             try:
                 with db.begin_nested():
+                    from . import scene_branch_contract
+                    branch_pipeline=bool(scene_branch_contract.ENABLED and obj.branch_id and obj.kind=='write'
+                        and obj.config_snapshot.get('campaign_workflow_mode') in ('guided','semi_auto','batch_draft'))
+                    batch_marker=None
                     if obj.config_snapshot.get("campaign_workflow_mode") == "batch_draft":
                         from .literature import Project, Revision
                         from .branches import BranchHead
@@ -1429,6 +1433,14 @@ def tick_campaigns(db: Session):
                         initial = db.get(Revision, head.draft_revision_id) if head and head.draft_revision_id else None
                         if not initial or initial.scene_id != obj.scene_ids[obj.cursor] or initial.text.strip() or head.accepted_revision_id == initial.id:
                             raise HTTPException(409, "Следующая сцена изменилась или уже принята; вызов не выполнен")
+                        if branch_pipeline:
+                            from . import batch_disclosure
+                            if not batch_disclosure.WORKER_AVAILABLE or not batch_disclosure.CONTEXT_TRANSFER_AVAILABLE:
+                                raise HTTPException(409,'Защищённая передача контекста пакета отключена; вызов не выполнен')
+                            pins=obj.config_snapshot.get('batch_pins')
+                            if not isinstance(pins,list) or len(pins)!=obj.cursor:
+                                raise HTTPException(409,'Доказательства пакетного черновика повреждены')
+                            batch_marker={'campaign_id':obj.id,'cursor':obj.cursor,'pins':pins,'initial_revision_id':initial.id}
                     run = jobs.start(
                         db,
                         jobs.TaskInput(
@@ -1437,9 +1449,11 @@ def tick_campaigns(db: Session):
                             kind=obj.kind,
                             instructions=obj.instructions,
                             branch_id=obj.branch_id,
+                            scene_pipeline='local-preflight-v1' if branch_pipeline else None,
                         ),
                         key=f"campaign:{obj.id}:{obj.cursor}",
                         commit=False,
+                        **({'campaign_marker':batch_marker} if batch_marker is not None else {}),
                     )
                     if obj.config_snapshot.get("campaign_workflow_mode") == "batch_draft":
                         pins = obj.config_snapshot.get("batch_pins")
@@ -1453,8 +1467,9 @@ def tick_campaigns(db: Session):
                             validate_routes(run)
                         except ValueError as exc:
                             raise HTTPException(409, "Маршруты моделей не подтверждены; вызов не выполнен") from exc
-                        run.routing = {**run.routing, "batch_draft": {"campaign_id": obj.id,
-                                       "cursor": obj.cursor, "pins": pins, "initial_revision_id": initial.id}}
+                        if not branch_pipeline:
+                            run.routing = {**run.routing, "batch_draft": {"campaign_id": obj.id,
+                                           "cursor": obj.cursor, "pins": pins, "initial_revision_id": initial.id}}
                     obj.job_id = run.id
                     obj.status = "running"
                     obj.reason = None

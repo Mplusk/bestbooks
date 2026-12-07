@@ -214,7 +214,7 @@ def _checked_origin(db, plan, delivery):
         or not isinstance(sequence,list) or type(stage) is not int or stage<0 or stage>=len(sequence)
         or sequence[stage]!=p.get('role') or p.get('role') not in ROLES
         or sequence[:len(initial['sequence'])]!=initial['sequence']
-        or any(routing.get(k)!=initial.get(k) for k in ('bindings','configuration','preset','sources','software_version','scene_branch_pipeline','branch_writer_guard_method'))
+        or any(routing.get(k)!=initial.get(k) for k in ('bindings','configuration','preset','sources','software_version','scene_branch_pipeline','branch_writer_guard_method','batch_draft'))
         or not scene_pipeline_intent.non_google_routes(routing)):
         raise ValueError('Scene stage routing does not match intent')
     primary=routing.get('bindings',{}).get(p['role'])

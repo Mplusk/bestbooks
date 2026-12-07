@@ -1213,7 +1213,7 @@ def review_retry_feedback(db, project_id, scene_id, source, prior):
     return retry_feedback(source["text"], report.issues)
 
 
-def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origin_id=None, lqe_resume_origin_id=None):
+def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origin_id=None, lqe_resume_origin_id=None, campaign_marker=None):
     from sqlalchemy.exc import IntegrityError
 
     h = hashlib.sha256(data.model_dump_json(exclude_none=True).encode()).hexdigest()
@@ -1224,15 +1224,25 @@ def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origi
         )
         if previous and previous.body_hash != h:
             raise HTTPException(409, "Ключ запроса уже использован для другой задачи")
+        if previous and campaign_marker is not None and (previous.routing or {}).get('batch_draft') != campaign_marker:
+            raise HTTPException(409, 'Снимок пакетной кампании изменился')
         if previous and data.scene_pipeline and not scene_pipeline_intent.valid(db,previous):
             raise HTTPException(409, 'Не подтверждён снимок конвейера')
         return previous
 
     if key and (old := existing()):
         return old
-    if data.scene_pipeline and (data.kind not in {'review','write'} or data.branch_id is not None
+    if data.scene_pipeline and (data.kind not in {'review','write'}
                                 or data.reuse_extraction_run_id or data.comparison):
         raise HTTPException(422, 'Локальная проверка доступна для новой сценовой задачи основной ветки')
+    if data.scene_pipeline and data.branch_id is not None:
+        from . import scene_branch_contract, specialist_source_guard, scene_writer_provenance
+        if (data.kind!='write' or not scene_branch_contract.ENABLED or not scene_stage_evidence.ENABLED
+            or not scene_writer_provenance.ENABLED or not specialist_source_guard.installed(db)):
+            raise HTTPException(409,'Защищённый конвейер ветки недоступен')
+    if campaign_marker is not None and (not data.scene_pipeline or data.branch_id is None or data.kind!='write'
+                                        or not isinstance(campaign_marker,dict)):
+        raise HTTPException(422,'Недопустимый снимок пакетной кампании')
     # Lock every source, including API callers without a revision precondition.
     # Revalidation may already hold the project lock, whereas retry holds the
     # run first; skip a busy row instead of creating a project/run deadlock.
@@ -1314,6 +1324,8 @@ def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origi
             422, "Укажите сцену для сценовой задачи или выберите планирование серии без сцены"
         )
     source = scene_context(db, data.project_id, data.scene_id, data.branch_id)
+    if data.scene_pipeline and data.branch_id is not None and source.get('text','').strip():
+        raise HTTPException(409,'Конвейер ветки доступен только для пустого черновика')
     verified_resume_author = None
     if writer_resume_origin_id is not None:
         if (data.kind!='write' or data.branch_id is not None or not data.scene_pipeline
@@ -1434,10 +1446,14 @@ def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origi
         selected = routing["bindings"]
         extra = specialists.contract(selected, strict_schema)
         if extra:
-            routing["specialists"] = extra
-            routing["sequence"][-2:] = [*specialists.passes(selected), "quality", "quality_verifier"]
+            passes=specialists.passes(selected)
+            if data.scene_pipeline and data.branch_id is not None and passes:
+                raise HTTPException(409,'Экспертные проходы в конвейере ветки пока недоступны')
+            if data.branch_id is None or not data.scene_pipeline or passes:
+                routing["specialists"] = extra
+                routing["sequence"][-2:] = [*passes, "quality", "quality_verifier"]
             roles = [*(roles if data.kind == "write" else []),
-                     *specialists.passes(selected), specialists.terminal(selected)]
+                     *passes, specialists.terminal(selected)]
     if data.kind == "compare":
         selected_role = "regression_reviewer" if "regression_reviewer" in routing["bindings"] else "style_reviewer"
         roles = [selected_role]
@@ -1583,6 +1599,13 @@ def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origi
             raise HTTPException(409, 'Для этого конвейера нужны модели без Google, включая резервные')
         routing['scene_pipeline'] = data.scene_pipeline
         routing['sequence'] = [item for role in routing['sequence'] for item in ((ROLE, role) if role == 'extractor' else (role,))]
+        if data.branch_id is not None:
+            from . import scene_branch_contract
+            routing['scene_branch_pipeline']=scene_branch_contract.METHOD
+            routing['branch_writer_guard_method']=scene_branch_contract.WRITER_FENCE_METHOD
+            if campaign_marker is not None:
+                import copy
+                routing['batch_draft']=copy.deepcopy(campaign_marker)
     if lqe_resume_origin_id is not None:
         from . import lqe_resume_link, specialist_source_guard
         if (not lqe_resume_link.ENABLED or not lqe_resume_link.storage_installed(db) or not specialist_source_guard.installed(db)
@@ -1604,6 +1627,10 @@ def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origi
         instructions=data.instructions,
         retry_of=retry_of,
     )
+    if data.scene_pipeline and data.branch_id is not None:
+        from . import style_provisional
+        if quality_identity_overlap(routing['bindings']['writer'],routing['bindings']['style_reviewer']) and not style_provisional.eligible(db,r):
+            raise HTTPException(409,'Для совпадающих автора и стилиста нужно подтверждённое назначение независимого критика')
     if data.comparison:
         r.steps = [lqe_edits.prepare_comparison(db, r, data.comparison)]
     if data.reuse_extraction_run_id:
