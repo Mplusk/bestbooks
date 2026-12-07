@@ -440,7 +440,7 @@ def valid_first_verifier_before_next_edit(db,run,*,return_proof=False,active_fen
         return False
 
 
-def valid_second_edit_transition(db,run,*,provisional_scope=False):
+def valid_second_edit_transition(db,run,*,provisional_scope=False,return_proof=False):
     """Prove an unpromoted second revision before its local preflight only."""
     from types import SimpleNamespace
     from . import jobs, scene_editor_resume, specialist_source_guard
@@ -493,6 +493,50 @@ def valid_second_edit_transition(db,run,*,provisional_scope=False):
             or head.draft_revision_id!=(revision.id if provisional_scope else base)
             or scene.accepted_revision_id!=head.accepted_revision_id
             or scene.accepted_revision_id!=transition.data.get('accepted_revision_id')): return False
-        return jobs.scene_context(db,run.project_id,run.scene_id,revision_override=revision.id)==run.source
+        if jobs.scene_context(db,run.project_id,run.scene_id,revision_override=revision.id)!=run.source: return False
+        if return_proof: return {'original':bundle,'prior':proof,'revision':revision}
+        return True
+    except (HTTPException,ValueError,TypeError,KeyError,AttributeError):
+        return False
+
+
+def valid_second_extractor_boundary(db,run,*,active_fence=None,provisional_scope=False,allow_result=False,return_proof=False):
+    """Prove preflight and both edit cycles before extracting the second revision."""
+    from types import SimpleNamespace
+    from . import scene_pipeline_preflight
+    try:
+        if (allow_result and active_fence is not None and isinstance(run.steps,list)
+            and type(run.stage) is int and len(run.steps)==run.stage+1):
+            record=run.steps[-1]
+            if (not isinstance(record,dict) or record.get('role')!='extractor'
+                or record.get('stage_index')!=run.stage or record.get('status')!='succeeded'): return False
+            names=('id','kind','project_id','scene_id','body_hash','status','error','fence','source','routing','stage')
+            run=SimpleNamespace(**{key:getattr(run,key) for key in names},steps=run.steps[:-1])
+        sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
+        if (run.error is not None or run.status not in ({'running','pause_requested'} if active_fence is not None else {'queued','paused_user'})
+            or active_fence is not None and (type(active_fence) is not int or active_fence!=run.fence)
+            or not isinstance(sequence,list) or type(run.stage) is not int or run.stage<1 or run.stage>=len(sequence)
+            or sequence[run.stage]!='extractor' or sequence[run.stage-1]!='scene_local_preflight'
+            or not isinstance(run.steps,list) or len(run.steps)!=run.stage): return False
+        local=run.steps[-1]
+        if (not isinstance(local,dict) or local.get('role')!='scene_local_preflight' or local.get('status')!='succeeded'
+            or local.get('stage_index')!=run.stage-1 or not scene_pipeline_preflight.checkpoint_matches(db,run,local)): return False
+        rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+            scene_stage_evidence.SceneStageEvidence.run_id==run.id)).all()
+        transitions=[row for row in rows if row.kind=='transition' and isinstance(row.data,dict)
+                     and row.data.get('after_source')==run.source and row.project_id==run.project_id]
+        if len(transitions)!=1: return False
+        names=('id','kind','project_id','scene_id','body_hash','error','source','routing')
+        previous=SimpleNamespace(**{key:getattr(run,key) for key in names},status='queued',
+                                 stage=run.stage-1,fence=transitions[0].fence,steps=run.steps[:-1])
+        evidence=valid_second_edit_transition(db,previous,provisional_scope=provisional_scope,return_proof=True)
+        if not isinstance(evidence,dict) or not scene_pipeline_preflight.verify(
+            local,run.source,run.project_id,run.scene_id,run.stage-1,evidence['revision']): return False
+        attempts=[row for row in rows if row.kind=='start' and isinstance(row.data,dict)
+                  and row.data.get('stage_index')==run.stage]
+        if active_fence is None:
+            if attempts: return False
+        elif len(attempts)>1 or attempts and attempts[0].fence!=active_fence: return False
+        return evidence if return_proof else True
     except (HTTPException,ValueError,TypeError,KeyError,AttributeError):
         return False
