@@ -22,6 +22,24 @@ def start_local(client, factory, old_id, project):
     return result.json()['id'],scene
 
 
+def test_review_checks_connection_metadata_only_for_its_frozen_roles(trace_job):
+    from bookfactory import inplace_resume, providers
+
+    client, factory, project, connection, old_id, _ = trace_job
+    with factory.begin() as s:
+        profile = s.scalar(select(providers.Profile).where(providers.Profile.scope == project))
+        profile.bindings = {**profile.bindings, "writer": {"connection_id": connection, "model": "new-setting"}}
+    run_id, _ = start_local(client, factory, old_id, project)
+    with factory() as s:
+        run = s.get(jobs.Run, run_id)
+        assert "credential_generation" not in run.routing["bindings"]["writer"]
+        assert inplace_resume._routing_current(s, run)
+    with factory.begin() as s:
+        s.get(providers.Connection, connection).generation += 1
+    with factory() as s:
+        assert not inplace_resume._routing_current(s, s.get(jobs.Run, run_id))
+
+
 def test_local_stage_runs_before_extraction_without_network(trace_job,monkeypatch):
     client,factory,project,_,old_id,_=trace_job
     run_id,_=start_local(client,factory,old_id,project)

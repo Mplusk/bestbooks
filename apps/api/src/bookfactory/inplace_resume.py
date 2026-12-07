@@ -197,7 +197,11 @@ def _routing_current(db,run):
                 return isinstance(saved,list) and len(saved)==len(current) and all(contains(a,b) for a,b in zip(saved,current))
             return saved==current
         if any(role not in frozen or not contains(frozen[role],choice) for role,choice in profile['bindings'].items()): return False
-        for role,choice in frozen.items():
+        # Review jobs freeze operational metadata only for the reviewers and
+        # extractor. The whole assignment profile was compared above.
+        checked_roles = jobs.PIPELINES['review'] if run.kind == 'review' else frozen
+        for role in checked_roles:
+            choice = frozen.get(role)
             if not isinstance(choice,dict) or not isinstance(choice.get('fallbacks',[]),list): return False
             for binding in (choice,*choice.get('fallbacks',[])):
                 conn,model,family=providers.get_binding(db,binding)

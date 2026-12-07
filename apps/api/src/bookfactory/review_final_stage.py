@@ -15,12 +15,16 @@ def run_local(db,run):
     """Rebuild all prerequisites before atomically saving a final result."""
     from . import jobs,review_v2_evidence,scene_final_checkpoint,scene_pipeline_preflight,scene_stage_evidence
     from . import providers,inplace_resume
+    failure_reason='Итоговый этап недоступен для этого задания'
     try:
         if (not ENABLED or run.kind!='review' or not isinstance(run.routing,dict)
             or run.routing.get('review_defer_final_method')!=METHOD or run.stage!=len(run.routing.get('sequence',[]))
-            or not scene_stage_evidence.ENABLED or not providers.try_lock_model_configuration(db)
-            or not inplace_resume._routing_current(db,run)):
+            or not scene_stage_evidence.ENABLED):
             raise ValueError('Final stage is unavailable')
+        failure_reason='Не удалось подтвердить актуальные назначения и подключения проверяющих'
+        if not providers.try_lock_model_configuration(db) or not inplace_resume._routing_current(db,run):
+            raise ValueError('Current reviewer configuration could not be verified')
+        failure_reason='Не подтверждено сохранённое решение о продолжении'
         decision=db.scalar(select(inplace_resume.InplaceResumeDecision).where(
             inplace_resume.InplaceResumeDecision.run_id==run.id,
             inplace_resume.InplaceResumeDecision.stage==run.stage,
@@ -31,6 +35,7 @@ def run_local(db,run):
                 raise ValueError('Final continuation decision changed')
             resume_ref={'method':'review-final-inplace-v1','id':decision.id,
                         'snapshot_hash':decision.snapshot_hash,'fence':decision.fence}
+        failure_reason='Не подтверждены версия сцены или доказательства предыдущих проверок'
         with scene_pipeline_preflight._guarded_source(db,run) as source:
             if source!=run.source or not review_v2_evidence.style(db,run):
                 raise ValueError('Final stage source or evidence changed')
@@ -40,6 +45,7 @@ def run_local(db,run):
             unverified=any(p['status']=='PASS' and (not p['quote'] or p['quote'] not in source['text']) for p in plans)
             unverified=unverified or any(not f['quote'] or f['quote'] not in source['text'] for f in findings)
             blocked=any(p['status']!='PASS' for p in plans) or any(f['severity'] in {'major','blocker'} for f in findings)
+            failure_reason='Не удалось сохранить итоговый отчёт для этой версии сцены'
             with db.begin_nested():
                 report=literature.final_validate(db,run.project_id,run.scene_id,source['scene_revision_id'],source,run.steps,run=run)
                 if resume_ref is None:
@@ -68,5 +74,5 @@ def run_local(db,run):
         run.status,run.error,run.lease,run.due='queued',None,0,jobs.now()+5
         jobs.log(db,run)
     except (HTTPException,ValueError,TypeError,KeyError,AttributeError,SQLAlchemyError):
-        run.status,run.error,run.lease='paused_review','Не подтверждены источник или доказательства итоговой проверки',0
+        run.status,run.error,run.lease='paused_review',failure_reason,0
         jobs.log(db,run)

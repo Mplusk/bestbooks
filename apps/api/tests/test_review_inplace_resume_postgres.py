@@ -275,3 +275,86 @@ def test_review_other_inplace_boundaries(trace_job,monkeypatch,v2_real_migration
         assert any(h.kind=='scene_inplace_resume' for h in replay.history)
     finally:
         restored.close();engine.dispose()
+
+
+@pytest.mark.parametrize('rotate_connection', [False, True])
+def test_review_final_with_unused_model_roles(
+    trace_job, monkeypatch, v2_real_migrations, rotate_connection,
+):
+    from bookfactory import review_final_stage, scene_pipeline_preflight
+    from test_scene_pipeline_preflight import start_local
+
+    client, factory, project, connection, old_id, _ = trace_job
+    monkeypatch.setattr(scene_stage_evidence, 'ENABLED', True)
+    monkeypatch.setattr(review_final_stage, 'ENABLED', True)
+    # This shim permits only the explicitly synthetic transport to exercise
+    # storage. The production check still requires provider-backed receipts.
+    provider_receipt = scene_writer_provenance.provider_receipt
+    monkeypatch.setattr(scene_writer_provenance, 'provider_receipt',
+                        lambda value: isinstance(value, dict) and value.get('transport') == 'test'
+                        and not provider_receipt(value))
+    with factory.begin() as s:
+        profile = s.scalar(select(providers.Profile).where(providers.Profile.scope == project))
+        profile.bindings = {
+            **profile.bindings,
+            'writer': {'connection_id': connection, 'model': 'new-setting'},
+            'editor': {'connection_id': connection, 'model': 'new-setting'},
+        }
+        for model in s.scalars(select(providers.Catalog)).all():
+            model.input_limit = 64000
+
+    calls = []
+
+    class Transport:
+        attempt_log = []
+
+        def count_tokens(self, *_):
+            return 1
+
+        def generate(self, model, family, prompt, payload, limit, schema, stream=False):
+            calls.append(model)
+            self.on_semantic_wire('openai_responses', prompt, payload, schema, {})
+            if model == 'selected':
+                output = {'facts': []}
+            else:
+                output = {
+                    'findings': [], 'summary': 'Пример.',
+                    'extraction_coverage': {'status': 'PASS', 'reason': 'Пример.'},
+                    'plan_compliance': {'status': 'PASS', 'reason': 'Пример.', 'quote': 'Рассвет.'},
+                    'extraction_span_assessments': [{
+                        'span_id': 'S1', 'status': 'NO_SIGNIFICANT_FACTS', 'reason': 'Пример.',
+                        'extracted_quotes': [], 'omissions': [],
+                    }],
+                }
+            return Result(json.dumps(output, ensure_ascii=False), 'version-' + model, 'fixture', {})
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(jobs, 'adapter', lambda _: Transport())
+    run_id, _ = start_local(client, factory, old_id, project)
+    for _ in range(4):
+        jobs.execute.run(run_id)
+    with factory.begin() as s:
+        run = s.get(jobs.Run, run_id)
+        assert run.status == 'queued' and run.stage == 4, (run.status, run.error)
+        assert 'credential_generation' not in run.routing['bindings']['editor']
+        if rotate_connection:
+            s.get(providers.Connection, connection).generation += 1
+
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run = s.get(jobs.Run, run_id)
+        checkpoint = s.scalar(select(scene_pipeline_preflight.SceneLocalCheckpoint).where(
+            scene_pipeline_preflight.SceneLocalCheckpoint.run_id == run_id,
+            scene_pipeline_preflight.SceneLocalCheckpoint.stage_index == 4,
+        ))
+        assert [step['transport'] for step in run.steps[1:4]] == ['test'] * 3
+        if rotate_connection:
+            assert run.status == 'paused_review' and not checkpoint
+            assert run.error == 'Не удалось подтвердить актуальные назначения и подключения проверяющих'
+            assert run.steps[-1]['role'] == 'style_reviewer'
+        else:
+            assert run.steps[-1]['role'] == 'final_validate', (run.status, run.error)
+            assert checkpoint and checkpoint.record['result']['id'] == run.steps[-1]['output']['id']
+    assert calls == ['selected', 'reviewer', 'reviewer2']
