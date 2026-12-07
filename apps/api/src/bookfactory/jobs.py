@@ -3477,10 +3477,11 @@ def execute(id):
                                         # Final validation/promotion needs a separate
                                         # portable proof and remains fail-closed.
                                         r.steps=[*r.steps[:-1],dict(record)]
-                                        r.stage+=1
-                                        r.status,r.error,r.lease='paused_review','Литературные оценки сохранены; итоговый допуск пока недоступен',0
-                                        log(db,r)
-                                        return
+                                        if not resumed_writer:
+                                            r.stage+=1
+                                            r.status,r.error,r.lease='paused_review','Литературные оценки сохранены; итоговый допуск пока недоступен',0
+                                            log(db,r)
+                                            return
                                 else:
                                     if r.routing.get("specialists"):
                                         prior = specialists.previous(r)
@@ -3833,6 +3834,11 @@ def execute(id):
                                 "output": jsonable_encoder(report),
                             },
                         ]
+                        if role=='quality_verifier' and resumed_writer:
+                            try:
+                                scene_stage_evidence.capture_final_result(db,r,fence,report)
+                            except (ValueError,TypeError,KeyError,AttributeError) as exc:
+                                raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
                         if report["status"] == "PASS" and r.status == "succeeded":
                             # Capture only at this original validation. Older
                             # jobs are never backfilled from mutable context.

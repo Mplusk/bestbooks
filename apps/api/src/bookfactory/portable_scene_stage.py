@@ -362,9 +362,9 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
     if 'plan' not in kinds:
         if len(kinds)!=1: raise ValueError('Неполная история попытки')
         return True
-    if ('wire' in kinds or 'receipt' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'transition' in kinds or 'extract_result' in kinds or 'review_result' in kinds or 'quality_result' in kinds) and 'dispatch' not in kinds:
+    if ('wire' in kinds or 'receipt' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'transition' in kinds or 'extract_result' in kinds or 'review_result' in kinds or 'quality_result' in kinds or 'final_result' in kinds) and 'dispatch' not in kinds:
         raise ValueError('Нет подтверждения отправки')
-    if ('transition' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'extract_result' in kinds or 'review_result' in kinds or 'quality_result' in kinds) and 'receipt' not in kinds:
+    if ('transition' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'extract_result' in kinds or 'review_result' in kinds or 'quality_result' in kinds or 'final_result' in kinds) and 'receipt' not in kinds:
         raise ValueError('Нет исходного ответа для истории перехода')
     plan=kinds['plan']; p=plan['data']; source=p.get('source'); routing=p.get('routing'); binding=p.get('binding')
     if any(p.get(key)!=start.get(key) for key in ('project_id','run_id','scene_id','fence','stage_index','role',
@@ -474,6 +474,19 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
             verify_primary(p,raw,value['record'],revision)
         else:
             verify_independent(p,raw,value['record'],revision,verified_author=verified_author)
+    final=kinds.get('final_result')
+    if final:
+        value=final['data']; validation=value.get('validation')
+        if (not quality or quality['data'].get('method')!='scene-quality-verifier-result-v1'
+            or set(value)!={'method','quality_id','quality_hash','source_hash','validation'}
+            or value.get('method')!='scene-final-result-v1' or value.get('quality_id')!=quality['id']
+            or value.get('quality_hash')!=quality['data_hash'] or value.get('source_hash')!=literature.manifest_hash(source)
+            or not isinstance(validation,dict) or set(validation)!={'id','project_id','scene_id','revision_id','status','coverage','issues'}
+            or validation.get('project_id')!=source.get('project_id') or validation.get('scene_id')!=source.get('scene_id')
+            or validation.get('revision_id')!=revision.id or validation.get('status') not in {'PASS','FAIL','INCONCLUSIVE'}
+            or not isinstance(validation.get('id'),str) or not validation['id']
+            or not isinstance(validation.get('coverage'),dict) or not isinstance(validation.get('issues'),list)):
+            raise ValueError('Итоговая проверка не связана с литературной оценкой')
     candidate=kinds.get('edit_candidate')
     if candidate:
         value=candidate['data']

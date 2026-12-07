@@ -250,8 +250,10 @@ def test_continue_after_proven_writer_without_rewriting(trace_job, monkeypatch, 
             assert not any(row.kind=='quality_result' and row.data.get('method')=='scene-quality-verifier-result-v1'
                 for row in db.scalars(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==new_id)))
             return
-        assert run.stage==6 and run.status=='paused_review' and 'итоговый допуск' in run.error, (run.status,run.error)
+        assert run.stage==6 and run.status=='paused_review', (run.status,run.error)
         assert run.steps[5]['role']=='quality_verifier' and run.steps[5]['actual_model']=='synthetic-checker'
+        assert run.steps[6]['role']=='final_validate' and run.steps[6]['status']=='INCONCLUSIVE'
+        assert db.get(literature.Scene,scene['id']).accepted_revision_id==accepted
     archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert archive.status_code==200,archive.text
     from bookfactory.archive_full import Archive, validate_archive
@@ -307,6 +309,14 @@ def test_continue_after_proven_writer_without_rewriting(trace_job, monkeypatch, 
         and item.data.get('archived_scene_stage_evidence',{}).get('run_id')==new_id
         and any(entry.get('kind')=='quality_result' and entry.get('data',{}).get('method')=='scene-quality-verifier-result-v1'
                 for entry in item.data['archived_scene_stage_evidence'].get('entries',[])))]
+    with pytest.raises(ValueError):
+        validate_archive(altered,allow_original_canon=True)
+    with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+        altered=Archive.model_validate_json(zipped.read('project.json'))
+    for item in altered.history:
+        if item.kind=='scene_stage_evidence' and item.data.get('archived_scene_stage_evidence',{}).get('run_id')==new_id:
+            stage=item.data['archived_scene_stage_evidence']
+            stage['entries']=[entry for entry in stage.get('entries',[]) if entry.get('kind')!='final_result']
     with pytest.raises(ValueError):
         validate_archive(altered,allow_original_canon=True)
     from test_restore_original_ids import client_for, post_archive

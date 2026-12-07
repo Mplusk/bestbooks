@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 
 from sqlalchemy import JSON, Integer, String, UniqueConstraint, event, select, text
 from sqlalchemy.orm import Mapped, mapped_column
@@ -16,10 +17,10 @@ from . import literature, scene_pipeline_intent
 from .archive_evidence import check_sensitive
 from .db import Base
 
-ENABLED = False
+ENABLED = os.getenv('BOOKFACTORY_SCENE_WRITER_PIPELINE_ENABLED','false').strip().casefold()=='true'
 ROLES = frozenset({'writer', 'extractor', 'continuity_reviewer', 'style_reviewer',
                    'editor', 'regression_previous', 'regression_original', 'quality', 'quality_verifier'})
-KINDS = frozenset({'start','plan','dispatch','wire','receipt','edit_candidate','regression','transition','extract_result','review_result','quality_result'})
+KINDS = frozenset({'start','plan','dispatch','wire','receipt','edit_candidate','regression','transition','extract_result','review_result','quality_result','final_result'})
 
 
 def _current_pipeline_source(db,run):
@@ -659,6 +660,23 @@ def capture_quality_verifier_result(db,run,fence,record,*,writer_origin=None):
     return _append(db,run.project_id,run.id,fence,'quality_result',{
         'method':'scene-quality-verifier-result-v1','plan_id':plan.id,'plan_hash':plan.data_hash,
         'receipt_id':receipt.id,'receipt_hash':receipt.data_hash,'record':copy.deepcopy(record)})
+
+
+def capture_final_result(db,run,fence,report):
+    """Record the ordinary formal validation without accepting the scene."""
+    quality=_checked_row(db,run.id,fence,'quality_result')
+    if quality.data.get('method')!='scene-quality-verifier-result-v1' or not isinstance(report,dict):
+        raise ValueError('Final validation lacks an independent literary result')
+    validation=db.get(literature.Validation,report.get('id'))
+    if (not validation or validation.project_id!=run.project_id or validation.scene_id!=run.scene_id
+        or validation.revision_id!=run.source.get('scene_revision_id')
+        or any(getattr(validation,k)!=report.get(k) for k in ('id','scene_id','revision_id','status','coverage','issues'))):
+        raise ValueError('Final validation does not match the saved report')
+    snapshot={key:copy.deepcopy(getattr(validation,key)) for key in
+              ('id','project_id','scene_id','revision_id','status','coverage','issues')}
+    return _append(db,run.project_id,run.id,fence,'final_result',{
+        'method':'scene-final-result-v1','quality_id':quality.id,'quality_hash':quality.data_hash,
+        'source_hash':literature.manifest_hash(run.source),'validation':snapshot})
 
 
 def capture_writer_transition(db, run, fence, record, before_source, before_accepted):

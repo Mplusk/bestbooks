@@ -2643,6 +2643,13 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                            and all(entry['record'].get(key)==step.get(key) for key in ('role','status','target_revision_id'))
                            for entry in review_entries)!=1:
                         raise ValueError('Не найден результат проверки продолженного запуска')
+                final_steps=[s for s in parent_runs[0]['steps'] if isinstance(s,dict) and s.get('role')=='final_validate']
+                finals=[e.get('data') for stage in new_stages for e in stage.get('entries',[])
+                        if isinstance(e,dict) and e.get('kind')=='final_result']
+                if final_steps and (len(final_steps)!=1 or len(finals)!=1 or not isinstance(finals[0],dict)
+                    or not isinstance(finals[0].get('validation'),dict)
+                    or finals[0]['validation'].get('status')!=final_steps[0].get('status')):
+                    raise ValueError('Не найден результат итоговой проверки продолженного запуска')
                 verify_writer_review_links(bundle,writers[0],new_stages)
             if bundle['target_stage'] in (2,3):
                 prior=[h for h in data.history if h.kind=='review_reuse_intent'
@@ -2898,6 +2905,11 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                         raise ValueError('Не найден сохранённый результат литературной оценки')
             from .portable_story_event import FACT_FIELDS
             for entry in entries:
+                if entry.get('kind')=='final_result':
+                    embedded=entry['data']['validation']; saved=reports.get(embedded['id'])
+                    if (not saved or any(getattr(saved,key)!=embedded[key] for key in
+                        ('scene_id','revision_id','status','coverage','issues'))):
+                        raise ValueError('Не найден сохранённый итоговый отчёт')
                 if entry.get('kind')=='review_result':
                     embedded=entry['data']['validation']; saved=reports.get(embedded['id'])
                     if (not saved or any(getattr(saved,key)!=embedded[key] for key in
