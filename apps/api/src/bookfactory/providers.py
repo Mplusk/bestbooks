@@ -202,7 +202,7 @@ class Target(Input):
     connection_id: str
     model: str = Field(min_length=1, max_length=512)
     family: Literal["responses", "interactions", "generateContent", "chatCompletions"] | None = None
-    output_limit: int | None = Field(default=None, ge=16, le=64000)
+    output_limit: int | None = Field(default=None, ge=16, le=128000)
 
 
 class Alternate(Target):

@@ -26,12 +26,12 @@ it('passes an explicit output budget only to the selected run and role', async (
   await screen.findByRole('option', { name: /deepseek-v4-pro/ });
   fireEvent.change(screen.getByLabelText('Модель', { exact: true }), { target: { value: 'deepseek-v4-pro' } });
   const budget = screen.getByLabelText('Лимит ответа для запуска, токенов');
-  fireEvent.change(budget, { target: { value: '32000' } });
+  fireEvent.change(budget, { target: { value: '128000' } });
   expect(onChange).toHaveBeenLastCalledWith({
-    extractor: { connection_id: 'deep', model: 'deepseek-v4-pro', family: null, output_limit: 32000 },
+    extractor: { connection_id: 'deep', model: 'deepseek-v4-pro', family: null, output_limit: 128000 },
   }, false);
 
-  fireEvent.change(budget, { target: { value: '64001' } });
+  fireEvent.change(budget, { target: { value: '128001' } });
   expect(onChange).toHaveBeenLastCalledWith(null, true);
   fireEvent.change(screen.getByLabelText('Роль для запуска'), { target: { value: 'style_reviewer' } });
   expect(onChange).toHaveBeenLastCalledWith({

@@ -442,7 +442,7 @@ def run_review(task_id):
     from .db import SessionLocal
     from .permits import permit
     from .providers import adapter, get_binding
-    from .capabilities import generation_limits
+    from .capabilities import explicit_context_limit, generation_limits
     from .adapters import ProviderError
     import httpx
 
@@ -469,7 +469,7 @@ def run_review(task_id):
             cap, limit = generation_limits(
                 {**binding, "input_limit": binding.get("input_limit") or model.input_limit,
                  "catalog_output_limit": binding.get("catalog_output_limit") or model.output_limit},
-                64000, 8000, unknown_output=max(16000, binding.get("output_limit") or 0), structured=True,
+                explicit_context_limit(binding), 8000, unknown_output=max(16000, binding.get("output_limit") or 0), structured=True,
             )
             body = json.dumps(work["snapshot"]["request"], ensure_ascii=False, separators=(",", ":"))
             schema = work["snapshot"]["schema"]

@@ -144,7 +144,8 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             ) if required<=properties and not (name=='style' and 'extraction_coverage' in properties)]
             assert len(contracts)==1,('unsupported synthetic response contract',sorted(properties),contracts)
             contract=contracts[0]
-            if guarded and (model=='regression' or case>=80 and len(calls)>=8):
+            retry_test = getattr(request.node, "bookfactory_quote_retry", None)
+            if guarded and (model=='regression' or case>=80 and len(calls)>=8 or retry_test and contract=='quality'):
                 self.on_semantic_wire('openai_responses',instruction,payload,args[1],{})
                 if (case==77 or case==88 and len(calls)==11 or case==100 and model=='regression' and calls.count('regression')==2
                     or case==126 and contract=='quality' and 'ремешок сумки' in payload):
@@ -199,6 +200,15 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             else:
                 output={'coverage':[{'criterion':key,'status':'CHECKED','quote':'Тим приветливо помахал лапой.',
                     'reason':'Тест'} for key in KEYS],'findings':[],'spelling':'CLEAR','punctuation':'CLEAR','contradictions':'CLEAR'}
+                if retry_test is not None and (
+                    model == "reviewer2" and "маленький фонарь" in payload
+                    or model == "reviewer" and "ремешок сумки" in payload
+                ):
+                    from bookfactory.lqe_quality import QUOTE_RETRY
+                    retry = instruction.endswith("\n" + QUOTE_RETRY)
+                    retry_test.append((model, retry))
+                    if not retry:
+                        output["coverage"][0]["quote"] = "Этой строки нет в сцене."
             return Result(json.dumps(output,ensure_ascii=False),'version-'+model,'fixture',{})
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _:Transport())

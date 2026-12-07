@@ -171,7 +171,7 @@ def test_new_flash_extractor_route_freezes_effort_and_budget_without_provider_ca
         bindings = db.get(jobs.Run, created.json()["id"]).routing["bindings"]
         target = bindings["extractor"]
         assert target["output_limit"] == 64000
-        assert target["reasoning_effort"] == "high" and target["extraction_output_default"] == 64000
+        assert target["reasoning_effort"] == "high" and target["extraction_output_default"] == 128000
         assert bindings["style_reviewer"]["output_limit"] == 64000
         assert bindings["style_reviewer"]["reasoning_effort"] == "high"
 

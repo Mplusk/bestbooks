@@ -512,6 +512,22 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
     if 'start' not in kinds or kinds['start']['id']!=bundle['id']:
         raise ValueError('Не найден старт попытки')
     start=kinds['start']['data']; initial=intent.get('intent'); initial_routing=initial.get('initial_routing') if isinstance(initial,dict) else None
+    if 'quote_retry' in kinds or 'quote_reject' in kinds:
+        scope_source, scope_routing = start.get('source'), start.get('routing')
+        if (not isinstance(scope_source,dict) or scope_source.get('branch_id')
+            or not isinstance(scope_routing,dict) or scope_routing.get('scene_branch_pipeline')
+            or scope_routing.get('specialists')):
+            raise ValueError('Повторная проверка цитаты не поддерживается для этой ветки')
+    retry=kinds.get('quote_retry')
+    if retry:
+        v=retry['data']
+        if (set(v)!={'method','reject_id','reject_hash','reject_fence','start_id','start_hash'}
+            or v.get('method')!='scene-quote-retry-v1' or not isinstance(v.get('reject_id'),str)
+            or not re.fullmatch('[0-9a-f]{64}',v.get('reject_hash',''))
+            or type(v.get('reject_fence')) is not int or v['reject_fence']>=bundle['fence']
+            or v.get('start_id')!=kinds['start']['id'] or v.get('start_hash')!=kinds['start']['data_hash']
+            or start.get('role') not in {'quality','quality_verifier'}):
+            raise ValueError('Повреждена запись повторной проверки цитаты')
     source=start.get('source'); routing=start.get('routing'); binding=start.get('binding'); sequence=routing.get('sequence') if isinstance(routing,dict) else None
     if (set(start)!={'method','project_id','run_id','scene_id','fence','stage_index','role','intent_id','intent_hash',
                     'body_hash','accepted_revision_id','source','routing','binding','predecessor_snapshot'}
@@ -542,11 +558,11 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
     primary=routing['bindings'].get(start['role']); choices=[primary,*primary.get('fallbacks',[])] if isinstance(primary,dict) else []
     if binding not in choices: raise ValueError('Старт попытки не соответствует маршруту')
     if 'plan' not in kinds:
-        if len(kinds)!=1: raise ValueError('Неполная история попытки')
+        if set(kinds) not in ({'start'}, {'start','quote_retry'}): raise ValueError('Неполная история попытки')
         return True
-    if ('wire' in kinds or 'receipt' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'transition' in kinds or 'extract_result' in kinds or 'review_result' in kinds or 'quality_result' in kinds or 'final_result' in kinds or 'special_result' in kinds or 'style_candidate' in kinds) and 'dispatch' not in kinds:
+    if ('wire' in kinds or 'receipt' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'transition' in kinds or 'extract_result' in kinds or 'review_result' in kinds or 'quality_result' in kinds or 'final_result' in kinds or 'special_result' in kinds or 'style_candidate' in kinds or 'quote_reject' in kinds) and 'dispatch' not in kinds:
         raise ValueError('Нет подтверждения отправки')
-    if ('transition' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'extract_result' in kinds or 'review_result' in kinds or 'quality_result' in kinds or 'final_result' in kinds or 'special_result' in kinds or 'style_candidate' in kinds) and 'receipt' not in kinds:
+    if ('transition' in kinds or 'edit_candidate' in kinds or 'regression' in kinds or 'extract_result' in kinds or 'review_result' in kinds or 'quality_result' in kinds or 'final_result' in kinds or 'special_result' in kinds or 'style_candidate' in kinds or 'quote_reject' in kinds) and 'receipt' not in kinds:
         raise ValueError('Нет исходного ответа для истории перехода')
     plan=kinds['plan']; p=plan['data']; source=p.get('source'); routing=p.get('routing'); binding=p.get('binding')
     if any(p.get(key)!=start.get(key) for key in ('project_id','run_id','scene_id','fence','stage_index','role',
@@ -584,6 +600,10 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
         or scene_stage_evidence._hashes(p['payload'],p['prompt'],p['schema']) != {
             'request_hash':p['request_hash'],'prompt_hash':p['prompt_hash'],'schema_hash':p['schema_hash']}):
         raise ValueError('Содержимое запроса не соответствует отпечатку')
+    if p['role'] in {'quality','quality_verifier'}:
+        from .lqe_quality import QUOTE_RETRY
+        if p['prompt'].endswith('\n'+QUOTE_RETRY) != bool(retry):
+            raise ValueError('Инструкция повтора не соответствует доказательству')
     if 'dispatch' not in kinds: return True
     dispatch=kinds['dispatch']; d=dispatch['data']
     if d!={'method':'scene-stage-dispatch-v1','plan_id':plan['id'],'plan_hash':plan['data_hash'],
@@ -633,6 +653,17 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
             raise ValueError('Не найдена связь с тестовым запросом')
     elif r['wire_id'] is not None or r['wire_hash'] is not None:
         raise ValueError('Не найден тестовый запрос')
+    rejected=kinds.get('quote_reject')
+    if rejected:
+        value=rejected['data']
+        if (set(value)!={'method','plan_id','plan_hash','receipt_id','receipt_hash','record'}
+            or value.get('method')!='scene-quote-reject-v1' or value.get('plan_id')!=plan['id']
+            or value.get('plan_hash')!=plan['data_hash'] or value.get('receipt_id')!=kinds['receipt']['id']
+            or value.get('receipt_hash')!=kinds['receipt']['data_hash']
+            or 'quality_result' in kinds or 'final_result' in kinds):
+            raise ValueError('Отклонение цитаты не соответствует попытке')
+        from .scene_quote_retry import verify_rejection
+        verify_rejection(p,raw,value.get('record'),revision)
     extracted=kinds.get('extract_result')
     if extracted:
         value=extracted['data']

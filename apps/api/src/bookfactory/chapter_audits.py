@@ -601,7 +601,7 @@ def audit_chapter(audit_id):
             if literary and work["binding"].get("reasoning_effort") == "high":
                 # The value is pinned in the chapter evidence before dispatch.
                 api.structured_glm_reasoning_effort = "high"
-            from .capabilities import generation_limits
+            from .capabilities import explicit_context_limit, generation_limits
             # A user-specified output limit is already validated when the
             # routing profile is saved. An absent catalog limit must not cap
             # that explicit value to the conservative 8k default.
@@ -610,7 +610,7 @@ def audit_chapter(audit_id):
                 {**work["binding"],
                  "input_limit": work["binding"].get("input_limit") or model.input_limit,
                  "catalog_output_limit": work["binding"].get("catalog_output_limit") or model.output_limit},
-                64000, 8000, unknown_output=unknown_output, structured=True,
+                explicit_context_limit(work["binding"]), 8000, unknown_output=unknown_output, structured=True,
             )
             if literary:
                 schema, system = manifest["schema"], manifest["system"]

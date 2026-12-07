@@ -17,6 +17,8 @@ def verify(bundle,intent,revision,after_revision,accepted_revision,history,revis
     editor_index=index-{'editor':0,'regression_previous':1,'regression_original':2}[role]
     def stage(idx,expected):
         found=[g for g in groups if start(g).get('stage_index')==idx and start(g).get('role')==expected]
+        if expected in {'quality','quality_verifier'}:
+            found=[g for g in found if any(isinstance(e,dict) and e.get('kind')=='quality_result' for e in g.get('entries',[]))]
         if len(found)!=1 or found[0]['fence']>=bundle['fence']: raise ValueError('Не найдена зависимость второго этапа')
         return found[0]
     verifier=stage(editor_index-1,'quality_verifier'); quality=stage(editor_index-2,'quality')
@@ -59,6 +61,8 @@ def verify_after_second_edit(bundle,intent,revision,accepted_revision,history,re
     original_index=index-{'extractor':2,'continuity_reviewer':3,'style_reviewer':4,'quality':5,'quality_verifier':6}[role]
     def stage(idx,expected):
         found=[g for g in groups if start(g).get('stage_index')==idx and start(g).get('role')==expected]
+        if expected in {'quality','quality_verifier'}:
+            found=[g for g in found if any(isinstance(e,dict) and e.get('kind')=='quality_result' for e in g.get('entries',[]))]
         if len(found)!=1 or type(found[0].get('fence')) is not int or found[0]['fence']>=bundle['fence']:
             raise ValueError('Не найдена зависимость второй правки')
         return found[0]

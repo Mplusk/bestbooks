@@ -7,6 +7,6 @@ from test_real_initial_edit_cycle import test_real_existing_scene_reaches_posted
 from test_scene_resume import v2_real_migrations  # noqa:F401
 
 
-@pytest.mark.parametrize('target', [117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127])
+@pytest.mark.parametrize('target', [117, 118, 119, 120, 121, 122])
 def test_second_editor_cycle_postgres(trace_job, monkeypatch, tmp_path, target, request):
     exercise_cycle(trace_job, monkeypatch, tmp_path, target, request)

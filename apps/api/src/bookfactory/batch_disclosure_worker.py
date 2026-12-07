@@ -16,7 +16,7 @@ def run(task_id):
         return
     from . import jobs, providers
     from .adapters import OllamaAdapter, OpenAIAdapter, DeepSeekAdapter, GigaChatAdapter
-    from .capabilities import generation_limits
+    from .capabilities import explicit_context_limit, generation_limits
     from .db import SessionLocal
     from .permits import permit
     import httpx
@@ -55,7 +55,7 @@ def run(task_id):
         http_client = getattr(client,'_client',client)
         transport = ('provider' if type(adapter) in {OllamaAdapter,OpenAIAdapter,DeepSeekAdapter,GigaChatAdapter}
                      and isinstance(getattr(http_client,'_transport',None),httpx.HTTPTransport) else 'test')
-        cap, limit = generation_limits(binding,64000,8000,
+        cap, limit = generation_limits(binding,explicit_context_limit(binding),8000,
                                        unknown_output=max(16000,binding.get('output_limit') or 0),structured=True)
         # Count conservatively without a separate remote token-count request.
         total = (scene_disclosure.INSTRUCTION + work['payload']

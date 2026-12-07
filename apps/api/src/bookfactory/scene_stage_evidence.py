@@ -21,7 +21,7 @@ from . import lqe_specialists
 ENABLED = os.getenv('BOOKFACTORY_SCENE_WRITER_PIPELINE_ENABLED','false').strip().casefold()=='true'
 ROLES = frozenset({'writer', 'extractor', 'continuity_reviewer', 'style_reviewer',
                    'editor', 'regression_previous', 'regression_original', 'quality', 'quality_verifier', *lqe_specialists.ROLES})
-KINDS = frozenset({'start','plan','dispatch','wire','receipt','edit_candidate','regression','transition','extract_result','review_result','quality_result','final_result','special_result','style_candidate'})
+KINDS = frozenset({'start','plan','dispatch','wire','receipt','edit_candidate','regression','transition','extract_result','review_result','quality_result','final_result','special_result','style_candidate','quote_reject','quote_retry'})
 
 
 def _branch_specialist_source(db,run,role,fence,stage,*,require_current):
@@ -427,6 +427,8 @@ def prepare(run_id, fence, role, binding, payload, prompt, schema):
             or start.data.get('intent_hash')!=intent.intent_hash or start.data.get('body_hash')!=run.body_hash
             or start.data.get('stage_index')!=run.stage or start.data.get('fence')!=fence):
             raise ValueError('Scene stage attempt has no matching immutable start')
+        from . import scene_quote_retry
+        scene_quote_retry.verify_retry_request(db,run,fence,role,binding,payload,prompt,schema)
         value={'method':'scene-stage-plan-v1','project_id':project_id,'run_id':run_id,'scene_id':run.scene_id,
                'revision_id':run.source.get('scene_revision_id'),'stage_index':run.stage,'fence':fence,'role':role,
                'intent_id':intent.id,'intent_hash':intent.intent_hash,'source':copy.deepcopy(run.source),

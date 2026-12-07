@@ -536,7 +536,7 @@ from .jobs import celery, heartbeat
 def run_review(task_id):
     from . import providers
     from .adapters import OllamaAdapter, OpenAIAdapter, DeepSeekAdapter, GigaChatAdapter
-    from .capabilities import generation_limits
+    from .capabilities import explicit_context_limit, generation_limits
     from .db import SessionLocal
     from .permits import permit
     import httpx
@@ -565,7 +565,7 @@ def run_review(task_id):
             snap = work["snapshot"]
             payload = json.dumps({"previous_scene_text": snap["previous_text"], "sections": snap["sections"],
                                   "target_source": snap["target_source"]}, ensure_ascii=False, separators=(",", ":"))
-            cap, limit = generation_limits(binding, 64000, 8000, unknown_output=max(16000, binding.get("output_limit") or 0), structured=True)
+            cap, limit = generation_limits(binding, explicit_context_limit(binding), 8000, unknown_output=max(16000, binding.get("output_limit") or 0), structured=True)
             try:
                 count = api.count_tokens(binding["model"], INSTRUCTION + payload + json.dumps(SCHEMA_V1, ensure_ascii=False))
             except Exception:

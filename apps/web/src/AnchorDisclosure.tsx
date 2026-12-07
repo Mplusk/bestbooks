@@ -180,12 +180,14 @@ function DisclosureEditor({ project, scene, path, source, anchor }: { project: s
               {m.connection_name} · {m.provider} · {m.model}
             </option>)}
           </select></label>
-          {isDeepSeekFlash(choice.model) && <label>Лимит ответа — {choice.title.toLowerCase()}<select
+          {choice.model && <label>Лимит ответа — {choice.title.toLowerCase()}<select
             value={choice.limit ?? ''} onChange={e => choice.setLimit(e.target.value ? Number(e.target.value) : null)}>
-            <option value="16000">До 16 000 токенов (рекомендуется)</option>
+            <option value="16000">До 16 000 токенов</option>
+            <option value="128000">До 128 000 токенов</option>
             <option value="">Стандартный предел — до 3 000 токенов</option>
           </select></label>}
         </div>)}
+      {(firstLimit === 128000 || secondLimit === 128000) && <p>Доступность выбранного предела зависит от модели; запрос может быть дороже.</p>}
       {(isDeepSeekFlash(firstModel) || isDeepSeekFlash(secondModel)) && <p>
         DeepSeek Flash использует часть лимита на рассуждения. Увеличение предела до 16 000 может повысить стоимость: провайдер тарифицирует использованные входные и выходные токены, включая рассуждения. Сервис проверит выбранный предел по доступным данным модели до запуска; завершение ответа не гарантировано. Для повтора ранее отправленного запроса сохраните его прежний предел.
       </p>}

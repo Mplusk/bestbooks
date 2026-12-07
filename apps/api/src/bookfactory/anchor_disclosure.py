@@ -129,7 +129,7 @@ def preflight_new_disclosure(snapshot):
     fallback for GigaChat and DeepSeek; for OpenAI it is a conservative screen,
     not a substitute for its exact remote token count.
     """
-    from .capabilities import generation_limits
+    from .capabilities import explicit_context_limit, generation_limits
     from .anchor_disclosure_worker import (
         DisclosureReview, INSTRUCTION, V3_CONTRACT_SHA256,
         DisclosureReviewV4, INSTRUCTION_V4, V4_CONTRACT_SHA256,
@@ -145,7 +145,7 @@ def preflight_new_disclosure(snapshot):
         raise HTTPException(409, "Версия проверки не поддерживается")
     material = instruction + encoded(snapshot["payload"]) + json.dumps(schema, ensure_ascii=False)
     for binding in snapshot["bindings"]:
-        cap, output = generation_limits(binding, 64000, 3000)
+        cap, output = generation_limits(binding, explicit_context_limit(binding), 3000)
         requested = binding.get("output_limit")
         if requested is not None and output < requested:
             raise HTTPException(409, {"code": "disclosure_preflight_not_started",

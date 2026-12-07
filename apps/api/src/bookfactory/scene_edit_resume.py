@@ -46,6 +46,9 @@ def valid_boundary(db, run, *, active_fence=None, reconstruct=False):
             scene_stage_evidence.SceneStageEvidence.kind=='start')).all()
         attempts=[row for row in starts if isinstance(row.data,dict)
                   and row.data.get('stage_index')==run.stage]
+        from . import scene_quote_retry
+        if sequence[run.stage] in scene_quote_retry.ROLES:
+            return scene_quote_retry.authorized_attempts(db,run,active_fence,require_current_start=True)
         return (not attempts if active_fence is None else
                 type(active_fence) is int and len(attempts)==1 and attempts[0].fence==active_fence)
     except (ValueError,TypeError,KeyError,AttributeError):
@@ -96,7 +99,10 @@ def _valid_second_resume(db,run,stages,*,reconstruct=True):
         attempts=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
             scene_stage_evidence.SceneStageEvidence.run_id==run.id,
             scene_stage_evidence.SceneStageEvidence.kind=='start')).all()
-        if any(not isinstance(row.data,dict) or row.data.get('stage_index')==run.stage for row in attempts): return False
+        from . import scene_quote_retry
+        if run.stage in {22,23}:
+            if not scene_quote_retry.authorized_attempts(db,run): return False
+        elif any(not isinstance(row.data,dict) or row.data.get('stage_index')==run.stage for row in attempts): return False
         if run.stage==18 and db.scalar(select(scene_pipeline_preflight.SceneLocalCheckpoint.id).where(
             scene_pipeline_preflight.SceneLocalCheckpoint.run_id==run.id,
             scene_pipeline_preflight.SceneLocalCheckpoint.stage_index==run.stage)) is not None: return False

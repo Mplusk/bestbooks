@@ -116,9 +116,9 @@ def review_disclosure(api, connection, binding, payload_text, payload_sha256, *,
     else:
         raise ProviderError("route_changed")
     schema = strict_schema(review_model)
-    from .capabilities import generation_limits
+    from .capabilities import explicit_context_limit, generation_limits
 
-    cap, output = generation_limits(binding, 64000, 3000)
+    cap, output = generation_limits(binding, explicit_context_limit(binding), 3000)
     material = instruction + payload_text + json.dumps(schema, ensure_ascii=False)
     try:
         count = api.count_tokens(binding["model"], material)

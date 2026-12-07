@@ -185,7 +185,7 @@
           "output_limit": {
             "anyOf": [
               {
-                "maximum": 64000.0,
+                "maximum": 128000.0,
                 "minimum": 16.0,
                 "type": "integer"
               },
@@ -497,7 +497,7 @@
           "output_limit": {
             "anyOf": [
               {
-                "maximum": 64000.0,
+                "maximum": 128000.0,
                 "minimum": 16.0,
                 "type": "integer"
               },
@@ -1346,7 +1346,7 @@
             "type": "string"
           },
           "output_limit": {
-            "maximum": 64000.0,
+            "maximum": 128000.0,
             "minimum": 16.0,
             "title": "Output Limit",
             "type": "integer"
@@ -2031,7 +2031,7 @@
           },
           "context_tokens": {
             "default": 64000,
-            "maximum": 64000.0,
+            "maximum": 128000.0,
             "minimum": 1024.0,
             "title": "Context Tokens",
             "type": "integer"
@@ -2052,14 +2052,14 @@
           },
           "review_output": {
             "default": 8000,
-            "maximum": 16000.0,
+            "maximum": 128000.0,
             "minimum": 128.0,
             "title": "Review Output",
             "type": "integer"
           },
           "writer_output": {
             "default": 16000,
-            "maximum": 16000.0,
+            "maximum": 128000.0,
             "minimum": 128.0,
             "title": "Writer Output",
             "type": "integer"
@@ -3876,7 +3876,7 @@
           "output_limit": {
             "anyOf": [
               {
-                "maximum": 64000.0,
+                "maximum": 128000.0,
                 "minimum": 16.0,
                 "type": "integer"
               },

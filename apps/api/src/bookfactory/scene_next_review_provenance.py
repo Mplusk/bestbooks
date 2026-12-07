@@ -67,11 +67,8 @@ def valid(db,run,*,active_fence=None,provisional_scope=False,allow_result=False,
         if len(reports)!=len(ids): return False
         portable_second_review.verify(continuity,stages,before['revision'],x['extractor'],before['original'],before['prior'],
                                       {report.id:report for report in reports})
-        starts=[row for row in rows if row.kind=='start' and isinstance(row.data,dict)
-                and row.data.get('stage_index')==run.stage]
-        if active_fence is None:
-            if starts: return False
-        elif len(starts)>1 or starts and starts[0].fence!=active_fence: return False
+        from . import scene_quote_retry
+        if not scene_quote_retry.authorized_attempts(db,run,active_fence): return False
         return {'previous':evidence,'stages':stages} if return_proof else True
     except (HTTPException,ValueError,TypeError,KeyError,AttributeError,IndexError):
         return False

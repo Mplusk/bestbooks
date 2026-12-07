@@ -1573,6 +1573,7 @@ def export_archive(
                         raise ValueError('История вызова принадлежит другому проекту')
                     writer_bundle=extractor_bundle=continuity_bundle=style_bundle=quality_bundle=editor_bundle=edit_bundle=None
                     specialist_bundles=[]
+                    run_bundles=[]
                     for fence in sorted({row.fence for row in run_evidence}):
                         group=[row for row in run_evidence if row.fence==fence]
                         transitions=[row for row in group if row.kind=='transition']
@@ -1662,8 +1663,9 @@ def export_archive(
                                 specialist_bundles.append(bundle)
                             elif role=='quality' and all(x is not None for x in (style_bundle,continuity_bundle,extractor_bundle,edit_bundle,editor_bundle)):
                                 bundle=capture_quality_after_edit(group,portable_intent,stage_revision,style_bundle,continuity_bundle,extractor_bundle,edit_bundle,editor_bundle,initial_revision,accepted_revision)
-                                if quality_bundle is not None: raise ValueError('Повторная история литературной оценки')
-                                quality_bundle=bundle
+                                if any(row.kind=='quality_result' for row in group):
+                                    if quality_bundle is not None: raise ValueError('Повторная история литературной оценки')
+                                    quality_bundle=bundle
                             elif role=='quality_verifier' and all(x is not None for x in (quality_bundle,style_bundle,continuity_bundle,extractor_bundle,edit_bundle,editor_bundle)):
                                 bundle=capture_quality_verifier_after_edit(group,portable_intent,stage_revision,quality_bundle,style_bundle,continuity_bundle,extractor_bundle,edit_bundle,editor_bundle,initial_revision,accepted_revision)
                             elif role=='quality' and all(x is not None for x in (style_bundle,continuity_bundle,extractor_bundle,writer_bundle)):
@@ -1671,8 +1673,9 @@ def export_archive(
                                 if run.routing.get('scene_branch_pipeline') and run.routing.get('specialists'):
                                     verify_specialists_before_quality(bundle,specialist_bundles,portable_intent,stage_revision,
                                         style_bundle,continuity_bundle,extractor_bundle,writer_bundle,initial_revision,accepted_revision)
-                                if quality_bundle is not None: raise ValueError('Повторная история литературной оценки')
-                                quality_bundle=bundle
+                                if any(row.kind=='quality_result' for row in group):
+                                    if quality_bundle is not None: raise ValueError('Повторная история литературной оценки')
+                                    quality_bundle=bundle
                             elif role=='quality_verifier' and all(x is not None for x in (quality_bundle,style_bundle,continuity_bundle,extractor_bundle,writer_bundle)):
                                 bundle=capture_quality_verifier_after_writer(group,portable_intent,stage_revision,quality_bundle,style_bundle,continuity_bundle,extractor_bundle,writer_bundle,initial_revision,accepted_revision)
                                 if run.routing.get('scene_branch_pipeline') and run.routing.get('specialists'):
@@ -1695,8 +1698,11 @@ def export_archive(
                         source_fence_history=archive_snapshot(db,bundle)
                         if source_fence_history is not None:
                             bundle['source_fence_history']=source_fence_history
+                        run_bundles.append(bundle)
                         history.append({'id':bundle['id'],'kind':'scene_stage_evidence',
                                         'data':{'archived_scene_stage_evidence':bundle}})
+                    from .portable_quote_retry import verify_chains
+                    verify_chains(run_bundles)
                     for step in run.steps:
                         if isinstance(step,dict) and step.get('role') == PREFLIGHT_ROLE:
                             linked=[link for link in links if link.run_id==run.id]
@@ -2863,6 +2869,16 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
     scene_stage_ids=set()
     scene_stage_attempts=set()
     style_confirmation_entry_ids=set()
+    from .portable_quote_retry import verify_chains
+    portable_runs = {}
+    for historical in data.history:
+        if historical.kind != 'scene_stage_evidence' or not isinstance(historical.data, dict):
+            continue
+        bundle = historical.data.get('archived_scene_stage_evidence')
+        if isinstance(bundle, dict):
+            portable_runs.setdefault(bundle.get('run_id'), []).append(bundle)
+    for bundles in portable_runs.values():
+        verify_chains(bundles)
     for history in data.history:
         if history.kind not in allowed_history or set(history.data) - allowed_history[history.kind]:
             raise ValueError("Некорректная историческая запись")
@@ -3326,6 +3342,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                         return False
                     if ((decisions or any(entry.get('kind')=='quality_result' for entry in entries))
                         and any(owns_initial_final(parent) for parent in parents)
+                        and not any(entry.get('kind')=='quote_reject' for entry in entries)
                         and not any(entry.get('kind')=='final_result' for entry in entries)):
                         raise ValueError('Не найден результат итоговой проверки запуска')
             else:
@@ -3434,6 +3451,8 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                                     qualities=[h.data.get('archived_scene_stage_evidence') for h in data.history
                                         if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
                                         and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']
+                                        and any(isinstance(e,dict) and e.get('kind')=='quality_result'
+                                                for e in h.data['archived_scene_stage_evidence'].get('entries',[]))
                                         and any(isinstance(e,dict) and e.get('kind')=='start' and isinstance(e.get('data'),dict)
                                                 and e['data'].get('role')=='quality' and e['data'].get('source')==source
                                                 for e in h.data['archived_scene_stage_evidence'].get('entries',[]))]
@@ -3456,6 +3475,8 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                                 if len(writer_styles)!=1: raise ValueError('Не найдена проверка стиля перед литературной оценкой')
                                 if start.get('role')=='quality_verifier':
                                     qualities=stage_groups('quality')
+                                    qualities=[q for q in qualities if any(isinstance(e,dict) and e.get('kind')=='quality_result'
+                                               for e in q.get('entries',[]))]
                                     if len(qualities)!=1: raise ValueError('Не найдена первичная литературная оценка')
                                     verify_quality_verifier_after_writer(bundle,intents[0],revision,qualities[0],writer_styles[0],continuity[0],extractors[0],predecessors[0],original_revision,accepted_revision)
                                 else:
@@ -3491,7 +3512,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                            and step.get('target_revision_id')==revision.id]
                     if (len(results)>1 or (results and (len(steps)!=1 or any(
                         steps[0].get(key)!=results[0].get(key) for key in ('role','status','target_revision_id'))))
-                        or (steps and not results)):
+                        or (steps and not results and not any(entry.get('kind')=='quote_reject' for entry in entries))):
                         raise ValueError('Не найден сохранённый результат литературной оценки')
                     # The same run can have an independent review both before
                     # and after editing. Only the verifier immediately before
@@ -3506,6 +3527,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                                 return True
                         return False
                     if (start.get('role')=='quality_verifier' and any(owns_final(parent) for parent in parents)
+                        and not any(entry.get('kind')=='quote_reject' for entry in entries)
                         and not any(entry.get('kind')=='final_result' for entry in entries)):
                         raise ValueError('Не найден результат итоговой проверки запуска')
             from .lqe_specialists import ROLES as SPECIALIST_ROLES

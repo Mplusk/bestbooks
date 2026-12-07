@@ -69,3 +69,26 @@ it('recovers the exact sent key after eligibility disappears without starting an
   expect(posts).toHaveLength(2); expect(posts[0]).toEqual(posts[1]);
   expect(screen.queryByRole('button', {name:'Продолжить только вторую проверку'})).toBeNull();
 });
+
+
+it('freezes an explicit 128000 limit for retry and retains a legacy 16000 request', async () => {
+  vi.mocked(api).mockImplementation(async (_path, init) => {
+    if (!init) return {id:'next',status:'running',phase:'second',error:null};
+    if (vi.mocked(api).mock.calls.filter(c => c[1]?.method === 'POST').length === 1) throw new Error('Сеть недоступна');
+    return {id:'next',status:'queued',phase:'second',error:null};
+  });
+  const view = show(true);
+  fireEvent.change(screen.getByLabelText('Кто продолжает проверку'), {target:{value:'owner'}});
+  fireEvent.change(screen.getByLabelText('Лимит ответа второй модели, токенов'), {target:{value:'128000'}});
+  fireEvent.click(screen.getByRole('button', {name:'Продолжить только вторую проверку'}));
+  await screen.findByText('Сеть недоступна');
+  expect((screen.getByLabelText('Лимит ответа второй модели, токенов') as HTMLInputElement).disabled).toBe(true);
+  view.unmount();
+  show(false);
+  fireEvent.change(screen.getByLabelText('Кто продолжает проверку'), {target:{value:'owner'}});
+  fireEvent.click(screen.getByRole('button', {name:'Найти отправленное продолжение'}));
+  await screen.findByText(/Продолжение: Выполняется/);
+  const posts = vi.mocked(api).mock.calls.filter(c => c[1]?.method === 'POST');
+  expect(posts).toHaveLength(2); expect(posts[0]).toEqual(posts[1]);
+  expect(JSON.parse(String(posts[0][1]?.body)).output_limit).toBe(128000);
+});

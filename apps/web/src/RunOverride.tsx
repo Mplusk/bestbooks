@@ -52,7 +52,7 @@ export function RunOverride({
     setFamily(f);
     setOutputLimit(rawLimit);
     const limit = rawLimit === '' ? null : Number(rawLimit);
-    const valid = limit === null || (Number.isInteger(limit) && limit >= 16 && limit <= 64000);
+    const valid = limit === null || (Number.isInteger(limit) && limit >= 16 && limit <= 128000);
     onChange(
       r && c && m && valid
         ? { [r]: { connection_id: c, model: m, family: f || null, ...(limit === null ? {} : { output_limit: limit }) } }
@@ -132,7 +132,7 @@ export function RunOverride({
           </label>
           <label>
             Лимит ответа для запуска, токенов
-            <input type="number" min={16} max={64000} step={1} value={outputLimit} disabled={!model}
+            <input type="number" min={16} max={128000} step={1} value={outputLimit} disabled={!model}
               placeholder="По умолчанию"
               onChange={(e) => update(role, connection, model, family, e.target.value)} />
           </label>

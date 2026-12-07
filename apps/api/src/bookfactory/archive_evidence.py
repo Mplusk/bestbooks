@@ -177,7 +177,7 @@ def check_routing(routing):
                 or any(not isinstance(reason, str) for reason in target.get("reasons", []))):
                 raise ValueError("Неизвестные поля назначения модели")
             if ("reasoning_effort" in target and target["reasoning_effort"] != "high"
-                or "extraction_output_default" in target and target["extraction_output_default"] != 64000):
+                or "extraction_output_default" in target and target["extraction_output_default"] not in (64000, 128000)):
                 raise ValueError("Неизвестная политика извлечения")
 
 

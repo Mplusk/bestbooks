@@ -197,12 +197,12 @@ export function EditorialSettings() {
               </p>
               {(
                 [
-                  ['context_tokens', 'Контекст, токенов', 1024, 64000],
+                  ['context_tokens', 'Контекст, токенов', 1024, 128000],
                   ['max_scenes', 'Сцен в кампании', 1, 20],
                   ['call_concurrency', 'Одновременных запросов', 1, 2],
                   ['network_attempts', 'Сетевых попыток', 1, 3],
-                  ['writer_output', 'Токенов ответа писателя', 128, 16000],
-                  ['review_output', 'Токенов ответа проверяющего', 128, 16000],
+                  ['writer_output', 'Токенов ответа писателя', 128, 128000],
+                  ['review_output', 'Токенов ответа проверяющего', 128, 128000],
                 ] as const
               ).map(([key, label, min, max]) => (
                 <label key={key}>

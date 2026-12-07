@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, json } from './api';
 
 type Actor = 'owner' | 'delegated_codex';
-type Saved = { key: string; operator: Actor; taskId?: string };
+type Saved = { key: string; operator: Actor; outputLimit?: number; taskId?: string };
 type Continued = { id: string; status: string; phase: string; error: string | null };
 const status: Record<string, string> = {queued:'Ожидает запуска', running:'Выполняется', succeeded:'Проверка завершена',
   paused_stale:'Данные изменились', paused_review:'Нужен разбор', paused_provider:'Ответ модели не завершён',
@@ -13,7 +13,8 @@ function read(key: string): Saved | null {
   try { const raw = localStorage.getItem(key); if (raw === null) return null;
     const data: unknown = JSON.parse(raw);
     if (data && typeof data === 'object' && 'key' in data && typeof data.key === 'string' &&
-      'operator' in data && (data.operator === 'owner' || data.operator === 'delegated_codex')) return data as Saved;
+      'operator' in data && (data.operator === 'owner' || data.operator === 'delegated_codex') &&
+      (!('outputLimit' in data) || (typeof data.outputLimit === 'number' && Number.isInteger(data.outputLimit) && data.outputLimit >= 16 && data.outputLimit <= 128000))) return data as Saved;
   } catch { /* Corrupt or inaccessible storage must not create another request. */ }
   return {key: '', operator: 'owner'};
 }
@@ -26,6 +27,8 @@ export function AnchorContinuation({ project, scene, sourceId, allowed }: {
   const storage = `bookfactory:anchor-continuation:${project}:${scene}:${sourceId}`;
   const [saved, setSaved] = useState<Saved | null>(() => read(storage));
   const [actor, setActor] = useState<'' | Actor>('');
+  const [outputLimit, setOutputLimit] = useState('16000');
+  const validLimit = Number.isInteger(Number(outputLimit)) && Number(outputLimit) >= 16 && Number(outputLimit) <= 128000;
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const [error, setError] = useState('');
@@ -38,15 +41,15 @@ export function AnchorContinuation({ project, scene, sourceId, allowed }: {
   // means the server has already made continuation_allowed false.
   const recovering = !!saved?.key && !saved.taskId;
   async function submit() {
-    if ((!allowed && !recovering) || !actor || busy || pending.current || saved?.taskId) return;
+    if ((!allowed && !recovering) || !actor || !validLimit || busy || pending.current || saved?.taskId) return;
     pending.current = true; setBusy(true); setError('');
     try {
       let existing = saved;
       if (existing && (!existing.key || existing.operator !== actor))
         throw new Error('Возможен ранее отправленный запрос. Выберите того же оператора и повторите с прежним ключом.');
-      if (!existing) { existing = {key: crypto.randomUUID(), operator: actor}; localStorage.setItem(storage, JSON.stringify(existing)); setSaved(existing); }
+      if (!existing) { existing = {key: crypto.randomUUID(), operator: actor, outputLimit: Number(outputLimit)}; localStorage.setItem(storage, JSON.stringify(existing)); setSaved(existing); }
       const task = await api<Continued>(`${path}/${encodeURIComponent(sourceId)}/continue`, {
-        ...json({operator: actor, output_limit: 16000}), headers: {'Idempotency-Key': existing.key},
+        ...json({operator: actor, output_limit: existing.outputLimit ?? 16000}), headers: {'Idempotency-Key': existing.key},
       });
       const next = {...existing, taskId: task.id}; localStorage.setItem(storage, JSON.stringify(next)); setSaved(next);
       void queryClient.invalidateQueries({queryKey: ['anchor-disclosure-preview', project, scene]});
@@ -54,13 +57,14 @@ export function AnchorContinuation({ project, scene, sourceId, allowed }: {
     finally { pending.current = false; setBusy(false); }
   }
   return <section aria-label="Продолжение второй проверки">
-    <p>Первый подтверждённый результат сохранится и не будет оплачен повторно. Вторая модель получит тот же текст и выбранные данные с лимитом ответа 16 000 токенов; новый запрос может быть платным. Разрешено одно явное продолжение.</p>
+    <p>Первый подтверждённый результат сохранится и не будет оплачен повторно. Вторая модель получит тот же текст и выбранные данные с указанным лимитом ответа; новый запрос может быть платным. Разрешено одно явное продолжение.</p>
     {!saved?.taskId && (allowed || recovering) && <>
       <label>Кто продолжает проверку<select value={actor} onChange={e => setActor(e.target.value as '' | Actor)}>
         <option value="">Выберите явно</option><option value="owner">Владелец лично</option>
         <option value="delegated_codex">Codex по поручению владельца</option>
       </select></label>
-      <button type="button" className="button" disabled={!actor || busy} onClick={() => void submit()}>
+      <label>Лимит ответа второй модели, токенов<input type="number" min={16} max={128000} step={1} value={saved ? (saved.outputLimit ?? 16000) : outputLimit} disabled={!!saved} onChange={e => setOutputLimit(e.target.value)} /></label>
+      <button type="button" className="button" disabled={!actor || !validLimit || busy} onClick={() => void submit()}>
         {busy ? 'Отправляем…' : !allowed && recovering ? 'Найти отправленное продолжение' : 'Продолжить только вторую проверку'}
       </button>
     </>}

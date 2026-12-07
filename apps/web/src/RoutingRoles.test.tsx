@@ -29,18 +29,18 @@ it('validates, sets and clears independent primary and fallback output limits', 
   );
   const [primary, reserve] = screen.getAllByLabelText(/Лимит ответа/);
   const save = screen.getByText('Сохранить назначения');
-  fireEvent.change(reserve, { target: { value: '64001' } });
+  fireEvent.change(reserve, { target: { value: '128001' } });
   fireEvent.click(save);
   expect(screen.getByRole('alert').textContent).toContain('целое число');
   expect(saved).not.toHaveBeenCalled();
-  fireEvent.change(primary, { target: { value: '32000' } });
+  fireEvent.change(primary, { target: { value: '128000' } });
   fireEvent.change(reserve, { target: { value: '' } });
   fireEvent.click(save);
   await waitFor(() => expect(saved).toHaveBeenCalledOnce());
   const options = request.mock.calls.find(([path]) => path === '/routing')?.[1];
   expect(JSON.parse(String(options?.body)).bindings.extractor).toEqual({
     ...target,
-    output_limit: 32000,
+    output_limit: 128000,
     fallbacks: [{ ...fallback, output_limit: null }],
   });
 });

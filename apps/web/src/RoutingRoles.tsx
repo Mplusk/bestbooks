@@ -260,7 +260,7 @@ function RoleEditor({
             <input
               type="number"
               min={16}
-              max={64000}
+              max={128000}
               step={1}
               placeholder="Общий лимит"
               value={binding.output_limit ?? ''}
@@ -478,8 +478,8 @@ function RoleEditor({
             for (const b of Object.values(valid)) {
               for (const target of [b, ...(b.fallbacks ?? [])]) {
                 const limit = target.output_limit;
-                if (limit != null && (!Number.isInteger(limit) || limit < 16 || limit > 64000))
-                  throw new Error('Укажите целое число токенов от 16 до 64 000 или оставьте поле пустым.');
+                if (limit != null && (!Number.isInteger(limit) || limit < 16 || limit > 128000))
+                  throw new Error('Укажите целое число токенов от 16 до 128 000 или оставьте поле пустым.');
               }
               if (b.fallbacks?.some((f) => !f.connection_id || !f.model || !f.reasons.length))
                 throw new Error('Для каждой резервной модели выберите подключение, модель и причину.');

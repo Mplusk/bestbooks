@@ -180,11 +180,13 @@ jobs:
           - editor
           - editor-postedit
           - editor-second-cycle
+          - editor-second-cycle-final
           - editor-second-resume
           - editor-second-resume-final
           - editor-second-resume-early
           - editor-second-resume-rechecks
           - editor-early-archive
+          - editor-literary-retry
           - editor-archive
     services:
       postgres:

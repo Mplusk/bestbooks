@@ -11,7 +11,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import literature, providers
 from .anchor_disclosure import DisclosureTask, digest, freeze_bindings, public, verified_result
-from .capabilities import generation_limits
+from .capabilities import explicit_context_limit, generation_limits
 from .db import Base, get_db
 
 router = APIRouter(tags=["Сверка временных привязок"])
@@ -35,7 +35,7 @@ class Continuation(Base):
 
 class ContinueRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    output_limit: int = Field(strict=True, ge=16, le=64000)
+    output_limit: int = Field(strict=True, ge=16, le=128000)
     operator: Literal["owner", "delegated_codex"]
 
 
@@ -76,11 +76,11 @@ def continuation_allowed(db, source, output_limit=16000):
         binding = freeze_bindings(db, requested)
         original = source.snapshot["bindings"]
         old_second, new_second = dict(original[1]), dict(binding[1])
-        old_limit = generation_limits(old_second, 64000, 3000)[1]
+        old_limit = generation_limits(old_second, explicit_context_limit(old_second), 3000)[1]
         old_second.pop("output_limit", None)
         new_second.pop("output_limit", None)
         return bool(binding[0] == original[0] and old_second == new_second and output_limit > old_limit
-                    and generation_limits(binding[1], 64000, 3000)[1] == output_limit)
+                    and generation_limits(binding[1], explicit_context_limit(binding[1]), 3000)[1] == output_limit)
     except (HTTPException, AttributeError, KeyError, TypeError, ValueError, IndexError):
         return False
 
@@ -189,10 +189,10 @@ def continue_second(project_id: str, scene_id: str, task_id: str, body: Continue
     if binding[0] != snap["bindings"][0]:
         raise HTTPException(409, "Первая модель изменилась")
     old_second, new_second = dict(snap["bindings"][1]), dict(binding[1])
-    old_limit = generation_limits(old_second, 64000, 3000)[1]
+    old_limit = generation_limits(old_second, explicit_context_limit(old_second), 3000)[1]
     old_second.pop("output_limit", None)
     new_second.pop("output_limit", None)
-    if (old_second != new_second or generation_limits(binding[1], 64000, 3000)[1] != body.output_limit
+    if (old_second != new_second or generation_limits(binding[1], explicit_context_limit(binding[1]), 3000)[1] != body.output_limit
         or body.output_limit <= old_limit):
         raise HTTPException(409, "Вторая модель изменилась или новый лимит недоступен")
     link_id, child_id = literature.uid(), literature.uid()

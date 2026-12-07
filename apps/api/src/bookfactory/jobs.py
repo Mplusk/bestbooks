@@ -137,7 +137,7 @@ from sqlalchemy import (
     text as sql_text,
     update,
 )
-from sqlalchemy.orm import Mapped, Session, mapped_column
+from sqlalchemy.orm import Mapped, Session, mapped_column, object_session
 
 from . import literature, semantic, lqe_edits, lqe_regression, lqe_quality, stage_checkpoints
 from . import scene_pipeline_intent, scene_stage_evidence
@@ -1017,10 +1017,13 @@ def show(r, full=False):
         else None,
     )
     if full:
+        from .scene_quote_retry import visible_steps
         from .usage_metrics import summarize
+        session = object_session(r)
+        steps = visible_steps(session, r) if session is not None else r.steps
         result.update(
-            preview=r.preview, steps=r.steps, routing_snapshot=r.routing, source_manifest=r.source,
-            usage_summary=summarize(r.steps),
+            preview=r.preview, steps=steps, routing_snapshot=r.routing, source_manifest=r.source,
+            usage_summary=summarize(steps),
         )
     return result
 
@@ -1536,7 +1539,7 @@ def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origi
                 # This policy travels with the frozen route and applies only to
                 # new structured extractor requests, including matched fallbacks.
                 selected["reasoning_effort"] = "high"
-                selected["extraction_output_default"] = 64000
+                selected["extraction_output_default"] = 128000
             elif (role == "style_reviewer" and c.provider == "ollama"
                   and selected["model"].casefold().partition(":")[0] == "glm-5.3"):
                 selected["reasoning_effort"] = "high"
@@ -2797,6 +2800,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
             raise ProviderError('style_confirmation_contract_invalid')
         sys_prompt=STYLE_CONFIRMATION_PROMPT
         payload=request_payload(source)
+    if role in {"quality", "quality_verifier"} and configuration.get("literary_quote_retry") is True:
+        sys_prompt += "\n" + lqe_quality.QUOTE_RETRY
     from .capabilities import generation_limits
 
     cap, limit = generation_limits(
@@ -3802,13 +3807,26 @@ def execute(id):
                 r.status, r.error = "paused_provider", "Источник или модель недоступны"
             log(db, r)
             return
+        from . import scene_quote_retry
+        guarded_quote_retry = scene_quote_retry.supports(r, role)
+        quote_rejection = None
+        if guarded_quote_retry:
+            try:
+                quote_rejection = scene_quote_retry.prior_rejection(db, r, role, binding)
+            except (ValueError, TypeError, KeyError, AttributeError):
+                r.status, r.error, r.lease = "paused_review", "Не подтверждены доказательства повторной оценки", 0
+                log(db, r)
+                return
         r.status, r.fence, r.lease = "running", r.fence + 1, now() + 90
         fence = r.fence
         r.preview = None
         if (scene_stage_evidence.ENABLED and role in scene_stage_evidence.ROLES
             and r.routing.get('scene_pipeline') == scene_pipeline_intent.METHOD):
             try:
-                scene_stage_evidence.start_attempt(db,r,fence,role,binding)
+                with db.begin_nested():
+                    scene_stage_evidence.start_attempt(db,r,fence,role,binding)
+                    if quote_rejection is not None:
+                        scene_quote_retry.mark_retry(db, r, fence, quote_rejection)
             except (ValueError,TypeError,KeyError,AttributeError,IndexError):
                 r.status,r.error,r.lease='paused_stale','Не подтверждён запуск этапа',0
                 log(db,r)
@@ -3908,6 +3926,7 @@ def execute(id):
                          "voice_reference_origin": voice_reference_origin,
                          "approved_previous_voice": (r.routing.get("review_voice_context") or r.routing.get("writer_context") or {}).get("approved_voice_examples"),
                          "specialists": r.routing.get("specialists"),
+                         "literary_quote_retry": quote_rejection is not None,
                          "extraction_span_method": r.routing.get("extraction_span_method"),
                          "fact_state_review_method": r.routing.get("fact_state_review_method")},
                         preview.add,
@@ -4502,7 +4521,7 @@ def execute(id):
                                             raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
                             except ValueError as exc:
                                 invalid = isinstance(exc, lqe_quality.InvalidQuote)
-                                retry = invalid and not any(
+                                retry = invalid and not guarded_quote_retry and not any(
                                     s.get("stage_index") == r.stage and s.get("status") == "invalid_quote"
                                     for s in r.steps
                                 )
@@ -4511,6 +4530,21 @@ def execute(id):
                                     "Проверяющий не объяснил замечание или не указал действие либо недостающие данные"
                                     if isinstance(exc, lqe_quality.IncompleteFinding) else
                                     "Неполная проверка критериев или замечаний")
+                                if invalid and guarded_quote_retry:
+                                    try:
+                                        with db.begin_nested():
+                                            scene_quote_retry.record_rejection(db, r, fence, record)
+                                    except (ValueError, TypeError, KeyError, AttributeError):
+                                        r.status, r.error, r.lease = "paused_review", "Не удалось сохранить доказательства неверной цитаты", 0
+                                        r.steps = [*r.steps[:-1], dict(record)]
+                                        log(db, r)
+                                        return
+                                    r.steps = r.steps[:-1]
+                                    retry = quote_rejection is None
+                                    r.status = ("paused_user" if pending == "pause_requested" else "queued") if retry else "paused_review"
+                                    r.error, r.lease, r.due = (None if retry else record["reason"]), 0, 0
+                                    log(db, r)
+                                    return
                                 if retry:
                                     record["retry_instruction"] = lqe_quality.QUOTE_RETRY
                                 r.steps = [*r.steps[:-1], dict(record)]

@@ -60,11 +60,11 @@ INSTRUCTION = (
 
 
 def review_book(api, binding, manifest, input_limit, output_limit, primary_report=None):
-    from .capabilities import generation_limits
+    from .capabilities import explicit_context_limit, generation_limits
     input_cap, output_cap = generation_limits(
         {**binding, "input_limit": binding.get("input_limit") or input_limit,
          "catalog_output_limit": binding.get("catalog_output_limit") or output_limit},
-        64000, 8000, unknown_output=8000, structured=True,
+        explicit_context_limit(binding), 8000, unknown_output=8000, structured=True,
     )
     meta = {k: v for k, v in manifest.items() if k not in {"scenes", "previous_releases", "assertion_time_anchors", "accepted_intentions"}}
     instruction = INSTRUCTION

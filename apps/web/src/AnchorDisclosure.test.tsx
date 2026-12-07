@@ -297,3 +297,15 @@ it('refreshes the scene preview after the new task finishes and keeps its result
   expect(vi.mocked(api).mock.calls.filter(c => c[1]?.method === 'POST')).toHaveLength(1);
   expect(vi.mocked(api).mock.calls.filter(c => !c[1] && c[0] === '/projects/p/scenes/s/anchor-disclosures').length).toBeGreaterThan(1);
 });
+
+
+it('allows an explicitly chosen 128000 budget for a reviewer', async () => {
+  vi.mocked(api).mockImplementation(async (path, init) => init?.method === 'POST' || path.endsWith('/task') ? task : preview);
+  show(); await chooseAnchor(); ready();
+  fireEvent.change(screen.getByLabelText('Лимит ответа — вторая модель'), {target:{value:'128000'}});
+  expect(screen.getByText(/запрос может быть дороже/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', {name:'Отправить выбранный факт на сверку'}));
+  await waitFor(() => expect(vi.mocked(api).mock.calls.filter(c => c[1]?.method === 'POST')).toHaveLength(1));
+  const post = vi.mocked(api).mock.calls.find(c => c[1]?.method === 'POST');
+  expect(JSON.parse(String(post?.[1]?.body)).reviewers[1].output_limit).toBe(128000);
+});
