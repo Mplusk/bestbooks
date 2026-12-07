@@ -57,7 +57,8 @@ def _review_checkpoint_scope(run, fence, role, binding, deferred_raw=None):
         callbacks = (lambda payload,prompt,schema: scene_stage_evidence.prepare(run.id,fence,role,binding,payload,prompt,schema),
                      lambda payload,prompt,schema: scene_stage_evidence.dispatch(run.id,fence,payload,prompt,schema))
         def capture_raw(raw):
-            if role in {'extractor','continuity_reviewer'} and run.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1':
+            if (role in {'extractor','continuity_reviewer'} and run.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'
+                or role=='writer' and run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'):
                 from .semantic_raw_receipt import MAX_RAW_RESPONSE_BYTES
                 if (deferred_raw is None or deferred_raw or not isinstance(raw,dict)
                     or not isinstance(raw.get('raw_response'),str)
@@ -3636,6 +3637,7 @@ def execute(id):
         r = locked(db, id)
         if r.fence != fence or r.status not in {"running", "pause_requested", "cancel_requested"}:
             return
+        branch_writer_guard=None
         if error is not None:
             from . import specialist_source_guard
             if specialist_source_guard.required(r.routing,role):
@@ -3647,6 +3649,19 @@ def execute(id):
                     r.status,r.error,r.lease='unknown_remote_outcome','unknown_remote_outcome',0
                     log(db,r)
                     return
+        if (error is None and role=='writer' and isinstance(r.routing,dict)
+            and r.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'):
+            from . import specialist_source_guard
+            branch_writer_guard=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
+                specialist_source_guard.SpecialistSourceFence.run_id==r.id,
+                specialist_source_guard.SpecialistSourceFence.fence==fence).with_for_update(skip_locked=True))
+            if not branch_writer_guard or not specialist_source_guard.lock(db,r.project_id,completing_fence_id=branch_writer_guard.id):
+                return
+            if r.status=='cancel_requested':
+                branch_writer_guard.status='unknown_remote_outcome'
+                r.status,r.error,r.lease='unknown_remote_outcome','unknown_remote_outcome',0
+                log(db,r)
+                return
         if batch_call_context is not None:
             from . import batch_disclosure, batch_source_guard
             if not batch_source_guard.lock(db,r.project_id):
@@ -3785,7 +3800,8 @@ def execute(id):
                 from .branches import Branch, BranchHead
                 scene = db.scalar(select(literature.Scene).where(literature.Scene.id==r.scene_id,
                     literature.Scene.project_id==r.project_id).with_for_update(skip_locked=True).execution_options(populate_existing=True))
-                branch = db.scalar(select(Branch).where(Branch.project_id==r.project_id,Branch.is_main.is_(True)))
+                branch = db.scalar(select(Branch).where(Branch.project_id==r.project_id,
+                    Branch.id==branch_id if branch_writer_guard is not None else Branch.is_main.is_(True)))
                 head = (db.scalar(select(BranchHead).where(BranchHead.branch_id==branch.id,BranchHead.scene_id==r.scene_id)
                         .with_for_update(skip_locked=True).execution_options(populate_existing=True)) if branch else None)
                 if scene is None or head is None:
@@ -3883,7 +3899,7 @@ def execute(id):
                 log(db,r)
                 return
         observed_model = True
-        if not error and private_reuse is None and not guarded_review:
+        if not error and private_reuse is None and not guarded_review and branch_writer_guard is None:
             from .capabilities import observe
 
             observed_model = observe(db, c.id, binding["model"], binding["family"], record.get("actual_model")) is not False
@@ -3910,11 +3926,14 @@ def execute(id):
         # A savepoint may flush this first record before the stage creates a
         # document or evidence. Keep it independent of the working dict so
         # SQLAlchemy detects subsequent JSON replacements.
-        if not guarded_review:
+        if not guarded_review and branch_writer_guard is None:
             r.steps = [*r.steps, dict(record)]
         if changed_model or not observed_model:
             if guarded_review:
                 guard.status='unknown_remote_outcome'
+            elif branch_writer_guard is not None:
+                branch_writer_guard.status='unknown_remote_outcome'
+            if guarded_review or branch_writer_guard is not None:
                 r.status,r.error,r.lease='unknown_remote_outcome','unknown_remote_outcome',0
                 log(db,r)
                 return
@@ -4144,12 +4163,22 @@ def execute(id):
                         previous_source = r.source
                         old_scene = db.get(literature.Scene, r.scene_id)
                         old_accepted = old_scene.accepted_revision_id if old_scene else None
+                        if branch_writer_guard is not None:
+                            from .branches import BranchHead
+                            old_head=db.get(BranchHead,(branch_id,r.scene_id))
+                            if not old_head: raise HTTPException(409,'CHECKPOINT_INTEGRITY')
+                            old_accepted=old_head.accepted_revision_id
                         if r.source["text"].strip():
                             raise HTTPException(409, "Existing prose requires review")
                         if any(
                             record["output"].count(span["quote"]) != 1
                             for span in r.source.get("protected", [])
                         ):
+                            if branch_writer_guard is not None:
+                                branch_writer_guard.status='unknown_remote_outcome'
+                                r.status,r.error,r.lease='unknown_remote_outcome','unknown_remote_outcome',0
+                                log(db,r)
+                                return
                             r.status, r.error, r.lease = (
                                 "paused_review",
                                 "Нарушена защита авторского фрагмента",
@@ -4157,6 +4186,22 @@ def execute(id):
                             )
                             log(db, r)
                             return
+                        if branch_writer_guard is not None:
+                            from . import scene_branch_contract, specialist_source_guard
+                            intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==r.id))
+                            plan=scene_stage_evidence._checked_row(db,r.id,fence,'plan')
+                            wire=scene_stage_evidence._checked_row(db,r.id,fence,'wire')
+                            if (len(deferred_raw)!=1 or not intent or current_run_source(db,r)!=r.source
+                                or not scene_branch_contract.current(db,r,intent.intent.get('branch_ancestry'))):
+                                raise HTTPException(409,'CHECKPOINT_INTEGRITY')
+                            specialist_source_guard.complete(db,plan,wire)
+                            scene_stage_evidence.receipt_in_transaction(db,r.id,fence,deferred_raw[0],wait=False)
+                            from .capabilities import observe
+                            if (not scene_stage_evidence.matching_actual_model(plan.data,deferred_raw[0])
+                                or observe(db,c.id,binding['model'],binding['family'],record.get('actual_model')) is False
+                                or not specialist_source_guard.current_binding(db,binding,'writer')):
+                                raise HTTPException(409,'CHECKPOINT_INTEGRITY')
+                            r.steps=[*r.steps,dict(record)]
                         record["result_revision_id"] = literature.save_ai_draft(
                             db,
                             r.project_id,
@@ -4438,6 +4483,9 @@ def execute(id):
             except HTTPException as exc:
                 if guarded_review:
                     guard.status='unknown_remote_outcome'
+                elif branch_writer_guard is not None:
+                    branch_writer_guard.status='unknown_remote_outcome'
+                if guarded_review or branch_writer_guard is not None:
                     r.status,r.error,r.lease='unknown_remote_outcome','unknown_remote_outcome',0
                     log(db,r)
                     return

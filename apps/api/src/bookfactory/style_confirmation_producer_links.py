@@ -14,7 +14,7 @@ def verify(entries,producers,run_id):
     expected_kind='style_candidate' if style.get('status')=='provisional' else 'review_result'
     reviews=[e for e in valid if e.get('kind')==expected_kind and e['data'].get('record')==style]
     transitions=[e for e in valid if e.get('kind')=='transition'
-                 and e['data'].get('method')=='scene-writer-transition-candidate-v1'
+                 and e['data'].get('method') in {'scene-writer-transition-candidate-v1','scene-branch-writer-transition-candidate-v1'}
                  and e['data'].get('after_revision_id')==writer.get('result_revision_id')]
     if len(matches)!=1 or len(reviews)!=1 or len(transitions)!=1:
         raise ValueError('Missing exact producer results')
