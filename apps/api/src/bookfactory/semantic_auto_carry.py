@@ -55,6 +55,18 @@ def guard_installed(db):
               AND t.tgenabled IN ('O','A') AND t.tgqual IS NULL''')).all()
         if (len(rows)!=1 or rows[0][0].strip()!=expected or rows[0][1]!=['search_path=pg_catalog']
             or rows[0][2] or rows[0][3]!=27 or bytes(rows[0][4])!=b''): return False
+        history_expected=module.pg_history_guard(q).split('$$')[1].strip()
+        history_rows=db.execute(text('''SELECT p.prosrc,p.proconfig,p.prosecdef,t.tgtype,t.tgargs
+            FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
+            JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid
+            JOIN pg_catalog.pg_namespace pn ON pn.oid=p.pronamespace
+            WHERE n.nspname=current_schema() AND pn.nspname=current_schema()
+              AND c.relname='archive_history' AND t.tgname='semantic_auto_carry_history_immutable'
+              AND p.proname='guard_semantic_auto_carry_history' AND p.pronargs=0 AND NOT t.tgisinternal
+              AND t.tgenabled IN ('O','A') AND t.tgqual IS NULL''')).all()
+        if (len(history_rows)!=1 or history_rows[0][0].strip()!=history_expected
+            or history_rows[0][1]!=['search_path=pg_catalog'] or history_rows[0][2]
+            or history_rows[0][3]!=27 or bytes(history_rows[0][4])!=b''):return False
         unique=db.scalar(text('''SELECT count(*) FROM pg_catalog.pg_constraint con
           JOIN pg_catalog.pg_class c ON c.oid=con.conrelid JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
           JOIN pg_catalog.pg_index i ON i.indexrelid=con.conindid
@@ -82,10 +94,19 @@ def _next(db,cursor):
     for task in tasks:
         snapshot=task.snapshot if isinstance(task.snapshot,dict) else {}
         scene=db.get(literature.Scene,task.scene_id)
-        project=db.get(literature.Project,task.project_id)
+        # Serialize first journal reservation with archive export. Export locks
+        # the same project before observing the journal; skip, never wait here.
+        project=db.scalar(select(literature.Project).where(literature.Project.id==task.project_id)
+                          .with_for_update(skip_locked=True).execution_options(populate_existing=True))
         if (not scene or not project or project.status!='active' or project.restored_unverified
             or scene.project_id!=project.id or scene.revision_id!=snapshot.get('after_revision_id')
             or scene.accepted_revision_id!=snapshot.get('after_revision_id')): continue
+        # Restored observations cannot grant reuse or reset the retry budget.
+        # Conservatively suspend all automatic carry in that restored project.
+        from .history import ArchiveHistory
+        if db.scalar(select(ArchiveHistory.id).where(ArchiveHistory.project_id==project.id,
+                                                    ArchiveHistory.kind=='semantic_auto_carry').limit(1)):
+            continue
         branch=db.scalar(select(Branch).where(Branch.project_id==project.id,Branch.is_main.is_(True),Branch.archived.is_(False)))
         head=db.get(CanonCommit,branch.canon_head_id) if branch and branch.canon_head_id else None
         if (not head or head.scene_id!=scene.id or head.revision_id!=scene.revision_id

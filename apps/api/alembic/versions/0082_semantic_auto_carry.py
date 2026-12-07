@@ -24,6 +24,17 @@ def pg_guard(q):
     END; $$ LANGUAGE plpgsql SET search_path = pg_catalog'''
 
 
+def pg_history_guard(q):
+    return f'''CREATE FUNCTION {q}.guard_semantic_auto_carry_history() RETURNS trigger AS $$
+    BEGIN
+        IF OLD.kind='semantic_auto_carry' OR (TG_OP='UPDATE' AND NEW.kind='semantic_auto_carry') THEN
+            RAISE EXCEPTION 'Semantic carry history is immutable';
+        END IF;
+        IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+        RETURN NEW;
+    END; $$ LANGUAGE plpgsql SET search_path = pg_catalog'''
+
+
 def upgrade():
     op.create_table('semantic_auto_carry_attempts',
         sa.Column('id',sa.String(36),primary_key=True),
@@ -44,6 +55,9 @@ def upgrade():
         op.execute(pg_guard(q))
         op.execute(f'''CREATE TRIGGER semantic_auto_carry_immutable BEFORE UPDATE OR DELETE
             ON {q}.semantic_auto_carry_attempts FOR EACH ROW EXECUTE FUNCTION {q}.guard_semantic_auto_carry()''')
+        op.execute(pg_history_guard(q))
+        op.execute(f'''CREATE TRIGGER semantic_auto_carry_history_immutable BEFORE UPDATE OR DELETE
+            ON {q}.archive_history FOR EACH ROW EXECUTE FUNCTION {q}.guard_semantic_auto_carry_history()''')
     elif bind.dialect.name=='sqlite':
         op.execute('''CREATE TRIGGER semantic_auto_carry_delete BEFORE DELETE ON semantic_auto_carry_attempts
             BEGIN SELECT RAISE(ABORT,'Semantic carry attempt is immutable'); END''')
@@ -55,6 +69,12 @@ def upgrade():
                  (NEW.attempts=OLD.attempts+1 AND NEW.status<>'checking') OR
                  (NEW.attempts=OLD.attempts AND NEW.status='checking')
             BEGIN SELECT RAISE(ABORT,'Invalid semantic carry attempt transition'); END''')
+        op.execute("""CREATE TRIGGER semantic_auto_carry_history_update BEFORE UPDATE ON archive_history
+            WHEN OLD.kind='semantic_auto_carry' OR NEW.kind='semantic_auto_carry'
+            BEGIN SELECT RAISE(ABORT,'Semantic carry history is immutable'); END""")
+        op.execute("""CREATE TRIGGER semantic_auto_carry_history_delete BEFORE DELETE ON archive_history
+            WHEN OLD.kind='semantic_auto_carry'
+            BEGIN SELECT RAISE(ABORT,'Semantic carry history is immutable'); END""")
 
 
 def downgrade():
@@ -62,10 +82,19 @@ def downgrade():
     if bind.dialect.name=='postgresql':
         schema=bind.exec_driver_sql('SELECT current_schema()').scalar_one()
         q=bind.dialect.identifier_preparer.quote_schema(schema)
-        op.execute(f'LOCK TABLE {q}.semantic_auto_carry_attempts IN ACCESS EXCLUSIVE MODE NOWAIT')
+        op.execute(f'LOCK TABLE {q}.semantic_auto_carry_attempts, {q}.archive_history IN ACCESS EXCLUSIVE MODE NOWAIT')
     table=sa.table('semantic_auto_carry_attempts',sa.column('id',sa.String),schema=schema)
     if bind.execute(sa.select(table.c.id).limit(1)).first():
         raise RuntimeError('Cannot discard semantic carry attempt history')
+    history=sa.table('archive_history',sa.column('kind',sa.String),schema=schema)
+    if bind.execute(sa.select(history.c.kind).where(history.c.kind=='semantic_auto_carry').limit(1)).first():
+        raise RuntimeError('Cannot discard restored semantic carry history')
+    if q:
+        op.execute(f'DROP TRIGGER semantic_auto_carry_history_immutable ON {q}.archive_history')
+        op.execute(f'DROP FUNCTION {q}.guard_semantic_auto_carry_history()')
+    elif bind.dialect.name=='sqlite':
+        op.execute('DROP TRIGGER semantic_auto_carry_history_update')
+        op.execute('DROP TRIGGER semantic_auto_carry_history_delete')
     op.drop_index('ix_semantic_auto_carry_project',table_name='semantic_auto_carry_attempts',schema=schema)
     op.drop_table('semantic_auto_carry_attempts',schema=schema)
     if q: op.execute(f'DROP FUNCTION {q}.guard_semantic_auto_carry()')

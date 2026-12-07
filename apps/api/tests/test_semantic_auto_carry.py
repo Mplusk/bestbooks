@@ -7,7 +7,8 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 from alembic.operations import Operations
 from alembic.migration import MigrationContext
 from bookfactory import jobs, literature, semantic_auto_carry as carry, semantic_auto_compare as auto
@@ -84,6 +85,68 @@ def test_candidate_reservation_is_durable_and_bounded(site):
         assert row.attempts==3 and row.status=='blocked'
 
 
+def test_export_requires_evidence_instead_of_losing_attempt_history(site):
+    from fastapi import HTTPException
+    from bookfactory import archive_full
+    _,_,factory=site
+    ids=seed_candidate(factory)
+    with factory.begin() as db:
+        _,reserved=carry._next(db,None)
+        assert reserved
+    with factory() as db, pytest.raises(HTTPException) as error:
+        archive_full.export_archive(ids['project'],db,include_evidence=False)
+    assert error.value.status_code==409
+    assert 'архив с доказательствами' in error.value.detail
+
+
+def test_restored_history_suspends_auto_carry_even_after_attestation(site):
+    from bookfactory.history import ArchiveHistory
+    _,_,factory=site
+    ids=seed_candidate(factory)
+    with factory.begin() as db:
+        db.add(ArchiveHistory(project_id=ids['project'],kind='semantic_auto_carry',data={}))
+        # Mimic the state after the owner has attested restored content.
+        db.get(literature.Project,ids['project']).restored_unverified=False
+    with factory.begin() as db:
+        _,reserved=carry._next(db,None)
+        assert reserved is None
+        assert not db.scalars(select(carry.SemanticAutoCarryAttempt)).all()
+
+
+def test_inert_journal_roundtrip_and_reexport(tmp_path):
+    from sqlalchemy.orm import sessionmaker
+    from bookfactory.history import ArchiveHistory
+    from test_restore_original_ids import client_for,post_archive
+    a,ea=client_for(tmp_path/'journal-source.db')
+    b,eb=client_for(tmp_path/'journal-restored.db')
+    try:
+        project=a.post('/api/v1/projects',json={'title':'Synthetic journal'}).json()['id']
+        identifier=str(uuid4())
+        # A fabricated pessimistic marker, not a model result or verified audit.
+        bundle={'method':'semantic-auto-carry-journal-v1','id':identifier,'project_id':project,
+                'audit_id':str(uuid4()),'task_id':str(uuid4()),'canon_head_id':str(uuid4()),
+                'carry_id':None,'attempts':3,'status':'blocked','reason':'proof_unconfirmed','lease':0}
+        with sessionmaker(ea).begin() as db:
+            db.add(ArchiveHistory(id=identifier,project_id=project,kind='semantic_auto_carry',
+                                  data={'archived_semantic_auto_carry':bundle}))
+        route=f'/api/v1/projects/{project}/archive-export?include_evidence=true'
+        exported=a.get(route);assert exported.status_code==200,exported.text
+        restored=post_archive(b,exported.content);assert restored.status_code==201,restored.text
+        with sessionmaker(eb)() as db:
+            row=db.scalar(select(ArchiveHistory).where(ArchiveHistory.kind=='semantic_auto_carry'))
+            assert row and row.data['archived_semantic_auto_carry']==bundle
+            assert not db.scalars(select(carry.SemanticAutoCarryAttempt)).all()
+        status=b.get(f'/api/v1/projects/{project}/restoration');assert status.status_code==200,status.text
+        attested=b.post(f'/api/v1/projects/{project}/restoration/attest',
+                        json={'confirm':True,'content_sha256':status.json()['content_sha256']})
+        assert attested.status_code==200,attested.text
+        with sessionmaker(eb)() as db:
+            assert db.scalar(select(ArchiveHistory).where(ArchiveHistory.kind=='semantic_auto_carry'))
+        again=b.get(route);assert again.status_code==200,again.text
+    finally:
+        a.close();b.close();ea.dispose();eb.dispose()
+
+
 @pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='Requires disposable PostgreSQL')
 def test_pg_three_durable_failed_checks_and_concurrent_claim(postgres,monkeypatch):
     install(postgres,monkeypatch);seed_candidate(postgres);enable(monkeypatch)
@@ -119,3 +182,30 @@ def test_pg_synthetic_pass_never_confirms_real_proof(postgres,monkeypatch):
         row=db.scalar(select(carry.SemanticAutoCarryAttempt))
         assert row and row.status=='waiting' and row.carry_id is None
         assert not db.scalars(select(literary_carry_record.LiteraryCarryRecord)).all()
+
+
+@pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'),reason='Requires disposable PostgreSQL')
+def test_pg_archive_lock_and_restored_marker_are_fail_closed(postgres,monkeypatch):
+    from bookfactory.history import ArchiveHistory
+    install(postgres,monkeypatch);ids=seed_candidate(postgres)
+    with postgres() as owner:
+        # Same project row locked by export; a competing reservation skips it.
+        literature.project(owner,ids['project'],lock=True)
+        with postgres.begin() as competing:
+            assert carry.guard_installed(competing)
+            assert carry._next(competing,None)[1] is None
+        owner.rollback()
+    marker=str(uuid4())
+    with postgres.begin() as db:
+        db.add(ArchiveHistory(id=marker,project_id=ids['project'],kind='semantic_auto_carry',data={}))
+    with postgres.begin() as db:
+        assert carry._next(db,None)[1] is None
+    with pytest.raises(DBAPIError):
+        with postgres.begin() as db:
+            db.execute(text("DELETE FROM archive_history WHERE id=:id"),{'id':marker})
+    with pytest.raises(DBAPIError):
+        with postgres.begin() as db:
+            db.execute(text("UPDATE archive_history SET kind='other' WHERE id=:id"),{'id':marker})
+    with postgres() as db:
+        assert db.get(ArchiveHistory,marker) is not None
+        assert not db.scalars(select(carry.SemanticAutoCarryAttempt)).all()
