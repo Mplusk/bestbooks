@@ -3,6 +3,8 @@ import copy
 from types import SimpleNamespace
 import pytest
 from bookfactory import literature, scene_pipeline_intent
+from test_job_model_trace import trace_job  # noqa:F401
+from test_private_workspace import site  # noqa:F401
 
 
 @pytest.mark.parametrize('suffix', [
@@ -88,3 +90,24 @@ def test_worker_rejects_cursor_past_last_node():
     run=SimpleNamespace(routing={'sequence':['writer']},stage=1,
                         steps=[{'stage_index':0,'role':'writer','status':'succeeded'}])
     assert not scene_pipeline_intent.valid_stage_cursor(run)
+
+
+def test_unrecordable_specialist_is_stopped_before_model(trace_job,monkeypatch):
+    from bookfactory import jobs, scene_stage_evidence as proof
+    _,factory,project,_,old_id,_=trace_job
+    monkeypatch.setattr(jobs,'SessionLocal',factory)
+    monkeypatch.setattr(proof,'ENABLED',True)
+    with factory.begin() as s:
+        old=s.get(jobs.Run,old_id)
+        route={'scene_pipeline':scene_pipeline_intent.METHOD,'sequence':['linguist'],
+               'bindings':{'linguist':{'provider':'ollama','model':'synthetic','family':'test','fallbacks':[]}},
+               'configuration':{}}
+        run=jobs.Run(id=literature.uid(),project_id=project,scene_id=old.scene_id,kind='review',
+                     body_hash='synthetic',status='queued',stage=0,source=copy.deepcopy(old.source),routing=route,steps=[])
+        s.add(run); s.flush(); scene_pipeline_intent.attach(s,run); run_id=run.id
+    calls=[]; monkeypatch.setattr(jobs,'call',lambda *args,**kwargs:calls.append(True))
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        assert run.status=='paused_review' and run.stage==0 and run.steps==[]
+    assert calls==[]
