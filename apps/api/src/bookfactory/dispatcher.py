@@ -36,6 +36,8 @@ def dispatch():
     from .anchor_disclosure_worker import review_anchor_disclosure
     from .scene_disclosure import SceneDisclosure, enabled as scene_disclosure_enabled, run_review as run_scene_disclosure
     from .semantic_pair_tasks import SemanticPairTask, execute as execute_semantic_pair
+    from . import batch_disclosure
+    from .batch_disclosure_worker import run as run_batch_disclosure
 
     jobs = []
     audits = []
@@ -44,7 +46,30 @@ def dispatch():
     disclosures = []
     scene_disclosures = []
     semantic_pairs = []
+    batch_disclosures = []
     with SessionLocal.begin() as db:
+        if batch_disclosure.WORKER_AVAILABLE and batch_disclosure.CONTEXT_TRANSFER_AVAILABLE:
+            for task in db.scalars(select(batch_disclosure.BatchDisclosureTask).where(
+                batch_disclosure.BatchDisclosureTask.status == 'running',
+                batch_disclosure.BatchDisclosureTask.lease <= now()).with_for_update(skip_locked=True)):
+                batch_disclosure.expire(task,now())
+            for task in db.scalars(select(batch_disclosure.BatchDisclosureTask).where(
+                batch_disclosure.BatchDisclosureTask.status.in_(('checked','paused_review','paused_stale','unknown_remote_outcome'))
+            ).with_for_update(skip_locked=True)):
+                intent = db.get(batch_disclosure.BatchDisclosureIntent,task.intent_id)
+                run = (db.scalar(select(Run).where(Run.id == intent.run_id,Run.project_id == task.project_id)
+                       .with_for_update(skip_locked=True).execution_options(populate_existing=True)) if intent else None)
+                if run and run.status == 'waiting_disclosure':
+                    run.status = {'checked':'queued','paused_review':'paused_review',
+                                  'paused_stale':'paused_stale','unknown_remote_outcome':'unknown_remote_outcome'}[task.status]
+                    run.error = None if task.status == 'checked' else (task.error or 'Проверка контекста не подтверждена')
+                    run.due = 0
+                    log(db,run)
+            for task in db.scalars(select(batch_disclosure.BatchDisclosureTask).where(
+                batch_disclosure.BatchDisclosureTask.status == 'queued',
+                batch_disclosure.BatchDisclosureTask.lease <= now()).limit(4).with_for_update(skip_locked=True)):
+                batch_disclosures.append(task.id)
+                task.lease = now() + 30
         for task in db.scalars(select(SemanticPairTask).where(
             SemanticPairTask.status == 'running', SemanticPairTask.lease < now()).with_for_update(skip_locked=True)):
             task.status, task.error, task.fence, task.lease = (
@@ -179,6 +204,8 @@ def dispatch():
         run_scene_disclosure.apply_async(args=[id], retry=False)
     for id in semantic_pairs:
         execute_semantic_pair.apply_async(args=[id], retry=False)
+    for id in batch_disclosures:
+        run_batch_disclosure.apply_async(args=[id], retry=False)
     for id in jobs:
         execute.apply_async(args=[id], retry=False)
 

@@ -1494,7 +1494,7 @@ def tick_campaigns(db: Session):
                 before = run.status
                 if run.status == "running":
                     run.status = "pause_requested"
-                elif run.status in ("queued", "waiting_retry"):
+                elif run.status in ("queued", "waiting_retry", "waiting_disclosure"):
                     run.status = "paused_user"
                     obj.status = "paused_user"
                 elif run.status == "succeeded":
