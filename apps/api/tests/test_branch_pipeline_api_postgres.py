@@ -306,6 +306,11 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                 'head': vars(head), 'run': frozen, 'report': vars(report)}]}
         bundle = {'value': value, 'sha256': literature.manifest_hash(value)}
         assert portable_batch_warnings.verify(bundle, project, revisions, archived.history)
+        altered_marker = copy.deepcopy(bundle)
+        altered_marker['value']['entries'][0]['run']['routing']['batch_draft']['cursor'] = 1
+        altered_marker['sha256'] = literature.manifest_hash(altered_marker['value'])
+        with pytest.raises(ValueError, match='позицией'):
+            portable_batch_warnings.verify(altered_marker, project, revisions, archived.history)
         without_confirmation = [h for h in archived.history if h.kind != 'style_confirmation']
         with pytest.raises(ValueError):
             portable_batch_pipeline.verify(frozen, project, revisions, without_confirmation)
@@ -316,6 +321,47 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         next(e for e in confirmation['entries'] if e['kind'] == 'raw')['data']['actual_model'] = 'tampered'
         with pytest.raises(ValueError):
             portable_batch_pipeline.verify(frozen, project, revisions, damaged)
+        # Round-trip an explicitly synthetic archive entirely within isolated
+        # test databases. Its receipts remain test and no task is recreated.
+        from datetime import datetime, timezone
+        import hashlib
+        from bookfactory import archive_full
+        archived.validations.append(archive_full.ValidationRecord(id=report.id, scene_id=scene,
+            revision_id=revision.id, status='PASS', coverage=coverage, issues=[], created_at=datetime.now(timezone.utc)))
+        campaign_history = next(h for h in archived.history if h.kind == 'campaign'
+                                and h.data.get('origin_ref') == campaign_id)
+        campaign_history.data.update(status='needs_audit', cursor=1, run_ref=None)
+        run_history = next(h for h in archived.history if h.kind == 'run' and h.data.get('origin_ref') == run_id)
+        run_history.data['status'] = 'succeeded'
+        warning_history = next(h for h in archived.history if h.kind == 'batch_warning' and h.id == campaign_id)
+        warning_history.data['archived_batch_warning'] = bundle
+        archive_full.validate_archive(archived, allow_original_canon=True)
+        with zipfile.ZipFile(io.BytesIO(archive.content)) as original_zip:
+            manifest = json.loads(original_zip.read('manifest.json'))
+            evidence_bytes = original_zip.read('evidence.json')
+        payload = archived.model_dump_json().encode()
+        manifest['sha256'] = hashlib.sha256(payload).hexdigest()
+        manifest['content_sha256'] = archive_full.content_hash(archived)
+        payload_zip = io.BytesIO()
+        with zipfile.ZipFile(payload_zip, 'w') as zipped:
+            zipped.writestr('manifest.json', json.dumps(manifest))
+            zipped.writestr('project.json', payload)
+            zipped.writestr('evidence.json', evidence_bytes)
+        from test_restore_original_ids import client_for, post_archive
+        restored, engine = client_for(tmp_path / 'completed-batch-synthetic.db')
+        try:
+            result = post_archive(restored, payload_zip.getvalue())
+            assert result.status_code == 201, result.text
+            again = restored.get(P + f'/projects/{project}/archive-export?include_evidence=true')
+            assert again.status_code == 200, again.text
+            with zipfile.ZipFile(io.BytesIO(again.content)) as zipped:
+                result_data = json.loads(zipped.read('project.json'))
+            saved = next(h['data']['archived_batch_warning'] for h in result_data['history']
+                         if h['kind'] == 'batch_warning' and h['id'] == campaign_id)
+            assert saved['value']['method'] == portable_batch_warnings.PIPELINE_METHOD
+            assert saved['value']['entries'][0]['run']['steps'][0]['transport'] == 'test'
+        finally:
+            restored.close(); engine.dispose()
         return
     if scenario in ('guided', 'semi_auto', 'batch_draft'):
         return  # The intentionally paused campaign has no completed warning archive yet.
