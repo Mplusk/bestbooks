@@ -49,6 +49,8 @@ def test_v2_regular_edges_require_current_predecessor_and_explicit_outcome(monke
     run.source=source
     run.steps[-1]['status']='unknown_remote_outcome'
     assert dag.transition(None,run,graph)=='stop'
+    run.steps.append(record('quality',4,source,quality={'status':'ISSUES'}))
+    assert dag.transition(None,run,graph)=='stop'  # A later success cannot erase an unknown delivery.
 
 
 def test_v2_edit_branch_requires_pending_and_pass_then_reextracts(monkeypatch):
