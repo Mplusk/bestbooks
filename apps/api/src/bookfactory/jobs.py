@@ -1966,9 +1966,22 @@ def action(
     pipeline = pipeline_intent is not None or (isinstance(r.routing,dict) and 'scene_pipeline' in r.routing)
     status = r.status
     if action == 'resume' and status in {'paused_user', 'paused_provider'}:
-        from .campaigns import uncertain_campaign_run
+        from .campaigns import Campaign, _require_campaign_route, uncertain_campaign_run
         if uncertain_campaign_run(r):
             raise HTTPException(409, 'История запуска содержит неизвестный исход или исчерпанный лимит попыток')
+        # A direct job resume must not bypass the campaign's frozen route.
+        # Other paths lock Campaign before Run, so never wait for it here.
+        campaign_ids=db.scalars(select(Campaign.id).where(Campaign.job_id==r.id)).all()
+        if len(campaign_ids)>1:
+            raise HTTPException(409, 'Задание связано с несколькими кампаниями')
+        if campaign_ids:
+            campaign=db.scalar(select(Campaign).where(Campaign.id==campaign_ids[0])
+                               .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+            if not campaign:
+                raise HTTPException(409, 'Кампания изменяется; повторите позже')
+            if campaign.project_id!=r.project_id:
+                raise HTTPException(409, 'Проект кампании не совпадает с заданием')
+            _require_campaign_route(db,campaign)
     batch = isinstance(r.routing,dict) and 'batch_draft' in r.routing
     if batch and action == 'retry':
         raise HTTPException(409, 'Пакетный запуск нельзя повторить как новую задачу; проверьте историю кампании')
@@ -2830,6 +2843,29 @@ def execute(id):
             r.lease = 0
             log(db,r)
             return
+        from .campaigns import Campaign, _require_campaign_route
+        campaign_ids=db.scalars(select(Campaign.id).where(Campaign.job_id==r.id)).all()
+        if len(campaign_ids)>1:
+            r.status,r.error,r.lease='paused_stale','Задание связано с несколькими кампаниями',0
+            log(db,r)
+            return
+        if campaign_ids:
+            campaign=db.scalar(select(Campaign).where(Campaign.id==campaign_ids[0])
+                               .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+            if not campaign:
+                return
+            if campaign.project_id!=r.project_id:
+                r.status,r.error,r.lease='paused_stale','Проект кампании не совпадает с заданием',0
+                log(db,r)
+                return
+            try:
+                _require_campaign_route(db,campaign)
+            except HTTPException as exc:
+                if str(exc.detail) == 'Настройки моделей изменяются; повторите позже':
+                    return
+                r.status,r.error,r.lease='paused_stale',str(exc.detail),0
+                log(db,r)
+                return
         if r.inplace_resume_fence is not None:
             from .inplace_resume import InplaceResumeDecision, valid_decision
             from . import scene_resume

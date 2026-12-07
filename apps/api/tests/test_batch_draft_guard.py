@@ -313,9 +313,10 @@ def test_batch_resume_preserves_checkpoint_and_rejects_uncertain_history(client,
     branch=client.post(base+'/branches',json={'title':'Черновик'}).json()
     campaign_id,run_id=literature.uid(),literature.uid()
     with client.factory.begin() as db:
+        routing=campaigns._campaign_route_snapshot(db,project['id'],book['id'])
         db.add(campaigns.Campaign(id=campaign_id,project_id=project['id'],chapter_id=chapter['id'],
             branch_id=branch['id'],request_key='uncertain',body_hash='test',scene_ids=[scene['id']],kind='write',
-            config_snapshot={'campaign_workflow_mode':'batch_draft','batch_pins':[]},cursor=0,
+            config_snapshot={'campaign_workflow_mode':'batch_draft','batch_pins':[],'book_routing':routing},cursor=0,
             job_id=run_id,status='paused_user'))
         steps=[{'role':'writer','stage_index':0,'status':'succeeded','transport':'test'},
                {'role':'extractor','stage_index':1,'status':'succeeded','transport':'test'}]
@@ -363,9 +364,10 @@ def test_real_executor_discards_stale_writer_result_on_test_transport(client, mo
     campaign_id, run_id = literature.uid(), literature.uid()
     marker = {'campaign_id': campaign_id, 'cursor': 0, 'pins': [], 'initial_revision_id': scene['revision_id']}
     with client.factory.begin() as db:
+        routing=campaigns._campaign_route_snapshot(db,project['id'],book['id'])
         db.add(campaigns.Campaign(id=campaign_id, project_id=project['id'], chapter_id=chapter['id'],
             branch_id=branch['id'], request_key='test', body_hash='test', scene_ids=[scene['id']], kind='write',
-            config_snapshot={'campaign_workflow_mode': 'batch_draft', 'batch_pins': []}, cursor=0,
+            config_snapshot={'campaign_workflow_mode': 'batch_draft', 'batch_pins': [], 'book_routing':routing}, cursor=0,
             job_id=run_id, status='running'))
         db.add(jobs.Run(id=run_id, project_id=project['id'], scene_id=scene['id'], kind='write',
             body_hash='test', status='queued', stage=0, source=source, instructions='', steps=[],

@@ -1,0 +1,105 @@
+"""Campaigns freeze effective book routes and key generations, without network."""
+import copy
+import pytest
+from bookfactory import campaigns, jobs, literature, providers
+from test_campaigns import client  # noqa:F401
+
+
+def create(client):
+    project=client.post('/api/v1/projects',json={'title':'Тест'}).json()['id']
+    root=f'/api/v1/projects/{project}'
+    book=client.post(root+'/books',json={'title':'Книга'}).json()['id']
+    scene=client.post(f'{root}/books/{book}/scenes',json={'title':'Сцена','text':'Текст'}).json()['id']
+    chapter=client.post(f'{root}/books/{book}/chapters',json={'title':'Глава'}).json()['id']
+    assert client.post(f'{root}/chapters/{chapter}/scenes',json={'scene_id':scene}).status_code==201
+    with client.factory.begin() as db:
+        db.add(providers.Connection(id='route-test',provider='ollama',name='Test',generation=1,enabled=True,managed=False,secret=''))
+        db.add(providers.Profile(scope='workspace',preset='custom',bindings={'extractor':{'connection_id':'route-test','model':'old'}}))
+        db.add(providers.Profile(scope='book:'+book,preset='custom',bindings={'writer':{'connection_id':'route-test','model':'writer'}}))
+    response=client.post('/api/v1/campaigns',headers={'Idempotency-Key':'route'},json={
+        'project_id':project,'chapter_id':chapter,'scene_ids':[scene], 'kind':'review','workflow_mode':'guided'})
+    assert response.status_code==202,response.text
+    return project,book,scene,chapter,response.json()['id']
+
+
+@pytest.mark.parametrize('change',['book','inherited','credential','disabled','managed','fallback','removed','legacy'])
+def test_stale_book_route_stops_real_dispatch_before_job_creation(client,monkeypatch,change):
+    project,book,_,_,campaign_id=create(client)
+    with client.factory.begin() as db:
+        campaign=db.get(campaigns.Campaign,campaign_id)
+        assert campaign.config_snapshot['book_routing']['route']['bindings']['writer']['model']=='writer'
+        if change=='book':
+            db.add(providers.Profile(scope='book:'+book,preset='custom',bindings={'writer':{'connection_id':'route-test','model':'new'}}))
+        elif change=='inherited':
+            db.add(providers.Profile(scope='workspace',preset='custom',bindings={'extractor':{'connection_id':'route-test','model':'new'}}))
+        elif change=='credential': db.get(providers.Connection,'route-test').generation+=1
+        elif change=='disabled': db.get(providers.Connection,'route-test').enabled=False
+        elif change=='managed': db.get(providers.Connection,'route-test').managed=True
+        elif change in {'fallback','removed'}:
+            from sqlalchemy import select
+            profile=db.scalar(select(providers.Profile).where(providers.Profile.scope=='book:'+book))
+            bindings=copy.deepcopy(profile.bindings)
+            if change=='removed': bindings.pop('writer')
+            else: bindings['writer']['fallbacks']=[{'connection_id':'route-test','model':'other','reasons':['rate_limit']}]
+            profile.bindings=bindings
+        else:
+            data=copy.deepcopy(campaign.config_snapshot); data.pop('book_routing'); campaign.config_snapshot=data
+    calls=[]; monkeypatch.setattr(jobs,'start',lambda *_a,**_k:calls.append('must not dispatch'))
+    with client.factory() as db: campaigns.tick_campaigns(db)
+    with client.factory() as db:
+        campaign=db.get(campaigns.Campaign,campaign_id)
+        assert campaign.status=='paused_stale' and campaign.job_id is None
+        assert ('снимка' in campaign.reason if change=='legacy' else
+                'ключом' in campaign.reason if change=='managed' else 'изменились' in campaign.reason)
+    assert calls==[]
+
+
+def test_cached_profile_is_refreshed_before_resume(client):
+    from sqlalchemy import select
+    from fastapi import HTTPException
+    project,book,_,_,campaign_id=create(client)
+    with client.factory() as retained:
+        cached=retained.scalar(select(providers.Profile).where(providers.Profile.scope=='book:'+book))
+        assert cached.bindings['writer']['model']=='writer'
+        with client.factory.begin() as writer:
+            profile=writer.get(providers.Profile,cached.id)
+            profile.bindings={'writer':{'connection_id':'route-test','model':'changed-without-new-revision'}}
+        with pytest.raises(HTTPException,match='изменились'):
+            campaigns._require_campaign_route(retained,retained.get(campaigns.Campaign,campaign_id))
+
+
+def test_resume_checks_rotated_key_and_preserves_run(client,monkeypatch):
+    project,_,scene,_,campaign_id=create(client)
+    run_id=literature.uid()
+    with client.factory.begin() as db:
+        db.add(jobs.Run(id=run_id,project_id=project,scene_id=scene,kind='review',body_hash='test',
+            status='paused_provider',error='rate_limit',source={},routing={},instructions='',steps=[]))
+        obj=db.get(campaigns.Campaign,campaign_id); obj.job_id=run_id; obj.status='paused_provider'
+        db.get(providers.Connection,'route-test').generation+=1
+    response=client.post(f'/api/v1/campaigns/{campaign_id}/resume')
+    assert response.status_code==409 and 'изменились' in response.text
+    client.app.include_router(jobs.router,prefix='/api/v1')
+    response=client.post(f'/api/v1/jobs/{run_id}/resume')
+    assert response.status_code==409 and 'изменились' in response.text
+    with client.factory() as db:
+        assert db.get(jobs.Run,run_id).status=='paused_provider'
+        assert db.get(campaigns.Campaign,campaign_id).status=='paused_provider'
+    with client.factory.begin() as db:
+        db.get(jobs.Run,run_id).status='queued'  # Message queued before key rotation.
+    calls=[]; monkeypatch.setattr(jobs,'call',lambda *_a,**_k:calls.append('network'))
+    monkeypatch.setattr(jobs,'SessionLocal',client.factory)
+    jobs.execute.run(run_id)
+    with client.factory() as db:
+        assert db.get(jobs.Run,run_id).status=='paused_stale'
+    assert calls==[]
+
+
+def test_unchanged_book_route_reaches_real_job_preparation(client):
+    _,_,_,_,campaign_id=create(client)
+    # No catalog or reviewer roles were configured in this synthetic workspace:
+    # the real jobs.start must reject them after the route check, without a model call.
+    with client.factory() as db: campaigns.tick_campaigns(db)
+    with client.factory() as db:
+        campaign=db.get(campaigns.Campaign,campaign_id)
+        assert campaign.status=='paused_provider' and campaign.job_id is None
+        assert 'настро' in campaign.reason.lower() or 'подключ' in campaign.reason.lower()
