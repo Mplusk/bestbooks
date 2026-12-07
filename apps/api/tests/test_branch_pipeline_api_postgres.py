@@ -17,7 +17,7 @@ from test_style_confirmation_journal_postgres import install
 
 
 @pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'), reason='PostgreSQL required')
-@pytest.mark.parametrize('scenario', ['complete', 'extra', 'cancel', 'guided', 'semi_auto', 'writer_resume', 'writer_resume_stale', 'writer_resume_unknown'])
+@pytest.mark.parametrize('scenario', ['complete', 'extra', 'cancel', 'guided', 'semi_auto', 'writer_resume', 'writer_resume_stale', 'writer_resume_unknown', 'guided_pause', 'semi_auto_pause', 'guided_unknown', 'semi_auto_unknown'])
 def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, monkeypatch, tmp_path, scenario):
     client, factory, project, _, old_id, _ = trace_job
     install(factory, monkeypatch)
@@ -82,11 +82,11 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                                 probes={'resolved/chatCompletions': model}), 'chatCompletions')
     monkeypatch.setattr(jobs, 'get_binding', binding)
     monkeypatch.setattr(providers, 'get_binding', binding)
-    if scenario in ('guided', 'semi_auto'):
+    if scenario in ('guided', 'semi_auto', 'guided_pause', 'semi_auto_pause', 'guided_unknown', 'semi_auto_unknown'):
         from bookfactory import campaigns
         response = client.post(P + '/campaigns', headers={'Idempotency-Key': 'synthetic-campaign'},
             json={'project_id': project, 'chapter_id': chapter, 'scene_ids': [scene], 'kind': 'write',
-                  'branch_id': branch_id, 'workflow_mode': scenario})
+                  'branch_id': branch_id, 'workflow_mode': scenario.removesuffix('_pause').removesuffix('_unknown')})
         assert response.status_code == 202, response.text
         campaign_id = response.json()['id']
         with factory() as db:
@@ -101,7 +101,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
     if scenario == 'extra':
         assert response.status_code == 409 and 'Экспертные проходы' in response.text, response.text
         return
-    assert response.status_code == (200 if scenario in ('guided', 'semi_auto') else 202), response.text
+    assert response.status_code == (200 if scenario.startswith(('guided', 'semi_auto')) else 202), response.text
     if scenario == 'cancel':
         run_id = response.json()['id']
         assert client.post(P + f'/jobs/{run_id}/cancel').json()['status'] == 'cancelled'
@@ -295,13 +295,49 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
     monkeypatch.setattr(worker.execute, 'apply_async', lambda args, retry: confirmations.append(args[0]))
     with factory.begin() as db:
         db.get(jobs.Run, old_id).status = 'cancelled'
-    for _ in range(5):
+    for position in range(5):
         dispatcher.dispatch()
         with factory() as db:
             state = db.get(jobs.Run, run_id)
             diagnostic = (state.status, state.stage, state.error, state.due, calls, state.steps)
         assert scheduled == [run_id], diagnostic
         jobs.execute.run(scheduled.pop())
+        if position == 0 and scenario.endswith(('_pause', '_unknown')):
+            assert calls == ['glm-5.3']
+            pause = client.post(P + f'/campaigns/{campaign_id}/pause')
+            assert pause.status_code == 200, pause.text
+            with factory() as db:
+                campaigns.tick_campaigns(db)
+            with factory() as db:
+                campaign = db.get(campaigns.Campaign, campaign_id)
+                state = db.get(jobs.Run, run_id)
+                assert campaign.status == 'paused_user' and campaign.job_id == run_id
+                assert state.status == 'paused_user' and state.stage == 1
+            from bookfactory import scene_resume
+            monkeypatch.setattr(scene_resume, 'ENABLED', True)
+            cross_run = client.post(P + f'/jobs/{run_id}/resume-from/1',
+                                    headers={'Idempotency-Key': 'must-not-detach-campaign'})
+            assert cross_run.status_code == 409, cross_run.text
+            if scenario.endswith('_unknown'):
+                with factory.begin() as db:
+                    state = db.get(jobs.Run, run_id)
+                    state.steps = [*state.steps, {'role':'extractor', 'stage_index':2,
+                                                  'status':'unknown_remote_outcome'}]
+                denied = client.post(P + f'/campaigns/{campaign_id}/resume')
+                assert denied.status_code == 409, denied.text
+                assert calls == ['glm-5.3']
+                with factory() as db:
+                    assert db.get(campaigns.Campaign, campaign_id).job_id == run_id
+                    assert db.get(jobs.Run, run_id).status == 'paused_user'
+                return
+            resumed = client.post(P + f'/campaigns/{campaign_id}/resume')
+            assert resumed.status_code == 200, resumed.text
+            with factory() as db:
+                campaign = db.get(campaigns.Campaign, campaign_id)
+                state = db.get(jobs.Run, run_id)
+                assert campaign.job_id == run_id and campaign.status == 'running'
+                assert state.status == 'queued' and state.stage == 1
+                assert not db.scalars(select(jobs.Run).where(jobs.Run.retry_of == run_id)).all()
     with factory() as db:
         run = db.get(jobs.Run, run_id)
         assert run.status == 'paused_review' and run.stage == 4, (run.status, run.error, run.stage, calls)
@@ -318,7 +354,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         assert next(row for row in rows if row.kind == 'raw').data['transport'] == 'test'
         assert db.get(jobs.Run, run_id).status == 'paused_review'
     assert calls.count('kimi-k3.1-pro') == 1
-    if scenario in ('guided', 'semi_auto'):
+    if scenario in ('guided', 'semi_auto', 'guided_pause', 'semi_auto_pause', 'guided_unknown', 'semi_auto_unknown'):
         return  # The intentionally paused campaign has no completed warning archive yet.
     archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
     assert archive.status_code == 200, archive.text
