@@ -145,6 +145,11 @@ def attach(db: Session, run):
            'body_hash':run.body_hash,'initial_source':copy.deepcopy(run.source),
            'initial_routing':copy.deepcopy(run.routing), 'source_hash':literature.manifest_hash(run.source),
            'routing_hash':literature.manifest_hash(run.routing)}
+    if run.source.get('branch_id') is not None:
+        from . import scene_branch_contract
+        if run.routing.get('scene_branch_pipeline')!=scene_branch_contract.METHOD:
+            raise ValueError('Не подтверждён контракт конвейера ветки')
+        value['branch_ancestry']=scene_branch_contract.capture(db,run)
     if scene_stage_evidence.ENABLED:
         value['final_checkpoint_method']='scene-final-checkpoint-v1'
         from . import style_provisional
@@ -184,6 +189,19 @@ def valid(db: Session, run, intent=None):
         if graph is not None:
             from . import scene_execution_dag
             if not scene_execution_dag.valid_frozen_graph(graph,run.kind,initial): return False
+        if source.get('branch_id') is not None:
+            from . import scene_branch_contract
+            frozen=value.get('branch_ancestry')
+            if (not isinstance(frozen,dict) or initial.get('scene_branch_pipeline')!=scene_branch_contract.METHOD
+                or run.routing.get('scene_branch_pipeline')!=scene_branch_contract.METHOD
+                or frozen.get('project_id')!=run.project_id or frozen.get('scene_id')!=run.scene_id
+                or frozen.get('branch_id')!=source['branch_id']
+                or frozen.get('initial_revision_id')!=source.get('scene_revision_id')): return False
+            revision_ids=[x.get('id') for x in frozen.get('initial_ancestry',[]) if isinstance(x,dict)]
+            revisions={r.id:r for r in db.scalars(select(literature.Revision).where(literature.Revision.id.in_(revision_ids)))}
+            scene_branch_contract.verify_archive(frozen,revisions)
+        elif value.get('branch_ancestry') is not None or initial.get('scene_branch_pipeline') is not None:
+            return False
         return True
     except (ValueError,TypeError,KeyError,AttributeError):
         return False

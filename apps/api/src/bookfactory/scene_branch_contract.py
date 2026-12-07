@@ -77,7 +77,18 @@ def current(db,run,frozen):
 
 def verify_archive(frozen,revisions):
     """Check every stored ancestry edge against immutable archived revisions."""
-    if (not isinstance(frozen,dict) or frozen.get('method')!=METHOD or not isinstance(revisions,dict)
+    fields={'method','project_id','scene_id','branch_id','parent_id','canon_head_id','parent_snapshot',
+            'initial_revision_id','accepted_revision_id','initial_ancestry'}
+    if (not isinstance(frozen,dict) or set(frozen)!=fields or frozen.get('method')!=METHOD or not isinstance(revisions,dict)
+        or any(not isinstance(frozen.get(k),str) or not frozen[k] for k in
+               ('project_id','scene_id','branch_id','parent_id','initial_revision_id'))
+        or frozen['branch_id']==frozen['parent_id'] or not isinstance(frozen.get('parent_snapshot'),dict)
+        or any(value is not None and (not isinstance(value,str) or not value) for value in
+               (frozen.get('canon_head_id'),frozen.get('accepted_revision_id')))
+        or any(not isinstance(k,str) or not k or not isinstance(v,dict)
+               or set(v)!={'draft_revision_id','accepted_revision_id'}
+               or any(x is not None and (not isinstance(x,str) or not x) for x in v.values())
+               for k,v in frozen['parent_snapshot'].items())
         or not isinstance(frozen.get('initial_ancestry'),list) or not frozen['initial_ancestry']
         or len(frozen['initial_ancestry'])>MAX_ANCESTRY):
         raise ValueError('История ветки повреждена')
