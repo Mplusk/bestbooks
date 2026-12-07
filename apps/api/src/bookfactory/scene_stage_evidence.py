@@ -1067,6 +1067,68 @@ def verify_first_regression(plan, raw, editor, record, *, ancestry=None):
     return expected
 
 
+def verify_original_regression(plan,raw,editor,first,record,*,ancestry):
+    """Recompute the original-baseline verdict from pinned text and prior PENDING."""
+    from .lqe_regression import PairReview, evaluate_pinned_pair
+    from .lqe_independent import model_name
+    from .planning import different_models
+    source=plan.get('source') if isinstance(plan,dict) else None
+    routing=plan.get('routing') if isinstance(plan,dict) else None
+    edit=editor.get('record') if isinstance(editor,dict) else None
+    previous=first.get('record') if isinstance(first,dict) else None
+    previous_report=previous.get('regression') if isinstance(previous,dict) else None
+    nodes=ancestry.get('revisions') if isinstance(ancestry,dict) else None
+    if (not isinstance(source,dict) or not isinstance(routing,dict) or not isinstance(edit,dict)
+        or not isinstance(raw,dict) or not isinstance(record,dict) or not isinstance(previous,dict)
+        or not isinstance(previous_report,dict) or not isinstance(nodes,list) or not nodes or not isinstance(nodes[-1],dict)
+        or plan.get('role')!='regression_original' or raw.get('role')!='regression_original'
+        or record.get('role')!='regression_original' or edit.get('role')!='editor'
+        or previous.get('role')!='regression_previous' or previous.get('status')!='succeeded'
+        or previous_report.get('status')!='PENDING'
+        or ancestry.get('project_id')!=source.get('project_id') or ancestry.get('scene_id')!=source.get('scene_id')
+        or ancestry.get('head_id')!=source.get('scene_revision_id')
+        or ancestry.get('baseline_id')!=nodes[-1].get('id')
+        or ancestry.get('baseline_id')==source.get('scene_revision_id')
+        or not isinstance(ancestry.get('baseline_text'),str)
+        or literature.digest(ancestry['baseline_text'])!=nodes[-1].get('sha256')
+        or previous['regression'].get('baseline_revision_id')!=ancestry.get('baseline_id')
+        or previous['regression'].get('previous_revision_id')!=source.get('scene_revision_id')
+        or not matching_actual_model(plan,raw) or not different_models(edit,raw)
+        or not model_name(edit.get('actual_model')) or not model_name(raw.get('actual_model'))
+        or model_name(edit['actual_model'])==model_name(raw['actual_model'])):
+        raise ValueError('Original regression is not linked to the pinned first comparison')
+    labels=edit.get('labels'); candidate=edit.get('candidate')
+    if (not isinstance(labels,dict) or labels.get('regression_original') not in {'A','B'}
+        or not isinstance(candidate,str) or not isinstance(edit.get('targets'),list)
+        or not isinstance(edit.get('target_quotes'),list)):
+        raise ValueError('Original comparison target is incomplete')
+    output=PairReview.model_validate_json(raw.get('raw_response','')).model_dump()
+    if (output!=record.get('output') or record.get('status')!='succeeded'
+        or record.get('revision_id')!=source.get('scene_revision_id')
+        or record.get('stage_index')!=plan.get('stage_index')
+        or record.get('source_manifest_hash')!=literature.manifest_hash(source)
+        or any(record.get(k)!=raw.get(k) for k in ('provider','model','actual_model','transport'))):
+        raise ValueError('Original comparison result does not match the saved receipt')
+    try: payload=json.loads(plan['payload'])
+    except (TypeError,KeyError,ValueError) as exc: raise ValueError('Invalid original comparison payload') from exc
+    label=labels['regression_original']; other='B' if label=='A' else 'A'
+    if (not isinstance(payload,dict) or payload.get('versions')!={label:candidate,other:ancestry['baseline_text']}
+        or payload.get('targets')!=edit.get('targets') or previous not in plan.get('predecessor_snapshot',[])):
+        raise ValueError('Original comparison request does not match pinned versions')
+    values=routing.get('configuration',{}).get('policies',{}).get('values',{})
+    verdict=evaluate_pinned_pair(ancestry['baseline_text'],candidate,edit['targets'],edit['target_quotes'],label,output,
+        target_source=source['text'],require_fix=False,policy=values)
+    expected=copy.deepcopy(previous['regression'])
+    expected['comparisons'].append({'reference_revision_id':ancestry['baseline_id'],'candidate_label':label,
+        'reviewer':record['provider'],'model':record.get('actual_model') or record['model'],
+        'review':output,'verdict':verdict})
+    expected['reasons']=verdict['reasons']
+    expected['status']={'FAIL':'REJECT','INCONCLUSIVE':'REVIEW','PASS':'PASS'}[verdict['status']]
+    if expected!=record.get('regression'):
+        raise ValueError('Original comparison verdict differs from its reply')
+    return expected
+
+
 def capture_first_regression(db,run,fence,record):
     from . import lqe_edits
     plan=_checked_row(db,run.id,fence,'plan'); delivery=_checked_row(db,run.id,fence,'dispatch')

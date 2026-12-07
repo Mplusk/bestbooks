@@ -170,6 +170,34 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
             assert run.stage==8 and run.steps[-1]['regression']['status']=='PENDING'
             assert len(first)==1 and first[0].data['record']==run.steps[-1]
             assert scene_editor_resume.original_candidate(db,run)
+            from bookfactory import lqe_edits, scene_pipeline_intent
+            intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run_id))
+            editor_row=db.scalar(select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,
+                                 proof.SceneStageEvidence.kind=='edit_candidate'))
+            pair=lqe_edits.comparison_input(db,run,'regression_original')
+            label=run.steps[6]['labels']['regression_original']
+            output=passing_review(pair,label)
+            binding=run.routing['bindings']['regression_original']
+            raw={'role':'regression_original','provider':binding['provider'],'model':binding['model'],
+                 'actual_model':'version-regression','transport':'test','raw_response':json.dumps(output,ensure_ascii=False)}
+            record={'role':'regression_original','status':'succeeded','provider':raw['provider'],'model':raw['model'],
+                    'actual_model':raw['actual_model'],'transport':'test','output':output,
+                    'revision_id':run.source['scene_revision_id'],'stage_index':8,
+                    'source_manifest_hash':literature.manifest_hash(run.source)}
+            record['regression']=lqe_edits.compare(db,run,record)
+            plan={'role':'regression_original','source':run.source,'routing':run.routing,'binding':binding,
+                  'stage_index':8,'payload':json.dumps(pair,ensure_ascii=False),'predecessor_snapshot':copy.deepcopy(run.steps)}
+            assert proof.verify_original_regression(plan,raw,editor_row.data,first[0].data,record,
+                                                    ancestry=intent.intent['editor_ancestry'])['status']=='PASS'
+            bad=copy.deepcopy(record); bad['regression']['status']='PENDING'
+            with pytest.raises(ValueError):
+                proof.verify_original_regression(plan,raw,editor_row.data,first[0].data,bad,
+                                                 ancestry=intent.intent['editor_ancestry'])
+            bad=copy.deepcopy(plan); payload=json.loads(bad['payload']); payload['versions'][label]='Подмена'
+            bad['payload']=json.dumps(payload,ensure_ascii=False)
+            with pytest.raises(ValueError):
+                proof.verify_original_regression(bad,raw,editor_row.data,first[0].data,record,
+                                                 ancestry=intent.intent['editor_ancestry'])
             saved=run.steps; changed=copy.deepcopy(saved)
             changed[-1]['regression']['comparisons'][0]['reviewer']='forged'
             run.steps=changed
