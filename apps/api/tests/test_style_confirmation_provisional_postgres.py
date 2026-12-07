@@ -85,8 +85,15 @@ def test_self_review_is_inert_until_independent_confirmation_and_archive(trace_j
         assert db.get(literature.Scene,scene).accepted_revision_id is None
         assert not db.scalars(select(literature.Validation).where(literature.Validation.scene_id==scene,
             literature.Validation.coverage['role'].as_string()=='style_reviewer')).all()
-    with factory.begin() as db:
-        row=tasks.create(db,db.get(jobs.Run,run_id)); task_id=row.id
+    from bookfactory import dispatcher
+    monkeypatch.setattr(dispatcher,'SessionLocal',factory)
+    queued=[]
+    monkeypatch.setattr(worker.execute,'apply_async',lambda args,retry:queued.append(args[0]))
+    dispatcher.dispatch_style_confirmation()
+    assert len(queued)==1
+    task_id=queued[0]
+    dispatcher.dispatch_style_confirmation()
+    assert queued==[task_id]
     worker.execute.run(task_id); worker.execute.run(task_id)
     with factory() as db:
         task=db.get(journal.StyleConfirmationTask,task_id); run=db.get(jobs.Run,run_id)

@@ -26,6 +26,43 @@ def _chapter_audit_project_available(db, audit):
                          .with_for_update(skip_locked=True)) is not None
 
 
+def dispatch_style_confirmation():
+    """Schedule at-most-once confirmations without locking a Run before its Project."""
+    from . import style_confirmation_journal as journal, style_confirmation_runner as runner
+    from . import style_confirmation_task as tasks, style_confirmation_worker as worker
+    from sqlalchemy import exists
+
+    with SessionLocal.begin() as db:
+        # Recovery is independent of the feature switch: disabling new work
+        # must not turn an already dispatched request into a retryable one.
+        worker.expire(db,now())
+        if not (journal.ENABLED and runner.ENABLED and journal.installed(db)):
+            return
+        candidate_ids=db.scalars(select(Run.id).where(
+            Run.status=='paused_review',
+            Run.error=='Ожидается независимое подтверждение проверки стиля',
+            ~exists(select(journal.StyleConfirmationTask.id).where(journal.StyleConfirmationTask.run_id==Run.id)),
+        ).order_by(Run.created_at).limit(16)).all()
+    for run_id in candidate_ids:
+        try:
+            with SessionLocal.begin() as db:
+                tasks.create(db,db.get(Run,run_id))
+        except ValueError:
+            # Busy or stale sources remain paused; never manufacture a task.
+            continue
+    queued=[]
+    with SessionLocal.begin() as db:
+        if not (journal.ENABLED and runner.ENABLED and journal.installed(db)):
+            return
+        for task in db.scalars(select(journal.StyleConfirmationTask).where(
+            journal.StyleConfirmationTask.status=='queued',journal.StyleConfirmationTask.lease<=now()
+        ).order_by(journal.StyleConfirmationTask.id).limit(4).with_for_update(skip_locked=True)):
+            task.lease=now()+30
+            queued.append(task.id)
+    for task_id in queued:
+        worker.execute.apply_async(args=[task_id],retry=False)
+
+
 def dispatch():
     from .audit_worker import audit_book
     from .book_audits import BookAudit
@@ -39,6 +76,7 @@ def dispatch():
     from . import batch_disclosure
     from .batch_disclosure_worker import run as run_batch_disclosure
 
+    dispatch_style_confirmation()
     jobs = []
     audits = []
     chapter_audits = []
