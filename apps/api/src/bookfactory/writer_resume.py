@@ -92,3 +92,50 @@ def valid(db, origin, current, row, *, require_current=True):
                 and 0 <= current.stage <= len(current.routing['sequence']))
     except (ValueError, TypeError, KeyError, AttributeError):
         return False
+
+
+def extractor_predecessor(db, current):
+    """Verify the complete post-resume extraction, without trusting Run.steps alone."""
+    from .portable_scene_pipeline_intent import capture as capture_intent
+    from .portable_scene_stage import capture as capture_stage
+    from .portable_story_event import FACT_FIELDS
+    try:
+        intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+            scene_pipeline_intent.ScenePipelineIntent.run_id==current.id))
+        rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+            scene_stage_evidence.SceneStageEvidence.run_id==current.id)).all()
+        results=[row for row in rows if row.kind=='extract_result']
+        if not intent or len(results)!=1 or not isinstance(results[0].data,dict): return False
+        result=results[0]; group=[row for row in rows if row.fence==result.fence]
+        starts=[row for row in group if row.kind=='start']
+        receipts=[row for row in group if row.kind=='receipt']
+        if (len(starts)!=1 or len(receipts)!=1 or not isinstance(starts[0].data,dict)
+            or starts[0].data.get('role')!='extractor' or starts[0].data.get('source')!=current.source
+            or type(starts[0].data.get('stage_index')) is not int
+            or starts[0].data['stage_index']>=current.stage
+            or not scene_writer_provenance.provider_receipt(receipts[0].data.get('response'))):
+            return False
+        record=result.data.get('record'); facts=result.data.get('facts')
+        if (not isinstance(record,dict) or not isinstance(facts,list)
+            or record.get('extraction',{}).get('status')!='PROPOSED' or record.get('extraction',{}).get('rejected')
+            or sum(step==record for step in current.steps)!=1): return False
+        ids=[saved.get('id') for saved in facts if isinstance(saved,dict)]
+        if len(ids)!=len(facts) or len(set(ids))!=len(ids) or any(not isinstance(item,str) for item in ids): return False
+        if any(isinstance(item,literature.Fact) and item.id in ids
+               for collection in (db.dirty,db.new,db.deleted) for item in collection): return False
+        with db.no_autoflush:
+            locked=(db.scalars(select(literature.Fact).where(literature.Fact.id.in_(ids)).order_by(literature.Fact.id)
+                .with_for_update(skip_locked=True).execution_options(populate_existing=True)).all() if ids else [])
+        by_id={fact.id:fact for fact in locked}
+        if len(by_id)!=len(ids): return False
+        for saved in facts:
+            fact=by_id.get(saved['id'])
+            if not fact or any(getattr(fact,key)!=saved[key] for key in FACT_FIELDS): return False
+        revision=db.get(literature.Revision,current.source['scene_revision_id'])
+        accepted_id=starts[0].data.get('accepted_revision_id')
+        accepted=db.get(literature.Revision,accepted_id) if accepted_id else None
+        portable=capture_intent(db,intent,current,revision)
+        capture_stage(group,portable,revision,accepted_revision=accepted)
+        return True
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return False

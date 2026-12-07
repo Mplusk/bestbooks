@@ -2889,7 +2889,7 @@ def execute(id):
         role = r.routing.get("sequence", PIPELINES[r.kind])[r.stage]
         if (resume_intent is not None and isinstance(resume_intent.intent,dict)
             and resume_intent.intent.get('version')=='writer-resume-v1'
-            and role not in {'scene_local_preflight','extractor'}):
+            and role not in {'scene_local_preflight','extractor','continuity_reviewer'}):
             # The author belongs to another Run. Until every downstream model
             # checks that portable identity, do not send a reviewer request.
             r.status,r.error,r.lease='paused_review','Независимость модели от исходного автора ещё не подтверждена',0
@@ -2940,6 +2940,15 @@ def execute(id):
             if (len(prior_quality)!=1 or not scene_edit_provenance.different_editor_model(db,r,binding)
                 or quality_identity_overlap({'model':prior_quality[0].get('actual_model')},binding)):
                 r.status,r.error,r.lease='paused_review','Для независимой оценки нужна третья модель',0
+                log(db,r)
+                return
+        if (role=='continuity_reviewer' and resume_intent is not None and isinstance(resume_intent.intent,dict)
+            and resume_intent.intent.get('version')=='writer-resume-v1'):
+            from . import writer_resume, scene_review_provenance
+            origin=db.get(Run,resume_intent.origin_run_id)
+            if (not origin or not writer_resume.extractor_predecessor(db,r)
+                or not scene_review_provenance.different_writer_model(db,origin,binding)):
+                r.status,r.error,r.lease='paused_review','Не подтверждены извлечение и независимая модель',0
                 log(db,r)
                 return
         if (role in {'continuity_reviewer','style_reviewer'} and pipeline_intent is not None
@@ -3227,6 +3236,18 @@ def execute(id):
                 r.lease = 0
                 log(db,r)
                 return
+            resume_row=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
+            if (not error and role=='continuity_reviewer' and resume_row is not None
+                and isinstance(resume_row.intent,dict) and resume_row.intent.get('version')=='writer-resume-v1'):
+                from . import writer_resume, scene_review_provenance
+                origin=db.get(Run,resume_row.origin_run_id)
+                identity={'model':record.get('actual_model')}
+                if (not origin or not scene_resume.valid(db,r,resume_row)
+                    or not writer_resume.extractor_predecessor(db,r)
+                    or not scene_review_provenance.different_writer_model(db,origin,identity)):
+                    r.status,r.error,r.lease='paused_stale','Не подтверждены извлечение и фактическая модель',0
+                    log(db,r)
+                    return
             if role in {'writer', *PAIRS} or (r.routing.get('provisional_base') and role in {'extractor','continuity_reviewer','style_reviewer'}):
                 # save_ai_draft/provisional otherwise wait for scene/head
                 # under Run+Project while an author path can hold those rows

@@ -2612,6 +2612,27 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     or not isinstance(transitions[0].get('data'),dict)
                     or transitions[0]['data'].get('after_source')!=bundle['source']):
                     raise ValueError('Не найдено доказательство исходного написания')
+                writers=[stage for stage in stages if any(isinstance(entry,dict) and entry.get('id')==transitions[0]['id']
+                                                           for entry in stage.get('entries',[]))]
+                new_stages=[h.data.get('archived_scene_stage_evidence') for h in data.history
+                            if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
+                            and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']]
+                if len(writers)!=1: raise ValueError('Не найдена история автора')
+                from .portable_scene_resume import verify_writer_review_links
+                parent_runs=[h.data for h in data.history if h.kind=='run' and h.data.get('origin_ref')==bundle['run_id']]
+                if len(parent_runs)!=1 or not isinstance(parent_runs[0].get('steps'),list):
+                    raise ValueError('Не найдена история продолженного запуска')
+                completed=[s for s in parent_runs[0]['steps'] if isinstance(s,dict)
+                           and s.get('role')=='continuity_reviewer' and s.get('status')=='succeeded'
+                           and s.get('target_revision_id')==bundle['source'].get('scene_revision_id')]
+                review_entries=[e.get('data') for stage in new_stages for e in stage.get('entries',[])
+                                if isinstance(e,dict) and e.get('kind')=='review_result']
+                for step in completed:
+                    if sum(isinstance(entry,dict) and isinstance(entry.get('record'),dict)
+                           and all(entry['record'].get(key)==step.get(key) for key in ('role','status','target_revision_id'))
+                           for entry in review_entries)!=1:
+                        raise ValueError('Не найден результат проверки продолженного запуска')
+                verify_writer_review_links(bundle,writers[0],new_stages)
             if bundle['target_stage'] in (2,3):
                 prior=[h for h in data.history if h.kind=='review_reuse_intent'
                        and h.data.get('archived_review_reuse_intent',{}).get('run_id')==bundle['run_id']]
