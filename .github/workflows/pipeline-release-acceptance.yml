@@ -49,7 +49,7 @@ jobs:
           case "$SUITE" in
             review) tests=(tests/test_scene_resume.py tests/test_scene_execution_dag.py tests/test_scene_pipeline_preflight.py tests/test_stage_graph.py) ;;
             campaign) tests=(tests/test_branch_pipeline_api_postgres.py tests/test_campaign_book_routing.py tests/test_campaign_book_routing_postgres.py tests/test_batch_draft_executor_synthetic.py) ;;
-            editor) tests=(tests/test_real_initial_edit_cycle.py tests/test_writer_resume_real_start.py tests/test_writer_resume.py) ;;
+            editor) tests=(tests/test_real_initial_edit_cycle.py tests/test_editor_pipeline_boundaries.py tests/test_writer_resume_real_start.py tests/test_writer_resume.py) ;;
             semantics) tests=(tests/test_semantic_auto_compare.py tests/test_semantic_auto_carry.py tests/test_revision_impact_http.py tests/test_semantic_fact_review.py) ;;
           esac
           timeout -s INT -k 15s 780s .venv/bin/python -m pytest -vv -o faulthandler_timeout=90 "${tests[@]}"
