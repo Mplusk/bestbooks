@@ -2,6 +2,7 @@
 import copy
 import io
 import json
+import os
 import zipfile
 import pytest
 from sqlalchemy import select
@@ -37,10 +38,14 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
     monkeypatch.setattr(scene_writer_provenance,'ENABLED',True)
     monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:isinstance(receipt,dict) and receipt.get('transport')=='test')
     monkeypatch.setattr(specialist,'ENABLED',True)
-    # This legacy synthetic transport does not invoke adapter wire hooks; the
-    # actual source fence is exercised separately against migrated PostgreSQL.
     from bookfactory import specialist_source_guard
-    monkeypatch.setattr(specialist_source_guard,'required',lambda *_:False)
+    guarded_pg=os.getenv('BOOKFACTORY_TEST_SPECIALIST_GUARD')=='true'
+    if guarded_pg:
+        from test_specialist_source_guard_postgres import install
+        install(factory,monkeypatch)
+    else:
+        # Legacy fixture does not invoke adapter wire hooks.
+        monkeypatch.setattr(specialist_source_guard,'required',lambda *_:False)
     class Transport:
         attempt_log=[]
         calls=0
@@ -48,6 +53,9 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
         def count_tokens(self,*args): return 1
         def generate(self,model,family,*args,**kwargs):
             Transport.calls+=1
+            if guarded_pg:
+                # Exercise the actual pre-network hook with synthetic data.
+                self.on_semantic_wire('openai_responses',args[0],args[1],args[3],{})
             if change_in_flight!='none' and Transport.calls==6:
                 try:
                     with factory() as db:

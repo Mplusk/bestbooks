@@ -381,7 +381,8 @@ def wire(run_id, fence, value):
             raise ValueError('Scene stage transport builder changed')
         if guarded:
             from . import scene_specialist_provenance
-            if not scene_specialist_provenance.valid_predecessors(db,run,fence,require_current=True):
+            if (not specialist_source_guard.current_binding(db,plan.data.get('binding'),plan.data.get('role'))
+                or not scene_specialist_provenance.valid_predecessors(db,run,fence,require_current=True)):
                 raise ValueError('Specialist predecessor changed before transport')
         guard_id=literature.uid() if guarded and value.get('within_limit') else None
         data={'method':'scene-stage-wire-v1',

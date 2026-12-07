@@ -81,6 +81,26 @@ def lock(db,project_id):
     return installed(db) and batch_source_guard.lock(db,project_id)
 
 
+def current_binding(db,binding,role):
+    """Called under the configuration advisory lock, immediately before wire."""
+    from . import providers, capabilities
+    from fastapi import HTTPException
+    try:
+        connection,model,family=providers.get_binding(db,binding)
+        providers.require_operation(connection,model,family,role,operation='structured')
+        profile=capabilities.manual(db,connection.id,model.model,family)
+        overrides=profile.flags if profile else {}
+        expected={'provider':connection.provider,'family':family,'credential_generation':connection.generation,
+                  'input_limit':overrides.get('input_limit',model.input_limit),
+                  'shared_window':overrides.get('shared_window'),
+                  'capability_revision':profile.id if profile else None,
+                  'catalog_output_limit':capabilities.smallest_limit(overrides.get('output_limit'),model.output_limit),
+                  'resolved_model':(model.probes or {}).get('resolved/'+family)}
+        return connection.provider!='gemini' and all(binding.get(key)==value for key,value in expected.items())
+    except (HTTPException,ValueError,TypeError,KeyError,AttributeError):
+        return False
+
+
 def begin(db,run,wire,fence_id):
     if not lock(db,run.project_id): raise ValueError('Specialist source guard unavailable')
     if db.scalar(select(SpecialistSourceFence).where(SpecialistSourceFence.run_id==run.id,
@@ -153,8 +173,12 @@ def archive_snapshot(db,bundle):
 
 
 def verify_archive(bundle):
-    wires=[e for e in bundle.get('entries',[]) if isinstance(e,dict) and e.get('kind')=='wire']
-    marker=wires[0].get('data',{}).get('source_fence') if len(wires)==1 else None
+    entries=bundle.get('entries') if isinstance(bundle,dict) else None
+    if not isinstance(entries,list): raise ValueError('Повреждена история защиты источника')
+    wires=[e for e in entries if isinstance(e,dict) and e.get('kind')=='wire']
+    wire_data=wires[0].get('data') if len(wires)==1 else None
+    if wire_data is not None and not isinstance(wire_data,dict): raise ValueError('Повреждена отправка')
+    marker=wire_data.get('source_fence') if wire_data is not None else None
     value=bundle.get('source_fence_history')
     if marker is None:
         if value is not None: raise ValueError('История защиты не связана с отправкой')

@@ -95,6 +95,20 @@ def test_migration_guard_readiness_detects_missing_trigger(postgres,monkeypatch)
     install(postgres,monkeypatch)
     with postgres.begin() as db:
         assert guard.installed(db)
+        # Each trigger sees a different composite row type. Do not rely on
+        # boolean short-circuiting to hide fields that the row does not have.
+        import psycopg
+        from bookfactory.semantic_source_guard import GUARD_TABLES
+        schema=db.connection().exec_driver_sql('SELECT current_schema()').scalar_one()
+        quote=db.get_bind().dialect.identifier_preparer.quote
+        for table in sorted(GUARD_TABLES):
+            nested=db.begin_nested()
+            try:
+                db.connection().exec_driver_sql(f"INSERT INTO {quote(schema)}.{quote(table)} "
+                    f"SELECT (jsonb_populate_record(NULL::{quote(schema)}.{quote(table)}, '{{}}'::jsonb)).*")
+            except sa.exc.DBAPIError as exc:
+                assert not isinstance(exc.orig,psycopg.errors.UndefinedColumn), (table,str(exc.orig))
+            finally: nested.rollback()
         nested=db.begin_nested()
         db.connection().exec_driver_sql('DROP TRIGGER sp_cfg_provider_connections ON provider_connections')
         assert not guard.installed(db)

@@ -22,13 +22,14 @@ CONFIG_TABLES=('provider_connections','model_catalog','routing_revisions','works
 def source_ddl(q):
     source=previous().function_ddl(q).replace('semantic_source_write_guard','specialist_source_write_guard')
     position=source.index("        IF current_setting('transaction_isolation')")
-    source=source[:position]+f'''        IF TG_TABLE_NAME='editorial_runs' AND TG_OP='UPDATE' AND
-           NEW.status IN ('running','pause_requested','cancel_requested','unknown_remote_outcome') AND
-           (to_jsonb(OLD)-'status'-'error'-'lease'-'due'-'fence') =
-           (to_jsonb(NEW)-'status'-'error'-'lease'-'due'-'fence') AND
-           (NEW.fence=OLD.fence OR (NEW.status='unknown_remote_outcome' AND NEW.fence=OLD.fence+1)) AND
-           EXISTS (SELECT 1 FROM {q}.specialist_source_fences f WHERE f.run_id=OLD.id AND f.status IN ('running','unknown_remote_outcome')) THEN
-            RETURN NEW;
+    source=source[:position]+f'''        IF TG_TABLE_NAME='editorial_runs' AND TG_OP='UPDATE' THEN
+            IF NEW.status IN ('running','pause_requested','cancel_requested','unknown_remote_outcome') AND
+               (to_jsonb(OLD)-'status'-'error'-'lease'-'due'-'fence') =
+               (to_jsonb(NEW)-'status'-'error'-'lease'-'due'-'fence') AND
+               (NEW.fence=OLD.fence OR (NEW.status='unknown_remote_outcome' AND NEW.fence=OLD.fence+1)) AND
+               EXISTS (SELECT 1 FROM {q}.specialist_source_fences f WHERE f.run_id=OLD.id AND f.status IN ('running','unknown_remote_outcome')) THEN
+                RETURN NEW;
+            END IF;
         END IF;
 ''' + source[position:]
     start=source.index('IF EXISTS (SELECT 1 FROM '+q+'.semantic_pair_tasks task')
@@ -62,8 +63,10 @@ def config_ddl(q):
 def evidence_ddl(q):
     return f'''CREATE FUNCTION {q}.specialist_source_fence_immutable() RETURNS trigger AS $$
     BEGIN
-        IF TG_TABLE_NAME='specialist_source_fence_releases' OR TG_OP='DELETE' OR
-           OLD.id IS DISTINCT FROM NEW.id OR OLD.project_id IS DISTINCT FROM NEW.project_id OR
+        IF TG_TABLE_NAME='specialist_source_fence_releases' OR TG_OP='DELETE' THEN
+            RAISE EXCEPTION 'Specialist source fence is immutable';
+        END IF;
+        IF OLD.id IS DISTINCT FROM NEW.id OR OLD.project_id IS DISTINCT FROM NEW.project_id OR
            OLD.run_id IS DISTINCT FROM NEW.run_id OR OLD.fence IS DISTINCT FROM NEW.fence OR
            OLD.wire_id IS DISTINCT FROM NEW.wire_id OR OLD.wire_hash IS DISTINCT FROM NEW.wire_hash OR
            OLD.status<>'running' OR NEW.status NOT IN ('completed','unknown_remote_outcome') THEN
