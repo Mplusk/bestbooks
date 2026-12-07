@@ -127,6 +127,7 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
     monkeypatch.setattr(scene_writer_provenance,'ENABLED',True)
     monkeypatch.setattr(jobs,'heartbeat',lambda *_:nullcontext())
     monkeypatch.setattr(permits,'permit',lambda *_:nullcontext())
+    monkeypatch.setattr(providers,'require_operation',lambda *_a,**_k:None)
     monkeypatch.setattr(specialist_source_guard,'current_binding',lambda *_:True)
     monkeypatch.setattr(capabilities,'observe',lambda *_a,**_k:True)
     connection=SimpleNamespace(id='synthetic',provider='ollama',generation=1)
@@ -159,6 +160,8 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
         run=jobs.Run(id=str(uuid4()),project_id=project,scene_id=scene_id,kind='write',body_hash='a'*64,
                      status='queued',fence=0,stage=0,source=source,routing=routing,steps=[])
         db.add(run); db.flush(); scene_pipeline_intent.attach(db,run)
+        assert scene_pipeline_intent.valid(db,run)
+        assert scene_pipeline_intent.valid_stage_cursor(run,run.routing)
         run_id=run.id; branch_id=branch.id; original=scene.revision_id
     calls=[]
     class Transport:
