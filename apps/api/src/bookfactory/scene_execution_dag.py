@@ -103,8 +103,10 @@ def transition(db,run,graph):
             return 'stop'
         if index == 0:
             return 'allow' if nodes[0]['transition']=='source_current' else 'stop'
-        previous=[s for s in run.steps if isinstance(s,dict)
-                  and s.get('stage_index')==index-1 and s.get('status') in {'succeeded','reused'}]
+        attempts=[s for s in run.steps if isinstance(s,dict) and s.get('stage_index')==index-1]
+        if any(s.get('status')=='unknown_remote_outcome' or s.get('error')=='unknown_remote_outcome'
+               for s in attempts): return 'stop'
+        previous=[s for s in attempts if s.get('status') in {'succeeded','reused'}]
         if len(previous)!=1 or previous[0].get('role')!=sequence[index-1]: return 'stop'
         record=previous[0]; condition=nodes[index]['transition']
         if condition=='current_local_preflight':
