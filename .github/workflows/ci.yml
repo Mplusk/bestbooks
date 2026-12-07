@@ -49,6 +49,8 @@ jobs:
           docker compose --env-file .env.ci config --format json | python3 scripts/check-review-reuse-compose.py false
           BOOKFACTORY_REVIEW_REUSE_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-review-reuse-compose.py true
           BOOKFACTORY_REVIEW_REUSE_ENABLED=true BOOKFACTORY_REVIEW_REUSE_CHAIN_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-review-reuse-compose.py true true
+          docker compose --env-file .env.ci config --format json | python3 scripts/check-lqe-resume-compose.py false
+          BOOKFACTORY_LQE_RESUME_ENABLED=true docker compose --env-file .env.ci config --format json | python3 scripts/check-lqe-resume-compose.py true
       - name: Verify server backup retention safety
         run: |
           python3 scripts/tests/test_backup_retention.py
@@ -59,6 +61,7 @@ jobs:
         run: |
           python3 scripts/tests/test_deployment.py
           python3 scripts/tests/test_review_reuse_compose.py
+          python3 scripts/tests/test_lqe_resume_compose.py
       - name: Build application images
         run: docker compose --env-file .env.ci build api web
       - name: Run backend tests
