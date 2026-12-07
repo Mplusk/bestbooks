@@ -185,9 +185,16 @@ def verify(value, project_id=None, revision=None):
             raise ValueError('Некорректный хеш возобновления')
     if intent['prefix']:
         step=intent['prefix'][0]
-        if (not isinstance(step,dict) or step.get('role')!='extractor' or step.get('status')!='reused'
-            or step.get('origin_run_id')!=value['origin_run_id']
-            or step.get('reused_for_manifest_hash')!=intent['source_hash']):
+        if scene_resume._v2_review_route(routing):
+            from . import scene_pipeline_preflight as local
+            try: expected=local.build(source,value['project_id'],source.get('scene_id'),0)
+            except (ValueError,TypeError,KeyError,AttributeError) as exc: raise ValueError('Некорректная локальная проверка') from exc
+            if (value['target_stage']!=1 or routing.get('local_checkpoint_method')!='scene-local-checkpoint-v1'
+                or step!=expected or step.get('status')!='succeeded'):
+                raise ValueError('Некорректный локальный префикс')
+        elif (not isinstance(step,dict) or step.get('role')!='extractor' or step.get('status')!='reused'
+              or step.get('origin_run_id')!=value['origin_run_id']
+              or step.get('reused_for_manifest_hash')!=intent['source_hash']):
             raise ValueError('Некорректный префикс возобновления')
     if revision is not None and (revision.id!=source.get('scene_revision_id') or revision.scene_id!=source.get('scene_id')
         or revision.text!=source.get('text') or revision.sha256!=literature.digest(revision.text)):
