@@ -5602,6 +5602,66 @@
         ]
       }
     },
+    "/api/v1/jobs/{run_id}/resume-here/{stage_index}": {
+      "post": {
+        "operationId": "resume_here_api_v1_jobs__run_id__resume_here__stage_index__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stage_index",
+            "required": true,
+            "schema": {
+              "title": "Stage Index",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "idempotency-key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Resume Here",
+        "tags": [
+          "scene resume"
+        ]
+      }
+    },
     "/api/v1/jobs/{run_id}/resume-review-from/{stage_index}": {
       "post": {
         "operationId": "resume_review_api_v1_jobs__run_id__resume_review_from__stage_index__post",

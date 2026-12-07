@@ -23,6 +23,7 @@
 | GET | `/api/v1/jobs/{id}/issues` | Job Issues |
 | POST | `/api/v1/jobs/{id}/{action}` | Action |
 | POST | `/api/v1/jobs/{run_id}/resume-from/{stage_index}` | Resume |
+| POST | `/api/v1/jobs/{run_id}/resume-here/{stage_index}` | Resume Here |
 | POST | `/api/v1/jobs/{run_id}/resume-review-from/{stage_index}` | Resume Review |
 | GET | `/api/v1/jobs/{run_id}/shadow-dag` | Get Shadow Dag |
 | GET | `/api/v1/jobs/{run_id}/stage-checkpoints` | List Checkpoints |

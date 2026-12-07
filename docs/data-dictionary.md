@@ -77,6 +77,7 @@ erDiagram
     retrieval_vectors
     routing_revisions
     scene_disclosure_tasks
+    scene_inplace_resume_decisions
     scene_pipeline_intents
     scene_resume_intents
     scene_stage_evidence
@@ -287,6 +288,8 @@ erDiagram
     retrieval_chunks ||--o{ retrieval_vectors : "chunk_id"
     literature_projects ||--o{ scene_disclosure_tasks : "project_id"
     literature_scenes ||--o{ scene_disclosure_tasks : "target_scene_id"
+    literature_projects ||--o{ scene_inplace_resume_decisions : "project_id"
+    editorial_runs ||--o{ scene_inplace_resume_decisions : "run_id"
     literature_projects ||--o{ scene_pipeline_intents : "project_id"
     editorial_runs ||--o{ scene_pipeline_intents : "run_id"
     editorial_runs ||--o{ scene_resume_intents : "origin_run_id"
@@ -731,6 +734,7 @@ erDiagram
 | `due` | INTEGER | нет | — |
 | `lease` | INTEGER | нет | — |
 | `fence` | INTEGER | нет | — |
+| `inplace_resume_fence` | INTEGER | да | — |
 | `preview` | TEXT | да | — |
 | `retry_of` | VARCHAR(36) | да | — |
 
@@ -1296,6 +1300,19 @@ erDiagram
 | `due` | INTEGER | нет | — |
 | `created_at` | INTEGER | нет | — |
 
+## scene_inplace_resume_decisions
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `run_id` | VARCHAR(36) | нет | editorial_runs.id |
+| `key_hash` | VARCHAR(64) | нет | — |
+| `stage` | INTEGER | нет | — |
+| `fence` | INTEGER | нет | — |
+| `snapshot` | JSON | нет | — |
+| `snapshot_hash` | VARCHAR(64) | нет | — |
+
 ## scene_pipeline_intents
 
 | Столбец | Тип | NULL | Ключ или ссылка |
@@ -1554,7 +1571,3 @@ erDiagram
 | `layer` | VARCHAR(24) | нет | — |
 | `plan_id` | VARCHAR(36) | да | literature_planning_documents.id |
 | `pov_id` | VARCHAR(36) | да | world_entities.id |
-
-## scene_inplace_resume_decisions
-
-Неизменяемые решения о возобновлении того же запуска: идентификатор проекта и запуска, хеш ключа идемпотентности, номер этапа и fence, проверенный снимок источника, маршрута и уже завершённых шагов и его хеш. Снимок переносится в архив как неактивная история. В `editorial_runs.inplace_resume_fence` хранится временная отметка, требующая повторной проверки решения перед исполнением.
