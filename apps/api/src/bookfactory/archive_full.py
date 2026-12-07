@@ -1596,7 +1596,7 @@ def export_archive(
                             else:
                                 raise ValueError('Нет подтверждённых зависимостей проверки')
                         if (len(transitions)==1 and isinstance(transitions[0].data,dict)
-                            and transitions[0].data.get('method')=='scene-writer-transition-candidate-v1'):
+                            and transitions[0].data.get('method') in {'scene-writer-transition-candidate-v1','scene-branch-writer-transition-candidate-v1'}):
                             if writer_bundle is not None: raise ValueError('Повторная история написания')
                             writer_bundle=bundle
                         if any(row.kind=='edit_candidate' for row in group):
@@ -3140,7 +3140,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['run_id']
                     and any(isinstance(e,dict) and e.get('kind')=='transition'
                             and isinstance(e.get('data'),dict)
-                            and e['data'].get('method') in {'scene-writer-transition-candidate-v1','scene-editor-transition-candidate-v1'}
+                            and e['data'].get('method') in {'scene-writer-transition-candidate-v1','scene-branch-writer-transition-candidate-v1','scene-editor-transition-candidate-v1'}
                             for e in h.data['archived_scene_stage_evidence'].get('entries',[]))]
                 original_revision=revs.get(initial.get('scene_revision_id')) if isinstance(initial,dict) else None
                 if len(predecessors)!=1 or not original_revision:
@@ -3154,7 +3154,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                                 for e in h.data['archived_scene_stage_evidence'].get('entries',[]))]
                     if len(editor_groups)!=1: raise ValueError('Не найдена история редактора')
                     verify_extractor_after_edit(bundle,intents[0],revision,predecessors[0],editor_groups[0],original_revision,accepted_revision)
-                elif start.get('role')=='extractor' and transition.get('method')=='scene-writer-transition-candidate-v1':
+                elif start.get('role')=='extractor' and transition.get('method') in {'scene-writer-transition-candidate-v1','scene-branch-writer-transition-candidate-v1'}:
                     verify_extractor_after_writer(bundle,intents[0],revision,predecessors[0],original_revision,accepted_revision)
                 elif start.get('role') in {'continuity_reviewer','style_reviewer','quality','quality_verifier'}:
                     extractors=[h.data.get('archived_scene_stage_evidence') for h in data.history
@@ -3315,7 +3315,10 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                 from .scene_branch_contract import verify_archive as verify_branch_archive
                 verify_branch_archive(branch_contract,revs)
                 branch=branches.get(branch_contract['branch_id']); parent=branches.get(branch_contract['parent_id'])
-                if not branch or not parent or branch.is_main or not parent.is_main or branch.parent_id!=parent.id:
+                canon=commits.get(branch_contract['canon_head_id']) if branch_contract['canon_head_id'] else None
+                if (not branch or not parent or branch.is_main or not parent.is_main or branch.parent_id!=parent.id
+                    or branch.parent_snapshot!=branch_contract['parent_snapshot']
+                    or (branch_contract['canon_head_id'] is not None and (not canon or canon.branch_id!=parent.id))):
                     raise ValueError('Не найдена исходная ветка конвейера')
             parents = [h.data for h in data.history if h.kind == 'run' and h.data.get('origin_ref') == bundle['run_id']]
             if len(parents) != 1 or parents[0].get('scene_id') != snapshot.get('scene_id') or parents[0].get('status') != bundle['run_status']:
@@ -3383,7 +3386,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     starts=[e.get('data',{}) for e in entries if isinstance(e,dict) and e.get('kind')=='start']
                     transitions=[e.get('data',{}) for e in entries if isinstance(e,dict) and e.get('kind')=='transition']
                     if (len(starts)==1 and len(transitions)==1
-                        and transitions[0].get('method') in {'scene-writer-transition-candidate-v1','scene-editor-transition-candidate-v1'}
+                        and transitions[0].get('method') in {'scene-writer-transition-candidate-v1','scene-branch-writer-transition-candidate-v1','scene-editor-transition-candidate-v1'}
                         and transitions[0].get('before_source')==initial
                         and transitions[0].get('after_source')==record['source_snapshot']
                         and type(starts[0].get('stage_index')) is int
