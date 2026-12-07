@@ -167,7 +167,7 @@ def verify(value, project_id=None, revision=None):
     expected={'version','project_id','scene_id','origin_run_id','run_id','target_stage',
               'source_hash','routing_hash','origin_steps_hash','body_hash','instructions_hash','prefix','key_hash'}
     if (not isinstance(intent,dict) or set(intent)!=expected or not isinstance(source,dict) or not isinstance(routing,dict)
-        or intent.get('version')!='scene-resume-v1' or literature.manifest_hash(intent)!=value['intent_hash']
+        or intent.get('version') not in {'scene-resume-v1','scene-resume-paused-v2'} or literature.manifest_hash(intent)!=value['intent_hash']
         or intent.get('project_id')!=value['project_id'] or intent.get('run_id')!=value['run_id']
         or intent.get('origin_run_id')!=value['origin_run_id'] or intent.get('scene_id')!=source.get('scene_id')
         or type(value['target_stage']) is not int or value['target_stage'] not in range(4)
@@ -179,6 +179,8 @@ def verify(value, project_id=None, revision=None):
         or not scene_resume._supported_route(routing,value['target_stage'])
         or (project_id is not None and value['project_id']!=project_id)):
         raise ValueError('История возобновления не соответствует снимку')
+    if intent.get('version')=='scene-resume-paused-v2' and (value['target_stage']!=1 or not scene_resume._v2_review_route(routing)):
+        raise ValueError('Некорректный перенос остановленного конвейера')
     for key in ('source_hash','routing_hash','origin_steps_hash','body_hash','instructions_hash','key_hash'):
         digest=intent.get(key)
         if not isinstance(digest,str) or len(digest)!=64 or any(c not in '0123456789abcdef' for c in digest):
