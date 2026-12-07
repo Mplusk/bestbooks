@@ -4,6 +4,30 @@ from . import style_confirmation_journal as journal, style_confirmation_runner a
 METHOD='style-self-candidate-v1'
 
 
+def verifier_route(routing):
+    """Use the explicitly assigned critic when present; never silently replace it."""
+    bindings=routing.get('bindings',{})
+    if not isinstance(bindings,dict):
+        raise ValueError('Не найдены назначения моделей')
+    if 'literary_critic' in bindings:
+        role='literary_critic'
+    else:
+        role=routing.get('quality_verifier_role')
+        if not isinstance(role,str):
+            raise ValueError('Не назначен независимый литературный проверяющий')
+    binding=bindings.get(role) if role=='literary_critic' else bindings.get('quality_verifier')
+    if (not isinstance(binding,dict) or binding.get('fallbacks') or binding.get('provider') not in runner.ALLOWED
+        or not binding.get('model') or not binding.get('resolved_model') or not binding.get('family')):
+        raise ValueError('Назначение независимого проверяющего не подтверждено или содержит резервные модели')
+    names=runner._identity_names(binding)
+    for producer in ('writer','style_reviewer','extractor'):
+        other=bindings.get(producer)
+        if (not isinstance(other,dict) or not other.get('model') or not other.get('resolved_model')
+            or not names.isdisjoint(runner._identity_names(other))):
+            raise ValueError('Модель проверяющего совпадает с моделью автора или извлечения фактов')
+    return role,binding
+
+
 def eligible(db,run):
     try:
         routing=run.routing
@@ -13,7 +37,7 @@ def eligible(db,run):
             or routing.get('sequence',[])[:5]!=['writer','scene_local_preflight','extractor','continuity_reviewer','style_reviewer']):
             return False
         bindings=routing['bindings']; writer=bindings['writer']; style=bindings['style_reviewer']
-        extractor=bindings['extractor']; verifier=bindings['quality_verifier']
+        extractor=bindings['extractor']; _,verifier=verifier_route(routing)
         if any(not isinstance(binding,dict) or binding.get('fallbacks') or binding.get('provider') not in runner.ALLOWED
                or not binding.get('model') or not binding.get('resolved_model')
                for binding in (writer,style,extractor,verifier)):

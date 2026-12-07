@@ -8,6 +8,30 @@ from bookfactory.adapters import Result, ProviderError
 from test_style_confirmation_contract import example
 
 
+def test_style_verifier_uses_explicit_critic_without_changing_assignments():
+    from bookfactory.style_provisional import verifier_route
+    def binding(model):
+        return {'provider':'ollama','model':model,'resolved_model':model,'family':'test','fallbacks':[]}
+    bindings={'writer':binding('glm-5.3'),'style_reviewer':binding('glm-5.3'),
+              'extractor':binding('glm-5.3-flash'),'literary_critic':binding('kimi-k3.1-pro'),
+              'quality_verifier':binding('deepseek-v4-pro')}
+    routing={'bindings':bindings,'quality_verifier_role':'continuity_reviewer'}
+    before=copy.deepcopy(routing)
+    role,chosen=verifier_route(routing)
+    assert role=='literary_critic' and chosen==bindings['literary_critic'] and routing==before
+    bindings['literary_critic']=binding('glm-5.3')
+    with pytest.raises(ValueError,match='совпадает'):
+        verifier_route(routing)
+    bindings['literary_critic']=binding('kimi-k3.1-pro')
+    bindings['literary_critic']['fallbacks']=[binding('deepseek-v4-pro')]
+    with pytest.raises(ValueError,match='резервные'):
+        verifier_route(routing)
+    bindings['literary_critic']=binding('kimi-k3.1-pro')
+    bindings['literary_critic']['provider']='gemini'
+    with pytest.raises(ValueError,match='не подтверждено'):
+        verifier_route(routing)
+
+
 def scenario(monkeypatch,*,transport_error=False,stale=False):
     source,revision,review=example()
     snapshot=runner.contract.build_input(source,revision,review)

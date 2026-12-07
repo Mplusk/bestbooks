@@ -44,7 +44,8 @@ def test_self_review_is_inert_until_independent_confirmation_and_archive(trace_j
                 'input_limit':64000}
     bindings={'writer':binding('glm-5.3'),'extractor':binding('glm-5.3-flash'),
               'continuity_reviewer':binding('deepseek-v4-pro'),'style_reviewer':binding('glm-5.3'),
-              'quality':binding('kimi-k3.1-pro'),'quality_verifier':binding('deepseek-v4-pro')}
+              'quality':binding('kimi-k3.1-pro'),'literary_critic':binding('kimi-k3.1-pro'),
+              'quality_verifier':binding('deepseek-v4-pro')}
     routing={'scene_pipeline':'local-preflight-v1','sequence':['writer','scene_local_preflight','extractor',
               'continuity_reviewer','style_reviewer','quality','quality_verifier'],
              'bindings':bindings,'configuration':{},'quality_verifier_role':'continuity_reviewer','preset':'custom'}
@@ -90,11 +91,12 @@ def test_self_review_is_inert_until_independent_confirmation_and_archive(trace_j
     with factory() as db:
         task=db.get(journal.StyleConfirmationTask,task_id); run=db.get(jobs.Run,run_id)
         assert task.status=='succeeded' and run.status=='paused_review' and run.stage==4
+        assert task.input['route_role']=='literary_critic' and task.input['binding']['model']=='kimi-k3.1-pro'
         assert db.get(literature.Scene,scene).accepted_revision_id is None
         rows=db.scalars(select(journal.StyleConfirmationEvidence).where(journal.StyleConfirmationEvidence.task_id==task_id)).all()
         assert {row.kind for row in rows}=={'plan','dispatch','wire','raw','result'}
         assert next(row for row in rows if row.kind=='raw').data['transport']=='test'
-    assert calls.count('deepseek-v4-pro')==2
+    assert calls.count('deepseek-v4-pro')==1 and calls.count('kimi-k3.1-pro')==1
     archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
     assert archive.status_code==200,archive.text
     with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:

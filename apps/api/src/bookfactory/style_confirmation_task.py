@@ -12,7 +12,7 @@ from . import style_confirmation_runner as runner
 
 def frozen_inputs(db,run):
     from . import jobs, scene_pipeline_intent, scene_review_provenance, scene_stage_evidence, scene_writer_provenance
-    from . import specialist_source_guard, inplace_resume
+    from . import specialist_source_guard, inplace_resume, style_provisional
     from .archive_evidence import check_sensitive
     from .branches import Branch, BranchHead
     try:
@@ -57,8 +57,8 @@ def frozen_inputs(db,run):
             raise ValueError('Provisional style provenance is not confirmed')
         scene_stage_evidence._checked_origin(db,plan_row,dispatch)
         scene_stage_evidence.verify_style_candidate(plan_row.data,receipt.data['response'],style,revision)
-        binding=copy.deepcopy(run.routing.get('bindings',{}).get('quality_verifier'))
-        route_role=run.routing.get('quality_verifier_role')
+        route_role,selected=style_provisional.verifier_route(run.routing)
+        binding=copy.deepcopy(selected)
         if not isinstance(binding,dict) or not isinstance(route_role,str) or not specialist_source_guard.current_binding(db,binding,route_role):
             raise ValueError('Verifier route changed')
         producer_steps=[copy.deepcopy(rows[role][0]) for role in ('writer','extractor','style_reviewer')]
