@@ -94,6 +94,30 @@ class BatchDisclosureRelease(Base):
     created_at: Mapped[int] = mapped_column(Integer)
 
 
+class BatchWriterFence(Base):
+    """Persistent network fence; an unknown outcome is never auto-released."""
+    __tablename__ = 'batch_writer_fences'
+    __table_args__ = (UniqueConstraint('run_id','fence',name='uq_batch_writer_run_fence'),)
+    id: Mapped[str] = mapped_column(String(36),primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey('literature_projects.id'))
+    run_id: Mapped[str] = mapped_column(ForeignKey('editorial_runs.id'))
+    fence: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(32))
+
+
+class BatchWriterFenceRelease(Base):
+    __tablename__ = 'batch_writer_fence_releases'
+    id: Mapped[str] = mapped_column(String(36),primary_key=True)
+    fence_id: Mapped[str] = mapped_column(ForeignKey('batch_writer_fences.id'),unique=True)
+    attestation: Mapped[str] = mapped_column(String(2000))
+
+
+@event.listens_for(BatchWriterFenceRelease,'before_update')
+@event.listens_for(BatchWriterFenceRelease,'before_delete')
+def _immutable_writer_release(*_args):
+    raise ValueError('Batch writer release is immutable')
+
+
 @event.listens_for(BatchDisclosureIntent, 'before_update')
 @event.listens_for(BatchDisclosureIntent, 'before_delete')
 @event.listens_for(BatchDisclosureResult, 'before_update')
@@ -470,6 +494,11 @@ def claim(db, task_id, now):
         project_id = db.scalar(select(BatchDisclosureTask.project_id).where(BatchDisclosureTask.id == task_id))
     if not project_id:
         return None
+    # Commit a running marker while exclusively fencing concurrent source
+    # writes; triggers enforce it after this short transaction ends.
+    from . import batch_source_guard
+    if not batch_source_guard.lock(db, project_id):
+        return None
     project = db.scalar(select(literature.Project).where(literature.Project.id == project_id)
                         .with_for_update(skip_locked=True).execution_options(populate_existing=True))
     task = db.scalar(select(BatchDisclosureTask).where(BatchDisclosureTask.id == task_id)
@@ -537,6 +566,10 @@ def finish(db, task_id, fence, *, result=None, raw_response=None, error=False):
     with db.no_autoflush:
         project_id = db.scalar(select(BatchDisclosureTask.project_id).where(BatchDisclosureTask.id == task_id))
     if not project_id: return None
+    # Keep both barriers until the receipt and task state commit together.
+    # If either lock is busy, leave the attempt fenced for lease recovery.
+    from . import batch_source_guard
+    if not batch_source_guard.lock(db, project_id): return None
     project = db.scalar(select(literature.Project).where(literature.Project.id == project_id)
                         .with_for_update(skip_locked=True).execution_options(populate_existing=True))
     task = db.scalar(select(BatchDisclosureTask).where(BatchDisclosureTask.id == task_id)

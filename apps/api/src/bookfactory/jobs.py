@@ -2895,6 +2895,12 @@ def execute(id):
             marker = r.routing['batch_draft']
             if (batch_disclosure.WORKER_AVAILABLE and batch_disclosure.CONTEXT_TRANSFER_AVAILABLE
                 and r.stage == 0 and isinstance(marker,dict) and marker.get('cursor',0) > 0):
+                # Claim the same short barriers as the source/config triggers.
+                # The durable writer fence below keeps them effective after
+                # this transaction commits and until the provider returns.
+                from . import batch_source_guard
+                if not batch_source_guard.lock(db,r.project_id):
+                    return
                 try:
                     intent = db.scalar(select(batch_disclosure.BatchDisclosureIntent).where(
                         batch_disclosure.BatchDisclosureIntent.run_id == r.id))
@@ -3273,6 +3279,14 @@ def execute(id):
                 log(db,r)
                 return
         log(db, r)
+        if batch_call_context is not None:
+            from . import batch_disclosure
+            # Flush all prior guarded source writes before creating a marker;
+            # both changes commit atomically while the barriers are held.
+            db.flush()
+            db.add(batch_disclosure.BatchWriterFence(id=literature.uid(),project_id=r.project_id,
+                run_id=r.id,fence=fence,status='running'))
+            db.flush()
     retry_delay_seconds = None
     private_reuse = None
     try:
@@ -3294,6 +3308,9 @@ def execute(id):
             )
             with permit(maximum):
                 preview = PreviewBuffer(id, fence)
+                if batch_call_context is not None:
+                    # Incremental prose must not mutate the frozen source row.
+                    preview.add = lambda _text: None
                 call_source = pair_source if role in PAIRS else r.source
                 if role == "writer" and "writer_context" in r.routing:
                     call_source = {**r.source, "writer_context": r.routing["writer_context"]}
@@ -3378,7 +3395,23 @@ def execute(id):
         if r.fence != fence or r.status not in {"running", "pause_requested", "cancel_requested"}:
             return
         if batch_call_context is not None:
-            from . import batch_disclosure
+            from . import batch_disclosure, batch_source_guard
+            if not batch_source_guard.lock(db,r.project_id):
+                return
+            writer_fence=db.scalar(select(batch_disclosure.BatchWriterFence).where(
+                batch_disclosure.BatchWriterFence.run_id==r.id,
+                batch_disclosure.BatchWriterFence.fence==fence).with_for_update(skip_locked=True))
+            if not writer_fence or writer_fence.project_id!=r.project_id or writer_fence.status!='running':
+                return
+            if error is not None:
+                writer_fence.status='unknown_remote_outcome'
+                r.status,r.error,r.lease='unknown_remote_outcome','unknown_remote_outcome',0
+                log(db,r)
+                return
+            # Once the response is known, clear the in-flight fence under the
+            # same transaction before applying any guarded source mutation.
+            writer_fence.status='completed'
+            db.flush()
             try:
                 fresh = batch_disclosure.prepare_limited_context(db,r)
                 if fresh != batch_call_context or r.routing.get('batch_limited_context') != batch_call_context:

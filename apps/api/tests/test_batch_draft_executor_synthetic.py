@@ -262,8 +262,11 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
         assert campaign['status'] == 'running', campaign
         if scenario == 'continuity' and index == 1:
             from bookfactory import batch_disclosure, batch_disclosure_worker, scene_disclosure, dispatcher, db as db_module
+            from bookfactory import batch_source_guard
             monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',True)
             monkeypatch.setattr(batch_disclosure,'CONTEXT_TRANSFER_AVAILABLE',True)
+            # SQLite has no database triggers; positive test only, never provider evidence.
+            monkeypatch.setattr(batch_source_guard,'lock',lambda *_: True)
             route=[{'connection_id':bindings[role]['connection_id'],'provider':bindings[role]['provider'],
                     'model':bindings[role]['model'],'family':'test','credential_generation':1}
                    for role in ('continuity_reviewer','style_reviewer')]
@@ -430,6 +433,9 @@ def test_two_scene_executor_with_explicit_test_only_identity_gate(client, monkey
                 assert len(observed)==1
                 assert observed[0]['previous_scene']['text']==text
                 assert observed[0]['previous_scene']['disclosure_proof']['task_id']==task_id
+                fences = db.scalars(select(batch_disclosure.BatchWriterFence).where(
+                    batch_disclosure.BatchWriterFence.run_id==run.id)).all()
+                assert len(fences)==1 and fences[0].status=='completed' and fences[0].fence==1
             from bookfactory.batch_draft_guard import completed_draft_pin
             with monkeypatch.context() as original_gate:
                 original_gate.setattr(literature, 'scene_step_identity', actual_identity)
@@ -584,6 +590,10 @@ with Session(create_engine("sqlite:///" + sys.argv[1])) as db:
                 assert [w['scene_id'] for w in warnings] == [s['id'] for s in scenes]
                 assert all(w['quote'] == text and w['message'] == 'Проверить ритм' for w in warnings)
     assert calls
+    if scenario == 'continuity':
+        # The writer-fence history has no portable replay yet: never export
+        # an archive that silently omits this network-safety evidence.
+        assert client.get(base + '/archive-export?include_evidence=true').status_code == 409
     with client.factory() as db:
         assert db.scalar(select(func.count()).select_from(branches.CanonCommit)) == before_commits
         assert [db.get(branches.BranchHead, (branch['id'], s['id'])).accepted_revision_id for s in scenes] == before_accepted
