@@ -1,0 +1,54 @@
+name: Focused style confirmation PostgreSQL journal
+on:
+  push:
+    branches: [codex/review-inplace-ci]
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg17@sha256:feb68f4f15446397d8cac7f4fe48fe4586de83160d1fc48b46283312d1a33966
+        env:
+          POSTGRES_USER: bookfactory
+          POSTGRES_PASSWORD: local-test-only
+          POSTGRES_DB: bookfactory
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U bookfactory -d bookfactory"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PYTHONUNBUFFERED: '1'
+      DATABASE_URL: sqlite://
+      BOOKFACTORY_BLOCK_GOOGLE_API: 'true'
+      BOOKFACTORY_TEST_POSTGRES: postgresql+psycopg://bookfactory:local-test-only@localhost:5432/bookfactory
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install locked dependencies
+        run: |
+          python3 -m venv /tmp/bookfactory-uv
+          /tmp/bookfactory-uv/bin/pip install uv==0.13.12
+          /tmp/bookfactory-uv/bin/uv sync --frozen --extra test --directory apps/api
+      - name: Verify literary fences
+        working-directory: apps/api
+        run: |
+          .venv/bin/python -c 'import psycopg; psycopg.connect("postgresql://bookfactory:local-test-only@localhost:5432/bookfactory", autocommit=True).execute("CREATE EXTENSION IF NOT EXISTS vector")'
+          .venv/bin/python -c 'import subprocess; out=subprocess.check_output([".venv/bin/alembic","heads"],text=True).splitlines(); assert out == ["0082_semantic_auto_carry (head)"], out'
+          timeout -s INT -k 10s 480s .venv/bin/python -m pytest -vv -s tests/test_review_inplace_resume_postgres.py 'tests/test_scene_resume.py::test_v2_paused_continuity_transfers_extraction_evidence[auto_cache]' 'tests/test_branch_pipeline_api_postgres.py::test_branch_api_freezes_terminal_critic_or_refuses_extra_pass[inplace_2]'
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.14.0'
+      - name: Test observation labels
+        working-directory: apps/web
+        run: |
+          npm install --global pnpm@11.25.0
+          pnpm install --frozen-lockfile
+          pnpm exec vitest run src/TaskModelTrace.test.tsx
+          pnpm build

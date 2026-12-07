@@ -58,6 +58,9 @@ def current_evidence(db,run,*,reconstruct=True):
         if isinstance(run.source,dict) and run.source.get('branch_id') is not None:
             from . import scene_branch_inplace_resume
             return scene_branch_inplace_resume.current_evidence(db,run,reconstruct=reconstruct)
+        if run.kind=='review':
+            from . import review_inplace_resume
+            return review_inplace_resume.current_evidence(db,run)
         sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
         if (isinstance(run.routing,dict) and run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
             and run.stage==8 and isinstance(sequence,list) and sequence[-1:] == ['regression_original']):

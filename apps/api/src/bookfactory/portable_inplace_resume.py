@@ -50,11 +50,13 @@ def shape(value,project_id):
     expert_sequence=specialist_sequence(s['routing'])
     expert_writer=bool(s['source'].get('branch_id') and expert_sequence and value['stage']<len(expert_sequence))
     initial=sequence==['scene_local_preflight','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'] and value['stage']<=5
+    review=(sequence==['scene_local_preflight','extractor','continuity_reviewer','style_reviewer']
+            and value['stage']==2 and s['source'].get('branch_id') is None)
     from .scene_edit_resume import SEQUENCE as EDIT_SEQUENCE, ORIGINAL_SEQUENCE
     edited=(sequence==EDIT_SEQUENCE and value['stage']>=8 or sequence==ORIGINAL_SEQUENCE and value['stage']>=9)
     pending_editor=sequence==EDIT_SEQUENCE[:8] and value['stage']==7
     pending_original=sequence==ORIGINAL_SEQUENCE[:9] and value['stage']==8
-    if (not isinstance(sequence,list) or not (writer or expert_writer or initial or edited or pending_editor or pending_original)
+    if (not isinstance(sequence,list) or not (writer or expert_writer or initial or review or edited or pending_editor or pending_original)
         or len(s['steps'])!=value['stage'] or any(not isinstance(step,dict) or step.get('role')!=sequence[i]
             or step.get('stage_index')!=i or step.get('status')!='succeeded' or step.get('error') is not None
             for i,step in enumerate(s['steps']))):
@@ -171,6 +173,23 @@ def verify(value,project_id,revisions,history):
                 starts=[entry.get('data') for entry in matches[0]['entries'] if entry.get('kind')=='start']
                 if len(starts)!=1 or starts[0].get('predecessor_snapshot')!=s['steps'][:index]:
                     raise ValueError('Этап не связан с предыдущими результатами')
+        if s['routing']['sequence']==['scene_local_preflight','extractor','continuity_reviewer','style_reviewer']:
+            from .specialist_source_guard import verify_archive as verify_fence
+            extract=[group for group in groups if any(isinstance(entry,dict) and entry.get('kind')=='extract_result'
+                     and entry.get('data',{}).get('record')==s['steps'][1] for entry in group.get('entries',[]))]
+            if len(extract)!=1: raise ValueError('Не найдена защита извлечения')
+            verify_fence(extract[0])
+            if (not isinstance(extract[0].get('source_fence_history'),dict)
+                or extract[0]['source_fence_history'].get('status')!='completed'
+                or extract[0]['source_fence_history'].get('release') is not None
+                or type(extract[0].get('fence')) is not int or extract[0]['fence']>value['fence']):
+                raise ValueError('Исход извлечения не подтверждён')
+            for group in groups:
+                starts=[entry.get('data') for entry in group.get('entries',[]) if isinstance(entry,dict)
+                        and entry.get('kind')=='start' and isinstance(entry.get('data'),dict)]
+                if (len(starts)!=1 or type(starts[0].get('stage_index')) is not int
+                    or (starts[0]['stage_index']>=stage and group['fence']<=value['fence'])):
+                    raise ValueError('Проверка начиналась до решения о продолжении')
         runs=[h.data for h in history if h.kind=='run' and h.data.get('origin_ref')==run_id]
         brief=[{key:step.get(key) for key in ('role','status','target_revision_id')} for step in s['steps']]
         if len(runs)!=1 or not isinstance(runs[0].get('steps'),list) or runs[0]['steps'][:stage]!=brief:
