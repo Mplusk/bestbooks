@@ -370,6 +370,8 @@ def scene_checkpoint_inputs(run_id: str, db: Session = Depends(get_db)):
         evidence.SceneStageEvidence.run_id==run.id,evidence.SceneStageEvidence.kind=='plan')
         .order_by(evidence.SceneStageEvidence.fence).limit(201)).all()
     if len(plans)>200: raise HTTPException(409,'Слишком много попыток для просмотра')
+    if plans and (not intent or not scene_pipeline_intent.valid(db,run,intent)):
+        raise HTTPException(409,'История исходной ветки повреждена')
     result=[]
     for row in plans:
         dispatch=db.scalar(select(evidence.SceneStageEvidence).where(
