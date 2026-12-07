@@ -570,6 +570,7 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
         if failure=='terminal_auto':
             # Only the local final is synthetic. All stored remote receipts stay
             # transport=test; normal provider-only qualification must reject them.
+            actual_final=literature.final_validate
             def synthetic_final(db,project_id,scene_id,revision_id,source,steps,run):
                 coverage={'kind':'final_validation','not_run':[],'branch_id':source.get('branch_id'),
                           'source_manifest_hash':literature.manifest_hash(source)}
@@ -621,10 +622,30 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
                 link=s.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==cached))
                 assert previous.status=='succeeded' and current.stage==4 and current.steps==previous.steps[:4]
                 assert link.intent['version']=='scene-resume-final-terminal-v1' and scene_resume.valid(s,current,link)
+            # An unknown delivery appearing after queueing must block even this
+            # local-only continuation; no new final report may be created.
+            with factory.begin() as s:
+                source=s.get(jobs.Run,style_run)
+                unknown=jobs.Run(id=literature.uid(),project_id=project,scene_id=source.scene_id,kind='review',
+                    body_hash='e'*64,status='failed',error='other',stage=3,source=source.source,routing=source.routing,
+                    steps=[{'role':'style_reviewer','status':'unknown_remote_outcome'}])
+                s.add(unknown); late_unknown=unknown.id
+                before_validations=len(s.scalars(select(literature.Validation)).all())
             jobs.execute.run(cached)
             with factory() as s:
                 current=s.get(jobs.Run,cached)
-                assert current.status=='succeeded' and current.steps[-1]['status']=='PASS',(current.status,current.error)
+                assert current.status in {'paused_review','paused_stale'} and len(current.steps)==4
+                assert len(s.scalars(select(literature.Validation)).all())==before_validations
+            with factory.begin() as s: s.delete(s.get(jobs.Run,late_unknown))
+            response=client.post(P+'/jobs',json=body,headers={'Idempotency-Key':'terminal-real-final'})
+            assert response.status_code==202,response.text
+            cached=response.json()['id']
+            monkeypatch.setattr(literature,'final_validate',actual_final)
+            jobs.execute.run(cached)
+            with factory() as s:
+                current=s.get(jobs.Run,cached)
+                assert current.status in {'succeeded','paused_review'} and len(current.steps)==5,(current.status,current.error)
+                assert current.steps[-1]['role']=='final_validate'
             assert len(calls)==previous_calls
             archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
             assert archive.status_code==200,archive.text

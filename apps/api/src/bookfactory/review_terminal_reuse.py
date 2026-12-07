@@ -14,6 +14,21 @@ from . import literature
 METHOD = 'scene-resume-final-terminal-v1'
 
 
+def _known_history(db, current):
+    """Recheck bounded same-revision delivery history before local finalization."""
+    from . import auto_review_reuse, jobs
+    from .campaigns import uncertain_campaign_run
+    rows=db.scalars(select(jobs.Run).where(jobs.Run.project_id==current.project_id,
+        jobs.Run.scene_id==current.scene_id,jobs.Run.kind.in_(('review','write')))
+        .order_by(jobs.Run.created_at.desc(),jobs.Run.id.desc()).limit(201)).all()
+    if len(rows)>200: return False
+    relevant=[run for run in rows if isinstance(run.source,dict)
+              and run.source.get('scene_revision_id')==current.source.get('scene_revision_id')
+              and run.source.get('branch_id') is None]
+    return (not any(run.status=='unknown_remote_outcome' or uncertain_campaign_run(run) for run in relevant)
+            and not auto_review_reuse._unresolved_delivery(db,relevant))
+
+
 def proof(db, origin, *, require_current_config=True):
     from . import (jobs, review_final_stage, review_v2_evidence, scene_pipeline_intent,
                    scene_pipeline_preflight, portable_scene_final_checkpoint)
@@ -96,7 +111,8 @@ def valid_link(db, current, row, origin, *, require_current_config=True):
             or value['key_hash'] != hashlib.sha256(current.request_key.encode()).hexdigest()
             or not isinstance(current.steps, list) or value['prefix'] != origin.steps[:4]
             or current.steps[:4] != value['prefix'] or current.stage != 4
-            or not scene_pipeline_intent.valid(db, current) or not scene_resume._v2_preflight_valid(db, current)):
+            or not scene_pipeline_intent.valid(db, current) or not scene_resume._v2_preflight_valid(db, current)
+            or not _known_history(db,current)):
             return False
         evidence = proof(db, origin, require_current_config=require_current_config)
         if not evidence or any(value[key] != item for key, item in evidence.items()):
