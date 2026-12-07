@@ -1,0 +1,39 @@
+name: Specialist PostgreSQL isolated test
+on:
+  push:
+    branches: [codex/specialist-guard-pg]
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg17@sha256:feb68f4f15446397d8cac7f4fe48fe4586de83160d1fc48b46283312d1a33966
+        env:
+          POSTGRES_USER: bookfactory
+          POSTGRES_PASSWORD: local-test-only
+          POSTGRES_DB: bookfactory
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bookfactory -d bookfactory"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: sqlite://
+      BOOKFACTORY_BLOCK_GOOGLE_API: 'true'
+      BOOKFACTORY_TEST_POSTGRES: postgresql+psycopg://bookfactory:local-test-only@localhost:5432/bookfactory
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install locked dependencies
+        run: |
+          python3 -m venv /tmp/bookfactory-uv
+          /tmp/bookfactory-uv/bin/pip install uv==0.13.12
+          /tmp/bookfactory-uv/bin/uv sync --frozen --extra test --directory apps/api
+      - name: Exercise worker and portable evidence with synthetic transport
+        working-directory: apps/api
+        run: |
+          .venv/bin/python -c 'import psycopg; psycopg.connect("postgresql://bookfactory:local-test-only@localhost:5432/bookfactory", autocommit=True).execute("CREATE EXTENSION IF NOT EXISTS vector")'
+          timeout -s INT -k 10s 600s .venv/bin/python -m pytest -vv -s tests/test_specialist_source_guard_postgres.py
+
