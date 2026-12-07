@@ -87,7 +87,7 @@ it('offers batch drafts only for a working branch and explains their limits', as
   fireEvent.click(screen.getByRole('button', {name: 'Выбрать рабочую ветку'}));
   expect((screen.getByRole('option', {name: /Пакетный черновик — рабочая ветка/}) as HTMLOptionElement).disabled).toBe(false);
   fireEvent.change(mode, {target: {value: 'batch_draft'}});
-  expect(screen.getByText(/связность главы нужно проверить отдельно/)).toBeTruthy();
+  expect(screen.getByText(/Связность главы проверяется при аудите/)).toBeTruthy();
   fireEvent.click(screen.getByRole('checkbox', {name: 'Сцена 1'}));
   fireEvent.click(screen.getByRole('button', {name: 'Начать последовательную работу'}));
   await waitFor(() => expect(fetcher.mock.calls.some(([url, opts]) => String(url).endsWith('/campaigns') && opts?.method === 'POST')).toBe(true));
@@ -109,13 +109,15 @@ it('shows recorded and legacy campaign modes without guessing', async () => {
 it('shows linked batch warnings and clearly marks unverifiable history', async () => {
   await openChapter(3, [
     {id:'1', chapter_id:'c', scene_ids:['s1'], cursor:1, status:'needs_audit', reason:null, job_id:null,
-      workflow_mode:'batch_draft', soft_warnings_state:'recorded', soft_warnings:[{scene_id:'s1', revision_id:'revision',
+      workflow_mode:'batch_draft', batch_context_required:true, soft_warnings_state:'recorded', soft_warnings:[{scene_id:'s1', revision_id:'revision',
         run_id:'run-1', report_id:'report', severity:'minor', category:'STYLE', quote:'Старая цитата.',
         message:'Повтор ритма', suggestion:'Изменить ритм', reviewer_role:'quality_verifier'}]},
     {id:'2', chapter_id:'c', scene_ids:['s2'], cursor:1, status:'paused_review', reason:null, job_id:null,
-      workflow_mode:'batch_draft', soft_warnings_state:'unavailable', soft_warnings:[]},
+      workflow_mode:'batch_draft', batch_context_required:false, soft_warnings_state:'unavailable', soft_warnings:[]},
   ]);
   expect(screen.getByText('Предупреждения для рассмотрения: 1')).toBeTruthy();
+  expect(screen.getByText('Перед передачей контекста каждый предыдущий черновик проверяют две модели.')).toBeTruthy();
+  expect(screen.getByText('Кампания пишет сцены по отдельности. Связность главы проверяется при аудите.')).toBeTruthy();
   fireEvent.click(screen.getByText('Предупреждения для рассмотрения: 1'));
   expect(screen.getByText('Старая цитата.')).toBeTruthy();
   expect(screen.getByText('Повтор ритма')).toBeTruthy();

@@ -12884,7 +12884,7 @@
     },
     "/api/v1/projects/{project_id}/scenes/{scene_id}/revision-impact": {
       "get": {
-        "description": "Private mechanical comparison; always requires later independent checks.",
+        "description": "Mechanical comparison with the status of an existing automatic task.",
         "operationId": "compare_revisions_api_v1_projects__project_id__scenes__scene_id__revision_impact_get",
         "parameters": [
           {

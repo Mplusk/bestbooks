@@ -246,6 +246,8 @@ def show(obj):
         "status": obj.status,
         "config_snapshot": obj.config_snapshot,
         "workflow_mode": obj.config_snapshot.get("campaign_workflow_mode") if isinstance(obj.config_snapshot, dict) else None,
+        "batch_context_required": (snapshot.get('batch_context_required')
+                                   if type(snapshot.get('batch_context_required')) is bool else None),
         "soft_warnings": warnings,
         "soft_warnings_state": warning_state,
         "reason": obj.reason,

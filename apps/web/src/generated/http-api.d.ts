@@ -2017,7 +2017,7 @@ export interface paths {
         };
         /**
          * Compare Revisions
-         * @description Private mechanical comparison; always requires later independent checks.
+         * @description Mechanical comparison with the status of an existing automatic task.
          */
         get: operations["compare_revisions_api_v1_projects__project_id__scenes__scene_id__revision_impact_get"];
         put?: never;

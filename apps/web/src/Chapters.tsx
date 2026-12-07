@@ -19,6 +19,7 @@ type Campaign = {
   reason: string | null;
   job_id: string | null;
   workflow_mode?: string;
+  batch_context_required?: boolean | null;
   soft_warnings?: { scene_id: string; revision_id: string; run_id: string; report_id: string;
     severity: string; category: string; quote: string; message: string; suggestion: string;
     reviewer_role?: 'quality' | 'quality_verifier' }[];
@@ -279,7 +280,7 @@ export function Chapters() {
                   : workflowMode === 'semi_auto'
                     ? 'В рабочей ветке продолжение возможно автоматически при подходящих настройках и успешных проверках. При неопределённости кампания остановится.'
                     : 'Пустые сцены создаются по очереди в рабочей ветке, мягкие замечания собираются в конце. Черновики не принимаются автоматически.'}</p>
-                {workflowMode === 'batch_draft' && <p className="muted">Предыдущие непринятые черновики не передаются модели: связность главы нужно проверить отдельно. Требуется автоматический профиль с квалифицированными независимыми моделями. Пока кампания выполняется, экспорт недоступен; после отмены или завершения используйте архив с доказательствами.</p>}
+                {workflowMode === 'batch_draft' && <p className="muted">Для передачи контекста предыдущего черновика требуется его проверка двумя моделями. Связность главы проверяется при аудите. После отмены или завершения кампании её можно сохранить в архив с доказательствами.</p>}
                 <p className="muted">Выберите до 20 последовательных сцен. Условия перехода и проверки зависят от выбранной ветки и режима.</p>
                 <p className="muted">Работа использует назначенные модели и может потребовать платных вызовов. При ошибке, изменении данных или неполной проверке процесс остановится.</p>
                 <button type="button" className="button" disabled={!current.scene_ids.length || current.scene_ids.length > 20}
@@ -353,6 +354,9 @@ export function Chapters() {
                 {c.status === 'needs_audit' ? 'Нужна проверка главы' : c.status === 'accepted' ? 'Глава принята' : jobStatus(c.status)} · обработано {c.cursor} из {c.scene_ids.length}
               </strong>
               <p>Режим: {c.workflow_mode === 'guided' ? 'С участием автора' : c.workflow_mode === 'semi_auto' ? 'Полуавтоматический' : c.workflow_mode === 'batch_draft' ? 'Пакетный черновик' : 'Не указан в данных запуска'}</p>
+              {c.workflow_mode === 'batch_draft' && typeof c.batch_context_required === 'boolean' && <p>{c.batch_context_required
+                ? 'Перед передачей контекста каждый предыдущий черновик проверяют две модели.'
+                : 'Кампания пишет сцены по отдельности. Связность главы проверяется при аудите.'}</p>}
               {c.reason && <p>{c.reason}</p>}
               {c.workflow_mode === 'batch_draft' && c.soft_warnings_state === 'unavailable' && (
                 <p role="alert">Не удалось подтвердить сохранённые предупреждения: связанная сцена или проверка изменилась.</p>
