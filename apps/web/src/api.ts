@@ -99,6 +99,7 @@ export type Job = {
   };
   steps?: {
     stage_index?: number;
+    advisory?: boolean;
     fallback_index?: number | null;
     transport?: 'provider' | 'test';
     error?: string | null;

@@ -124,13 +124,14 @@ def _quality(db, result, source, config, profile):
         result.blockers.append("Изменились назначения или инструкции специалистов")
         return
     if contract and not normalized:
+        from . import branch_observations
         prior = specialists.previous(run)
         if (
             step.get("reviewer_role") != specialists.terminal(bindings)
             or [s["role"] for s in prior] != specialists.passes(bindings)
             or step.get("specialist_hashes") != [literature.manifest_hash(s) for s in prior]
             or any(not _step_current(db, s, run.routing["bindings"][s["role"]], bindings.get(s["role"])) for s in prior)
-            or specialists.combine(source["text"], step["reviewer_output"], prior, config["policies"]["values"]) != step["output"]
+            or (step["reviewer_output"] if branch_observations.valid(run.routing) else specialists.combine(source["text"], step["reviewer_output"], prior, config["policies"]["values"])) != step["output"]
         ):
             result.blockers.append("Не подтверждены заключения специалистов или их модели")
             return

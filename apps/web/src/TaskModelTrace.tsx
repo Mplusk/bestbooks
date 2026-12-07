@@ -107,6 +107,7 @@ export function TaskModelTrace({ job }: { job: Job }) {
               <span className="task-model-state" data-tone={outcome.tone}>{outcome.title}</span>
               {step.fallback_index != null && <span className="task-model-state" data-tone="neutral">Резерв {step.fallback_index + 1}</span>}
               {step.transport === 'test' && <span className="task-model-state" data-tone="neutral">Тестовый транспорт</span>}
+              {step.advisory && <span className="task-model-state" data-tone="neutral">Наблюдение специалиста · не является итоговой проверкой</span>}
             </div>
             <dl>
               <div><dt>Запрошено</dt><dd>{name(step.model, step.provider)}</dd></div>
