@@ -3055,6 +3055,17 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     if (start.get('role')=='quality_verifier' and any(owns_final(parent) for parent in parents)
                         and not any(entry.get('kind')=='final_result' for entry in entries)):
                         raise ValueError('Не найден результат итоговой проверки запуска')
+            from .lqe_specialists import ROLES as SPECIALIST_ROLES
+            if start.get('role') in SPECIALIST_ROLES:
+                parents=[h.data for h in data.history if h.kind=='run' and h.data.get('origin_ref')==bundle['run_id']]
+                results=[entry.get('data',{}).get('record') for entry in entries if entry.get('kind')=='special_result']
+                steps=[step for parent in parents for step in parent.get('steps',[])
+                       if step.get('role')==start.get('role') and step.get('status')=='succeeded'
+                       and step.get('target_revision_id')==revision.id]
+                if (len(results)>1 or len(steps)>1 or (steps and not results)
+                    or (steps and results and any(steps[0].get(key)!=results[0].get(key)
+                        for key in ('role','status','target_revision_id')))):
+                    raise ValueError('Не найден сохранённый результат специалиста')
             from .portable_story_event import FACT_FIELDS
             for entry in entries:
                 if entry.get('kind')=='final_result':
