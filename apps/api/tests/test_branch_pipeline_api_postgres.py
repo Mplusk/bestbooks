@@ -46,6 +46,7 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                           accepted_revision_id=original.accepted_revision_id))
         connection_id = providers.uid()
         db.add(providers.Connection(id=connection_id, provider='ollama', name='Synthetic', generation=1))
+        db.flush()
         models = ('glm-5.3', 'glm-5.3-flash', 'deepseek-v4-pro', 'kimi-k3.1-pro', 'extra-expert')
         for model in models:
             db.add(providers.Catalog(connection_id=connection_id, model=model, name=model,
