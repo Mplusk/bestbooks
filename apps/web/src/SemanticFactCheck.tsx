@@ -93,7 +93,7 @@ export function SemanticFactCheck(props: Props) {
       key.current=saved.key;taskId.current=saved.taskId as string|null;setUncertain(true);
     }} catch {setStorageBlocked(true);setError('Не удалось восстановить ключ запуска; новая отправка заблокирована.');}
     return ()=>{generation.current++;};
-  },[storageKey]);
+  },[storageKey,beforeText,afterText,disabled]);
   useEffect(()=>{if(!opened)return;let active=true;
     api<unknown>(path+'/semantic-fact-availability').then(value=>{
       if(!object(value)||typeof value.available!=='boolean'||typeof value.reason!=='string')throw new Error('invalid');
