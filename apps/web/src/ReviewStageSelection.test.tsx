@@ -210,3 +210,42 @@ it('does not send an unavailable LQE stage or accept unsupported LQE stages',asy
   expect((await screen.findByRole('alert')).textContent).toContain('Не удалось проверить');
   expect(screen.queryByRole('button',{name:'Начать с этого этапа'})).toBeNull();
 });
+
+
+it('resumes a written branch with the same key and branch after a timeout and reload',async()=>{
+  const key='00000000-0000-4000-8000-000000000001';
+  vi.spyOn(crypto,'randomUUID').mockReturnValue(key);
+  const writer={method:'writer-resume-options-v1',run_id:'old',executable_graph:false,
+    options:[{stage_index:1,role:'scene_local_preflight',target_kind:'write',branch_id:'branch-one',
+      candidate:true,completed_result_recorded:true,reason:'Сервер проверит ветку.'}]};
+  const keys:string[]=[];let posts=0;
+  vi.stubGlobal('fetch',vi.fn(async (url:string,init?:RequestInit)=>{
+    if(url.endsWith('/resume-options'))return Response.json(writer);
+    keys.push(new Headers(init?.headers).get('Idempotency-Key')||'');
+    if(++posts===1)throw new Error('timeout');
+    return Response.json({id:'new',retry_of:'old',kind:'write',branch_id:'branch-one'});
+  }));
+  const first=show();open();
+  const node=(await screen.findAllByRole('listitem'))[0];
+  expect(node.textContent).toContain('Локальная проверка текста');
+  fireEvent.click(within(node).getByRole('button',{name:'Начать с этого этапа'}));
+  expect((await screen.findByRole('alert')).textContent).toContain('timeout');
+  expect(JSON.parse(sessionStorage.getItem('bookfactory.review-stage-selection.v1:old') || '{}')).toMatchObject({kind:'write',branch:'branch-one',key});
+  first.unmount();show();open();
+  await screen.findByText('Сервер проверит ветку.');
+  fireEvent.click(await screen.findByRole('button',{name:'Проверить отправку с прежним ключом'}));
+  await screen.findByRole('link',{name:'Открыть созданную задачу'});
+  expect(keys).toEqual([key,key]);
+});
+
+it('does not trust a continuation returned for a different branch',async()=>{
+  sessionStorage.setItem('bookfactory.review-stage-selection.v1:old',JSON.stringify({
+    stage:1,key:'00000000-0000-4000-8000-000000000001',taskId:null,kind:'write',branch:'branch-one'}));
+  vi.stubGlobal('fetch',vi.fn(async (url:string)=>url.endsWith('/resume-options')
+    ? Response.json({detail:'unavailable'},{status:503})
+    : Response.json({id:'new',retry_of:'old',kind:'write',branch_id:'other'})));
+  show();open();
+  fireEvent.click(await screen.findByRole('button',{name:'Проверить отправку с прежним ключом'}));
+  expect((await screen.findByRole('alert')).textContent).toContain('Ответ запуска не подтверждён');
+  expect(screen.queryByRole('link',{name:'Открыть созданную задачу'})).toBeNull();
+});

@@ -94,7 +94,8 @@ def snapshot(db, origin, current, key, *, require_current=True, allow_consumed=F
         or not scene_pipeline_intent.non_google_routes(origin.routing)
         or not scene_pipeline_intent.non_google_routes(current.routing)
         or any(origin.routing.get(k) != current.routing.get(k) for k in
-               ('bindings', 'configuration', 'preset', 'sources', 'software_version'))
+               ('bindings', 'configuration', 'preset', 'sources', 'software_version',
+                'scene_branch_pipeline', 'branch_writer_guard_method', 'batch_draft'))
         or (require_current and (not scene_writer_provenance.ENABLED or not scene_stage_evidence.ENABLED))
         or not scene_writer_provenance.valid_single_writer_history(
             db, origin, origin.source, origin.stage, origin.fence, require_current=require_current)
@@ -116,7 +117,7 @@ def snapshot(db, origin, current, key, *, require_current=True, allow_consumed=F
             'key_hash': hashlib.sha256(key.encode()).hexdigest(), 'prefix': copy.deepcopy(current.steps)}
 
 
-def valid(db, origin, current, row, *, require_current=True):
+def valid(db, origin, current, row, *, require_current=True, completing_guard_id=None):
     if not isinstance(current.request_key, str) or not current.request_key:
         return False
     # The new Run accumulates its own steps; the immutable intent binds its
@@ -125,7 +126,20 @@ def valid(db, origin, current, row, *, require_current=True):
         'id', 'kind', 'project_id', 'scene_id', 'retry_of', 'source', 'routing', 'instructions', 'body_hash')},
         stage=0, steps=[])
     try:
-        expected = snapshot(db, origin, initial, current.request_key, require_current=require_current,allow_consumed=True)
+        # A branch continuation owns a new disclosure fence, not the writer's
+        # old one. Verify the writer historically, then validate the original
+        # ancestry using the *current* run that owns the completing fence.
+        guarded_branch = bool(completing_guard_id and current.source.get('branch_id'))
+        if guarded_branch:
+            from . import scene_branch_contract
+            original_intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+                scene_pipeline_intent.ScenePipelineIntent.run_id==origin.id))
+            if (not original_intent or not isinstance(original_intent.intent,dict)
+                or not scene_branch_contract.current(db,current,original_intent.intent.get('branch_ancestry'),
+                                                     completing_fence_id=completing_guard_id)):
+                return False
+        expected = snapshot(db, origin, initial, current.request_key,
+                            require_current=require_current and not guarded_branch,allow_consumed=True)
         return (row.project_id == current.project_id and row.run_id == current.id
                 and row.origin_run_id == origin.id and row.target_stage == 1
                 and row.intent == expected and row.intent_hash == literature.manifest_hash(expected)
@@ -133,6 +147,23 @@ def valid(db, origin, current, row, *, require_current=True):
                 and 0 <= current.stage <= len(current.routing['sequence']))
     except (ValueError, TypeError, KeyError, AttributeError):
         return False
+
+
+def stage_predecessor(db, current, role, *, completing_guard_id=None):
+    """Verify a carried author and the exact durable prefix for a later call."""
+    from . import jobs, scene_resume
+    link=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==current.id))
+    if (not link or not isinstance(link.intent,dict) or link.intent.get('version')!=METHOD
+        or not scene_resume.valid(db,current,link,completing_guard_id=completing_guard_id)):
+        return False
+    origin=db.get(jobs.Run,link.origin_run_id)
+    if not origin: return False
+    if role=='extractor': return True
+    if role=='continuity_reviewer': return extractor_predecessor(db,current)
+    if role=='style_reviewer': return continuity_predecessor(db,current,origin)
+    if role=='quality': return style_predecessor(db,current,origin)
+    if role=='quality_verifier': return quality_predecessor(db,current,origin)
+    return False
 
 
 def extractor_predecessor(db, current):
