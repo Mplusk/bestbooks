@@ -10,6 +10,30 @@ from . import literature, scene_edit_provenance, scene_initial_provenance, scene
 
 INITIAL=list(scene_initial_provenance.SEQUENCE)
 SEQUENCE=[*INITIAL,'editor','regression_previous',*INITIAL]
+POSTEDIT_ROLES={'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
+
+
+def valid_boundary(db, run, *, active_fence=None, reconstruct=False):
+    """Narrow post-edit call boundary; an ambiguous prior send is never retried."""
+    from . import scene_editor_resume
+    try:
+        if (not scene_editor_resume.ENABLED or not isinstance(run.routing,dict)
+            or run.routing.get('editor_regression_guard_method')!=scene_editor_resume.GUARD_METHOD
+            or not run.routing.get('provisional_base') or run.routing.get('sequence')!=SEQUENCE
+            or type(run.stage) is not int or not 9<=run.stage<=13
+            or SEQUENCE[run.stage] not in POSTEDIT_ROLES
+            or run.status not in ({'running','pause_requested'} if active_fence is not None else {'paused_user','queued'})
+            or not valid(db,run,reconstruct=reconstruct)):
+            return False
+        starts=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+            scene_stage_evidence.SceneStageEvidence.run_id==run.id,
+            scene_stage_evidence.SceneStageEvidence.kind=='start')).all()
+        attempts=[row for row in starts if isinstance(row.data,dict)
+                  and row.data.get('stage_index')==run.stage]
+        return (not attempts if active_fence is None else
+                type(active_fence) is int and len(attempts)==1 and attempts[0].fence==active_fence)
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return False
 
 
 def valid(db,run,*,reconstruct=True):

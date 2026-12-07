@@ -17,14 +17,14 @@ from test_scene_resume import v2_real_migrations  # noqa:F401
 from test_lqe_regression import passing_review
 
 
-@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,8,9,10,11,12,13])
+@pytest.mark.parametrize('target',[7,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,8,9,10,11,12,13])
 def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target,request):
     case=target
-    guarded=70<=target<=79
+    guarded=70<=target<=85
     if guarded:
-        target=7
+        target=7 if case<=79 else case-72
         if trace_job[1].kw['bind'].dialect.name!='postgresql': pytest.skip('requires PostgreSQL triggers')
-    if target==7:
+    if target==7 or guarded:
         request.getfixturevalue('v2_real_migrations')
     client,factory,project,connection_id,old_id,bindings=trace_job
     with factory.begin() as db:
@@ -60,7 +60,7 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
         def count_tokens(self,*args): return 1
         def generate(self,model,family,instruction,payload,*args,**kwargs):
             calls.append(model)
-            if guarded and model=='regression':
+            if guarded and (model=='regression' or case>=80 and len(calls)>=8):
                 self.on_semantic_wire('openai_responses',instruction,payload,args[1],{})
                 if case==77:
                     import sqlalchemy as sa

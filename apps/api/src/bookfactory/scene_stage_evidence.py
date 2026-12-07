@@ -406,6 +406,11 @@ def wire(run_id, fence, value):
                 from . import scene_editor_resume, inplace_resume
                 predecessors=(scene_editor_resume.ENABLED and scene_editor_resume.candidate(db,run,active_fence=fence)
                               and inplace_resume._routing_current(db,run))
+            elif (run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
+                  and run.routing.get('provisional_base') is not None
+                  and plan.data.get('role') in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}):
+                from . import scene_edit_resume
+                predecessors=scene_edit_resume.valid_boundary(db,run,active_fence=fence)
             elif run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1' and plan.data.get('role')=='writer':
                 from . import scene_branch_contract
                 intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
@@ -498,7 +503,10 @@ def receipt_in_transaction(db,run_id,fence,raw,*,wait):
     if (specialist_source_guard.required(plan.data.get('routing'),plan.data.get('role'))
         and not (plan.data.get('role') in {'extractor','continuity_reviewer','style_reviewer'} and plan.data.get('routing',{}).get('review_extractor_guard_method')=='review-extractor-source-fence-v1')
         and not (plan.data.get('role') in {'writer','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'} and plan.data.get('routing',{}).get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1')
-        and not (plan.data.get('role')=='regression_previous' and plan.data.get('routing',{}).get('editor_regression_guard_method')=='editor-regression-source-fence-v1')):
+        and not (plan.data.get('role')=='regression_previous' and plan.data.get('routing',{}).get('editor_regression_guard_method')=='editor-regression-source-fence-v1')
+        and not (plan.data.get('role') in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
+                 and plan.data.get('routing',{}).get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
+                 and plan.data.get('routing',{}).get('provisional_base') is not None)):
         specialist_source_guard.complete(db,plan,route)
     _append(db,plan.project_id,run_id,fence,'receipt',{'method':'scene-stage-receipt-v1',
             'plan_id':plan.id,'plan_hash':plan.data_hash,'dispatch_id':delivery.id,

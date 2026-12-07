@@ -59,7 +59,10 @@ def _review_checkpoint_scope(run, fence, role, binding, deferred_raw=None):
         def capture_raw(raw):
             if (role in {'extractor','continuity_reviewer','style_reviewer'} and run.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'
                 or role in {'writer','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'} and run.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'
-                or role=='regression_previous' and run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'):
+                or role=='regression_previous' and run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
+                or role in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
+                   and run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
+                   and run.routing.get('provisional_base') is not None):
                 from .semantic_raw_receipt import MAX_RAW_RESPONSE_BYTES
                 if (deferred_raw is None or deferred_raw or not isinstance(raw,dict)
                     or not isinstance(raw.get('raw_response'),str)
@@ -2207,6 +2210,11 @@ def action(
     elif action == "resume" and status in {"paused_user", "paused_provider"}:
         if pipeline and isinstance(r.routing,dict):
             sequence=r.routing.get('sequence')
+            if (r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
+                and r.routing.get('provisional_base') is not None):
+                from . import inplace_resume
+                if not inplace_resume.current_evidence(db,r,reconstruct=False):
+                    raise HTTPException(409,'Безопасное продолжение после правки недоступно или источник изменился')
             if (isinstance(sequence,list) and type(r.stage) is int and 0<r.stage<len(sequence)
                 and sequence[r.stage]=='regression_previous' and sequence[r.stage-1]=='editor'):
                 from .scene_edit_provenance import valid_editor_before_regression
@@ -3300,6 +3308,14 @@ def execute(id):
                 r.status,r.error,r.lease='paused_stale','Не подтверждён предшествующий этап редактора',0
                 log(db,r)
                 return
+        if (pipeline_intent is not None and r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
+            and r.routing.get('provisional_base') is not None):
+            from . import scene_edit_resume, scene_editor_resume
+            if (not scene_editor_resume.ENABLED or role in scene_edit_resume.POSTEDIT_ROLES
+                and not scene_edit_resume.valid_boundary(db,r)):
+                r.status,r.error,r.lease='paused_stale','Не подтверждены источник и зависимости после правки',0
+                log(db,r)
+                return
         if (resume_intent is not None and isinstance(resume_intent.intent,dict)
             and resume_intent.intent.get('version')=='writer-resume-v1'
             and role not in {'scene_local_preflight','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}):
@@ -3938,10 +3954,14 @@ def execute(id):
             r.due, r.lease = now() + 5, 0
             log(db, r)
             return
+        postedit_guard=bool(isinstance(r.routing,dict) and r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
+                            and r.routing.get('provisional_base') is not None
+                            and role in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'})
         guarded_review=bool(not error and isinstance(r.routing,dict) and (
             role in {'extractor','continuity_reviewer','style_reviewer'} and r.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1'
             or role in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'} and r.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1'
-            or role=='regression_previous' and r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'))
+            or role=='regression_previous' and r.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
+            or postedit_guard))
         if guarded_review:
             from . import specialist_source_guard, scene_pipeline_preflight
             from sqlalchemy.exc import SQLAlchemyError as ExtractorFenceDBError
@@ -3953,16 +3973,20 @@ def execute(id):
             try:
                 plan=scene_stage_evidence._checked_row(db,r.id,fence,'plan')
                 wire=scene_stage_evidence._checked_row(db,r.id,fence,'wire')
-                if len(deferred_raw)!=1 or current_run_source(db,r)!=r.source:
+                if len(deferred_raw)!=1 or (not postedit_guard and current_run_source(db,r)!=r.source):
                     raise ValueError('Extractor source changed')
                 if role=='regression_previous':
                     from . import scene_editor_resume, inplace_resume
                     if (not scene_editor_resume.ENABLED or not scene_editor_resume.candidate(db,r,active_fence=fence)
                         or not inplace_resume._routing_current(db,r)):
                         raise ValueError('Editor predecessor changed')
-                if role=='extractor' and not scene_pipeline_preflight.extraction_allowed(db,r):
+                if postedit_guard:
+                    from . import scene_edit_resume
+                    if not scene_edit_resume.valid_boundary(db,r,active_fence=fence):
+                        raise ValueError('Post-edit predecessor changed')
+                if not postedit_guard and role=='extractor' and not scene_pipeline_preflight.extraction_allowed(db,r):
                     raise ValueError('Extractor preflight changed')
-                if role=='continuity_reviewer':
+                if not postedit_guard and role=='continuity_reviewer':
                     if r.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1':
                         from . import scene_review_provenance
                         predecessor=scene_review_provenance.valid_extractor_predecessor(
@@ -3972,7 +3996,7 @@ def execute(id):
                         predecessor=review_v2_evidence.predecessor(db,r,completing_guard_id=guard.id)
                     if not predecessor:
                         raise ValueError('Extractor predecessor changed')
-                if role=='style_reviewer':
+                if not postedit_guard and role=='style_reviewer':
                     if r.routing.get('branch_writer_guard_method')=='scene-branch-writer-source-fence-v1':
                         from . import scene_review_provenance
                         predecessor=scene_review_provenance.valid_continuity_predecessor(
@@ -4077,9 +4101,9 @@ def execute(id):
         else:
             rev = r.source["scene_revision_id"]
             try:
-                if r.routing.get("provisional_base") or (role in PAIRS and r.kind != "compare"):
+                if not postedit_guard and (r.routing.get("provisional_base") or (role in PAIRS and r.kind != "compare")):
                     scope.enter_context(lqe_edits.provisional(db, r))
-                with db.begin_nested():
+                with db.begin_nested(), ExitStack() as guarded_scope:
                     if guarded_review:
                         try:
                             specialist_source_guard.complete(db,plan,wire)
@@ -4088,6 +4112,8 @@ def execute(id):
                             if observe(db,c.id,binding['model'],binding['family'],record.get('actual_model')) is False:
                                 raise ValueError('Extractor model observation changed')
                             r.steps=[*r.steps,dict(record)]
+                            if postedit_guard:
+                                guarded_scope.enter_context(lqe_edits.provisional(db,r))
                         except (ValueError,TypeError,KeyError,AttributeError,HTTPException,ExtractorFenceDBError) as exc:
                             raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
                     if private_reuse is not None:
