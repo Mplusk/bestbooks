@@ -168,6 +168,7 @@
 | GET | `/api/v1/projects/{project_id}/scenes/{scene_id}/validations/{validation_id}/omission-proposals` | List Proposals |
 | POST | `/api/v1/projects/{project_id}/scenes/{scene_id}/validations/{validation_id}/omission-proposals` | Add Proposal |
 | GET | `/api/v1/projects/{project_id}/search` | Search |
+| GET | `/api/v1/projects/{project_id}/semantic-auto-carry-attempts` | List Attempts |
 | GET | `/api/v1/projects/{project_id}/storyline-deadlines` | List Deadlines |
 | POST | `/api/v1/projects/{project_id}/storyline-deadlines` | Add Deadline |
 | DELETE | `/api/v1/projects/{project_id}/storyline-deadlines/{id}` | Remove Deadline |

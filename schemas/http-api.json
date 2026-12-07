@@ -13633,6 +13633,47 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/semantic-auto-carry-attempts": {
+      "get": {
+        "description": "A bounded history of automation; not a current validity check.",
+        "operationId": "list_attempts_api_v1_projects__project_id__semantic_auto_carry_attempts_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Attempts",
+        "tags": [
+          "semantic-auto-carry"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/storyline-deadlines": {
       "get": {
         "operationId": "list_deadlines_api_v1_projects__project_id__storyline_deadlines_get",

@@ -5,6 +5,7 @@ import { ArrowUpRight, RefreshCw } from 'lucide-react';
 import { api } from './api';
 import { jobStatus } from './jobStatus';
 import { BookTriage } from './BookTriage';
+import { SemanticAutoCarryHistory } from './SemanticAutoCarryHistory';
 
 type Column = 'empty' | 'needs_check' | 'action' | 'in_progress' | 'ready';
 type Progress = {
@@ -58,6 +59,7 @@ export function BookProgress({ projectId, bookId, onSettled, bookPicker }: {
         </button>
       </div>
     </div>
+    <SemanticAutoCarryHistory projectId={projectId} bookId={bookId} />
     {query.isLoading && <p role="status">Проверяем сцены и готовность книги…</p>}
     {query.error && <p className="error" role="alert">{data
       ? 'Не удалось обновить доску. Показаны последние полученные данные.'

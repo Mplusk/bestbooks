@@ -75,7 +75,7 @@ class ArchiveHistory(Base):
 def _immutable_semantic_guard(_mapper, _connection, row):
     state=inspect(row)
     old_kind=state.attrs.kind.history.deleted
-    if row.kind in {'semantic_guard','style_confirmation'} or set(old_kind) & {'semantic_guard','style_confirmation'}:
+    if row.kind in {'semantic_guard','style_confirmation','semantic_auto_carry'} or set(old_kind) & {'semantic_guard','style_confirmation','semantic_auto_carry'}:
         raise ValueError('Guard evidence is immutable')
 
 
@@ -132,6 +132,10 @@ def safe_data(kind, data, include_payload):
     if kind == 'chapter_audit_evidence':
         return {'archived_chapter_audit_evidence': data['archived_chapter_audit_evidence']} if (
             include_payload and isinstance(data, dict) and set(data) == {'archived_chapter_audit_evidence'}
+        ) else {}
+    if kind == 'semantic_auto_carry':
+        return {'archived_semantic_auto_carry': data['archived_semantic_auto_carry']} if (
+            include_payload and isinstance(data, dict) and set(data) == {'archived_semantic_auto_carry'}
         ) else {}
     if kind == 'literary_carry':
         return {'archived_literary_carry': data['archived_literary_carry']} if (
