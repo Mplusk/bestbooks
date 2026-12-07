@@ -118,7 +118,7 @@ function finalReport(job: Job): Report | null {
   } catch { return null; }
 }
 
-export function TaskGuidance({ job, bookId, currentRevisionId, onDecision }: { job: Job; bookId?: string; currentRevisionId?: string; onDecision?: (factId: string, mode: 'correct_assertion' | 'reject_inaccurate') => void }) {
+export function TaskGuidance({ job, bookId, currentRevisionId, onDecision, campaignManaged = false }: { job: Job; bookId?: string; currentRevisionId?: string; campaignManaged?: boolean; onDecision?: (factId: string, mode: 'correct_assertion' | 'reject_inaccurate') => void }) {
   const report = finalReport(job);
   const issues = Array.isArray(report?.issues) ? report.issues : [];
   const notRun = Array.isArray(report?.coverage?.not_run) ? report.coverage.not_run : [];
@@ -173,11 +173,12 @@ export function TaskGuidance({ job, bookId, currentRevisionId, onDecision }: { j
       <h4>Что делать дальше</h4>
       {['queued', 'running', 'waiting_retry', 'pause_requested', 'cancel_requested'].includes(job.status) &&
         <p>Задача ещё выполняется или ожидает своей очереди. Дождитесь результата.</p>}
+      {job.status === 'waiting_disclosure' && <p>Проверяется возможность передачи контекста предыдущей сцены.</p>}
       {job.status === 'unknown_remote_outcome' && <p>Ответ от провайдера не получен. Неизвестно, завершился ли запрос и был ли он тарифицирован. Проверьте состояние у провайдера перед повторной отправкой.</p>}
       {job.status === 'paused_stale' && <p>После запуска изменились исходные данные. Откройте актуальную сцену и при необходимости запустите новую проверку.</p>}
       {job.status === 'paused_provider' && <p>{providerProblems[job.error || ''] || 'Проверка остановилась из-за проблемы с моделью или подключением. Изучите причину ниже и проверьте настройки ИИ. После устранения причины выберите доступное действие задачи.'}</p>}
-      {job.status === 'paused_user' && <p>Задача приостановлена. Её можно продолжить или отменить кнопками ниже.</p>}
-      {['paused_user', 'paused_provider'].includes(job.status) && availableJobActions(job.status, job.error, job.kind).includes('resume') &&
+      {job.status === 'paused_user' && <p>{campaignManaged ? 'Задача приостановлена вместе с кампанией.' : 'Задача приостановлена. Её можно продолжить или отменить кнопками ниже.'}</p>}
+      {!campaignManaged && ['paused_user', 'paused_provider'].includes(job.status) && availableJobActions(job.status, job.error, job.kind).includes('resume') &&
         <p>«Продолжить» повторно запускает остановленный этап, сохраняя завершённые этапы. Сервер проверит исходный снимок; при изменении текста или контекста задача остановится.</p>}
       {job.status === 'failed' && <p>Задача завершилась с ошибкой. Изучите причину ниже перед повторной попыткой.</p>}
       {job.status === 'cancelled' && <p>Задача отменена. Для новой проверки потребуется отдельный запуск.</p>}

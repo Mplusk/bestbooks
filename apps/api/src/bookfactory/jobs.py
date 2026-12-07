@@ -2187,6 +2187,14 @@ def action(
     pipeline_intent = db.scalar(select(scene_pipeline_intent.ScenePipelineIntent.id).where(scene_pipeline_intent.ScenePipelineIntent.run_id == id))
     pipeline = pipeline_intent is not None or (isinstance(r.routing,dict) and 'scene_pipeline' in r.routing)
     status = r.status
+    if action in {'pause','resume','cancel'}:
+        # Campaign owns lifecycle of its linked Batch-Draft job. Do not lock
+        # Campaign after Run: tick takes the locks in the opposite order.
+        from .campaigns import Campaign
+        linked=db.execute(select(Campaign.project_id,Campaign.config_snapshot).where(Campaign.job_id==r.id)).all()
+        if any(isinstance(config,dict) and config.get('campaign_workflow_mode')=='batch_draft'
+               for _,config in linked):
+            raise HTTPException(409,'Управляйте этой задачей в кампании на странице «Главы».')
     if action == 'resume' and status in {'paused_user', 'paused_provider'}:
         from .campaigns import Campaign, _require_campaign_route, _require_campaign_run_route, uncertain_campaign_run
         if uncertain_campaign_run(r):

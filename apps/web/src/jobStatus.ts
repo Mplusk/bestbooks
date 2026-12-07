@@ -12,6 +12,7 @@ const labels: Record<string, string> = {
   paused_review: 'Ожидает проверки',
   paused_stale: 'Приостановлена: данные изменились',
   waiting_retry: 'Ожидает повторного запроса',
+  waiting_disclosure: 'Проверяется контекст предыдущей сцены',
   unknown_remote_outcome: 'Результат запроса неизвестен',
   deferred: 'Повтор отложен',
   reused: 'Использован прежний результат',
