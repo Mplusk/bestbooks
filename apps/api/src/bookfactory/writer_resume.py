@@ -56,10 +56,17 @@ def reviewers_resolved_independent(db, origin, routing):
     return True
 
 
-def snapshot(db, origin, current, key, *, require_current=True):
+def snapshot(db, origin, current, key, *, require_current=True, allow_consumed=False):
+    # A paused writer can be handed over only immediately after its single
+    # completed writer call, before any subsequent stage or ambiguous result.
+    paused_writer=(origin.status=='paused_user' or (allow_consumed and origin.status=='cancelled'))
+    safe_paused=(paused_writer and origin.error is None and origin.stage==1 and isinstance(origin.steps,list)
+                 and len(origin.steps)==1 and origin.steps[0].get('role')=='writer'
+                 and origin.steps[0].get('status')=='succeeded'
+                 and origin.steps[0].get('error') is None)
     if (origin.id == current.id or origin.kind != 'write' or current.kind != 'write'
         or origin.project_id != current.project_id or origin.scene_id != current.scene_id
-        or origin.status != 'succeeded' or origin.error is not None
+        or not ((origin.status=='succeeded' and origin.error is None) or safe_paused)
         or current.retry_of != origin.id or not isinstance(origin.source, dict)
         or not origin.source.get('text', '').strip() or origin.source != current.source
         or not isinstance(origin.routing, dict) or not isinstance(current.routing, dict)
@@ -102,7 +109,7 @@ def valid(db, origin, current, row, *, require_current=True):
         'id', 'kind', 'project_id', 'scene_id', 'retry_of', 'source', 'routing', 'instructions', 'body_hash')},
         stage=0, steps=[])
     try:
-        expected = snapshot(db, origin, initial, current.request_key, require_current=require_current)
+        expected = snapshot(db, origin, initial, current.request_key, require_current=require_current,allow_consumed=True)
         return (row.project_id == current.project_id and row.run_id == current.id
                 and row.origin_run_id == origin.id and row.target_stage == 1
                 and row.intent == expected and row.intent_hash == literature.manifest_hash(expected)

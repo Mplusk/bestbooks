@@ -136,12 +136,22 @@ def resume(run_id: str, stage_index: int, idempotency_key: str = Header(min_leng
         if stage_index!=1:
             raise HTTPException(409,'Доступно только продолжение после написания')
         from . import writer_resume
+        if origin.status=='paused_user':
+            from .campaigns import Campaign
+            if db.scalar(select(Campaign.id).where(Campaign.job_id==origin.id).limit(1)):
+                raise HTTPException(409,'Продолжение запуска кампании требует сохранения её состояния')
         body=jobs.TaskInput(project_id=origin.project_id,scene_id=origin.scene_id,kind='write',instructions=origin.instructions)
         try:
             current=jobs.start(db,body,key=idempotency_key,retry_of=origin.id,commit=False)
             value=writer_resume.snapshot(db,origin,current,idempotency_key)
             db.add(SceneResumeIntent(project_id=current.project_id,run_id=current.id,origin_run_id=origin.id,
                 target_stage=stage_index,intent=value,intent_hash=literature.manifest_hash(value)))
+            if origin.status=='paused_user':
+                # The locked origin and its sole completed writer step are
+                # transferred atomically. It cannot be resumed independently
+                # while the new continuation is queued or running.
+                origin.status,origin.error,origin.due,origin.lease='cancelled',None,0,0
+                jobs.log(db,origin)
             db.flush()
         except (ValueError,TypeError,KeyError,AttributeError,HTTPException) as exc:
             db.rollback()
