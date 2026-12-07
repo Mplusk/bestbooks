@@ -4680,7 +4680,17 @@ def execute(id):
                                         or (r.routing.get('provisional_base') and scene_edit_provenance.ENABLED)):
                                         scene_stage_evidence.capture_final_result(db,r,fence,report)
                             except (ValueError,TypeError,KeyError,AttributeError,FinalEvidenceDBError) as exc:
-                                raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
+                                if postedit_guard:
+                                    # Applying a candidate requires the reviewer, report and
+                                    # checkpoint to commit together with the draft pointer.
+                                    raise HTTPException(409,'CHECKPOINT_INTEGRITY') from exc
+                                # The preceding review already belongs to the current source.
+                                # Keep it and roll back only the failed local final report.
+                                r.status = 'paused_review'
+                                r.error = 'Не удалось сохранить итоговую проверку. Результат предыдущего этапа сохранён.'
+                                r.due, r.lease = 0, 0
+                                log(db, r)
+                                return
                             r.steps = [
                                 *r.steps,
                                 {
