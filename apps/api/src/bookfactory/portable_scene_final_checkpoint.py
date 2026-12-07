@@ -1,6 +1,5 @@
 """Portable informational final checkpoint; import never recreates authority."""
 import copy
-from fastapi.encoders import jsonable_encoder
 from . import literature, scene_final_checkpoint
 
 
@@ -44,6 +43,6 @@ def verify(bundle,project_id,revision,validation):
         or source.get('project_id')!=project_id or source.get('text')!=revision.text
         or revision.sha256!=literature.digest(revision.text) or not validation
         or any(getattr(validation,k)!=result.get(k) for k in ('id','scene_id','revision_id','status','coverage','issues'))
-        or jsonable_encoder(validation.created_at)!=result.get('created_at')):
+        or not scene_final_checkpoint.same_timestamp(validation.created_at,result.get('created_at'))):
         raise ValueError('Final checkpoint history does not match its saved revision and report')
     return True

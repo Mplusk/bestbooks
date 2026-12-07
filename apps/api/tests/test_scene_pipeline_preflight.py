@@ -334,6 +334,39 @@ def test_experimental_ledger_records_extraction_and_both_reviewers(trace_job,mon
         restored.close(); engine.dispose()
 
 
+def test_worker_rolls_back_final_report_if_checkpoint_fails(trace_job,monkeypatch):
+    from bookfactory import scene_stage_evidence as proof, scene_final_checkpoint
+    client,factory,project,_,old_id,_=trace_job
+    monkeypatch.setattr(proof,'ENABLED',True)
+    run_id,_=start_local(client,factory,old_id,project)
+    class Transport:
+        attempt_log=[]
+        def generate(self,model,family,*args,**kwargs):
+            if model=='selected': output={'facts':[]}
+            else:
+                output={'findings':[],'summary':'Проверка',
+                        'extraction_span_assessments':[{'span_id':'S1','status':'NO_SIGNIFICANT_FACTS',
+                           'reason':'Тест','extracted_quotes':[],'omissions':[]}]}
+                if model=='reviewer': output.update(extraction_coverage={'status':'PASS','reason':'Тест'},
+                    plan_compliance={'status':'PASS','reason':'Тест','quote':'Рассвет.'})
+            return Result(json.dumps(output,ensure_ascii=False),'version-'+model,'fixture',{})
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _c:Transport())
+    for _ in range(3): jobs.execute.run(run_id)
+    with factory() as s:
+        before=set(s.scalars(select(literature.Validation.id)))
+    def broken(*_args): raise ValueError('injected checkpoint failure')
+    monkeypatch.setattr(scene_final_checkpoint,'capture',broken)
+    jobs.execute.run(run_id)
+    with factory() as s:
+        run=s.get(jobs.Run,run_id)
+        after=set(s.scalars(select(literature.Validation.id)))
+        assert run.status=='paused_review' and not any(step.get('role')=='final_validate' for step in run.steps)
+        assert len(after-before)==1  # The second review remains; the final report was rolled back.
+        assert not any(point.record.get('method')==scene_final_checkpoint.METHOD for point in
+            s.scalars(select(local.SceneLocalCheckpoint).where(local.SceneLocalCheckpoint.run_id==run_id)))
+
+
 def test_incompatible_review_and_pipeline_ledgers_stop_before_network(trace_job,monkeypatch):
     from bookfactory import scene_stage_evidence as proof, stage_checkpoints
     from bookfactory.adapters import ProviderError

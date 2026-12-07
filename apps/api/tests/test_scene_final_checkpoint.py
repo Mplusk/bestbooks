@@ -29,8 +29,17 @@ def test_final_checkpoint_is_idempotent_and_rejects_conflicting_result(trace_job
         bad=copy.deepcopy(report); bad['revision_id']='not-the-revision'
         with pytest.raises(ValueError,match='current revision'):
             final.capture(db,run,bad)
+        bad=copy.deepcopy(report); bad['created_at']='2000-01-01T00:00:00+00:00'
+        with pytest.raises(ValueError,match='current revision'):
+            final.capture(db,run,bad)
     with factory() as db:
         assert len(db.scalars(select(local.SceneLocalCheckpoint).where(local.SceneLocalCheckpoint.run_id==run_id)).all())==1
+
+
+def test_timestamp_contract_normalizes_utc_but_rejects_other_instants():
+    assert final.same_timestamp('2026-01-01T00:00:00','2026-01-01T03:00:00+03:00')
+    assert not final.same_timestamp('2026-01-01T00:00:00+00:00','2026-01-01T00:00:01+00:00')
+    with pytest.raises(ValueError): final.same_timestamp('not-a-time','2026-01-01T00:00:00+00:00')
 
 
 def test_rollback_removes_both_validation_and_checkpoint(trace_job):
