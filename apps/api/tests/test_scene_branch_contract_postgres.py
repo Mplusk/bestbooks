@@ -112,8 +112,8 @@ def test_branch_intent_http_archive_is_inert_and_preserves_ancestry(trace_job,mo
 
 
 @pytest.mark.skipif(not __import__('os').getenv('BOOKFACTORY_TEST_POSTGRES'),reason='PostgreSQL required')
-@pytest.mark.parametrize(('fail_after_receipt','followthrough'),[(False,False),(True,False),(False,True)])
-def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_path,fail_after_receipt,followthrough):
+@pytest.mark.parametrize(('fail_after_receipt','followthrough','fail_extract'),[(False,False,False),(True,False,False),(False,True,False),(False,True,True)])
+def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_path,fail_after_receipt,followthrough,fail_extract):
     from contextlib import nullcontext
     from types import SimpleNamespace
     from fastapi import HTTPException
@@ -191,6 +191,16 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
         attempt_log=[]
         def generate(self,model,family,prompt,payload,limit,schema,stream=False):
             calls.append(model); self.on_semantic_wire('chat_completions',prompt,payload,schema,{'test':True})
+            if followthrough and model=='glm-5.3-flash':
+                from sqlalchemy import text
+                from sqlalchemy.exc import DBAPIError
+                with factory.begin() as probe:
+                    with pytest.raises(DBAPIError):
+                        with probe.begin_nested():
+                            probe.execute(text('UPDATE literature_projects SET title=:v WHERE id=:p'),{'v':'forbidden','p':project})
+                    with pytest.raises(DBAPIError):
+                        with probe.begin_nested():
+                            probe.execute(text('UPDATE provider_connections SET generation=generation+1 WHERE id=(SELECT id FROM provider_connections LIMIT 1)'))
             return Result(json.dumps({'facts': []}) if schema else 'Кот у окна.',model,'fixture')
         def close(self): pass
     monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
@@ -263,8 +273,23 @@ def test_branch_writer_receipt_and_draft_are_atomic(trace_job,monkeypatch,tmp_pa
         with factory() as db:
             local=db.get(jobs.Run,run_id)
             assert local.stage==2 and local.status=='queued',(local.stage,local.status,local.error)
+        if fail_extract:
+            monkeypatch.setattr(literature,'save_ai_extractions',lambda *_a,**_k:(_ for _ in ()).throw(HTTPException(409,'synthetic extraction failure')))
         jobs.execute.run(run_id)
         with factory() as db:
             extracted=db.get(jobs.Run,run_id)
-            assert extracted.stage==3 and extracted.status=='queued',(extracted.stage,extracted.status,extracted.error)
+            guard=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
+                specialist_source_guard.SpecialistSourceFence.run_id==run_id,
+                specialist_source_guard.SpecialistSourceFence.fence==extracted.fence))
+            assert guard and guard.status==('unknown_remote_outcome' if fail_extract else 'completed')
+            if fail_extract:
+                assert extracted.status=='unknown_remote_outcome'
+                assert not db.scalar(select(evidence.SceneStageEvidence.id).where(
+                    evidence.SceneStageEvidence.run_id==run_id,evidence.SceneStageEvidence.fence==extracted.fence,
+                    evidence.SceneStageEvidence.kind=='receipt'))
+            else:
+                assert extracted.stage==3 and extracted.status=='queued',(extracted.stage,extracted.status,extracted.error)
         assert calls==['glm-5.3','glm-5.3-flash']
+        if fail_extract:
+            jobs.execute.run(run_id)
+            assert calls==['glm-5.3','glm-5.3-flash']
