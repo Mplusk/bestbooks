@@ -342,11 +342,82 @@ def list_checkpoints(run_id: str, db: Session = Depends(get_db)):
             reason = 'Для этого этапа или состояния исходной задачи повторное использование недоступно'
         else:
             reason = 'Возможен запрос на повторное использование; источник, модель и зависимости будут проверены перед запуском'
+        from .scene_checkpoint_key import review_input_hash
         entries.append({"stage_index": row.stage_index, "role": value.get("role"),
                         "hash": row.commitment_hash, "content_key": content_key,
+                        "input_hash": review_input_hash(plan.plan),
                         "transport": value.get("transport"), "reusable": None if supported else False,
                         "resume_candidate": supported, "reuse_requires_preflight": supported, "reuse_reason": reason})
     return {"method": "review-stage-checkpoint-v1", "run_id": run.id, "checkpoints": entries,
             "resume_enabled": bool(REVIEW_CHECKPOINTS_AVAILABLE and review_reuse.REVIEW_REUSE_ENABLED),
             "style_resume_enabled": bool(REVIEW_CHECKPOINTS_AVAILABLE and review_reuse.REVIEW_REUSE_ENABLED and review_reuse_chain.ENABLED),
             "limitations": ["Доступность зависит от включённых режимов; совпадение контекста и восстановление отчёта проверяются при запуске."]}
+
+
+@router.get('/jobs/{run_id}/scene-checkpoint-inputs')
+def scene_checkpoint_inputs(run_id: str, db: Session = Depends(get_db)):
+    """List verifiable attempt inputs; this read-only index cannot authorize reuse."""
+    from .jobs import Run
+    from . import scene_stage_evidence as evidence, scene_pipeline_intent
+    from .scene_checkpoint_key import scene_input_hash
+    run=db.get(Run,run_id)
+    if not run: raise HTTPException(404,'Задание не найдено')
+    literature.project(db,run.project_id)
+    intent=db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+        scene_pipeline_intent.ScenePipelineIntent.run_id==run.id))
+    plans=db.scalars(select(evidence.SceneStageEvidence).where(
+        evidence.SceneStageEvidence.project_id==run.project_id,
+        evidence.SceneStageEvidence.run_id==run.id,evidence.SceneStageEvidence.kind=='plan')
+        .order_by(evidence.SceneStageEvidence.fence).limit(201)).all()
+    if len(plans)>200: raise HTTPException(409,'Слишком много попыток для просмотра')
+    result=[]
+    for row in plans:
+        dispatch=db.scalar(select(evidence.SceneStageEvidence).where(
+            evidence.SceneStageEvidence.run_id==run.id,evidence.SceneStageEvidence.fence==row.fence,
+            evidence.SceneStageEvidence.kind=='dispatch'))
+        if dispatch is None: continue
+        try:
+            evidence._checked_row(db,run.id,row.fence,'plan')
+            evidence._checked_row(db,run.id,row.fence,'dispatch')
+            _,checked_intent=evidence._checked_origin(db,row,dispatch)
+            if not intent or checked_intent.id!=intent.id: raise ValueError('Неверное намерение')
+            digest=scene_input_hash(row.data,intent.intent)
+        except (ValueError,TypeError,KeyError,AttributeError) as exc:
+            raise HTTPException(409,'История входа этапа повреждена') from exc
+        result.append({'stage_index':row.data['stage_index'],'role':row.data['role'],
+                       'input_hash':digest,'reusable':False})
+    return {'method':'scene-input-index-v1','run_id':run.id,'inputs':result,
+            'limitations':['Отпечаток не является подтверждением результата или разрешением повторного использования.']}
+
+
+@router.get('/jobs/{run_id}/review-input-matches/{stage_index}')
+def review_input_matches(run_id: str, stage_index: int, db: Session = Depends(get_db)):
+    """Find same-input, already guarded review checkpoints within one scene."""
+    from .jobs import Run
+    target=db.get(Run,run_id)
+    if not target: raise HTTPException(404,'Задание не найдено')
+    literature.project(db,target.project_id)
+    if target.kind!='review' or stage_index not in (1,2):
+        raise HTTPException(409,'Поиск доступен только для этапов защищённой проверки')
+    observed=list_checkpoints(run_id,db)
+    keys=[row['input_hash'] for row in observed['checkpoints'] if row['stage_index']==stage_index]
+    if len(keys)!=1: raise HTTPException(409,'Не подтверждён вход искомого этапа')
+    ids=db.scalars(select(StageCheckpoint.run_id).join(Run,Run.id==StageCheckpoint.run_id).where(
+        StageCheckpoint.project_id==target.project_id,StageCheckpoint.stage_index==stage_index,
+        Run.project_id==target.project_id,Run.scene_id==target.scene_id,Run.id!=target.id,
+        Run.kind=='review',Run.status=='succeeded').order_by(StageCheckpoint.id).limit(101)).all()
+    matches=[]
+    for candidate_id in ids[:100]:
+        try: candidate=list_checkpoints(candidate_id,db)
+        except HTTPException: continue
+        for row in candidate['checkpoints']:
+            if (row['stage_index']==stage_index and row['input_hash']==keys[0]
+                and row['resume_candidate'] and _searchable_transport(row['transport'])):
+                matches.append({'run_id':candidate_id,'stage_index':stage_index,'role':row['role']})
+    return {'method':'review-input-matches-v1','run_id':target.id,'stage_index':stage_index,
+            'input_hash':keys[0],'matches':matches,'truncated':len(ids)>100,
+            'limitations':['Поиск предварительный; перед запуском сервер заново проверит источник, маршрут и доказательства.']}
+
+
+def _searchable_transport(transport):
+    return transport=='provider'
