@@ -457,8 +457,10 @@ def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatc
         def style_receipt(*args,**kwargs):
             result=original_receipt(*args,**kwargs)
             with factory.begin() as s:
-                with pytest.raises(sa.exc.DBAPIError):
-                    with s.begin_nested(): s.execute(sa.text('UPDATE provider_connections SET generation=generation+1 WHERE id=:id'),{'id':connection})
+                for sql,params in [('UPDATE literature_projects SET title=:v WHERE id=:id',{'v':'blocked','id':project}),
+                                   ('UPDATE provider_connections SET generation=generation+1 WHERE id=:id',{'id':connection})]:
+                    with pytest.raises(sa.exc.DBAPIError):
+                        with s.begin_nested(): s.execute(sa.text(sql),params)
             if failure=='style_receipt': raise ValueError('Synthetic failed receipt')
             return result
         monkeypatch.setattr(scene_stage_evidence,'receipt_in_transaction',style_receipt)
