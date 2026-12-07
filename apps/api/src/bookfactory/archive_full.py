@@ -1608,7 +1608,7 @@ def export_archive(
                             second_edit=(role in {'editor','regression_previous','regression_original'}
                                          and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
                                          and starts[0].data.get('stage_index',0)>6)
-                            second_review=(role in {'extractor','continuity_reviewer','style_reviewer'}
+                            second_review=(role in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
                                            and run.routing.get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
                                            and run.routing.get('sequence',[])[:starts[0].data.get('stage_index',0)].count('editor')==2)
                             if second_edit:
@@ -1624,7 +1624,7 @@ def export_archive(
                                 from .portable_scene_stage import _capture_writer_quality_bundle
                                 from .archive_next_cycle import verify_after_second_edit
                                 bundle=_capture_writer_quality_bundle(group)
-                                if role=='style_reviewer':
+                                if role in {'style_reviewer','quality','quality_verifier'}:
                                     from .specialist_source_guard import archive_snapshot
                                     fence_history=archive_snapshot(db,bundle)
                                     if fence_history is not None: bundle['source_fence_history']=fence_history
@@ -3333,7 +3333,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     and start.get('routing',{}).get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'):
                     from .archive_next_cycle import verify as verify_next_cycle
                     verify_next_cycle(bundle,intents[0],revision,target,accepted_revision,data.history,revs)
-                elif (start.get('role') in {'extractor','continuity_reviewer','style_reviewer'}
+                elif (start.get('role') in {'extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'}
                       and start.get('routing',{}).get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1'
                       and start.get('routing',{}).get('sequence',[])[:start.get('stage_index',0)].count('editor')==2):
                     from .archive_next_cycle import verify_after_second_edit
