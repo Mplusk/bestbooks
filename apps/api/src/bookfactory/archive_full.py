@@ -1655,11 +1655,11 @@ def export_archive(
                     source_run=next((r for r in potential if r.id==task.run_id),None)
                     if not source_run or source_run.scene_id!=task.scene_id:
                         raise ValueError('Не найден исходный запуск проверки стиля')
-                    styles=[s for s in task.input.get('producer_steps',[]) if isinstance(s,dict) and s.get('role')=='style_reviewer']
-                    expected_kind=('style_candidate' if len(styles)==1 and styles[0].get('status')=='provisional' else 'review_result')
+                    style_steps=[s for s in task.input.get('producer_steps',[]) if isinstance(s,dict) and s.get('role')=='style_reviewer']
+                    expected_kind=('style_candidate' if len(style_steps)==1 and style_steps[0].get('status')=='provisional' else 'review_result')
                     matches=[row for row in stage_evidence if row.run_id==task.run_id and row.kind==expected_kind
-                             and isinstance(row.data,dict) and len(styles)==1 and row.data.get('record')==styles[0]]
-                    if len(styles)!=1 or len(matches)!=1 or sum(step==styles[0] for step in source_run.steps)!=1:
+                             and isinstance(row.data,dict) and len(style_steps)==1 and row.data.get('record')==style_steps[0]]
+                    if len(style_steps)!=1 or len(matches)!=1 or sum(step==style_steps[0] for step in source_run.steps)!=1:
                         raise ValueError('Не найдено исходное свидетельство проверки стиля')
                     if expected_kind=='style_candidate' and (task.input.get('challenge',{}).get('candidate_id')!=matches[0].id
                         or task.input['challenge'].get('candidate_hash')!=matches[0].data_hash):
@@ -1668,10 +1668,10 @@ def export_archive(
                     producer_rows=[{'run_id':row.run_id,'fence':row.fence,'kind':row.kind,'data':row.data}
                                    for row in stage_evidence if row.run_id==task.run_id]
                     verify_producer_links(producer_rows,task.input.get('producer_steps'),task.run_id)
-                    rows=db.scalars(select(StyleConfirmationEvidence).where(StyleConfirmationEvidence.task_id==task.id)).all()
-                    release=db.scalar(select(StyleConfirmationRelease).where(StyleConfirmationRelease.task_id==task.id))
-                    revision=db.get(Revision,task.input.get('challenge',{}).get('revision_id'))
-                    bundle=capture_style_confirmation(task,rows,release,revision)
+                    confirmation_rows=db.scalars(select(StyleConfirmationEvidence).where(StyleConfirmationEvidence.task_id==task.id)).all()
+                    confirmation_release=db.scalar(select(StyleConfirmationRelease).where(StyleConfirmationRelease.task_id==task.id))
+                    confirmation_revision=db.get(Revision,task.input.get('challenge',{}).get('revision_id'))
+                    bundle=capture_style_confirmation(task,confirmation_rows,confirmation_release,confirmation_revision)
                     history.append({'id':task.id,'kind':'style_confirmation','data':{'archived_style_confirmation':bundle}})
         except (OperationalError,ValueError,TypeError,KeyError,AttributeError) as exc:
             raise HTTPException(409,'Нельзя перенести историю независимой проверки стиля без потерь') from exc
