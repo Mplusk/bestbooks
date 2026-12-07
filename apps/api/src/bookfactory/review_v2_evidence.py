@@ -8,6 +8,16 @@ from sqlalchemy import select
 from . import literature, scene_pipeline_intent, scene_pipeline_preflight, scene_stage_evidence
 
 
+def paused_after_extractor(db,run):
+    from .campaigns import Campaign
+    rows=db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+        scene_stage_evidence.SceneStageEvidence.run_id==run.id,
+        scene_stage_evidence.SceneStageEvidence.kind=='start')).all()
+    return bool(run.stage==2 and isinstance(run.steps,list) and len(run.steps)==2
+                and all(isinstance(row.data,dict) and row.data.get('stage_index',-1)<2 for row in rows)
+                and not db.scalar(select(Campaign.id).where(Campaign.job_id==run.id).limit(1)))
+
+
 def extractor(db, run):
     from fastapi import HTTPException
     from . import jobs, scene_resume, scene_writer_provenance, specialist_source_guard
@@ -70,3 +80,75 @@ def extractor(db, run):
                 'record':record,'facts':facts}
     except (ValueError,TypeError,KeyError,AttributeError,HTTPException):
         return None
+
+def extractor_link(db, origin, current, key, *, was_paused):
+    """Freeze a verified extractor result; caller owns source/route locks."""
+    import hashlib
+    import copy
+    from . import scene_resume, scene_pipeline_intent
+    if (origin.id==current.id or current.retry_of!=origin.id or origin.project_id!=current.project_id
+        or origin.scene_id!=current.scene_id or origin.kind!='review' or current.kind!='review'
+        or origin.status!=('paused_user' if was_paused else 'succeeded') or origin.error is not None
+        or current.stage!=2 or len(current.steps)!=2 or current.steps!=origin.steps[:2]
+        or current.source!=origin.source or current.routing!=origin.routing or current.instructions!=origin.instructions
+        or not scene_resume._v2_preflight_valid(db,current) or not scene_pipeline_intent.valid(db,current)):
+        raise ValueError('Extractor continuation source changed')
+    proof=extractor(db,origin)
+    if not proof: raise ValueError('Extractor evidence is not current')
+    return {'version':'scene-resume-extract-v3','project_id':current.project_id,'scene_id':current.scene_id,
+            'origin_run_id':origin.id,'run_id':current.id,'target_stage':2,'origin_was_paused':was_paused,
+            'source_hash':literature.manifest_hash(current.source),'routing_hash':literature.manifest_hash(current.routing),
+            'origin_steps_hash':literature.manifest_hash(origin.steps),'body_hash':current.body_hash,
+            'instructions_hash':hashlib.sha256(current.instructions.encode()).hexdigest(),
+            'key_hash':hashlib.sha256(key.encode()).hexdigest(),'prefix':copy.deepcopy(current.steps),
+            'extract_result_id':proof['extract_result_id'],'extract_result_hash':proof['extract_result_hash']}
+
+
+def valid_link(db,current,row,origin,*,require_current_config=True,completing_guard_id=None):
+    import hashlib
+    from . import scene_resume, scene_pipeline_intent
+    try:
+        value=row.intent
+        fields={'version','project_id','scene_id','origin_run_id','run_id','target_stage','origin_was_paused',
+                'source_hash','routing_hash','origin_steps_hash','body_hash','instructions_hash','key_hash',
+                'prefix','extract_result_id','extract_result_hash'}
+        if (not isinstance(value,dict) or set(value)!=fields or value['version']!='scene-resume-extract-v3'
+            or type(value['origin_was_paused']) is not bool or literature.manifest_hash(value)!=row.intent_hash
+            or row.target_stage!=2 or value['target_stage']!=2 or row.project_id!=current.project_id
+            or row.run_id!=current.id or row.origin_run_id!=origin.id or current.retry_of!=origin.id
+            or (value['project_id'],value['scene_id'],value['run_id'],value['origin_run_id']) !=
+               (current.project_id,current.scene_id,current.id,origin.id)
+            or origin.status!=('cancelled' if value['origin_was_paused'] else 'succeeded') or origin.error is not None
+            or current.source!=origin.source or current.routing!=origin.routing or current.instructions!=origin.instructions
+            or value['source_hash']!=literature.manifest_hash(current.source)
+            or value['routing_hash']!=literature.manifest_hash(current.routing)
+            or value['origin_steps_hash']!=literature.manifest_hash(origin.steps)
+            or value['body_hash']!=current.body_hash or not isinstance(current.request_key,str)
+            or value['instructions_hash']!=hashlib.sha256(current.instructions.encode()).hexdigest()
+            or value['key_hash']!=hashlib.sha256(current.request_key.encode()).hexdigest()
+            or not isinstance(current.steps,list) or value['prefix']!=origin.steps[:2]
+            or current.steps[:2]!=value['prefix'] or type(current.stage) is not int or not 2<=current.stage<=4
+            or not scene_pipeline_intent.valid(db,current) or not scene_resume._v2_preflight_valid(db,current)):
+            return False
+        if value['origin_was_paused'] and not paused_after_extractor(db,origin): return False
+        proof=extractor(db,origin)
+        if not proof or proof['extract_result_id']!=value['extract_result_id'] or proof['extract_result_hash']!=value['extract_result_hash']:
+            return False
+        if require_current_config:
+            from . import inplace_resume, providers
+            if not providers.try_lock_model_configuration(db,completing_specialist_fence=completing_guard_id) or not inplace_resume._routing_current(db,current): return False
+        return True
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return False
+
+
+def predecessor(db,run,*,completing_guard_id=None):
+    """Resolve an extractor only through the current run or its immutable link."""
+    from . import scene_resume, jobs
+    row=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==run.id))
+    if row and isinstance(row.intent,dict) and row.intent.get('version')=='scene-resume-extract-v3':
+        origin=db.scalar(select(jobs.Run).where(jobs.Run.id==row.origin_run_id)
+                         .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        if not origin or not valid_link(db,run,row,origin,completing_guard_id=completing_guard_id): return False
+        return True
+    return bool(extractor(db,run))

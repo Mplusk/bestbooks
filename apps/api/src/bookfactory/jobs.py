@@ -57,7 +57,7 @@ def _review_checkpoint_scope(run, fence, role, binding, deferred_raw=None):
         callbacks = (lambda payload,prompt,schema: scene_stage_evidence.prepare(run.id,fence,role,binding,payload,prompt,schema),
                      lambda payload,prompt,schema: scene_stage_evidence.dispatch(run.id,fence,payload,prompt,schema))
         def capture_raw(raw):
-            if role=='extractor' and run.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1':
+            if role in {'extractor','continuity_reviewer'} and run.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1':
                 from .semantic_raw_receipt import MAX_RAW_RESPONSE_BYTES
                 if (deferred_raw is None or deferred_raw or not isinstance(raw,dict)
                     or not isinstance(raw.get('raw_response'),str)
@@ -3853,9 +3853,9 @@ def execute(id):
             r.due, r.lease = now() + 5, 0
             log(db, r)
             return
-        guarded_extractor=bool(not error and role=='extractor' and isinstance(r.routing,dict)
+        guarded_review=bool(not error and role in {'extractor','continuity_reviewer'} and isinstance(r.routing,dict)
             and r.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1')
-        if guarded_extractor:
+        if guarded_review:
             from . import specialist_source_guard, scene_pipeline_preflight
             from sqlalchemy.exc import SQLAlchemyError as ExtractorFenceDBError
             guard=db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
@@ -3866,9 +3866,14 @@ def execute(id):
             try:
                 plan=scene_stage_evidence._checked_row(db,r.id,fence,'plan')
                 wire=scene_stage_evidence._checked_row(db,r.id,fence,'wire')
-                if (len(deferred_raw)!=1 or current_run_source(db,r)!=r.source
-                    or not scene_pipeline_preflight.extraction_allowed(db,r)):
+                if len(deferred_raw)!=1 or current_run_source(db,r)!=r.source:
                     raise ValueError('Extractor source changed')
+                if role=='extractor' and not scene_pipeline_preflight.extraction_allowed(db,r):
+                    raise ValueError('Extractor preflight changed')
+                if role=='continuity_reviewer':
+                    from . import review_v2_evidence
+                    if not review_v2_evidence.predecessor(db,r,completing_guard_id=guard.id):
+                        raise ValueError('Extractor predecessor changed')
                 resume=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==r.id))
                 if resume is not None and not scene_resume.valid(db,r,resume,completing_guard_id=guard.id):
                     raise ValueError('Extractor continuation changed')
@@ -3878,7 +3883,7 @@ def execute(id):
                 log(db,r)
                 return
         observed_model = True
-        if not error and private_reuse is None and not guarded_extractor:
+        if not error and private_reuse is None and not guarded_review:
             from .capabilities import observe
 
             observed_model = observe(db, c.id, binding["model"], binding["family"], record.get("actual_model")) is not False
@@ -3905,10 +3910,10 @@ def execute(id):
         # A savepoint may flush this first record before the stage creates a
         # document or evidence. Keep it independent of the working dict so
         # SQLAlchemy detects subsequent JSON replacements.
-        if not guarded_extractor:
+        if not guarded_review:
             r.steps = [*r.steps, dict(record)]
         if changed_model or not observed_model:
-            if guarded_extractor:
+            if guarded_review:
                 guard.status='unknown_remote_outcome'
                 r.status,r.error,r.lease='unknown_remote_outcome','unknown_remote_outcome',0
                 log(db,r)
@@ -3944,7 +3949,7 @@ def execute(id):
                         r.status, r.error = "queued", None
                         break
         elif pending == "cancel_requested":
-            if guarded_extractor:
+            if guarded_review:
                 guard.status='unknown_remote_outcome'
                 r.status,r.error='unknown_remote_outcome','unknown_remote_outcome'
             else:
@@ -3955,7 +3960,7 @@ def execute(id):
                 if r.routing.get("provisional_base") or (role in PAIRS and r.kind != "compare"):
                     scope.enter_context(lqe_edits.provisional(db, r))
                 with db.begin_nested():
-                    if guarded_extractor:
+                    if guarded_review:
                         try:
                             specialist_source_guard.complete(db,plan,wire)
                             scene_stage_evidence.receipt_in_transaction(db,r.id,fence,deferred_raw[0],wait=False)
@@ -4431,7 +4436,7 @@ def execute(id):
                 else:
                     r.status = "paused_user" if pending == "pause_requested" else "queued"
             except HTTPException as exc:
-                if guarded_extractor:
+                if guarded_review:
                     guard.status='unknown_remote_outcome'
                     r.status,r.error,r.lease='unknown_remote_outcome','unknown_remote_outcome',0
                     log(db,r)

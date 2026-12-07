@@ -319,6 +319,66 @@ def test_v2_paused_origin_with_prior_attempt_is_not_transferred(trace_job,monkey
         assert not s.scalar(select(scene_resume.SceneResumeIntent.id))
 
 
+def test_v2_paused_continuity_transfers_extraction_evidence(trace_job,monkeypatch,v2_real_migrations):
+    if not os.getenv('BOOKFACTORY_TEST_POSTGRES'): pytest.skip('Требуется PostgreSQL с защитой 0079')
+    import io,json,zipfile
+    from bookfactory import scene_resume,scene_stage_evidence,scene_writer_provenance,providers
+    from bookfactory.adapters import Result
+    from bookfactory.archive_full import Archive,validate_archive
+    from test_scene_pipeline_preflight import start_local
+    client,factory,project,_,old_id,_=trace_job
+    monkeypatch.setattr(scene_resume,'ENABLED',True);monkeypatch.setattr(scene_stage_evidence,'ENABLED',True)
+    # Test-only identity shim; receipts and visible steps remain transport=test.
+    monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda value:isinstance(value,dict) and value.get('transport')=='test')
+    with factory.begin() as s:
+        for model in s.scalars(select(providers.Catalog)).all(): model.input_limit=64000
+    calls=[]
+    class Transport:
+        attempt_log=[]
+        def count_tokens(self,*args): return 1
+        def generate(self,model,family,*args,**kwargs):
+            self.on_semantic_wire('openai_responses',args[0],args[1],args[3],{})
+            calls.append(model)
+            if model=='selected': output={'facts':[]}
+            else: output={'findings':[],'summary':'Тест','extraction_span_assessments':[{'span_id':'S1',
+                'status':'NO_SIGNIFICANT_FACTS','reason':'Тест','extracted_quotes':[],'omissions':[]}],
+                'extraction_coverage':{'status':'PASS','reason':'Тест'},
+                'plan_compliance':{'status':'PASS','reason':'Тест','quote':'Рассвет.'}}
+            return Result(json.dumps(output,ensure_ascii=False),'version-'+model,'fixture',{})
+        def close(self): pass
+    monkeypatch.setattr(jobs,'adapter',lambda _:Transport())
+    origin,_=start_local(client,factory,old_id,project)
+    jobs.execute.run(origin);jobs.execute.run(origin)
+    with factory() as s:
+        run=s.get(jobs.Run,origin);assert run.stage==2,(run.status,run.error)
+    assert client.post(P+f'/jobs/{origin}/pause').status_code==200
+    options=client.get(P+f'/jobs/{origin}/resume-options').json()['options']
+    assert options[2]['candidate'],options
+    response=client.post(P+f'/jobs/{origin}/resume-from/2',headers={'Idempotency-Key':'continuity-transfer'})
+    assert response.status_code==202,response.text
+    new=response.json()['id']
+    with factory() as s:
+        old=s.get(jobs.Run,origin);run=s.get(jobs.Run,new)
+        assert old.status=='cancelled' and run.stage==2 and run.steps==old.steps[:2]
+        row=s.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==new))
+        assert row.intent['version']=='scene-resume-extract-v3' and scene_resume.valid(s,run,row)
+    archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+    assert archive.status_code==200,archive.text
+    with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped: value=Archive.model_validate_json(zipped.read('project.json'))
+    validate_archive(value,allow_original_canon=True)
+    broken=value.model_copy(deep=True)
+    source=[h for h in broken.history if h.kind=='scene_stage_evidence' and
+            h.data.get('archived_scene_stage_evidence',{}).get('run_id')==origin]
+    assert source
+    broken.history.remove(source[0])
+    with pytest.raises(ValueError): validate_archive(broken,allow_original_canon=True)
+    jobs.execute.run(new)
+    with factory() as s:
+        run=s.get(jobs.Run,new);assert run.stage==3,(run.status,run.error)
+        assert run.steps[-1]['role']=='continuity_reviewer' and run.steps[-1]['transport']=='test'
+    assert calls==['selected','reviewer']
+
+
 @pytest.mark.parametrize('failure',[None,'transport','receipt','apply'])
 def test_v2_resume_wire_fences_source_and_configuration(trace_job,monkeypatch,v2_real_migrations,failure):
     if not os.getenv('BOOKFACTORY_TEST_POSTGRES'): pytest.skip('Требуется PostgreSQL с защитой 0079')

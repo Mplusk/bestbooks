@@ -386,6 +386,9 @@ def wire(run_id, fence, value):
                 predecessors=scene_pipeline_preflight.extraction_allowed(db,run) is True
                 row=db.scalar(select(scene_resume.SceneResumeIntent).where(scene_resume.SceneResumeIntent.run_id==run.id))
                 if row is not None: predecessors=bool(predecessors and scene_resume.valid(db,run,row))
+            elif run.routing.get('review_extractor_guard_method')=='review-extractor-source-fence-v1' and plan.data.get('role')=='continuity_reviewer':
+                from . import review_v2_evidence
+                predecessors=review_v2_evidence.predecessor(db,run)
             elif run.routing.get('lqe_resume_guard_method') is not None:
                 from . import lqe_resume_link
                 predecessors=lqe_resume_link.valid(db,run)
@@ -443,7 +446,7 @@ def receipt_in_transaction(db,run_id,fence,raw,*,wait):
         wire_id,wire_hash=route.id,route.data_hash
     from . import specialist_source_guard
     if (specialist_source_guard.required(plan.data.get('routing'),plan.data.get('role'))
-        and not (plan.data.get('role')=='extractor' and plan.data.get('routing',{}).get('review_extractor_guard_method')=='review-extractor-source-fence-v1')):
+        and not (plan.data.get('role') in {'extractor','continuity_reviewer'} and plan.data.get('routing',{}).get('review_extractor_guard_method')=='review-extractor-source-fence-v1')):
         specialist_source_guard.complete(db,plan,route)
     _append(db,plan.project_id,run_id,fence,'receipt',{'method':'scene-stage-receipt-v1',
             'plan_id':plan.id,'plan_hash':plan.data_hash,'dispatch_id':delivery.id,

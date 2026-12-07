@@ -2854,7 +2854,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     or origins[0]['steps'][0].get('status')!='succeeded' or attempts):
                     raise ValueError('Остановленный источник продолжения не подтверждён')
             from .scene_resume import _v2_review_route
-            if _v2_review_route(bundle['routing']) and bundle['target_stage']==1:
+            if _v2_review_route(bundle['routing']) and bundle['target_stage'] in (1,2):
                 preflights=[h.data.get('archived_scene_preflight') for h in data.history
                             if h.kind=='scene_preflight' and isinstance(h.data.get('archived_scene_preflight'),dict)
                             and h.data['archived_scene_preflight'].get('run_id') in {bundle['run_id'],bundle['origin_run_id']}]
@@ -2862,6 +2862,25 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     or any(x.get('record')!=bundle['intent']['prefix'][0] or not isinstance(x.get('checkpoint'),dict) for x in preflights)
                     or preflights[0]['checkpoint'].get('id')==preflights[1]['checkpoint'].get('id')):
                     raise ValueError('Не найдены обе контрольные точки перенесённой локальной проверки')
+            if bundle['intent'].get('version')=='scene-resume-extract-v3':
+                stages=[h.data.get('archived_scene_stage_evidence') for h in data.history
+                        if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
+                        and h.data['archived_scene_stage_evidence'].get('run_id')==bundle['origin_run_id']]
+                matches=[(stage,entry) for stage in stages for entry in stage.get('entries',[])
+                         if isinstance(entry,dict) and entry.get('id')==bundle['intent']['extract_result_id']
+                         and entry.get('kind')=='extract_result']
+                if (len(matches)!=1 or matches[0][1].get('data_hash')!=bundle['intent']['extract_result_hash']
+                    or matches[0][1].get('data',{}).get('record')!=bundle['intent']['prefix'][1]
+                    or not isinstance(matches[0][0].get('source_fence_history'),dict)
+                    or matches[0][0]['source_fence_history'].get('status')!='completed'):
+                    raise ValueError('Не найдены доказательства перенесённого извлечения')
+                if bundle['intent']['origin_was_paused']:
+                    origins=[x for x in runs if x.get('origin_ref')==bundle['origin_run_id']]
+                    later=[entry for stage in stages for entry in stage.get('entries',[]) if isinstance(entry,dict)
+                           and entry.get('kind')=='start' and isinstance(entry.get('data'),dict)
+                           and entry['data'].get('stage_index',-1)>=2]
+                    if len(origins)!=1 or origins[0].get('status')!='cancelled' or origins[0].get('stage')!=2 or later:
+                        raise ValueError('Остановленный источник извлечения не подтверждён')
             if bundle['intent'].get('version')=='writer-resume-v1':
                 stages=[h.data.get('archived_scene_stage_evidence') for h in data.history
                         if h.kind=='scene_stage_evidence' and isinstance(h.data.get('archived_scene_stage_evidence'),dict)
