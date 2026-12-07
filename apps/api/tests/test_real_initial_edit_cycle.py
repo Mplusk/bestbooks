@@ -341,6 +341,19 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                         altered[-1]['attempts']=[{'outcome':'unknown_remote_outcome'}]; run.steps=altered
                         assert not inplace_resume.current_evidence(db,run,reconstruct=False)
                         run.steps=old
+                        old_route=run.routing; altered_route=copy.deepcopy(old_route)
+                        altered_route['sequence']=(scene_edit_resume.NEXT_SEQUENCE if stage<18 else scene_edit_resume.NEXT_SEQUENCE[:stage+1])
+                        run.routing=altered_route
+                        assert not inplace_resume.current_evidence(db,run,reconstruct=False)
+                        run.routing=old_route
+                    if stage==18:
+                        from bookfactory.scene_pipeline_preflight import SceneLocalCheckpoint
+                        nested=db.begin_nested()
+                        try:
+                            db.add(SceneLocalCheckpoint(project_id=project,run_id=run_id,stage_index=stage,record={},record_hash='x'*64))
+                            db.flush()
+                            assert not inplace_resume.current_evidence(db,run,reconstruct=False)
+                        finally: nested.rollback()
                 preview=client.get(P+f'/jobs/{run_id}/resume-here')
                 assert preview.status_code==200 and preview.json()['available'],preview.text
                 attempted=len(calls); key=f'second-early-{stage}'
@@ -348,13 +361,20 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
                 assert first.status_code==202 and first.json()['id']==run_id,first.text
                 replay=client.post(P+f'/jobs/{run_id}/resume-here/{stage}',headers={'Idempotency-Key':key})
                 assert replay.status_code==202 and replay.json()['id']==run_id and len(calls)==attempted
+                expected_head=base
                 if case%2:
-                    with factory.begin() as db: db.get(providers.Connection,connection_id).generation+=1
+                    if case%4==1:
+                        with factory.begin() as db: db.get(providers.Connection,connection_id).generation+=1
+                    else:
+                        changed=client.put(P+f'/projects/{project}/scenes/{scene}',json={'text':'Другой текст.','expected_revision_id':base})
+                        assert changed.status_code==200,changed.text
+                        with factory() as db: expected_head=db.get(literature.Scene,scene).revision_id
+                        assert expected_head!=base
                 jobs.execute.run(run_id)
                 with factory() as db:
                     run=db.get(jobs.Run,run_id)
                     head=db.get(literature.Scene,scene)
-                    assert head.revision_id==base and head.accepted_revision_id==accepted
+                    assert head.revision_id==expected_head and head.accepted_revision_id==accepted
                     after={row.id:(row.fence,row.kind,row.data_hash) for row in db.scalars(
                         select(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id)).all()}
                     assert all(after.get(key)==value for key,value in before.items())
