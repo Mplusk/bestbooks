@@ -2920,7 +2920,7 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
                     or finals[0]['validation'].get('status')!=final_steps[0].get('status')):
                     raise ValueError('Не найден результат итоговой проверки продолженного запуска')
                 verify_writer_review_links(bundle,writers[0],new_stages)
-            if bundle['target_stage'] in (2,3):
+            if bundle['target_stage'] in (2,3) and bundle['intent'].get('version')!='scene-resume-extract-v3':
                 prior=[h for h in data.history if h.kind=='review_reuse_intent'
                        and h.data.get('archived_review_reuse_intent',{}).get('run_id')==bundle['run_id']]
                 if (len(prior)!=1 or prior[0].data['archived_review_reuse_intent'].get('origin_run_id')!=bundle['origin_run_id']
