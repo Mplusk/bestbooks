@@ -94,3 +94,9 @@ it('shows deterministic voice signals as observations rather than errors', () =>
   expect(screen.getByText(/Возможные штампы: как по волшебству/)).toBeTruthy();
   expect(screen.getByText(/Повторы в соседних предложениях: письмо/)).toBeTruthy();
 });
+
+it('labels advisory specialist output without calling it a verdict', () => {
+  render(<TaskModelTrace job={{ ...job, steps: [{ role:'plot_expert', status:'succeeded',
+    model:'glm-5.3', actual_model:'glm-5.3', provider:'ollama', advisory:true }] }} />);
+  expect(screen.getByText('Наблюдение специалиста · не является итоговой проверкой')).toBeTruthy();
+});

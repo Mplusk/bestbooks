@@ -1185,6 +1185,7 @@ export function RunsPage() {
               {details.data.steps?.map((s, i) => (
                 <section className="task-stage" key={i}>
                   <div className="task-stage-heading"><h3>{roleLabels[s.role] || s.role}</h3><span>{jobStatus(s.status)}</span></div>
+                  {s.advisory && <p>Наблюдения специалиста: не являются итоговым заключением и не учитываются в оценке.</p>}
                   {s.reason && <p>{s.reason}</p>}
                   {s.retry_instruction && <p>Назначена одна повторная проверка с уточнением требований к цитатам.</p>}
                   {s.role === 'proposal_reviewer' && s.output && <ProposalReport output={s.output} />}
@@ -1213,7 +1214,7 @@ export function RunsPage() {
                   )}
                   {s.output && !s.regression && !s.quality && !s.verification_quality && (
                     <details>
-                      <summary>Технические данные этапа</summary>
+                      <summary>{s.advisory ? 'Наблюдения и цитаты' : 'Технические данные этапа'}</summary>
                       <pre>{typeof s.output === 'string' ? s.output : JSON.stringify(s.output, null, 2)}</pre>
                     </details>
                   )}

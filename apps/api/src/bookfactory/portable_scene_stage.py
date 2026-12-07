@@ -345,7 +345,7 @@ def verify_style_after_writer(bundle,intent,revision,continuity,extractor,writer
 def verify_specialists_after_writer(bundles,intent,revision,style,continuity,extractor,writer,
                                     original_revision,accepted_revision=None,*,allow_unfinished=False):
     """Replay the ordered specialist prefix; this grants no execution authority."""
-    from . import lqe_specialists, jobs
+    from . import lqe_specialists, jobs, branch_observations
     from .specialist_source_guard import verify_archive as verify_fence
 
     verify_style_after_writer(style,intent,revision,continuity,extractor,writer,original_revision,accepted_revision)
@@ -384,7 +384,8 @@ def verify_specialists_after_writer(bundles,intent,revision,style,continuity,ext
             or (not unfinished and (not isinstance(record,dict) or record.get('role')!=passes[offset]
                 or record.get('stage_index')!=position or record.get('status')!='succeeded'
                 or not isinstance(raw,dict) or not raw.get('actual_model') or not author.get('actual_model')
-                or jobs.quality_identity_overlap({'model':raw['actual_model']},{'model':author['actual_model']})))):
+                or (not branch_observations.valid(routing)
+                    and jobs.quality_identity_overlap({'model':raw['actual_model']},{'model':author['actual_model']}))))):
             raise ValueError('Специалист не связан с независимым источником и предыдущими этапами')
         verify_fence(bundle)
         _verify(bundle,intent,revision,accepted_revision=accepted_revision,authorized_source=source)

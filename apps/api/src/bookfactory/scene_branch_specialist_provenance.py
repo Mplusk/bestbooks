@@ -10,7 +10,7 @@ ENABLED=os.getenv('BOOKFACTORY_BRANCH_SPECIALISTS_ENABLED','false').strip().case
 
 def route_supported(db,run):
     """Reject unsupported specialist routes before the first provider call."""
-    from . import jobs, scene_branch_contract, specialist_source_guard
+    from . import jobs, scene_branch_contract, specialist_source_guard, branch_observations
     try:
         route=run.routing
         bindings=route['bindings']
@@ -24,8 +24,8 @@ def route_supported(db,run):
             or route.get('branch_writer_guard_method')!=scene_branch_contract.WRITER_FENCE_METHOD
             or not passes or not route.get('specialists') or route.get('provisional_base')
             or route.get('sequence')!=prefix+passes+['quality','quality_verifier']
-            or lqe_specialists.terminal(bindings)!='literary_critic'
-            or bindings.get('quality')!=bindings.get('literary_critic')):
+            or (not branch_observations.valid(route) and (lqe_specialists.terminal(bindings)!='literary_critic'
+                or bindings.get('quality')!=bindings.get('literary_critic')))):
             return False
         for role in roles:
             b=bindings.get(role)
@@ -33,7 +33,7 @@ def route_supported(db,run):
                 or b.get('fallbacks') or not b.get('model') or not b.get('resolved_model') or not b.get('family')):
                 return False
         writer=bindings['writer']; verifier=bindings['quality_verifier']; critic=bindings['quality']
-        if any(jobs.quality_identity_overlap(bindings[role],writer)
+        if not branch_observations.valid(route) and any(jobs.quality_identity_overlap(bindings[role],writer)
                or jobs.quality_identity_overlap(bindings[role],verifier)
                or jobs.quality_identity_overlap(bindings[role],critic) for role in passes):
             return False

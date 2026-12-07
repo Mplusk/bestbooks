@@ -60,6 +60,9 @@ def earlier(run):
         if step.get("role") == "quality_verifier":
             break
         if step.get("role") in relevant:
+            from . import branch_observations
+            if branch_observations.valid(run.routing) and step.get('role') in specialists.ROLES:
+                continue
             if step["role"] in seen:
                 continue
             seen.add(step["role"])
@@ -166,12 +169,13 @@ def require_latest_for_acceptance(db, project_id, scene_id, revision_id, report_
         if not normalized and run.routing.get("specialists") != contract:
             raise ValueError("Изменились специалисты или их инструкции")
         if contract and not normalized:
+            from . import branch_observations
             prior = specialists.previous(scoped)
             if (primary.get("reviewer_role") != specialists.terminal(profile["bindings"])
                     or [s["role"] for s in prior] != specialists.passes(profile["bindings"])
                     or primary.get("specialist_hashes") != [literature.manifest_hash(s) for s in prior]
                     or any(not _step_current(db, s, run.routing["bindings"][s["role"]], profile["bindings"].get(s["role"])) for s in prior)
-                    or specialists.combine(current["text"], primary["reviewer_output"], prior, run.routing["configuration"]["policies"]["values"]) != primary["output"]):
+                    or (primary["reviewer_output"] if branch_observations.valid(run.routing) else specialists.combine(current["text"], primary["reviewer_output"], prior, run.routing["configuration"]["policies"]["values"])) != primary["output"]):
                 raise ValueError("Не подтверждены заключения специалистов")
         role = run.routing.get("quality_verifier_role")
         route = run.routing.get("bindings", {}).get("quality_verifier")
