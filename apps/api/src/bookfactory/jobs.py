@@ -2820,7 +2820,9 @@ class PreviewBuffer:
 
 @celery.task(name="bookfactory.execute", acks_late=True)
 def execute(id):
+    import copy
     provisional_accepted = None
+    campaign_call_snapshot = None
     with SessionLocal.begin() as db, ExitStack() as scope:
         if db.get_bind().dialect.name == "postgresql":
             db.execute(sql_text("SELECT pg_advisory_xact_lock(681654112)"))
@@ -2862,6 +2864,7 @@ def execute(id):
             try:
                 _require_campaign_route(db,campaign)
                 _require_campaign_run_route(campaign,r)
+                campaign_call_snapshot = (campaign.id, copy.deepcopy(campaign.config_snapshot))
             except HTTPException as exc:
                 if str(exc.detail) == 'Настройки моделей изменяются; повторите позже':
                     return
@@ -3328,6 +3331,29 @@ def execute(id):
         r = locked(db, id)
         if r.fence != fence or r.status not in {"running", "pause_requested", "cancel_requested"}:
             return
+        if campaign_call_snapshot is not None:
+            from .campaigns import Campaign, _require_campaign_route, _require_campaign_run_route
+            campaign_id, original_config = campaign_call_snapshot
+            # Run is already locked: never wait for the inverse Campaign -> Run
+            # order. A lost race leaves the lease to expire conservatively.
+            campaign = db.scalar(select(Campaign).where(Campaign.id == campaign_id)
+                                 .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+            if campaign is None:
+                return
+            try:
+                if campaign.job_id != r.id or campaign.config_snapshot != original_config:
+                    raise HTTPException(409, 'Снимок кампании изменился во время вызова')
+                _require_campaign_route(db, campaign)
+                _require_campaign_run_route(campaign, r)
+            except HTTPException as exc:
+                if str(exc.detail) == 'Настройки моделей изменяются; повторите позже':
+                    return
+                if error == 'unknown_remote_outcome':
+                    r.status, r.error, r.lease = 'unknown_remote_outcome', 'unknown_remote_outcome', 0
+                else:
+                    r.status, r.error, r.lease = 'paused_stale', 'Маршрут кампании изменился во время вызова; ответ не применён', 0
+                log(db, r)
+                return
         archived_unknown = False
         reuse_intent = db.scalar(select(stage_checkpoints.StageReuseIntent.id).where(stage_checkpoints.StageReuseIntent.run_id == r.id))
         if reuse_intent is not None or (isinstance(r.routing, dict) and 'review_reuse' in r.routing):
