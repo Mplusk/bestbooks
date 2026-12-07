@@ -217,6 +217,23 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
         assert calls.count('regression')==1
         archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
         assert archive.status_code==200,archive.text
+        from bookfactory.archive_full import Archive
+        with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+            exported=Archive.model_validate_json(zipped.read('project.json'))
+        frozen=next(h.data['archived_scene_pipeline_intent'] for h in exported.history
+                    if h.kind=='scene_pipeline_intent' and h.data['archived_scene_pipeline_intent']['run_id']==run_id)
+        stage=next(h.data['archived_scene_stage_evidence'] for h in exported.history
+                   if h.kind=='scene_stage_evidence' and h.data['archived_scene_stage_evidence']['run_id']==run_id
+                   and any(e['kind']=='start' and e['data']['role']=='editor'
+                           for e in h.data['archived_scene_stage_evidence']['entries']))
+        start=copy.deepcopy(next(e for e in stage['entries'] if e['kind']=='start'))
+        start['data']['routing']['editor_regression_guard_method']='forged'
+        start['data_hash']=literature.manifest_hash(start['data'])
+        forged={k:copy.deepcopy(stage[k]) for k in ('method','id','project_id','run_id','fence')}
+        forged['entries']=[start]
+        revision=next(row for row in exported.revisions if row.id==start['data']['source']['scene_revision_id'])
+        from bookfactory import portable_scene_stage
+        with pytest.raises(ValueError): portable_scene_stage.verify(forged,frozen,revision)
         from test_restore_original_ids import client_for,post_archive
         restored,engine=client_for(tmp_path/'ancestor-candidate.db')
         try:
