@@ -55,6 +55,49 @@ def test_independent_execution_reserves_and_persists_both(monkeypatch):
     assert all(item['record']['transport']=='test' for item in result['evidence'])
 
 
+@pytest.mark.parametrize('bad', [None, 'quote', 'duplicate_dimension', 'missing_criterion'])
+def test_only_validated_uncertainty_allows_second_reviewer(monkeypatch, bad):
+    from test_lqe_regression import passing_review
+
+    old, new, scope, context, routes = inputs()
+    permit_test_identities(monkeypatch)
+    calls = []
+    completed = []
+
+    def synthetic_call(binding, _connection, role, source, _instructions, _previous, config):
+        calls.append(binding['model'])
+        review = passing_review(source, 'A')
+        if len(calls) == 1:
+            intent = next(row for row in review['dimensions'] if row['dimension'] == 'author_intent')
+            intent.update(stronger='uncertain', explanation='Цитаты оставляют замысел открытым.')
+            if bad == 'quote':
+                intent['quote_a'] = 'Недословная цитата'
+            elif bad == 'duplicate_dimension':
+                review['dimensions'][0]['dimension'] = 'author_intent'
+            elif bad == 'missing_criterion':
+                review['A']['checked'].pop()
+        return {'role': role, 'status': 'succeeded', 'provider': binding['provider'],
+                'model': binding['model'], 'actual_model': binding['model'], 'transport': 'test',
+                'output': review, **runner._manifest(source, config)}
+
+    monkeypatch.setattr(jobs, 'call', synthetic_call)
+    callbacks = dict(current=lambda _source: True, prepare=lambda _plan: True,
+                     capture=lambda _plan, _record: True, finish=lambda item: completed.append(item) or True)
+    if bad:
+        with pytest.raises(ValueError, match='Unverified quotations'):
+            runner.run(old, new, scope, context, routes, blind_label='A', **callbacks)
+        assert calls == ['model-a'] and not completed
+        return
+
+    result = runner.run(old, new, scope, context, routes, blind_label='A', **callbacks)
+    assert calls == ['model-a', 'model-b'] and len(completed) == 2
+    assert result['status'] == 'needs_review' and not result['can_reuse_checks'] and not result['canonical']
+    first, second = [item['comparison'] for item in result['evidence']]
+    assert first['status'] == 'INCONCLUSIVE' and second['status'] == 'PASS'
+    assert 'Есть сомнения (авторский замысел).' in first['reasons']
+    assert all(first[key]['total'] > 0 for key in ('reference_score', 'candidate_score'))
+
+
 def test_frozen_resolved_model_version_is_allowed(monkeypatch):
     old,new,scope,context,routes=inputs()
     routes[0][0]['resolved_model']='model-a-2026'

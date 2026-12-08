@@ -4,7 +4,7 @@ import { api, json, ApiError } from './api';
 const object=(v:unknown):v is Record<string,unknown>=>!!v && typeof v==='object' && !Array.isArray(v);
 const dimensions:Record<string,string>={meaning:'Смысл',plot_facts:'Сюжетные факты',author_style:'Авторский стиль',emotion:'Эмоции',characters:'Персонажи',causality:'Причинные связи',literary_devices:'Художественные приёмы',spelling:'Грамотность',contradictions:'Противоречия',audience:'Возраст читателя',author_intent:'Авторский замысел',significant_losses:'Значимые потери'};
 type Dimension={dimension:string; stronger:string; quote_a:string; quote_b:string; before_quote:string; after_quote:string; explanation:string};
-type Critic={provider:string; actual_model:string; dimensions:Dimension[]};
+type Critic={provider:string; actual_model:string; dimensions:Dimension[]; doubts:string[]};
 type Task={id:string;status:string;is_current:boolean;critics:Critic[];error:string|null};
 function unique(text:string,quote:unknown):quote is string {
   return typeof quote==='string' && !!quote.trim() && text.indexOf(quote)>=0 && text.indexOf(quote,text.indexOf(quote)+1)<0;
@@ -42,7 +42,10 @@ function parse(v:unknown,scene:string,beforeId:string,afterId:string,beforeText:
         if (!unique(beforeText,ordered.before_quote) || !unique(afterText,ordered.after_quote)) return null;
         seen.add(d.dimension); observed.push({...d,...ordered} as Dimension);
       }
-      critics.push({provider:item.record.provider as string,actual_model:item.record.actual_model,dimensions:observed});
+      const comparison=item.comparison;
+      const reasons=object(comparison) && comparison.status==='INCONCLUSIVE' ? comparison.reasons : null;
+      const doubts=Array.isArray(reasons) ? reasons.filter((reason):reason is string=>typeof reason==='string' && reason.length<=300) : [];
+      critics.push({provider:item.record.provider as string,actual_model:item.record.actual_model,dimensions:observed,doubts});
     }
     const names=critics.map(c=>c.actual_model.trim().toLowerCase().replace(/^models\//,''));
     if (names[0]===names[1]) return null;
@@ -107,6 +110,7 @@ export function SemanticPairCheck({projectId,sceneId,beforeId,afterId,beforeText
     return ()=>window.clearTimeout(timer);
   },[task,path,sceneId,beforeId,afterId,beforeText,afterText,disabled]);
   const status:Record<string,string>={queued:'В очереди',running:'Выполняется',succeeded:'Ответы сохранены',failed:'Проверка остановлена',stale:'Контекст изменился',unknown_remote_outcome:'Исход запроса неизвестен'};
+  const unresolved=[...new Set(task?.critics.flatMap(c=>c.dimensions.filter(d=>d.stronger==='uncertain').map(d=>dimensions[d.dimension])) ?? [])];
   return <section aria-label="Сравнение двумя моделями">
     <h4>Независимая сверка двумя моделями</h4>
     <p>Потребуются два вызова настроенных моделей; Google API для этого запуска запрещён. Результат носит рекомендательный характер: смысл и допуск к публикации не гарантируются, прежние проверки не переносятся.</p>
@@ -115,10 +119,13 @@ export function SemanticPairCheck({projectId,sceneId,beforeId,afterId,beforeText
     {task && !disabled && <div role="status">
       {!task.is_current ? <p>Контекст или версия изменились. Старый результат скрыт; обновите редактор.</p> : <>
         <p>{status[task.status]}</p>
+        {unresolved.length>0 && <p>Остались вопросы по критериям «{unresolved.join('», «')}».</p>}
         {task.status==='unknown_remote_outcome' && <p>Автоматический повтор отключён. Проверьте состояние у провайдера.</p>}
         {task.status==='failed' && <p>{task.error || 'Сверка остановлена. Автоматического повтора не будет.'}</p>}
         {task.critics.map(c=><details key={c.actual_model}><summary>{c.provider} · {c.actual_model}</summary>
+          {c.doubts.length>0 && <ul>{c.doubts.map((reason,index)=><li key={index}>{reason}</li>)}</ul>}
           {c.dimensions.map(d=><div key={d.dimension}><strong>{dimensions[d.dimension]}</strong><p>{d.explanation}</p>
+            {d.stronger==='uncertain' && <p>Модель не пришла к выводу.</p>}
             <p>Предыдущая версия: <q>{d.before_quote}</q></p><p>Текущая версия: <q>{d.after_quote}</q></p></div>)}
         </details>)}
       </>}

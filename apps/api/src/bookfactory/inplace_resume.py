@@ -261,7 +261,12 @@ def _routing_current(db,run):
         if not isinstance(frozen,dict): return False
         def contains(saved,current):
             if isinstance(current,dict):
-                return isinstance(saved,dict) and all(k in saved and contains(saved[k],v) for k,v in current.items())
+                if not isinstance(saved,dict): return False
+                if 'family' in current and current['family'] is None and saved.get('family') is not None:
+                    # The normal start path resolves an explicitly saved default to its API family.
+                    _,_,family=providers.get_binding(db,current)
+                    current={**current,'family':family}
+                return all(k in saved and contains(saved[k],v) for k,v in current.items())
             if isinstance(current,list):
                 return isinstance(saved,list) and len(saved)==len(current) and all(contains(a,b) for a,b in zip(saved,current))
             return saved==current
@@ -323,6 +328,26 @@ def valid_decision(db,run,decision):
     return current_evidence(db,run)
 
 
+def _campaign_preview_reason(db, run):
+    """Explain exclusions of the dedicated checkpoint route only."""
+    from . import scene_specialist_provenance
+    from .campaigns import Campaign
+
+    if run.kind not in {'write', 'review'} or not isinstance(run.source, dict) or not isinstance(run.routing, dict):
+        return None
+    if not (run.stage == 0 or run.kind == 'review' or run.source.get('branch_id') is not None
+            or scene_specialist_provenance.specialist_sequence(run.routing)):
+        return None
+    campaign = db.scalar(select(Campaign).where(
+        Campaign.job_id == run.id, Campaign.project_id == run.project_id).limit(1))
+    if not campaign:
+        return None
+    mode = campaign.config_snapshot.get('campaign_workflow_mode') if isinstance(campaign.config_snapshot, dict) else None
+    if mode == 'batch_draft' or campaign.status in {'pause_requested', 'paused_user', 'paused_provider'}:
+        return 'Откройте кампанию на странице «Главы» и нажмите «Продолжить». Кампания возобновит текущую задачу с сохранёнными этапами.'
+    return 'Эта задача входит в кампанию. Нажмите «Продолжить» в управлении задачей, чтобы запустить текущий этап с сохранёнными результатами.'
+
+
 @read_router.get('/jobs/{run_id}/resume-here')
 def resume_availability(run_id: str,db=Depends(get_db)):
     """Never creates a Run or sends a model request; POST rechecks atomically."""
@@ -337,7 +362,11 @@ def resume_availability(run_id: str,db=Depends(get_db)):
     elif type(run.stage) is not int or run.stage<0:
         code,reason='unsupported_stage','Для этого этапа безопасное продолжение пока недоступно'
     elif not current_evidence(db,run,reconstruct=False):
-        code,reason='unverified','Не подтверждены этапы, версия сцены или текущие настройки моделей'
+        reason = _campaign_preview_reason(db, run)
+        if reason:
+            code = 'unsupported_stage'
+        else:
+            code,reason='unverified','Не подтверждены этапы, версия сцены или текущие настройки моделей'
     else:
         code,reason='ready','Этапы и текущие настройки подтверждены; перед запуском они будут проверены повторно'
     return {'available':code=='ready','stage_index':run.stage,'reason_code':code,'reason':reason}

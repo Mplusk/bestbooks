@@ -42,6 +42,19 @@ class Stale(ValueError):
     """The frozen source or authorisation changed; received output stays inert."""
 
 
+def evaluate_text_comparison(before, after, label, output):
+    """Keep uncertainty only after the manual text review passed evidence validation."""
+    assessment = lqe_regression.evaluate_pair(before, after, [], label, output, require_fix=False)
+    if assessment.get("status") in {"PASS", "FAIL"}:
+        return assessment
+    # A rejected schema, an invalid quote, or duplicate dimensions return
+    # reasons without the validated review and scores. Stop before reviewer two.
+    if (assessment.get("status") != "INCONCLUSIVE" or assessment.get("candidate_label") != label
+        or not all(isinstance(assessment.get(key), dict) for key in ("review", "reference_score", "candidate_score"))):
+        raise ValueError("Unverified quotations or incomplete comparison")
+    return assessment
+
+
 def run(before, after, scope, context, reviewers, *, current, prepare, capture, finish, config=None, capture_raw=None, capture_wire=None, blind_label=None, source_guard_version=None):
     """Evaluate exact revisions; use only with a transactional caller.
 
@@ -119,9 +132,7 @@ def run(before, after, scope, context, reviewers, *, current, prepare, capture, 
         expected_model = model_name(binding.get("resolved_model") or binding.get("model"))
         if not identity or not expected_model or model_name(record.get("actual_model")) != expected_model:
             raise ValueError("Model identity or transport unconfirmed")
-        result = lqe_regression.evaluate_pair(before.text, after.text, [], candidate_label, record.get("output"), require_fix=False)
-        if result.get("status") == "INCONCLUSIVE":
-            raise ValueError("Unverified quotations or incomplete comparison")
+        result = evaluate_text_comparison(before.text, after.text, candidate_label, record.get("output"))
         item = {"plan": plan, "record": copy.deepcopy(record), "comparison": result}
         if finish(copy.deepcopy(item)) is not True:
             raise ValueError("Attempt result not persisted")

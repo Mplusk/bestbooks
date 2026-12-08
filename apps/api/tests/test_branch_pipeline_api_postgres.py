@@ -27,6 +27,7 @@ def db_has_queued_specialist_run(factory, project, scene):
 @pytest.mark.parametrize('scenario', ['terminal_final_only', 'complete', 'extra', 'specialist_synthetic', 'advisory_synthetic', 'batch_advisory_synthetic', 'guided_advisory', 'semi_auto_advisory', 'specialist_invalid', 'batch_specialist_synthetic', 'cancel', 'guided', 'semi_auto', 'batch_draft', 'portable_synthetic', 'writer_resume', 'writer_resume_stale', 'writer_resume_unknown', 'guided_pause', 'semi_auto_pause', 'guided_unknown', 'semi_auto_unknown', 'inplace_1', 'inplace_2', 'inplace_3', 'inplace_4', 'inplace_5', 'inplace_6', 'inplace_stale', 'inplace_unknown', 'inplace_rotated', 'inplace_campaign', 'inplace_final', 'inplace_final_stale', 'inplace_final_unknown', 'inplace_final_rotated', 'inplace_final_disabled', 'inplace_final_tampered', 'inplace_final_rollback', 'inplace_final_full_profile', 'complete_full_profile'])
 def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, monkeypatch, tmp_path, scenario):
     client, factory, project, _, old_id, _ = trace_job
+    verify_real_routing = scenario == 'guided'
     install(factory, monkeypatch)
     if scenario.startswith('inplace_final'):
         from bookfactory import branch_final_stage
@@ -87,8 +88,9 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         db.flush()
         models = ('glm-5.3', 'glm-5.3-flash', 'deepseek-v4-pro', 'kimi-k3.1-pro', 'extra-expert', 'extra-expert-2')
         for model in models:
-            db.add(providers.Catalog(connection_id=connection_id, model=model, name=model,
+            db.add(providers.Catalog(connection_id=connection_id, model=model, name=model, input_limit=128000,
                 raw={}, methods=[], probes={'resolved/chatCompletions': model,
+                                             'chatCompletions/stream': {'result': 'supported', 'generation': 1},
                                              'chatCompletions/structured': {'result': 'supported', 'generation': 1}}))
         roles = {'writer': 'glm-5.3', 'extractor': 'glm-5.3-flash',
                  'continuity_reviewer': 'deepseek-v4-pro', 'style_reviewer': 'glm-5.3',
@@ -114,15 +116,24 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             db.add(providers.Catalog(connection_id='fallback-connection',model='extra-expert-2',name='Synthetic',
                 raw={},methods=[],probes={'resolved/chatCompletions':'extra-expert-2',
                     'chatCompletions/structured':{'result':'supported','generation':1}}))
+        if verify_real_routing:
+            roles.update(editor='kimi-k3.1-pro', regression_reviewer='deepseek-v4-pro')
         configured={role:{'connection_id':connection_id,'model':model} for role,model in roles.items()}
+        if verify_real_routing:
+            for binding in configured.values():
+                binding.update(family=None, output_limit=128000, fallbacks=[])
+            db.add(providers.Profile(scope='workspace', preset='custom', bindings={
+                role: {'connection_id': connection_id, 'model': 'glm-5.3', 'family': None,
+                       'output_limit': None, 'fallbacks': []}
+                for role in ('architect', 'planner', 'summarizer', 'series_auditor', 'embeddings')}))
+            db.add(providers.Profile(scope=project, preset='custom', bindings={
+                role: configured.pop(role) for role in ('writer', 'extractor', 'style_reviewer')}))
         if scenario=='inplace_final_full_profile':
             configured['writer']['fallbacks']=[{'connection_id':'fallback-connection','model':'extra-expert-2'}]
         db.add(providers.Profile(scope='book:' + book,preset='custom',bindings=configured))
         branch_id = branch.id
     # Capability metadata is synthetic; the profile and all routing selection are real.
     from bookfactory import capabilities
-    monkeypatch.setattr(providers, 'require_operation', lambda *_a, **_kw: None)
-    monkeypatch.setattr(capabilities, 'manual', lambda *_a, **_kw: None)
     from types import SimpleNamespace
     def binding(_db, selected):
         model = selected['model']
@@ -130,8 +141,11 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         return (SimpleNamespace(id=chosen_connection, provider='ollama', generation=_db.get(providers.Connection, chosen_connection).generation),
                 SimpleNamespace(model=model, input_limit=64000, output_limit=32000,
                                 probes={'resolved/chatCompletions': model}), 'chatCompletions')
-    monkeypatch.setattr(jobs, 'get_binding', binding)
-    monkeypatch.setattr(providers, 'get_binding', binding)
+    if not verify_real_routing:
+        monkeypatch.setattr(providers, 'require_operation', lambda *_a, **_kw: None)
+        monkeypatch.setattr(capabilities, 'manual', lambda *_a, **_kw: None)
+        monkeypatch.setattr(jobs, 'get_binding', binding)
+        monkeypatch.setattr(providers, 'get_binding', binding)
     if scenario in ('guided', 'semi_auto', 'batch_draft', 'portable_synthetic', 'batch_specialist_synthetic', 'batch_advisory_synthetic', 'guided_advisory', 'semi_auto_advisory', 'guided_pause', 'semi_auto_pause', 'guided_unknown', 'semi_auto_unknown'):
         from bookfactory import campaigns
         if scenario in ('batch_draft', 'portable_synthetic', 'batch_specialist_synthetic', 'batch_advisory_synthetic'):
@@ -233,12 +247,14 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
     from bookfactory.adapters import Result
     monkeypatch.setattr(dispatcher, 'SessionLocal', factory)
     monkeypatch.setattr(worker, 'SessionLocal', factory)
-    if not scenario.startswith('inplace_') and scenario!='complete_full_profile':
+    if not scenario.startswith('inplace_') and scenario!='complete_full_profile' and not verify_real_routing:
         monkeypatch.setattr(inplace_resume, '_routing_current', lambda *_: True)
-    monkeypatch.setattr(specialist_source_guard, 'current_binding', lambda *_: True)
+    if not verify_real_routing:
+        monkeypatch.setattr(specialist_source_guard, 'current_binding', lambda *_: True)
     monkeypatch.setattr(scene_writer_provenance, 'provider_receipt',
                         lambda receipt: isinstance(receipt, dict) and receipt.get('transport') == 'test')
-    monkeypatch.setattr(capabilities, 'observe', lambda *_a, **_kw: None)
+    if not verify_real_routing:
+        monkeypatch.setattr(capabilities, 'observe', lambda *_a, **_kw: None)
     calls = []; delivered = []
     class Transport:
         attempt_log = []
@@ -376,12 +392,17 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             with factory.begin() as db:
                 db.add(Campaign(project_id=project, chapter_id=chapter, branch_id=branch_id,
                     request_key='linked-campaign', body_hash='c'*64, scene_ids=[scene],
-                    kind='write', job_id=run_id, status='paused_user'))
+                    kind='write', job_id=run_id, status='running'))
         preview = client.get(P + f'/jobs/{run_id}/resume-here')
         assert preview.status_code == 200, preview.text
         if scenario in ('inplace_stale', 'inplace_unknown', 'inplace_campaign', 'inplace_final_stale',
                         'inplace_final_unknown', 'inplace_final_disabled', 'inplace_final_tampered'):
             assert preview.json()['available'] is False
+            if scenario == 'inplace_campaign':
+                assert preview.json()['reason_code'] == 'unsupported_stage'
+                assert '«Продолжить» в управлении задачей' in preview.json()['reason']
+            else:
+                assert preview.json()['reason_code'] == 'unverified'
             assert client.post(P + f'/jobs/{run_id}/resume-here/{stage}',
                 headers={'Idempotency-Key':'branch-inplace'}).status_code == 409
             return
@@ -654,6 +675,16 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                     'revision_id': voice_id, 'fields': {'speech': 'Короткие фразы'},
                     'locks': ['speech'], 'samples': []}
                 assert scene_writer_provenance.valid_single_writer_transition(db, state)
+        if position == 2 and verify_real_routing:
+            paused = client.post(P + f'/jobs/{run_id}/pause')
+            assert paused.status_code == 200, (paused.text,
+                {key: value for key, value in client.get(P + f'/jobs/{run_id}').json().items()
+                 if key in {'status', 'error', 'stage'}})
+            detail = paused.json()
+            assert detail['status'] == 'paused_user' and detail['completed_steps'] == 3
+            resumed = client.post(P + f'/jobs/{run_id}/resume')
+            assert resumed.status_code == 200 and resumed.json()['id'] == run_id, resumed.text
+            assert resumed.json()['status'] == 'queued' and resumed.json()['steps'] == detail['steps']
         if position == 0 and scenario.endswith(('_pause', '_unknown')):
             assert calls == ['glm-5.3']
             pause = client.post(P + f'/campaigns/{campaign_id}/pause')
@@ -667,6 +698,11 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                 assert state.status == 'paused_user' and state.stage == 1
             from bookfactory import scene_resume
             monkeypatch.setattr(scene_resume, 'ENABLED', True)
+            if scenario in ('guided_pause', 'semi_auto_pause'):
+                preview = client.get(P + f'/jobs/{run_id}/resume-here')
+                assert preview.status_code == 200 and not preview.json()['available']
+                assert preview.json()['reason_code'] == 'unsupported_stage'
+                assert 'Откройте кампанию на странице «Главы»' in preview.json()['reason']
             cross_run = client.post(P + f'/jobs/{run_id}/resume-from/1',
                                     headers={'Idempotency-Key': 'must-not-detach-campaign'})
             assert cross_run.status_code == 409, cross_run.text
@@ -695,6 +731,17 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         assert run.status == 'paused_review' and run.stage == 4, (run.status, run.error, run.stage, calls)
         assert not db.scalars(select(literature.Validation).where(literature.Validation.scene_id == scene,
             literature.Validation.coverage['role'].as_string() == 'style_reviewer')).all()
+        if verify_real_routing:
+            assert inplace_resume._routing_current(db, run)
+            wrong_route = copy.deepcopy(run.routing)
+            wrong_route['bindings']['style_reviewer']['family'] = 'responses'
+            wrong_job = SimpleNamespace(scene_id=scene, project_id=project, kind=run.kind, routing=wrong_route)
+            assert not inplace_resume._routing_current(db, wrong_job)
+            with db.begin_nested() as probe:
+                db.get(providers.Connection, connection_id).generation += 1
+                db.flush()
+                assert not inplace_resume._routing_current(db, run)
+                probe.rollback()
     dispatcher.dispatch()
     assert len(confirmations) == 1
     worker.execute.run(confirmations[0])

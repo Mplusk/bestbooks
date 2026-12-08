@@ -20,8 +20,8 @@ def project_json(raw):
     with zipfile.ZipFile(io.BytesIO(raw)) as z: return json.loads(z.read('project.json'))
 
 
-@pytest.mark.parametrize('guarded',[False,True])
-def test_completed_semantic_pair_survives_two_archives_inertly(tmp_path,monkeypatch,guarded):
+@pytest.mark.parametrize(('guarded','uncertain'),[(False,False),(True,False),(True,True)])
+def test_completed_semantic_pair_survives_two_archives_inertly(tmp_path,monkeypatch,guarded,uncertain):
     permit_test_identities(monkeypatch)
     source,source_engine=client_for(tmp_path/'pair-source.db'); target,target_engine=client_for(tmp_path/'pair-target.db')
     source_factory=sessionmaker(source_engine,expire_on_commit=False); target_factory=sessionmaker(target_engine,expire_on_commit=False)
@@ -38,8 +38,10 @@ def test_completed_semantic_pair_survives_two_archives_inertly(tmp_path,monkeypa
             if guarded: snapshot['source_guard_version']='semantic-source-guard-v1'
             pair=lqe_regression.blind_pair(old.text,new.text,[],{},'B')
             output=passing_review(pair,'B')
+            if uncertain:
+                output['dimensions'][0]['stronger']='uncertain'
             comparison=lqe_regression.evaluate_pair(old.text,new.text,[],'B',output,require_fix=False)
-            assert comparison['status']!='INCONCLUSIVE'
+            assert comparison['status']==('INCONCLUSIVE' if uncertain else 'PASS')
             routes={'continuity_reviewer':{'provider':'ollama','model':'model-a','family':'x'},
                     'style_reviewer':{'provider':'deepseek','model':'model-b','family':'x'}}
             hashes=semantic_pair_runner._manifest(pair,{})
@@ -63,6 +65,7 @@ def test_completed_semantic_pair_survives_two_archives_inertly(tmp_path,monkeypa
         history=next(h for h in before['history'] if h['kind']=='semantic_pair')
         bundle=history['data']['archived_semantic_pair']
         assert [x['record']['transport'] for x in bundle['attempts']]==['test','test']
+        assert [x['comparison']['status'] for x in bundle['attempts']]==[comparison['status']]*2
         with zipfile.ZipFile(io.BytesIO(data.content)) as z: entries={name:z.read(name) for name in z.namelist()}
         damaged=copy.deepcopy(before)
         altered=next(h['data']['archived_semantic_pair'] for h in damaged['history'] if h['kind']=='semantic_pair')

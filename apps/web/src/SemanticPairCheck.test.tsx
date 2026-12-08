@@ -58,6 +58,30 @@ it('explains a failed reservation without offering another send',async()=>{
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
+it('shows unresolved dimensions and both models for a completed advisory comparison',async()=>{
+  const reason='Есть сомнения (авторский замысел).';
+  const dimensions=['meaning','plot_facts','author_style','emotion','characters','causality','literary_devices',
+    'spelling','contradictions','audience','author_intent','significant_losses'];
+  const evidence=['deepseek-v4-pro','glm-5.3'].map((actual_model,index)=>({
+    record:{status:'succeeded',transport:'provider',provider:'ollama',actual_model,output:{
+      dimensions:dimensions.map(dimension=>({dimension,quote_a:props.beforeText,quote_b:props.afterText,
+        stronger:index===0 && dimension==='author_intent' ? 'uncertain' : 'equal',explanation:'Вывод по цитатам.'})),
+    }},
+    comparison:{status:index===0 ? 'INCONCLUSIVE' : 'PASS',reasons:index===0 ? [reason] : []},
+  }));
+  vi.stubGlobal('fetch',vi.fn(async ()=>Response.json({...response,status:'succeeded',attempts:[{},{}],
+    result:{method:'semantic-pair-advisory-v1',status:'needs_review',can_reuse_checks:false,canonical:false,evidence,
+      source:{before_revision_id:props.beforeId,after_revision_id:props.afterId,before_text:props.beforeText,
+        after_text:props.afterText,blind_label:'B'}},
+  })));
+  render(<SemanticPairCheck {...props}/>);
+  fireEvent.click(screen.getByText('Запустить сверку двух версий'));
+  expect(await screen.findByText('Остались вопросы по критериям «Авторский замысел».')).toBeTruthy();
+  expect(screen.getByText('ollama · deepseek-v4-pro')).toBeTruthy();
+  expect(screen.getByText('ollama · glm-5.3')).toBeTruthy();
+  expect(screen.getByText(reason)).toBeTruthy();
+});
+
 it('never sends a paid request when key storage fails',async()=>{
   const fetcher=vi.fn();vi.stubGlobal('fetch',fetcher);
   vi.spyOn(Storage.prototype,'setItem').mockImplementation(()=>{throw new Error('storage denied');});

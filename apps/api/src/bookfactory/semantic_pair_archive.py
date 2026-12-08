@@ -130,8 +130,13 @@ def verify_package(data):
                 if assessment!=item['comparison']: reject()
                 previous=assessment
             else:
-                assessment=lqe_regression.evaluate_pair(before.text,after.text,[],label,record.get('output'),require_fix=False)
-                if assessment.get('status')=='INCONCLUSIVE' or assessment!=item['comparison']: reject()
+                try:
+                    assessment=semantic_pair_runner.evaluate_text_comparison(before.text,after.text,label,record.get('output'))
+                except ValueError:
+                    reject()
+                if assessment!=item['comparison']: reject()
+                if (assessment['status']=='INCONCLUSIVE' and record.get('transport')=='provider'
+                    and not {'raw','raw_hash','wire','wire_hash'}.issubset(item)): reject()
             identities.append(identity)
     if len(identities)==2:
         if not literature.distinct_scene_reviewers(*identities): reject()
