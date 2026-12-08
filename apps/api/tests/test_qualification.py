@@ -483,3 +483,15 @@ def test_qualification_records_bounded_usage_and_incomplete_extraction_quotes(mo
     }
     assert "do-not-keep" not in repr(truncated)
 
+
+def test_review_rubric_distinguishes_direct_causes_from_time():
+    rubric = q.REVIEW_RUBRIC
+    for phrase in (
+        "выбирай knowledge, а не time",
+        "выбирай location, а не time",
+        "выбирай thread, а не time или knowledge",
+        "не сводится к knowledge, location или thread",
+    ):
+        assert phrase in rubric
+
+

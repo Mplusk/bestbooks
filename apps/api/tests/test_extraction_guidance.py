@@ -35,9 +35,20 @@ def test_real_extractor_request_includes_completeness_and_exact_quote_contract(m
         "признаки отсутствия", "не является scene_occurrence", "не объединяй",
         "намерен сделать", "личных знаний", "запрете или правиле",
         "не меняй местоимение", "не вставляй и не исправляй знаки",
+        "указаний времени и хронологии", "локаций и перемещений",
+        "состояний персонажей, среды",
     ):
         assert requirement in transport.instruction.lower()
     assert record["transport"] == "test"
+
+
+def test_reviewer_prompts_define_coverage_and_empty_decisions():
+    continuity = jobs.PROMPTS["continuity_reviewer"]
+    assert "extraction_coverage" in continuity
+    assert "unclassified" in continuity
+    assert "не поводом для INCONCLUSIVE" in continuity
+    for role in ("continuity_reviewer", "style_reviewer"):
+        assert "Если авторские решения об извлечении не переданы, верни []" in jobs.PROMPTS[role]
 
 
 def test_quotes_with_changed_punctuation_or_repaired_pronouns_are_rejected(isolated_engine):
