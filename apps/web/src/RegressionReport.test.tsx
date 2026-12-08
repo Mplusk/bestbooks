@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router-dom';
 import { QualityFields, qualityValues } from './QualityPolicy';
-import { exportReport, RegressionReport, QualityReport } from './RegressionReport';
+import { exportReport, RegressionReport, QualityReport, StepReason } from './RegressionReport';
+import { RunsPage } from './workspace';
 
 const props = {
   job: 'test', step: 3,
@@ -26,7 +29,7 @@ const props = {
 };
 
 describe('literary review', () => {
-  afterEach(cleanup);
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
   it('distinguishes a successful comparison from changing the draft', () => {
     render(<RegressionReport {...props} report={{status:'PASS'}} />);
     expect(screen.getByText(/какая версия сохранена/)).toBeTruthy();
@@ -77,6 +80,65 @@ describe('literary review', () => {
     render(<RegressionReport {...props} report={{status:'PENDING'}} />);
     expect(screen.getByText('Проверка не завершена')).toBeTruthy();
     expect(screen.queryByText('Проверка правки пройдена')).toBeNull();
+  });
+  const incompleteStep = {
+    role: 'quality', status: 'incomplete', revision_id: 'r1', reason: 'Неполная проверка критериев или замечаний',
+    output: { coverage: [
+      { criterion: 'characters', status: 'INCOMPLETE', reason: 'Нужны сведения о характере героя из предыдущих сцен.', quote: 'Он остался.' },
+      { criterion: 'plot', status: 'CHECKED', reason: 'Служебное объяснение', quote: 'Он остался.' },
+    ] },
+  };
+  it('shows only named incomplete criteria, with a unique quotation from the exact revision', () => {
+    const source = { revision_id: 'r1', text: 'Он остался. Окно открылось.' };
+    const { rerender } = render(<StepReason step={incompleteStep} source={source} />);
+    expect(screen.getByText('Характеры персонажей')).toBeTruthy();
+    expect(screen.getByText('Нужны сведения о характере героя из предыдущих сцен.')).toBeTruthy();
+    expect(screen.getByText('Он остался.', { selector: 'blockquote' })).toBeTruthy();
+    expect(screen.queryByText('Служебное объяснение')).toBeNull();
+    rerender(<StepReason step={incompleteStep} source={{...source, revision_id: 'new'}} />);
+    expect(screen.queryByText('Он остался.', { selector: 'blockquote' })).toBeNull();
+    rerender(<StepReason step={incompleteStep} source={{...source, text: 'Он остался. Он остался.'}} />);
+    expect(screen.queryByText('Он остался.', { selector: 'blockquote' })).toBeNull();
+    rerender(<StepReason step={incompleteStep} source={{...source, text: 'Он ушёл.'}} />);
+    expect(screen.queryByText('Он остался.', { selector: 'blockquote' })).toBeNull();
+  });
+  it('keeps the generic fallback for invalid coverage and other stage statuses', () => {
+    const { rerender } = render(<StepReason step={{...incompleteStep, output: { coverage: [{criterion: 'unknown', status: 'INCOMPLETE', reason: 'Не показывать'}] }}} />);
+    expect(screen.getByText(incompleteStep.reason)).toBeTruthy();
+    expect(screen.queryByText('Не показывать')).toBeNull();
+    rerender(<StepReason step={{...incompleteStep, status: 'invalid_quote'}} />);
+    expect(screen.getByText(incompleteStep.reason)).toBeTruthy();
+    expect(screen.queryByText('Характеры персонажей')).toBeNull();
+    rerender(<StepReason step={{...incompleteStep, role: 'editor'}} />);
+    expect(screen.queryByText('Характеры персонажей')).toBeNull();
+    rerender(<StepReason step={{...incompleteStep, output: { coverage: [
+      {...incompleteStep.output.coverage[0], reason: 'Причина '.repeat(130), quote: 'а'.repeat(301)},
+    ] }}} source={{revision_id: 'r1', text: 'а'.repeat(301)}} />);
+    expect(screen.getByText(/Причина Причина/).textContent).toHaveLength(501);
+    expect(screen.queryByText('а'.repeat(301), { selector: 'blockquote' })).toBeNull();
+  });
+  it('shows a stored incomplete verification in the normal task route before technical data', async () => {
+    vi.stubGlobal('scrollTo', vi.fn());
+    const step = {...incompleteStep, role: 'quality_verifier'};
+    const fetcher = vi.fn(async (url: RequestInfo | URL) => {
+      if (String(url).endsWith('/api/v1/jobs/r')) return Response.json({
+        id: 'r', project_id: 'p', scene_id: 's', branch_id: 'b', status: 'paused_review', kind: 'write',
+        stage: step.role, created_at: '2026-01-01', error: null, steps: [step],
+      });
+      return Response.json({}, {status: 404});
+    });
+    vi.stubGlobal('fetch', fetcher);
+    render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false}}})}>
+      <MemoryRouter initialEntries={['/runs?project=p&book=k&run=r']}><RunsPage /></MemoryRouter>
+    </QueryClientProvider>);
+    const report = await screen.findByRole('region', {name:'Что осталось проверить'});
+    expect(within(report).getByText('Характеры персонажей')).toBeTruthy();
+    expect(within(report).getByText(step.output.coverage[0].reason)).toBeTruthy();
+    expect(within(report).queryByText(step.output.coverage[0].quote)).toBeNull();
+    const details = screen.getByText('Технические данные этапа').closest('details')!;
+    expect(details.open).toBe(false);
+    expect(report.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(fetcher.mock.calls.every(([url]) => !String(url).endsWith('/scenes/s'))).toBe(true);
   });
   it('exports the complete comparison and keeps manuscript Markdown literal', () => {
     const input = {...props, report:{...props.report, reasons:['x\r\n![image](https://example.invalid)']}};

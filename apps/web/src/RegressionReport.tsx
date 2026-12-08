@@ -1,6 +1,7 @@
 import { criteria } from './QualityPolicy';
 import { scoreExplanation } from './scoreExplanation';
 import { FindingIntentAction } from './FindingIntentAction';
+import type { Job, Scene } from './api';
 
 type Evidence = {
   dimension?: string;
@@ -207,6 +208,45 @@ function methodDescription(method: QualityProps['independentMethod']) {
 function findingTitle(key: string, severity: string) {
   return (criteria.find(([k]) => k === key)?.[1] ?? key) + ' · ' + label(severity);
 }
+
+export function StepReason({ step, source }: {
+  step: Pick<NonNullable<Job['steps']>[number], 'role' | 'status' | 'reason' | 'revision_id' | 'output'>;
+  source?: Pick<Scene, 'revision_id' | 'text'>;
+}) {
+  const reason = step.reason ? <p>{step.reason}</p> : null;
+  if (step.status !== 'incomplete' || !['quality', 'quality_verifier'].includes(step.role)) return reason;
+
+  const fallback = reason ?? <p>Неполная проверка критериев или замечаний</p>;
+  const output = step.output;
+  const coverage = output && typeof output === 'object' && 'coverage' in output ? output.coverage : null;
+  if (!Array.isArray(coverage) || coverage.length > criteria.length) return fallback;
+
+  const rows = coverage.filter((row): row is Record<string, unknown> =>
+    !!row && typeof row === 'object' && !Array.isArray(row));
+  const sourceText = step.revision_id && source?.revision_id === step.revision_id && typeof source.text === 'string'
+    ? source.text : '';
+  const incomplete = criteria.flatMap(([key, title]) => {
+    const matches = rows.filter(row => row.criterion === key);
+    const row = matches[0];
+    if (matches.length !== 1 || row.status !== 'INCOMPLETE' || typeof row.reason !== 'string') return [];
+    const text = row.reason.trim();
+    if (!text) return [];
+    const quote = typeof row.quote === 'string' && row.quote.length <= 300 && row.quote.trim() ? row.quote : '';
+    const offset = quote ? sourceText.indexOf(quote) : -1;
+    return [{ key, title, explanation: text.length > 500 ? text.slice(0, 500) + '…' : text,
+      quote: offset >= 0 && offset === sourceText.lastIndexOf(quote) ? quote : '' }];
+  });
+  if (!incomplete.length) return fallback;
+  return <section aria-label="Что осталось проверить">
+    <h4>Что осталось проверить</h4>
+    <ul>{incomplete.map(item => <li key={item.key}>
+      <strong>{item.title}</strong>
+      <p>{item.explanation}</p>
+      {item.quote && <blockquote>{item.quote}</blockquote>}
+    </li>)}</ul>
+  </section>;
+}
+
 export function QualityReport(props: QualityProps) {
   const {report, revision, provider, model} = props;
   const title = 'Баллы по замечаниям · ' + points(report) + ' из 100';

@@ -24,6 +24,8 @@ def test_branch_self_review_requires_independent_confirmation_and_archives(trace
     client,factory,project,_,old_id,_=trace_job
     install(factory,monkeypatch)
     monkeypatch.setattr(journal,'ENABLED',True); monkeypatch.setattr(runner,'ENABLED',True)
+    from bookfactory import scene_branch_contract
+    monkeypatch.setattr(scene_branch_contract,'ENABLED',True)
     monkeypatch.setattr(proof,'ENABLED',True); monkeypatch.setattr(scene_writer_provenance,'ENABLED',True)
     monkeypatch.setattr(specialist_source_guard,'ENABLED',True)
     monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:isinstance(receipt,dict) and receipt.get('transport')=='test')
@@ -41,7 +43,7 @@ def test_branch_self_review_requires_independent_confirmation_and_archives(trace
         book=db.get(literature.Scene,db.get(jobs.Run,old_id).scene_id).book_id
     scene=client.post(P+f'/projects/{project}/books/{book}/scenes',json={'title':'Новая','text':''}).json()['id']
     def binding(model):
-        return {'provider':'ollama','model':model,'resolved_model':model,'family':'test','fallbacks':[],
+        return {'connection_id':'synthetic','provider':'ollama','model':model,'resolved_model':model,'family':'test','fallbacks':[],
                 'input_limit':64000}
     bindings={'writer':binding('glm-5.3'),'extractor':binding('glm-5.3-flash'),
               'continuity_reviewer':binding('deepseek-v4-pro'),'style_reviewer':binding('glm-5.3'),
@@ -62,11 +64,15 @@ def test_branch_self_review_requires_independent_confirmation_and_archives(trace
         original=db.get(literature.Scene,scene)
         db.add(BranchHead(branch_id=branch.id,scene_id=scene,draft_revision_id=original.revision_id,
                           accepted_revision_id=original.accepted_revision_id)); db.flush()
+        from bookfactory import campaigns
+        chapter=campaigns.Chapter(id=literature.uid(),project_id=project,book_id=book,title='Глава',order=0)
+        db.add(chapter); db.flush(); chapter_id=chapter.id
         routing['scene_branch_pipeline']=scene_branch_contract.METHOD
         routing['branch_writer_guard_method']=scene_branch_contract.WRITER_FENCE_METHOD
         source=jobs.scene_context(db,project,scene,branch.id)
+        campaign_id=literature.uid()
         run=jobs.Run(id=literature.uid(),project_id=project,scene_id=scene,kind='write',body_hash='a'*64,
-            status='queued',fence=0,stage=0,source=source,routing=routing,steps=[])
+            request_key=f'campaign:{campaign_id}:0', status='queued',fence=0,stage=0,source=source,routing=routing,steps=[])
         from bookfactory import style_provisional
         for bad in ('missing','same'):
             altered=copy.deepcopy(routing)
@@ -191,3 +197,58 @@ def test_branch_self_review_requires_independent_confirmation_and_archives(trace
             assert db.scalar(select(journal.StyleConfirmationTask.id)) is None
     finally:
         restored.close(); engine.dispose()
+
+    if critic_outcome != 'consistent':
+        return
+
+    # Explicitly test-only seams: provider receipts stay transport=test. This
+    # exercises the transaction and campaign handoff, not live model identity.
+    from bookfactory import campaigns, portable_scene_stage, qualification
+    with factory.begin() as db:
+        run=db.get(jobs.Run,run_id)
+        frozen={'method':'campaign-book-routing-v1','book_id':book,
+            'route':{'version':run.routing.get('version'),'preset':run.routing.get('preset'),
+                     'sources':run.routing.get('sources'),'bindings':copy.deepcopy(run.routing['bindings'])},
+            'connections':{'synthetic':{'provider':'ollama','generation':1}}}
+        campaign=campaigns.Campaign(id=campaign_id,project_id=project,chapter_id=chapter_id,
+            branch_id=run.source['branch_id'],request_key='synthetic-campaign',body_hash='b'*64,
+            scene_ids=[scene],kind='write',instructions='',cursor=0,job_id=run_id,
+            status='paused_review',reason=campaigns._STYLE_CONFIRMATION_WAIT,
+            config_snapshot={'campaign_workflow_mode':'semi_auto','scene_pipeline_policy':'guarded_branch',
+                             'book_routing':frozen})
+        db.add(campaign)
+    with factory() as db:
+        task=db.get(journal.StyleConfirmationTask,task_id)
+        assert tasks.frozen_inputs(db,db.get(jobs.Run,run_id)) == task.input
+    with monkeypatch.context() as patch:
+        patch.setattr(style_confirmation_apply,'_bundle',synthetic_bundle)
+        # Production still rebuilds and checks this portable style proof; the
+        # fixture's test transport cannot stand in for a provider response.
+        patch.setattr(portable_scene_stage,'capture_style_after_writer',lambda *_a,**_k:None)
+        with factory.begin() as blocker:
+            blocker.scalar(select(campaigns.Campaign).where(campaigns.Campaign.id==campaign_id).with_for_update())
+            with pytest.raises(ValueError,match='Кампания изменяется'):
+                with factory.begin() as db: style_confirmation_apply.apply(db,task_id)
+        with factory() as db:
+            assert db.get(jobs.Run,run_id).status=='paused_review'
+            assert db.get(campaigns.Campaign,campaign_id).status=='paused_review'
+        with factory.begin() as db:
+            style_confirmation_apply.apply(db,task_id)
+    with factory() as db:
+        assert db.get(jobs.Run,run_id).status=='queued'
+        campaign=db.get(campaigns.Campaign,campaign_id)
+        assert campaign.status=='running' and campaign.reason is None and campaign.cursor==0
+        assert db.get(literature.Scene,scene).accepted_revision_id is None
+    assert calls.count('kimi-k3.1-pro')==1
+
+    # Simulate the later task status only: the existing qualification gate
+    # must still refuse automatic branch acceptance without qualification.
+    with factory.begin() as db:
+        db.get(jobs.Run,run_id).status='succeeded'
+    monkeypatch.setattr(qualification,'qualifies_for_automatic_acceptance',lambda *_:False)
+    with factory() as db:
+        campaigns.tick_campaigns(db)
+    with factory() as db:
+        campaign=db.get(campaigns.Campaign,campaign_id)
+        assert campaign.status=='paused_review' and 'квалификация' in campaign.reason.lower()
+        assert campaign.cursor==0 and db.get(literature.Scene,scene).accepted_revision_id is None

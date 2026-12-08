@@ -350,6 +350,135 @@ def test_campaign_mode_controls_branch_progress(client, monkeypatch, mode, quali
     assert bool(accepted) == advances
 
 
+@pytest.mark.parametrize('client', ['isolated'], indirect=True)
+def test_campaign_shows_linked_style_wait_progress_without_mutating_decisions(client):
+    from sqlalchemy import event
+
+    p = client.post('/api/v1/projects', json={'title': 'Мир'}).json()
+    base = '/api/v1/projects/' + p['id']
+    book = client.post(base + '/books', json={'title': 'Книга'}).json()
+    scene = client.post(base + '/books/' + book['id'] + '/scenes', json={'title': 'Сцена'}).json()
+    other_scene = client.post(base + '/books/' + book['id'] + '/scenes', json={'title': 'Другая сцена'}).json()
+    other_project = client.post('/api/v1/projects', json={'title': 'Другой проект'}).json()
+    chapter = client.post(base + '/books/' + book['id'] + '/chapters', json={'title': 'Глава'}).json()
+    branch = client.post(base + '/branches', json={'title': 'Рабочая'}).json()
+    wait = campaigns._STYLE_CONFIRMATION_WAIT
+    with client.factory.begin() as db:
+        run = jobs.Run(id=literature.uid(), project_id=p['id'], scene_id=scene['id'], kind='write',
+            request_key='run-projection', body_hash='hash', status='paused_review',
+            source={'branch_id': branch['id']}, routing={'sequence': ['writer']}, instructions='',
+            error='Неполная проверка критериев или замечаний')
+        first = campaigns.Campaign(id=literature.uid(), project_id=p['id'], chapter_id=chapter['id'],
+            branch_id=branch['id'], request_key='projection-1', body_hash='hash', scene_ids=[scene['id']],
+            kind='write', config_snapshot={'campaign_workflow_mode': 'guided'}, status='paused_review',
+            cursor=0, job_id=run.id, reason=wait)
+        second = campaigns.Campaign(id=literature.uid(), project_id=p['id'], chapter_id=chapter['id'],
+            branch_id=branch['id'], request_key='projection-2', body_hash='hash', scene_ids=[scene['id']],
+            kind='write', config_snapshot={'campaign_workflow_mode': 'guided'}, status='paused_review',
+            cursor=0, job_id=run.id, reason=wait)
+        db.add_all([run, first, second]); run_id, campaign_id = run.id, first.id
+
+    queries = []
+    engine = client.factory.kw['bind']
+    def observe(_conn, _cursor, statement, _params, _context, _many):
+        if statement.lstrip().lower().startswith('select') and 'editorial_runs' in statement:
+            queries.append(statement)
+    event.listen(engine, 'before_cursor_execute', observe)
+    try:
+        items = client.get('/api/v1/campaigns', params={'project_id': p['id']}).json()
+    finally:
+        event.remove(engine, 'before_cursor_execute', observe)
+    assert len(queries) == 1
+    assert 'editorial_runs.steps' not in queries[0] and 'editorial_runs.preview' not in queries[0]
+    assert len(items) == 2 and all(x['reason'] == 'Неполная проверка критериев или замечаний' for x in items)
+    assert client.get('/api/v1/campaigns/' + campaign_id).json()['reason'] == items[0]['reason']
+    with client.factory() as db:
+        assert db.get(campaigns.Campaign, campaign_id).reason == wait
+        assert db.get(campaigns.Campaign, campaign_id).status == 'paused_review'
+
+    for status, error, expected in (
+        ('running', None, 'Связанная задача продолжает работу.'),
+        ('succeeded', None, 'Связанная задача завершена.'),
+        ('unknown_remote_outcome', 'sensitive raw data', 'Исход запроса связанной задачи неизвестен'),
+        ('paused_review', 'sensitive raw data', 'Связанная задача ожидает проверки.'),
+        ('paused_provider', 'sensitive raw data', 'Связанная задача остановлена.'),
+    ):
+        with client.factory.begin() as db:
+            run = db.get(jobs.Run, run_id); run.status, run.error = status, error
+        body = client.get('/api/v1/campaigns/' + campaign_id).json()
+        assert body['reason'].startswith(expected) and 'sensitive raw data' not in body['reason']
+        assert body['status'] == 'paused_review'
+
+    with client.factory.begin() as db:
+        run = db.get(jobs.Run, run_id); run.status = 'paused_review'; run.error = 'Неполная проверка критериев или замечаний'
+        run.source = {'branch_id': 'other-branch'}
+    assert client.get('/api/v1/campaigns/' + campaign_id).json()['reason'] == wait
+    with client.factory.begin() as db:
+        run = db.get(jobs.Run, run_id); run.source = {'branch_id': branch['id']}
+        run.scene_id = other_scene['id']
+    assert client.get('/api/v1/campaigns/' + campaign_id).json()['reason'] == wait
+    with client.factory.begin() as db:
+        run = db.get(jobs.Run, run_id); run.scene_id = scene['id']; run.project_id = other_project['id']
+    assert client.get('/api/v1/campaigns/' + campaign_id).json()['reason'] == wait
+    assert all(x['reason'] == wait for x in client.get('/api/v1/campaigns', params={'project_id': p['id']}).json())
+    with client.factory.begin() as db:
+        run = db.get(jobs.Run, run_id); run.project_id = p['id']
+        obj = db.get(campaigns.Campaign, campaign_id); obj.reason = 'Требуется решение автора'
+    assert client.get('/api/v1/campaigns/' + campaign_id).json()['reason'] == 'Требуется решение автора'
+
+
+@pytest.mark.parametrize('branch_mode', [False, True])
+def test_style_confirmation_rejoins_only_matching_campaign(client, monkeypatch, branch_mode):
+    from bookfactory import scene_branch_contract, scene_resume, scene_stage_evidence, specialist_source_guard
+    from bookfactory import scene_pipeline_intent, style_confirmation_apply
+    for module in (scene_branch_contract, scene_resume, scene_stage_evidence, specialist_source_guard):
+        monkeypatch.setattr(module, 'ENABLED', True)
+    project = client.post('/api/v1/projects', json={'title': 'Мир'}).json()['id']
+    base = '/api/v1/projects/' + project
+    book = client.post(base + '/books', json={'title': 'Книга'}).json()['id']
+    scene = client.post(base + '/books/' + book + '/scenes', json={'title': 'Сцена'}).json()['id']
+    chapter = client.post(base + '/books/' + book + '/chapters', json={'title': 'Глава'}).json()['id']
+    branch = client.post(base + '/branches', json={'title': 'Ветка'}).json()['id'] if branch_mode else None
+    campaign_id, run_id = literature.uid(), literature.uid()
+    bindings = {}
+    route = {'version': 1, 'preset': 'custom', 'sources': {}, 'bindings': bindings}
+    routing = {**route, 'scene_pipeline': scene_pipeline_intent.METHOD}
+    if branch_mode:
+        routing['scene_branch_pipeline'] = scene_branch_contract.METHOD
+    with client.factory.begin() as db:
+        run = jobs.Run(id=run_id, project_id=project, scene_id=scene, kind='write',
+            request_key=f'campaign:{campaign_id}:0', body_hash='hash', status='queued',
+            source={'branch_id': branch} if branch_mode else {}, routing=routing, instructions='')
+        campaign = campaigns.Campaign(id=campaign_id, project_id=project, chapter_id=chapter,
+            branch_id=branch, request_key='scope-test', body_hash='hash', scene_ids=[scene],
+            kind='write', config_snapshot={'campaign_workflow_mode': 'semi_auto' if branch_mode else 'guided',
+                'scene_pipeline_policy': 'guarded_branch' if branch_mode else 'guarded_main',
+                'book_routing': {'route': route, 'connections': {}}},
+            status='paused_review', cursor=0, job_id=run_id, reason=campaigns._STYLE_CONFIRMATION_WAIT)
+        db.add_all([run, campaign])
+    with client.factory.begin() as db:
+        run, campaign = db.get(jobs.Run, run_id), db.get(campaigns.Campaign, campaign_id)
+        original = run.source
+        run.source = {'branch_id': 'wrong'}
+        with pytest.raises(ValueError, match='границы'):
+            style_confirmation_apply._resume_waiting_campaign(db, run)
+        run.source = original
+        original_key = run.request_key
+        run.request_key = 'wrong'
+        with pytest.raises(ValueError, match='границы'):
+            style_confirmation_apply._resume_waiting_campaign(db, run)
+        run.request_key = original_key
+        if not branch_mode:
+            campaign.config_snapshot = {**campaign.config_snapshot, 'campaign_workflow_mode': 'semi_auto'}
+            with pytest.raises(ValueError, match='границы'):
+                style_confirmation_apply._resume_waiting_campaign(db, run)
+            campaign.config_snapshot = {**campaign.config_snapshot, 'campaign_workflow_mode': 'guided'}
+        style_confirmation_apply._resume_waiting_campaign(db, run)
+        assert campaign.status == 'running' and campaign.reason is None and campaign.cursor == 0
+        style_confirmation_apply._resume_waiting_campaign(db, run)
+        assert campaign.status == 'running' and campaign.reason is None
+
+
 def test_auto_advance_requires_real_provider_and_actual_model():
     from types import SimpleNamespace
     step = {'role': 'writer', 'status': 'succeeded', 'provider': 'ollama', 'model': 'model-a',

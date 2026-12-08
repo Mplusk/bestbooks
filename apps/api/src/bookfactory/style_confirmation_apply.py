@@ -65,6 +65,48 @@ def confirmed_current(db,run,result,*,completing_guard_id=None):
         return False
 
 
+def _resume_waiting_campaign(db, run):
+    """Rejoin only the campaign waiting for this exact confirmed style step."""
+    from fastapi import HTTPException
+    from .campaigns import Campaign, _STYLE_CONFIRMATION_WAIT, _require_campaign_run_route
+
+    # Apply already holds Run. A campaign dispatcher locks Campaign first, so
+    # never wait for that row in the opposite order; roll back this apply and
+    # let the dispatcher retry the already saved confirmation locally.
+    ids = db.scalars(select(Campaign.id).where(Campaign.job_id == run.id,
+        Campaign.project_id == run.project_id, Campaign.status == 'paused_review',
+        Campaign.reason == _STYLE_CONFIRMATION_WAIT)).all()
+    if not ids:
+        return
+    if len(ids) != 1:
+        raise ValueError('Подтверждение связано с несколькими кампаниями')
+    campaign = db.scalar(select(Campaign).where(Campaign.id == ids[0])
+        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if not campaign:
+        raise ValueError('Кампания изменяется; применение подтверждения будет повторено')
+    if campaign.status != 'paused_review' or campaign.reason != _STYLE_CONFIRMATION_WAIT:
+        return
+    snapshot = campaign.config_snapshot if isinstance(campaign.config_snapshot, dict) else {}
+    cursor = campaign.cursor
+    mode, policy = snapshot.get('campaign_workflow_mode'), snapshot.get('scene_pipeline_policy')
+    scope_supported = ((campaign.branch_id is not None and policy == 'guarded_branch'
+                        and mode in {'guided', 'semi_auto', 'batch_draft'})
+                       or (campaign.branch_id is None and policy == 'guarded_main' and mode == 'guided'))
+    if (campaign.project_id != run.project_id or campaign.job_id != run.id
+        or campaign.kind != 'write' or run.kind != 'write'
+        or not scope_supported or not isinstance(run.source, dict)
+        or run.source.get('branch_id') != campaign.branch_id
+        or not isinstance(campaign.scene_ids, list) or type(cursor) is not int
+        or cursor < 0 or cursor >= len(campaign.scene_ids) or run.scene_id != campaign.scene_ids[cursor]
+        or run.request_key != f'campaign:{campaign.id}:{cursor}'):
+        raise ValueError('Не подтверждены границы связанной кампании')
+    try:
+        _require_campaign_run_route(campaign, run)
+    except (HTTPException, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError('Не подтверждён маршрут связанной кампании') from exc
+    campaign.status, campaign.reason = 'running', None
+
+
 def apply(db,task_id):
     if not journal.ENABLED or not runner.ENABLED:
         raise ValueError('Подтверждение стиля отключено')
@@ -120,4 +162,5 @@ def apply(db,task_id):
     x=capture_extractor_after_writer(groups(extractor.fence),frozen,revision,w,initial,accepted)
     c=capture_continuity_after_writer(groups(continuity.fence),frozen,revision,x,w,initial,accepted)
     capture_style_after_writer(groups(run.fence),frozen,revision,c,x,w,initial,accepted)
+    _resume_waiting_campaign(db, run)
     return validation_id

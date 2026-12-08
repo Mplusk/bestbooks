@@ -7,7 +7,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, UniqueConstraint, select, text
-from sqlalchemy.orm import Mapped, Session, mapped_column
+from sqlalchemy.orm import Mapped, Session, load_only, mapped_column
 from .db import Base, get_db
 from .literature import Scene, book, now, project, uid
 from . import jobs
@@ -252,7 +252,44 @@ def chapter_json(db, obj):
     }
 
 
-def show(obj):
+_STYLE_CONFIRMATION_WAIT = 'Ожидается независимое подтверждение проверки стиля'
+_RUN_NOT_LOADED = object()
+_SAFE_PROJECTED_REASONS = {
+    _STYLE_CONFIRMATION_WAIT,
+    'Неполная проверка критериев или замечаний',
+    'Проверяющий не объяснил замечание или не указал действие либо недостающие данные',
+}
+
+
+def _display_run_columns():
+    # Avoid loading full model responses and preview text for campaign cards.
+    return load_only(jobs.Run.id, jobs.Run.project_id, jobs.Run.scene_id, jobs.Run.kind,
+                     jobs.Run.source, jobs.Run.status, jobs.Run.error, raiseload=True)
+
+
+def _display_reason(obj, run):
+    """Project a linked task's newer state without changing the campaign."""
+    if (obj.status != 'paused_review' or obj.reason != _STYLE_CONFIRMATION_WAIT
+        or not run or run.id != obj.job_id or run.project_id != obj.project_id
+        or run.kind != obj.kind or not isinstance(obj.scene_ids, list) or type(obj.cursor) is not int
+        or obj.cursor < 0 or obj.cursor >= len(obj.scene_ids) or run.scene_id != obj.scene_ids[obj.cursor]
+        or not isinstance(run.source, dict) or run.source.get('branch_id') != obj.branch_id):
+        return obj.reason
+    if run.status == 'paused_review':
+        return (run.error if run.error in _SAFE_PROJECTED_REASONS
+                else 'Связанная задача ожидает проверки. Откройте её результат.')
+    if run.status in {'queued', 'running', 'waiting_retry', 'waiting_disclosure'}:
+        return 'Связанная задача продолжает работу. Откройте её, чтобы увидеть текущий этап.'
+    if run.status == 'succeeded':
+        return 'Связанная задача завершена. Проверьте сцену перед переходом к следующей.'
+    if run.status == 'unknown_remote_outcome':
+        return 'Исход запроса связанной задачи неизвестен; автоматический повтор запрещён.'
+    if run.status in {'paused_provider', 'paused_stale', 'paused_user', 'failed', 'cancelled'}:
+        return 'Связанная задача остановлена. Откройте её, чтобы узнать причину.'
+    return obj.reason
+
+
+def show(obj, related_run=_RUN_NOT_LOADED):
     warnings = []
     snapshot = obj.config_snapshot if isinstance(obj.config_snapshot, dict) else {}
     warning_state = None
@@ -262,6 +299,12 @@ def show(obj):
         db = object_session(obj)
         warnings, valid = warning_snapshot(db, obj) if db is not None else ([], False)
         warning_state = "recorded" if valid else "unavailable"
+    if related_run is _RUN_NOT_LOADED:
+        from sqlalchemy.orm import object_session
+        db = object_session(obj)
+        related_run = (db.scalar(select(jobs.Run).options(_display_run_columns()).where(
+            jobs.Run.id == obj.job_id, jobs.Run.project_id == obj.project_id)) if db is not None and obj.job_id
+                       and obj.status == 'paused_review' and obj.reason == _STYLE_CONFIRMATION_WAIT else None)
     return {
         "id": obj.id,
         "project_id": obj.project_id,
@@ -279,7 +322,7 @@ def show(obj):
                                    if type(snapshot.get('batch_context_required')) is bool else None),
         "soft_warnings": warnings,
         "soft_warnings_state": warning_state,
-        "reason": obj.reason,
+        "reason": _display_reason(obj, related_run),
         "created_at": obj.created_at,
     }
 
@@ -788,14 +831,16 @@ def create_campaign(
 @router.get("/campaigns")
 def list_campaigns(project_id: str, db: Session = Depends(get_db)):
     project(db, project_id)
-    return [
-        show(x)
-        for x in db.scalars(
-            select(Campaign)
-            .where(Campaign.project_id == project_id)
-            .order_by(Campaign.created_at.desc())
-        ).all()
-    ]
+    campaigns = db.scalars(
+        select(Campaign)
+        .where(Campaign.project_id == project_id)
+        .order_by(Campaign.created_at.desc())
+    ).all()
+    ids = {x.job_id for x in campaigns if x.job_id and x.status == 'paused_review'
+           and x.reason == _STYLE_CONFIRMATION_WAIT}
+    runs = {run.id: run for run in db.scalars(select(jobs.Run).options(_display_run_columns()).where(
+        jobs.Run.project_id == project_id, jobs.Run.id.in_(ids))).all()} if ids else {}
+    return [show(x, runs.get(x.job_id)) for x in campaigns]
 
 
 @router.get("/campaigns/{campaign_id}")

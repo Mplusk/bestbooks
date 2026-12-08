@@ -8,7 +8,7 @@ import { RunOverride } from './RunOverride';
 import type { Binding } from './api';
 import { JobPreview } from './JobPreview';
 import { RecheckExtraction } from './RecheckExtraction';
-import { RegressionReport, QualityReport } from './RegressionReport';
+import { RegressionReport, QualityReport, StepReason } from './RegressionReport';
 import { ExtractionDecisions } from './ExtractionDecisions';
 import { WorldObservations } from './WorldObservations';
 import { TextSuggestions } from './TextSuggestions';
@@ -1210,7 +1210,7 @@ export function RunsPage() {
                 <section className="task-stage" key={i}>
                   <div className="task-stage-heading"><h3>{roleLabels[s.role] || s.role}</h3><span>{jobStatus(s.status)}</span></div>
                   {s.advisory && <p>Наблюдения специалиста: не являются итоговым заключением и не учитываются в оценке.</p>}
-                  {s.reason && <p>{s.reason}</p>}
+                  <StepReason step={s} source={details.data?.branch_id ? undefined : taskScene.data} />
                   {s.retry_instruction && <p>Назначена одна повторная проверка с уточнением требований к цитатам.</p>}
                   {s.role === 'proposal_reviewer' && s.output && <ProposalReport output={s.output} />}
                   {s.quality && <QualityReport report={s.quality} job={selected} step={i + 1}
