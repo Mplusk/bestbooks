@@ -24,12 +24,13 @@ def archived_stage_manifest(payload):
             if entry['kind']=='scene_stage_evidence' and 'archived_scene_stage_evidence' in entry['data']}
 
 
-@pytest.mark.parametrize('target',[7, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 8, 9, 10, 11, 12, 13])
+@pytest.mark.parametrize('target',[7, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 8, 9, 10, 11, 12, 13, 152])
 def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_path,target,request):
     case=target
-    guarded=70<=target<=151
+    guarded=70<=target<=152
     if guarded:
         target=7 if case<=79 or case==94 or case>=96 else 13 if case==95 else 12 if case>=86 else case-72
+        if case==152: target=6
         if trace_job[1].kw['bind'].dialect.name!='postgresql': pytest.skip('requires PostgreSQL triggers')
     if target==7 or guarded:
         request.getfixturevalue('v2_real_migrations')
@@ -226,6 +227,31 @@ def test_real_existing_scene_reaches_postedit_review(trace_job,monkeypatch,tmp_p
         run=db.get(jobs.Run,run_id)
         assert run.stage==target and run.status=='queued',(run.stage,run.status,run.error,calls)
         prefix=copy.deepcopy(run.steps)
+    if case==152:
+        assert client.post(P+f'/jobs/{run_id}/pause').status_code==200
+        assert 'editor' not in calls
+        preview=client.get(P+f'/jobs/{run_id}/resume-here').json()
+        assert preview['available'] and preview['stage_index']==6,preview
+        headers={'Idempotency-Key':'first-editor-boundary'}
+        assert client.post(P+f'/jobs/{run_id}/resume-here/5',headers=headers).status_code==409
+        assert client.post(P+f'/jobs/{run_id}/resume-here/6',headers=headers).status_code==202
+        jobs.execute.run(run_id)
+        with factory() as db:
+            run=db.get(jobs.Run,run_id)
+            assert run.stage==7 and run.status=='queued',(run.status,run.error,calls)
+            assert run.steps[:6]==prefix and run.steps[6]['role']=='editor'
+        assert calls.count('editor')==1
+        archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+        assert archive.status_code==200,archive.text[:600]
+        from bookfactory.archive_full import Archive, validate_archive
+        with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+            replay=Archive.model_validate_json(zipped.read('project.json'))
+        validate_archive(replay, allow_original_canon=True)
+        assert any(item.kind=='scene_inplace_resume'
+                   and item.data['archived_scene_inplace_resume']['stage']==6 for item in replay.history)
+        return
+    with factory() as db:
+        run=db.get(jobs.Run,run_id)
         assert sum(step.get('role')=='editor' for step in run.steps)==1
         assert sum(step.get('role')=='extractor' for step in run.steps)==(2 if target>=10 else 1)
         assert (db.get(literature.Scene,scene).revision_id==run.source['scene_revision_id']) == (target==7)

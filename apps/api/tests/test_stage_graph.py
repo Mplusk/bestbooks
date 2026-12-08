@@ -92,6 +92,38 @@ def test_frozen_edit_cycle_shows_new_gate_even_with_prior_report(monkeypatch):
     assert graph['nodes'][-2]['from_previous_cycle'] is True
     assert graph['nodes'][-1]['id'] == 'final:pending'
     assert graph['edges'][-1]['from'] == f"stage:{len(value.routing['sequence']) - 1}"
+    assert graph['edit_cycles'] == [
+        {'number': 1, 'state': 'scheduled', 'editor_index': len(roles), 'decision_index': len(roles) - 1},
+        {'number': 2, 'state': 'outside_plan', 'editor_index': None, 'decision_index': None},
+    ]
+
+
+def test_frozen_graph_distinguishes_a_conditional_second_cycle_from_the_recorded_route(monkeypatch):
+    from bookfactory import scene_editor_resume, scene_execution_dag, scene_pipeline_intent
+    from bookfactory.stage_graph import include_frozen_plan
+
+    roles = scene_execution_dag.edit_review_roles({})
+    initial = {'sequence': roles, 'bindings': {}, 'editor_next_cycle_method': scene_editor_resume.NEXT_METHOD}
+    frozen = scene_execution_dag.compile_graph('write', initial)
+    db = SimpleNamespace(scalar=lambda _: SimpleNamespace(intent={'execution_graph': frozen, 'initial_routing': initial}))
+    monkeypatch.setattr(scene_pipeline_intent, 'valid', lambda *_: True)
+    value = run()
+    value.kind = 'write'
+    sequence = [*roles, 'editor', 'regression_previous', 'regression_original', *roles]
+    value.routing = {**initial, 'sequence': sequence}
+    value.stage = len(sequence) - 1
+    graph = include_frozen_plan(db, value, describe(value))['execution_graph']
+    assert graph['edit_cycles'][1] == {
+        'number': 2, 'state': 'conditional', 'editor_index': None, 'decision_index': None,
+    }
+
+    sequence.append('editor')
+    value.stage += 1
+    graph = include_frozen_plan(db, value, describe(value))['execution_graph']
+    assert graph['edit_cycles'][1] == {
+        'number': 2, 'state': 'scheduled', 'editor_index': value.stage, 'decision_index': value.stage - 1,
+    }
+    assert not any(node['id'] == 'final:pending' for node in graph['nodes'])
 
 
 def test_style_confirmation_is_a_separate_graph_dependency(monkeypatch):
@@ -192,3 +224,39 @@ def test_http_owner_only_and_no_new_calls(site):
     with factory() as s:
         assert s.get(jobs.Run,run_id).stage == 1
     assert client.get(P + '/jobs/not-found/stage-graph').status_code == 404
+
+
+def test_http_graph_preserves_rejected_and_successful_attempt_as_one_stage(site):
+    from bookfactory import scene_quote_retry, scene_stage_evidence
+
+    client, mailbox, factory = site
+    login(client, mailbox)
+    project = client.post(P + '/projects', json={'title': 'Тест'}).json()['id']
+    rejected = {'stage_index': 0, 'role': 'quality', 'status': 'invalid_quote',
+                'transport': 'test', 'provider': 'ollama', 'actual_model': 'fixture',
+                'revision_id': 'revision', 'output': {'summary': 'private rejected quote'}}
+    accepted = {**rejected, 'status': 'succeeded', 'output': {'summary': 'private report'}}
+    with factory.begin() as db:
+        item = jobs.Run(id=literature.uid(), project_id=project, kind='quality', body_hash='a' * 64,
+                        status='succeeded', stage=1, source={}, routing={'sequence': ['quality']},
+                        steps=[accepted])
+        db.add(item)
+        db.flush()
+        run_id = item.id
+        evidence = {'method': scene_quote_retry.REJECT_METHOD, 'record': rejected}
+        scene_stage_evidence._append(db, project, run_id, 1, 'quote_reject', evidence)
+    response = client.get(P + '/jobs/' + run_id + '/stage-graph')
+    assert response.status_code == 200
+    stage, = response.json()['stages']
+    assert stage['state'] == 'recorded' and stage['record_count'] == 2
+    assert stage['checkpoint']['quote_rejections'] == 1 and stage['checkpoint']['last_status'] == 'succeeded'
+    assert stage['checkpoint']['revision_id'] == 'revision' and stage['checkpoint']['actual_model'] == 'fixture'
+    assert 'private' not in response.text
+    with factory.begin() as db:
+        saved = db.get(jobs.Run, run_id)
+        assert saved.steps == [accepted]
+        saved.steps, saved.status, saved.stage = [], 'paused_review', 0
+    stopped = client.get(P + '/jobs/' + run_id + '/stage-graph').json()
+    assert stopped['stages'][0]['checkpoint']['last_status'] == 'invalid_quote'
+    assert stopped['stages'][0]['result'] is None
+    assert not stopped['execution_graph']['nodes'][0]['result_recorded']

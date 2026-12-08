@@ -7,6 +7,8 @@ import os
 import pytest
 os.environ.setdefault('DATABASE_URL', 'sqlite://')
 from bookfactory import literary_carry_proof as proof
+from test_job_model_trace import trace_job  # noqa: F401
+from test_private_workspace import P, site  # noqa: F401
 
 
 def test_manifest_delta_requires_exact_inputs_and_different_chapter():
@@ -52,7 +54,7 @@ def test_live_candidate_fails_closed_on_missing_or_changed_dependency(monkeypatc
     monkeypatch.setattr(canon_fact_link, 'checked_facts', lambda *_: [SimpleNamespace(id='fact')])
     monkeypatch.setattr(semantic_diff_guard, 'assess', lambda *_: {'observation': 'matching_reviewed_extractions'})
     monkeypatch.setattr(semantic_diff_guard, '_review', lambda _db, _p, _s, _r, rid: (SimpleNamespace(source={'id': rid}), None))
-    monkeypatch.setattr(revalidation, '_routing_is_current', lambda *_: True)
+    monkeypatch.setattr(revalidation, '_routing_is_current', lambda *_, **__: True)
     monkeypatch.setattr(semantic_guard_bundle, 'capture', lambda _db, _run, report: {'phase': report})
     monkeypatch.setattr(proof, '_verify_scene_journal', lambda *_: [1, 2, 3])
     monkeypatch.setattr(proof, '_verified_no_difference_pair', lambda *_: {'task_id':'synthetic', 'snapshot_hash':'test', 'result_hash':'test'})
@@ -78,6 +80,45 @@ def test_missing_original_scene_journal_cannot_authorize_proof():
         def scalar(self, _query): return None
     with pytest.raises(ValueError, match='intent is unavailable'):
         proof._verify_scene_journal(DB(), SimpleNamespace(id='synthetic', kind='review'), SimpleNamespace())
+
+
+def test_protected_review_intent_and_current_route_are_compatible(trace_job):
+    """Use private HTTP and persisted routing/intent with a synthetic catalog."""
+    from sqlalchemy import select
+    from bookfactory import jobs, literature, portable_scene_pipeline_intent, revalidation, scene_pipeline_intent
+
+    client, factory, project_id, _, prior_id, _ = trace_job
+    with factory() as db:
+        scene_id = db.get(jobs.Run, prior_id).scene_id
+    response = client.post(P + '/jobs', json={
+        'project_id': project_id, 'scene_id': scene_id, 'kind': 'review',
+        'scene_pipeline': 'local-preflight-v1',
+    }, headers={'Idempotency-Key': 'carry-protected-review'})
+    assert response.status_code == 202, response.text
+    run_id = response.json()['id']
+    with factory() as db:
+        run = db.get(jobs.Run, run_id)
+        scene = db.get(literature.Scene, scene_id)
+        revision = db.get(literature.Revision, scene.revision_id)
+        intent = db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+            scene_pipeline_intent.ScenePipelineIntent.run_id == run_id))
+        assert portable_scene_pipeline_intent.capture(db, intent, run, revision)['run_id'] == run_id
+        assert not revalidation._routing_is_current(db, project_id, scene, run, run.source)
+        assert revalidation._routing_is_current(db, project_id, scene, run, run.source,
+                                                 allow_protected_review=True)
+        for changed in (
+            {**run.routing, 'sequence': [*run.routing['sequence'], 'editor']},
+            {**run.routing, 'voice_reference': {'method': 'synthetic-mismatch'}},
+        ):
+            changed_run = SimpleNamespace(kind=run.kind, instructions=run.instructions, routing=changed)
+            assert not revalidation._routing_is_current(db, project_id, scene, changed_run, run.source,
+                                                         allow_protected_review=True)
+    assert client.put(P + '/settings/technical-limits', json={'context_tokens': 128000}).status_code == 200
+    with factory() as db:
+        run = db.get(jobs.Run, run_id)
+        scene = db.get(literature.Scene, scene_id)
+        assert not revalidation._routing_is_current(db, project_id, scene, run, run.source,
+                                                     allow_protected_review=True)
 
 
 def test_direct_semantic_comparison_requires_two_provider_receipts(monkeypatch):

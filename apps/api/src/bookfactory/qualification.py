@@ -157,6 +157,10 @@ def qualifies_for_automatic_acceptance(db, run, book_id):
             role = run.routing.get("quality_verifier_role")
         if role == "quality" and step.get("reviewer_role"):
             role = step["reviewer_role"]
+        elif role == "quality":
+            from .lqe_specialists import terminal
+            if jobs.normalized_terminal_quality(run.routing,config["bindings"],step):
+                role = terminal(config["bindings"])
         if role in {"quality", "regression_previous", "regression_original"}:
             role = ("regression_reviewer" if role != "quality" and
                     "regression_reviewer" in config["bindings"] else "style_reviewer")
@@ -164,6 +168,7 @@ def qualifies_for_automatic_acceptance(db, run, book_id):
         if (
             not binding
             or step.get("status") != "succeeded"
+            or step.get("transport") != "provider"
             or step.get("fallback_index") is not None
         ):
             return False

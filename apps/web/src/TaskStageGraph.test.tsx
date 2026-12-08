@@ -12,9 +12,10 @@ const response = (runId: string, changes: Record<string, unknown> = {}) => ({ ru
   sequence_source: 'recorded', current_index: 1, stage_count: 2, unindexed_record_count: 0, limitations: [],
   stages: [stage(0, 'writer', 'recorded', {source:'recorded',origin_run_id:null,transport:'provider',provider:'ollama',actual_model:'actual'}),
     stage(1, 'editor', 'unknown_outcome')], ...changes });
-const show = (runId = 'one') => {
+const show = (runId = 'one', continuationAnchor?: string) => {
   const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
-  return render(<QueryClientProvider client={client}><MemoryRouter><TaskStageGraph runId={runId} /></MemoryRouter></QueryClientProvider>);
+  return render(<QueryClientProvider client={client}><MemoryRouter><TaskStageGraph runId={runId}
+    continuationAnchor={continuationAnchor} /></MemoryRouter></QueryClientProvider>);
 };
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), {status, headers:{'Content-Type':'application/json'}});
 
@@ -74,6 +75,48 @@ it('shows the conditional edit and recheck paths from the saved plan', async () 
   expect(screen.getByText('Точечная редактура → Сравнение с предыдущей версией')).toBeTruthy();
   expect(screen.getByText(/также проводится сравнение с исходной версией/)).toBeTruthy();
   expect(screen.getByText('Локальная проверка текста → Извлечение фактов → Проверка канона → Проверка стиля')).toBeTruthy();
+});
+
+it('shows a materialized edit cycle and a conditional second cycle', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => json(response('one', {
+    stages: [stage(0, 'quality_verifier', 'recorded'), stage(1, 'editor', 'queued')],
+    execution_graph: {plan_version: 'scene-execution-dag-v3', nodes: [], edit_branch: {
+      stages: ['editor', 'regression_previous'], retry_stages: ['scene_local_preflight', 'extractor'],
+    }, edit_cycles: [
+      {number: 1, state: 'scheduled', editor_index: 1, decision_index: 0},
+      {number: 2, state: 'conditional', editor_index: null, decision_index: null},
+    ]},
+  }))));
+  show();
+  fireEvent.click(await screen.findByText('Маршрут при редактуре'));
+  const cycles = within(screen.getByRole('list', {name: 'Редакторские циклы задачи'})).getAllByRole('listitem');
+  expect(cycles[0].textContent).toContain('Цикл 1. Включён в маршрут задачи.');
+  expect(within(cycles[0]).getByRole('link', {name:'К этапу редактуры'}).getAttribute('href')).toBe('#task-stage-1');
+  expect(cycles[1].textContent).toContain('Цикл 2. Возможен при выполнении условий.');
+  expect(within(cycles[1]).queryByRole('link')).toBeNull();
+});
+
+it('shows rejected attempts and jumps to the existing continuation without a duplicate request', async () => {
+  const fetcher = vi.fn(async (_path: string) => json(response('one', {
+    run_status: 'paused_user', stages: [stage(0, 'writer', 'recorded'), {
+      ...stage(1, 'quality', 'paused'), record_count: 1, checkpoint: {
+        last_status: 'invalid_quote', quote_rejections: 1, revision_id: 'scene-r2', result_revision_id: null,
+        provider: 'ollama', actual_model: 'fixture', transport: 'test', regression_status: null,
+      },
+    }],
+  })));
+  vi.stubGlobal('fetch', fetcher);
+  show('one', 'resume-stage');
+  const title = await screen.findByText('Литературная оценка');
+  const active = within(title.closest('li')!);
+  expect(title.closest('li')?.getAttribute('aria-current')).toBe('step');
+  expect(active.getByText('Отклонено попыток из-за цитаты: 1.')).toBeTruthy();
+  expect(active.getByRole('link', {name:'Проверить возможность продолжения'}).getAttribute('href')).toBe('#resume-stage');
+  fireEvent.click(active.getByText('Контрольная точка этапа 2'));
+  expect(active.getByText('Цитата отклонена.')).toBeTruthy();
+  expect(active.getByText('scene-r2')).toBeTruthy();
+  expect(active.getByText('fixture')).toBeTruthy();
+  expect(fetcher.mock.calls.every(([path]) => !path.includes('/resume-here'))).toBe(true);
 });
 
 it('distinguishes reused, test, unknown and hypothetical legacy information', async () => {

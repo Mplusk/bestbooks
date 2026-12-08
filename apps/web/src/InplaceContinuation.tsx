@@ -33,7 +33,7 @@ export function InplaceContinuation({runId, kind = 'write', onQueued}: {
       if (saved !== null) {
         const parsed: unknown = JSON.parse(saved);
         if (!object(parsed) || typeof parsed.key !== 'string' || !/^[0-9a-f-]{36}$/i.test(parsed.key)
-          || !Number.isSafeInteger(parsed.stage) || (parsed.stage as number) < 1) throw new Error('invalid key');
+          || !Number.isSafeInteger(parsed.stage) || (parsed.stage as number) < 0) throw new Error('invalid key');
         key.current = parsed.key;
         pendingStage.current = parsed.stage as number;
         setUncertain(true);

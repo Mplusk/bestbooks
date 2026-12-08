@@ -6,17 +6,25 @@ import os
 import zipfile
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError
 from bookfactory import jobs, literature, providers, scene_specialist_provenance as specialist
 from bookfactory import scene_stage_evidence as proof, scene_writer_provenance
 from bookfactory.adapters import Result
 from test_private_workspace import P, site  # noqa:F401
 from test_job_model_trace import trace_job  # noqa:F401
 from test_restore_original_ids import client_for, post_archive
+from test_scene_resume import v2_real_migrations  # noqa:F401
 
 
-@pytest.mark.parametrize('change_in_flight',['none','report','source'])
-def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_path,change_in_flight):
+@pytest.mark.parametrize('change_in_flight',['none','report','source','resume'])
+def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_path,change_in_flight,request):
     client,factory,project,connection_id,old_id,bindings=trace_job
+    resume=change_in_flight=='resume'
+    if resume:
+        if not os.getenv('BOOKFACTORY_TEST_POSTGRES'):
+            pytest.skip('Продолжение специалиста требует PostgreSQL')
+        from bookfactory import inplace_resume, scene_resume
+        monkeypatch.setattr(scene_resume,'ENABLED',True)
     with factory.begin() as db:
         old=db.get(jobs.Run,old_id); scene=old.scene_id
         db.add(providers.Catalog(connection_id=connection_id,model='ling',name='ling',raw={},methods=[],probes={
@@ -44,11 +52,14 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
     monkeypatch.setattr(scene_writer_provenance,'provider_receipt',lambda receipt:isinstance(receipt,dict) and receipt.get('transport')=='test')
     monkeypatch.setattr(specialist,'ENABLED',True)
     from bookfactory import specialist_source_guard
-    guarded_pg=os.getenv('BOOKFACTORY_TEST_SPECIALIST_GUARD')=='true'
+    guarded_pg=resume or os.getenv('BOOKFACTORY_TEST_SPECIALIST_GUARD')=='true'
     transport_errors=[]
     if guarded_pg:
         from test_specialist_source_guard_postgres import install
-        install(factory,monkeypatch)
+        if resume:
+            request.getfixturevalue('v2_real_migrations')
+        else:
+            install(factory,monkeypatch)
         for name in ('wire','receipt'):
             original=getattr(proof,name)
             def observe(*args,_original=original,_name=name,**kwargs):
@@ -70,7 +81,7 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
             if guarded_pg:
                 # Exercise the actual pre-network hook with synthetic data.
                 self.on_semantic_wire('openai_responses',args[0],args[1],args[3],{})
-            if change_in_flight!='none' and Transport.calls==6:
+            if change_in_flight in {'report','source'} and Transport.calls==6:
                 try:
                     with factory() as db:
                         run=db.get(jobs.Run,run_id)
@@ -81,7 +92,7 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
                             literature.update_scene(project,scene,literature.SceneUpdate(text='Другая версия.',
                                 expected_revision_id=run.source['scene_revision_id']),db)
                 except Exception as exc:
-                    Transport.change_error=repr(exc)
+                    Transport.change_error=exc
                     raise
             if Transport.calls>5:
                 from bookfactory.lqe_metrics import KEYS
@@ -104,14 +115,37 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
                         'scene_pipeline':'local-preflight-v1'},headers={'Idempotency-Key':'specialist-core'})
     assert created.status_code==202,created.text
     run_id=created.json()['id']
-    for _ in range(4): jobs.execute.run(run_id)
+
+    def execute(stage):
+        if resume and stage:
+            path=P+f'/jobs/{run_id}'
+            calls=Transport.calls
+            assert client.post(path+'/pause').status_code==200
+            preview=client.get(path+'/resume-here').json()
+            assert preview['available'] and preview['stage_index']==stage,preview
+            if stage==4:
+                # A start already recorded at this boundary forbids replay.
+                with factory() as db:
+                    saved=db.get(jobs.Run,run_id)
+                    saved.fence+=1
+                    proof._append(db,project,run_id,saved.fence,'start',{'stage_index':stage,'role':'linguist'})
+                    assert not inplace_resume.current_evidence(db,saved)
+                    db.rollback()
+            key={'Idempotency-Key':f'specialist-resume-{stage}'}
+            resumed=client.post(path+f'/resume-here/{stage}',headers=key)
+            assert resumed.status_code==202 and resumed.json()['id']==run_id,resumed.text[:800]
+            assert resumed.json()['completed_steps']==stage and Transport.calls==calls
+            assert client.post(path+f'/resume-here/{stage}',headers=key).status_code==202
+        jobs.execute.run(run_id)
+
+    for stage in range(4): execute(stage)
     with factory() as db:
         run=db.get(jobs.Run,run_id)
         assert run.stage==4 and run.routing['sequence'][4]=='linguist', (run.status,run.error,transport_errors)
         assert specialist.valid_predecessors(db,run,run.fence+1,require_current=True)
     # Execute through the ordinary worker with a synthetic transport. A later
     # specialist or quality node must verify the whole persisted receipt.
-    jobs.execute.run(run_id)
+    execute(4)
     with factory() as db:
         run=db.get(jobs.Run,run_id)
         assert run.stage==5 and run.status=='queued', (run.status,run.error)
@@ -119,7 +153,7 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
                             proof.SceneStageEvidence.kind=='special_result'))
         assert row and row.data['record']['transport']=='test'
         assert specialist.valid_predecessors(db,run,run.fence+1,require_current=True)
-    jobs.execute.run(run_id)
+    execute(5)
     with factory() as db:
         run=db.get(jobs.Run,run_id)
         assert run.stage==6 and run.status=='queued', (run.status,run.error)
@@ -127,16 +161,21 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
                         proof.SceneStageEvidence.kind=='special_result')).all()
         assert len(rows)==2 and all(row.data['record']['transport']=='test' for row in rows)
         assert specialist.valid_predecessors(db,run,run.fence+1,require_current=True)
-    jobs.execute.run(run_id)
+    execute(6)
     with factory() as db:
         run=db.get(jobs.Run,run_id)
-        if change_in_flight!='none':
-            assert run.status=='paused_stale' and run.stage==6, (run.status,run.error,Transport.change_error)
+        if change_in_flight in {'report','source'}:
+            expected_status='unknown_remote_outcome' if guarded_pg else 'paused_stale'
+            assert run.status==expected_status and run.stage==6, (run.status,run.error,Transport.change_error)
+            if guarded_pg:
+                assert isinstance(Transport.change_error,DBAPIError) and Transport.change_error.orig.sqlstate=='55000'
+                assert jobs.current_run_source(db,run)==run.source
+                assert 'tampered' not in db.get(literature.Validation,run.steps[2]['validation_id']).coverage
             assert not any(step.get('role')=='quality' and step.get('status')=='succeeded' for step in run.steps)
             return
         assert run.stage==7 and run.status=='queued', (run.status,run.error,run.steps)
         assert specialist.valid_predecessors(db,run,run.fence+1,require_current=True)
-    jobs.execute.run(run_id)
+    execute(7)
     with factory() as db:
         run=db.get(jobs.Run,run_id)
         assert any(step.get('role')=='quality_verifier' and step.get('status')=='succeeded' for step in run.steps), (run.status,run.error,run.steps)
@@ -145,6 +184,24 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
     from bookfactory.archive_full import Archive, validate_archive
     with zipfile.ZipFile(io.BytesIO(exported.content)) as zipped:
         altered=Archive.model_validate_json(zipped.read('project.json'))
+    if resume:
+        assert Transport.calls==7
+        with factory() as db:
+            decisions=db.scalars(select(inplace_resume.InplaceResumeDecision).where(
+                inplace_resume.InplaceResumeDecision.run_id==run_id)).all()
+            assert sorted(row.stage for row in decisions)==list(range(1,8))
+            assert len({row.run_id for row in decisions})==1
+        validate_archive(altered,allow_original_canon=True)
+        archived=[h.data['archived_scene_inplace_resume'] for h in altered.history if h.kind=='scene_inplace_resume']
+        assert sorted(row['stage'] for row in archived)==list(range(1,8))
+        crossed=altered.model_copy(deep=True)
+        boundary=next(h.data['archived_scene_inplace_resume'] for h in crossed.history
+                      if h.kind=='scene_inplace_resume' and h.data['archived_scene_inplace_resume']['stage']==5)
+        boundary['fence']+=1
+        boundary['snapshot']['fence']=boundary['fence']
+        boundary['snapshot_hash']=literature.manifest_hash(boundary['snapshot'])
+        with pytest.raises(ValueError, match='границей продолжения'):
+            validate_archive(crossed,allow_original_canon=True)
     without_specialist=altered.model_copy(deep=True)
     without_specialist.history=[h for h in without_specialist.history if not (h.kind=='scene_stage_evidence'
         and any(e['kind']=='special_result' for e in h.data['archived_scene_stage_evidence']['entries']))]
@@ -166,7 +223,6 @@ def test_specialist_requires_current_core_evidence(trace_job,monkeypatch,tmp_pat
     if guarded_pg:
         # Migration forbids direct tampering; the exported archive is tested
         # separately above without disabling this production protection.
-        from sqlalchemy.exc import DBAPIError
         with factory() as db:
             with pytest.raises(DBAPIError):
                 db.execute(delete(proof.SceneStageEvidence).where(proof.SceneStageEvidence.run_id==run_id,

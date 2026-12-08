@@ -311,7 +311,8 @@ def inspect_live(db, audit):
                                  (after, link.after_report_id, 'after_review')):
         run, _ = semantic_diff_guard._review(db, audit.project_id, changed.id, rev, report_id)
         report = db.get(literature.Validation, report_id)
-        if (not revalidation._routing_is_current(db, audit.project_id, changed, run, run.source)
+        if (not revalidation._routing_is_current(db, audit.project_id, changed, run, run.source,
+                                                 allow_protected_review=True)
             or semantic_guard_bundle.capture(db, run, report) != link.evidence.get(key)):
             raise ValueError('Scene review route or captured evidence changed')
         _verify_scene_journal(db, run, rev)

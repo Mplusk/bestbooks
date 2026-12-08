@@ -4,6 +4,7 @@ import re
 
 from . import archive_evidence, literature, scene_pipeline_intent
 from .inplace_resume import METHOD
+from .scene_specialist_provenance import guarded_sequence as main_specialist_sequence
 
 
 def capture(row,run):
@@ -26,7 +27,7 @@ def shape(value,project_id):
         'source_hash','routing_hash','steps_hash','key_hash','source','routing','steps'}
     if (value.get('project_id')!=project_id or not isinstance(s,dict) or set(s)!=expected
         or s.get('method')!=METHOD or s.get('project_id')!=project_id or s.get('run_id')!=value.get('run_id')
-        or type(value.get('stage')) is not int or value['stage'] not in range(1,24)
+        or type(value.get('stage')) is not int or value['stage'] not in range(24)
         or type(value.get('fence')) is not int or value['fence']<0
         or s.get('stage')!=value['stage'] or s.get('fence')!=value['fence'] or s.get('key_hash')!=value.get('key_hash')
         or not isinstance(value.get('id'),str) or not value['id'] or not isinstance(value.get('run_id'),str)
@@ -40,6 +41,10 @@ def shape(value,project_id):
         or not scene_pipeline_intent.non_google_routes(s['routing'])):
         raise ValueError('Снимок продолжения повреждён')
     sequence=s['routing'].get('sequence')
+    stage=value['stage']
+    unstarted=(stage==0 and value['fence']==0 and s['routing'].get('scene_pipeline')==scene_pipeline_intent.METHOD
+               and s['routing'].get('local_checkpoint_method')=='scene-local-checkpoint-v1'
+               and s['routing'].get('batch_draft') is None)
     writer_sequence=['writer','scene_local_preflight','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier']
     writer=sequence==writer_sequence and value['stage']<=6
     if (sequence==writer_sequence and value['stage']==len(writer_sequence)
@@ -49,6 +54,8 @@ def shape(value,project_id):
     from .scene_branch_inplace_resume import specialist_sequence
     expert_sequence=specialist_sequence(s['routing'])
     expert_writer=bool(s['source'].get('branch_id') and expert_sequence and value['stage']<len(expert_sequence))
+    expert_main=main_specialist_sequence(s['routing'], s['source'])
+    specialist=bool(expert_main and 1<=stage<len(expert_main))
     initial=sequence==['scene_local_preflight','extractor','continuity_reviewer','style_reviewer','quality','quality_verifier'] and value['stage']<=5
     review=(sequence==['scene_local_preflight','extractor','continuity_reviewer','style_reviewer']
             and value['stage'] in (1,2,3,4) and s['source'].get('branch_id') is None
@@ -64,18 +71,86 @@ def shape(value,project_id):
     early_review=(stage in EARLY_STAGES and sequence==early_sequence and sequence[stage]==EARLY_STAGES[stage]
                   and s['source'].get('branch_id') is None and s['routing'].get('provisional_base') is not None
                   and s['routing'].get('editor_next_cycle_method')=='editor-next-cycle-prototype-v1')
-    if second_review or early_review:
+    if second_review or early_review or specialist:
         from types import SimpleNamespace
         from .scene_resume import delivery_problem
         if delivery_problem(SimpleNamespace(status='paused_user',error=None,steps=s['steps'])) is not None:
             raise ValueError('История доставки продолжения не подтверждена')
+    pending_first_editor=(sequence==EDIT_SEQUENCE[:7] and stage==6 and s['source'].get('branch_id') is None
+                          and s['routing'].get('editor_regression_guard_method')=='editor-regression-source-fence-v1')
     pending_editor=sequence==EDIT_SEQUENCE[:8] and value['stage']==7
     pending_original=sequence==ORIGINAL_SEQUENCE[:9] and value['stage']==8
-    if (not isinstance(sequence,list) or not (writer or expert_writer or initial or review or edited or pending_editor or pending_original or second_review or early_review)
+    if (not isinstance(sequence,list) or (stage==0 and not unstarted)
+        or not (unstarted or writer or expert_writer or specialist or initial or review or edited
+                or pending_first_editor or pending_editor or pending_original or second_review or early_review)
         or len(s['steps'])!=value['stage'] or any(not isinstance(step,dict) or step.get('role')!=sequence[i]
             or step.get('stage_index')!=i or step.get('status')!='succeeded' or step.get('error') is not None
             for i,step in enumerate(s['steps']))):
         raise ValueError('Префикс продолжения повреждён')
+    return True
+
+
+def _verify_main_specialist(value, revision, intent, groups, history, revisions):
+    from .portable_scene_preflight import verify as verify_preflight
+    from .portable_scene_stage import verify as verify_stage
+    from .specialist_source_guard import verify_archive as verify_fence
+
+    snapshot=value['snapshot']; run_id=value['run_id']; stage=value['stage']
+    source=snapshot['source']; routing=snapshot['routing']; steps=snapshot['steps']
+    if intent['intent'].get('initial_source')!=source:
+        raise ValueError('Исходная сцена продолжения не совпадает')
+    preflights=[item for h in history if h.kind=='scene_preflight'
+                and isinstance(item:=h.data.get('archived_scene_preflight'),dict)
+                and item.get('run_id')==run_id and item.get('record')==steps[0]]
+    if (len(preflights)!=1 or preflights[0].get('intent_id')!=intent['id']
+        or not isinstance(preflights[0].get('checkpoint'),dict) or steps[0].get('source_snapshot')!=source):
+        raise ValueError('Не найдена локальная проверка продолжения')
+    verify_preflight(preflights[0],value['project_id'],revision)
+
+    completed={}
+    for group in groups:
+        attempts=group.get('entries')
+        if not isinstance(attempts,list) or any(not isinstance(item,dict) or not isinstance(item.get('data'),dict)
+                                                for item in attempts):
+            raise ValueError('Повреждена запись этапа продолжения')
+        starts=[item['data'] for item in attempts if item.get('kind')=='start']
+        if len(starts)!=1 or not isinstance(starts[0],dict) or type(group.get('fence')) is not int:
+            raise ValueError('Не найден старт этапа продолжения')
+        start=starts[0]; index=start.get('stage_index'); fence=group['fence']
+        if type(index) is not int or index<1 or fence<1 or (index>=stage)!=(fence>value['fence']):
+            raise ValueError('Этап не совпадает с границей продолжения')
+        if index>=stage:
+            continue  # Later dispatches remain historical.
+        if index in completed or start.get('role')!=routing['sequence'][index] or start.get('source')!=source:
+            raise ValueError('Не подтверждён источник этапа продолжения')
+        completed[index]=(group,start)
+    if set(completed)!=set(range(1,stage)):
+        raise ValueError('Не найдены все выполненные этапы продолжения')
+
+    previous_fence=0
+    for index,(group,start) in sorted(completed.items()):
+        kind={1:'extract_result',2:'review_result',3:'review_result'}.get(index)
+        if kind is None:
+            kind='quality_result' if start['role']=='quality' else 'special_result'
+        records=[item.get('data',{}).get('record') for item in group['entries'] if item.get('kind')==kind]
+        if (records!=[steps[index]] or start.get('predecessor_snapshot')!=steps[:index]
+            or group['fence']<=previous_fence):
+            raise ValueError('Выполненный этап не связан с предыдущими результатами')
+        accepted_id=start.get('accepted_revision_id')
+        accepted=revisions.get(accepted_id) if accepted_id else None
+        if accepted_id and not accepted:
+            raise ValueError('Не найдена принятая ревизия продолжения')
+        verify_stage(group,intent,revision,accepted_revision=accepted)
+        if index>=4:
+            verify_fence(group)
+            guard=group.get('source_fence_history')
+            if not isinstance(guard,dict) or guard.get('status')!='completed' or guard.get('release') is not None:
+                raise ValueError('Не подтверждён исход этапа специалиста')
+        previous_fence=group['fence']
+    runs=[h.data for h in history if h.kind=='run' and h.data.get('origin_ref')==run_id]
+    brief=[{key:step.get(key) for key in ('role','status','target_revision_id')} for step in steps]
+    if len(runs)!=1 or not isinstance(runs[0].get('steps'),list) or runs[0]['steps'][:stage]!=brief:
+        raise ValueError('История запуска не соответствует решению продолжения')
     return True
 
 
@@ -91,11 +166,13 @@ def verify(value,project_id,revisions,history,reports=None):
              and h.data['archived_scene_pipeline_intent'].get('run_id')==run_id]
     initial_route=intents[0].get('intent',{}).get('initial_routing') if len(intents)==1 else None
     edited='provisional_base' in s['routing']
+    pending_first_editor=stage==6 and s['routing'].get('sequence',[])[-1:]==['editor']
     pending_editor=stage==7 and s['routing'].get('sequence',[])[-2:]==['editor','regression_previous']
     pending_original=stage==8 and s['routing'].get('sequence',[])[-3:]==['editor','regression_previous','regression_original']
+    expanded=edited or pending_first_editor or pending_editor or pending_original
     expected_route=({k:v for k,v in s['routing'].items() if k not in {'sequence','provisional_base'}}
-                    if edited or pending_editor or pending_original else s['routing'])
-    actual_route=({k:v for k,v in initial_route.items() if k!='sequence'} if (edited or pending_editor or pending_original) and isinstance(initial_route,dict) else initial_route)
+                    if expanded else s['routing'])
+    actual_route=({k:v for k,v in initial_route.items() if k!='sequence'} if expanded and isinstance(initial_route,dict) else initial_route)
     if len(intents)!=1 or actual_route!=expected_route:
         raise ValueError('Не найден исходный маршрут продолжения')
     groups=[h.data.get('archived_scene_stage_evidence') for h in history if h.kind=='scene_stage_evidence'
@@ -104,6 +181,18 @@ def verify(value,project_id,revisions,history,reports=None):
     def entries(kind):
         return [entry for group in groups for entry in group.get('entries',[])
                 if isinstance(entry,dict) and entry.get('kind')==kind]
+    if stage==0:
+        from .scene_execution_dag import valid_frozen_graph
+        initial = intents[0].get('intent', {})
+        graph = initial.get('execution_graph')
+        if (initial.get('initial_source')!=s['source'] or not isinstance(graph,dict)
+            or not valid_frozen_graph(graph,graph.get('kind'),s['routing'])
+            or any(type(group.get('fence')) is not int or group['fence']<=value['fence'] for group in groups)
+            or sum(h.kind=='run' and h.data.get('origin_ref')==run_id for h in history)!=1):
+            raise ValueError('Начальный снимок продолжения повреждён')
+        return True
+    if main_specialist_sequence(s['routing'], s['source']):
+        return _verify_main_specialist(value,revision,intents[0],groups,history,revisions)
     from .portable_early_second_resume import STAGES as EARLY_STAGES, verify as verify_early
     if stage in EARLY_STAGES:
         return verify_early(value,project_id,revisions,history,reports)
@@ -152,7 +241,7 @@ def verify(value,project_id,revisions,history,reports=None):
         if len(runs)!=1 or not isinstance(runs[0].get('steps'),list) or runs[0]['steps'][:stage]!=brief:
             raise ValueError('История запуска не совпадает с решением продолжения')
         return True
-    if pending_editor or pending_original:
+    if pending_first_editor or pending_editor or pending_original:
         if edited or intents[0].get('intent',{}).get('initial_source')!=s['source']:
             raise ValueError('Исходная сцена правки не подтверждена')
         preflights=[h.data.get('archived_scene_preflight') for h in history if h.kind=='scene_preflight'
@@ -161,7 +250,8 @@ def verify(value,project_id,revisions,history,reports=None):
         if sum(item.get('record')==s['steps'][0] for item in preflights)!=1:
             raise ValueError('Не найдена локальная проверка правки')
         prefix_checks=[(1,'extract_result'),(2,'review_result'),(3,'review_result'),
-                       (4,'quality_result'),(5,'quality_result'),(6,'edit_candidate')]
+                       (4,'quality_result'),(5,'quality_result')]
+        if not pending_first_editor: prefix_checks.append((6,'edit_candidate'))
         if pending_original: prefix_checks.append((7,'regression'))
         for index,kind in prefix_checks:
             matches=[group for group in groups if any(isinstance(entry,dict) and entry.get('kind')==kind
@@ -172,10 +262,11 @@ def verify(value,project_id,revisions,history,reports=None):
                 raise ValueError('Этап правки не связан с предыдущими результатами')
         # A later archive may also contain the continuation's own attempt.
         # It is historical and cannot make an earlier delivery retryable.
+        pending_role=s['routing']['sequence'][stage]
         for group in groups:
             starts=[entry for entry in group.get('entries',[]) if isinstance(entry,dict)
                     and entry.get('kind')=='start' and isinstance(entry.get('data'),dict)
-                    and entry['data'].get('role')==('regression_original' if pending_original else 'regression_previous')]
+                   and entry['data'].get('role')==pending_role]
             if starts and (type(group.get('fence')) is not int or group['fence']<=value['fence']):
                 raise ValueError('Сравнение правки начиналось до решения')
         runs=[h.data for h in history if h.kind=='run' and h.data.get('origin_ref')==run_id]

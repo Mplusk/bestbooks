@@ -18,9 +18,8 @@ def valid(db,run,stage,fence,*,require_current,specialist_core=False):
             or run.routing.get('provisional_base') or type(stage) is not int or not 1<=stage<=6
             or type(fence) is not int): return False
         if specialist_core:
-            sequence=run.routing.get('sequence')
-            if (stage!=4 or not isinstance(sequence,list) or sequence[:4]!=list(SEQUENCE[:4])
-                or not run.routing.get('specialists') or len(run.steps)<4): return False
+            from .scene_specialist_provenance import specialist_sequence
+            if stage>4 or not specialist_sequence(run.routing) or len(run.steps)<stage: return False
         elif (run.routing.get('specialists') or run.routing.get('sequence')!=list(SEQUENCE)
               or len(run.steps) not in {stage,stage+1}): return False
         revision=db.get(literature.Revision,run.source.get('scene_revision_id'))

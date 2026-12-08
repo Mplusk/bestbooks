@@ -181,6 +181,46 @@ def test_campaign_explicit_modes_require_safe_scope_and_idempotency(client):
     assert legacy.status_code == 202 and legacy.json()['workflow_mode'] is None
 
 
+def test_batch_campaign_checks_frozen_prerequisites_before_creation(client,monkeypatch):
+    from bookfactory import batch_disclosure, scene_branch_contract
+    p=client.post('/api/v1/projects',json={'title':'Мир'}).json()
+    base='/api/v1/projects/'+p['id']
+    book=client.post(base+'/books',json={'title':'Книга'}).json()
+    scene=client.post(base+'/books/'+book['id']+'/scenes',json={'title':'Сцена','text':''}).json()
+    chapter=client.post(base+'/books/'+book['id']+'/chapters',json={'title':'Глава'}).json()
+    assert client.post(base+'/chapters/'+chapter['id']+'/scenes',json={'scene_id':scene['id']}).status_code==201
+    branch=client.post(base+'/branches',json={'title':'Рабочая'}).json()
+    with client.factory.begin() as db:
+        db.add(semantic.SceneScope(scene_id=scene['id'],project_id=p['id'],at=0,reading_order=0,layer='reality'))
+    body={'project_id':p['id'],'chapter_id':chapter['id'],'branch_id':branch['id'],
+          'scene_ids':[scene['id']],'kind':'write','workflow_mode':'batch_draft'}
+    headers={'Idempotency-Key':'batch-prerequisites'}
+    monkeypatch.setattr(scene_branch_contract,'ENABLED',True)
+    monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',False)
+    monkeypatch.setattr(batch_disclosure,'CONTEXT_TRANSFER_AVAILABLE',False)
+    rejected=client.post('/api/v1/campaigns',json=body,headers=headers)
+    assert rejected.status_code==409 and 'автоматический профиль' in rejected.text
+    with client.factory.begin() as db:
+        assert db.query(campaigns.Campaign).count()==0 and db.query(jobs.Run).count()==0
+        db.add(settings.ConfigRevision(name='policies',payload={'mode':'autopilot'}))
+    rejected=client.post('/api/v1/campaigns',json=body,headers=headers)
+    assert rejected.status_code==409 and 'передача контекста' in rejected.text
+    with client.factory() as db:
+        assert db.query(campaigns.Campaign).count()==0 and db.query(jobs.Run).count()==0
+    monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',True)
+    monkeypatch.setattr(batch_disclosure,'CONTEXT_TRANSFER_AVAILABLE',True)
+    created=client.post('/api/v1/campaigns',json=body,headers=headers)
+    assert created.status_code==202,created.text
+    assert created.json()['batch_context_required'] is True
+    monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',False)
+    monkeypatch.setattr(batch_disclosure,'CONTEXT_TRANSFER_AVAILABLE',False)
+    assert client.post('/api/v1/campaigns',json=body,headers=headers).json()['id']==created.json()['id']
+    monkeypatch.setattr(scene_branch_contract,'ENABLED',False)
+    legacy=client.post('/api/v1/campaigns',json=body,headers={'Idempotency-Key':'legacy-batch'})
+    assert legacy.status_code==202,legacy.text
+    assert legacy.json()['batch_context_required'] is False
+
+
 @pytest.mark.parametrize('mode,qualified,expected,advances', [
     ('guided', True, 'paused_review', False),
     ('semi_auto', False, 'paused_review', False),

@@ -751,6 +751,15 @@ def create_campaign(
     limits = config["limits"]["values"]
     if len(body.scene_ids) > limits["max_scenes"]:
         raise HTTPException(422, "Превышено настроенное ограничение сцен")
+    if body.workflow_mode == "batch_draft":
+        # These are the same frozen prerequisites enforced by the dispatcher.
+        # Reject an impossible campaign before returning 202, rather than
+        # creating a job that is guaranteed to stop on its first tick.
+        if policy.get("mode") != "autopilot":
+            raise HTTPException(409, "Для пакетного черновика включите автоматический профиль и подтвердите квалификацию моделей")
+        if (config.get("scene_pipeline_policy") == "guarded_branch"
+            and not config.get("batch_context_required")):
+            raise HTTPException(409, "Защищённая передача контекста пакета отключена; запуск невозможен")
     if policy["mode"] == "manual" and len(body.scene_ids) > 1:
         raise HTTPException(409, "Ручной режим разрешает только одну сцену в кампании")
     # Campaigns do not span chapters: requiring an audit at every chapter end is

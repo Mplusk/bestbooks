@@ -3,3 +3,5 @@
 .task-stage-graph > ol { display: grid; gap: .5rem; padding-left: 1.6rem; }
 .task-stage-graph > ol > li { padding: .6rem .75rem; background: var(--canvas); border: 1px solid var(--line); border-radius: .4rem; overflow-wrap: anywhere; }
 .task-stage-graph > ol > li p { margin: .35rem 0 0; }
+.task-stage-graph > ol > li[aria-current="step"] { border-color: var(--accent); }
+.task-stage-graph .stage-checkpoint { margin-top: .45rem; }

@@ -155,14 +155,17 @@ def snapshot(db):
     )
     from .planning import SeriesOutline
     from .extraction_basis import METHOD as BASIS_METHOD
-    from .fact_span_coverage import INSTRUCTION, MAX_SPANS, MAX_SPAN_CHARS, METHOD, TARGET_SPAN_CHARS
+    from .extraction_guidance import OUTPUT_GUIDANCE
+    from .fact_span_coverage import (
+        INSTRUCTION, MAX_SPANS, MAX_SPAN_CHARS, METHOD, REVIEW_ROUTING_GUIDANCE, TARGET_SPAN_CHARS,
+    )
     from .fact_state_review import INSTRUCTION as STATE_INSTRUCTION, METHOD as STATE_METHOD
 
     frozen_prompts = {
         **prompts(db),
-        "base_version": 1,
+        "base_version": 2,
         "base_instruction": EDITORIAL_INSTRUCTION,
-        "base_templates": dict(PROMPTS),
+        "base_templates": {**PROMPTS, "extractor": PROMPTS["extractor"] + OUTPUT_GUIDANCE},
     }
     # Preserve the exact configuration of pre-profile workspaces until an
     # author saves a profile. In-flight comparisons depend on this snapshot.
@@ -176,7 +179,7 @@ def snapshot(db):
         "policies": saved,
         "limits": limits(db),
         "prompts": frozen_prompts,
-        "fact_span_contract": {"method": METHOD, "instruction": INSTRUCTION,
+        "fact_span_contract": {"method": METHOD, "instruction": INSTRUCTION + REVIEW_ROUTING_GUIDANCE,
                                "max_spans": MAX_SPANS, "max_span_chars": MAX_SPAN_CHARS,
                                "target_span_chars": TARGET_SPAN_CHARS},
         "fact_state_contract": {"method": STATE_METHOD, "instruction": STATE_INSTRUCTION},

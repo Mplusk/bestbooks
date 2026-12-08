@@ -158,3 +158,50 @@ def test_reviewer_receives_frozen_contract_and_exact_spans_using_test_transport(
     with pytest.raises(ProviderError):
         jobs.call({"family": "responses", "model": "model"}, SimpleNamespace(provider="openai"),
                   "style_reviewer", {"text": TEXT}, "", [], cfg)
+
+
+@pytest.mark.parametrize("role", ["continuity_reviewer", "style_reviewer"])
+def test_new_span_guidance_keeps_omissions_separate_from_prose_targets(isolated_engine, monkeypatch, role):
+    from sqlalchemy.orm import Session
+
+    from bookfactory import lqe_edits, settings
+
+    finding = {
+        "category": "style", "severity": "major", "quote": "Лиса спрятала ключ.",
+        "message": "Отдельное замечание к прозе.", "suggestion": "Уточнить предложение.",
+    }
+    output = {"findings": [finding], "summary": "Тест", "extraction_span_assessments": rows()}
+    if role == "continuity_reviewer":
+        output.update(extraction_coverage={"status": "FAIL", "reason": "Несохранённый факт."},
+                      plan_compliance={"status": "PASS", "reason": "План выполнен.", "quote": FACTS[0]["quote"]})
+
+    class Transport:
+        def count_tokens(self, *_): return 10
+        def close(self): pass
+        def generate(self, model, family, instruction, payload, limit, schema, stream=False):
+            self.received = (instruction, payload, schema)
+            return Result(json.dumps(output, ensure_ascii=False), model, "fixture")
+
+    with Session(isolated_engine) as db:
+        cfg = {**settings.snapshot(db), "extraction_span_method": coverage.METHOD}
+    legacy = {**cfg, "fact_span_contract": {**cfg["fact_span_contract"], "instruction": coverage.INSTRUCTION}}
+    captured = []
+    for configuration in (legacy, cfg):
+        transport = Transport()
+        monkeypatch.setattr(jobs, "adapter", lambda _: transport)
+        step = jobs.call({"family": "responses", "model": "fixture", "input_limit": 10000},
+                         SimpleNamespace(provider="openai"), role, {"text": TEXT}, "", [], configuration)
+        assert step["transport"] == "test"
+        captured.append(transport.received)
+    old_instruction, old_payload, old_schema = captured[0]
+    instruction, payload, schema = captured[1]
+    assert coverage.REVIEW_ROUTING_GUIDANCE in instruction
+    assert instruction.replace(coverage.REVIEW_ROUTING_GUIDANCE, "") == old_instruction
+    assert payload == old_payload and schema == old_schema
+
+    selected = reviewed()
+    selected[role] = step
+    _, omissions, _ = coverage.assess(TEXT, FACTS, selected, coverage.manifest(TEXT))
+    assert len(omissions) == 2 and all(item["category"] == "EXTRACTION_OMISSION" for item in omissions)
+    run = SimpleNamespace(source={"scene_revision_id": "r"}, steps=[{**step, "revision_id": "r"}])
+    assert lqe_edits.targets(run) == [finding]

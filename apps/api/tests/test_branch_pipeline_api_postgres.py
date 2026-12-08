@@ -24,7 +24,7 @@ def db_has_queued_specialist_run(factory, project, scene):
 
 
 @pytest.mark.skipif(not os.getenv('BOOKFACTORY_TEST_POSTGRES'), reason='PostgreSQL required')
-@pytest.mark.parametrize('scenario', ['complete', 'extra', 'specialist_synthetic', 'advisory_synthetic', 'batch_advisory_synthetic', 'guided_advisory', 'semi_auto_advisory', 'specialist_invalid', 'batch_specialist_synthetic', 'cancel', 'guided', 'semi_auto', 'batch_draft', 'portable_synthetic', 'writer_resume', 'writer_resume_stale', 'writer_resume_unknown', 'guided_pause', 'semi_auto_pause', 'guided_unknown', 'semi_auto_unknown', 'inplace_1', 'inplace_2', 'inplace_3', 'inplace_4', 'inplace_5', 'inplace_6', 'inplace_stale', 'inplace_unknown', 'inplace_rotated', 'inplace_campaign', 'inplace_final', 'inplace_final_stale', 'inplace_final_unknown', 'inplace_final_rotated', 'inplace_final_disabled', 'inplace_final_tampered', 'inplace_final_rollback', 'inplace_final_full_profile', 'complete_full_profile'])
+@pytest.mark.parametrize('scenario', ['terminal_final_only', 'complete', 'extra', 'specialist_synthetic', 'advisory_synthetic', 'batch_advisory_synthetic', 'guided_advisory', 'semi_auto_advisory', 'specialist_invalid', 'batch_specialist_synthetic', 'cancel', 'guided', 'semi_auto', 'batch_draft', 'portable_synthetic', 'writer_resume', 'writer_resume_stale', 'writer_resume_unknown', 'guided_pause', 'semi_auto_pause', 'guided_unknown', 'semi_auto_unknown', 'inplace_1', 'inplace_2', 'inplace_3', 'inplace_4', 'inplace_5', 'inplace_6', 'inplace_stale', 'inplace_unknown', 'inplace_rotated', 'inplace_campaign', 'inplace_final', 'inplace_final_stale', 'inplace_final_unknown', 'inplace_final_rotated', 'inplace_final_disabled', 'inplace_final_tampered', 'inplace_final_rollback', 'inplace_final_full_profile', 'complete_full_profile'])
 def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, monkeypatch, tmp_path, scenario):
     client, factory, project, _, old_id, _ = trace_job
     install(factory, monkeypatch)
@@ -77,6 +77,9 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         roles = {'writer': 'glm-5.3', 'extractor': 'glm-5.3-flash',
                  'continuity_reviewer': 'deepseek-v4-pro', 'style_reviewer': 'glm-5.3',
                  'literary_critic': 'kimi-k3.1-pro'}
+        if scenario == 'terminal_final_only':
+            roles.pop('literary_critic')
+            roles.update(style_reviewer='extra-expert', final_reviewer='kimi-k3.1-pro')
         if scenario.startswith(('writer_resume', 'inplace_')):
             roles['style_reviewer'] = 'extra-expert'
         if scenario in ('extra', 'specialist_synthetic', 'advisory_synthetic', 'batch_advisory_synthetic', 'guided_advisory', 'semi_auto_advisory', 'specialist_invalid', 'batch_specialist_synthetic'):
@@ -161,11 +164,11 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
     with factory() as db:
         run = db.get(jobs.Run, response.json()['id'])
         assert run.routing['bindings']['quality']['model'] == ('deepseek-v4-pro' if scenario in ('advisory_synthetic', 'batch_advisory_synthetic', 'guided_advisory', 'semi_auto_advisory') else 'kimi-k3.1-pro')
-        assert run.routing['bindings']['literary_critic']['model'] == 'kimi-k3.1-pro'
+        assert run.routing['bindings']['final_reviewer' if scenario=='terminal_final_only' else 'literary_critic']['model'] == 'kimi-k3.1-pro'
         assert bool(run.routing.get('specialists')) == (scenario in ('specialist_synthetic', 'advisory_synthetic', 'batch_advisory_synthetic', 'guided_advisory', 'semi_auto_advisory', 'batch_specialist_synthetic'))
         assert scene_pipeline_intent.valid(db, run)
         intent = db.query(scene_pipeline_intent.ScenePipelineIntent).filter_by(run_id=run.id).one()
-        if not scenario.startswith(('writer_resume', 'inplace_')):
+        if not scenario.startswith(('writer_resume', 'inplace_')) and scenario!='terminal_final_only':
             assert intent.intent['self_style_candidate_method'] == 'style-self-candidate-v1'
             from bookfactory.batch_draft_guard import validate_routes
             if scenario not in ('specialist_synthetic','advisory_synthetic'): validate_routes(run, db=db)
@@ -285,6 +288,41 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             return Result(output, model, 'fixture')
         def close(self): pass
     monkeypatch.setattr(jobs, 'adapter', lambda _: Transport())
+    if scenario=='terminal_final_only':
+        # Real PostgreSQL dispatcher/worker and frozen routes, synthetic model
+        # outputs only: this is not a live provider qualification.
+        for index in range(6):
+            jobs.execute.run(run_id)
+            with factory() as db:
+                current=db.get(jobs.Run,run_id)
+                assert current.status=='queued' and current.stage==index+1,(index,current.status,current.error,calls)
+        with factory() as db:
+            current=db.get(jobs.Run,run_id)
+            quality=current.steps[-1]
+            assert quality['role']=='quality' and quality['reviewer_role']=='final_reviewer'
+            assert quality['model']==quality['actual_model']=='kimi-k3.1-pro' and quality['transport']=='test'
+            assert current.routing['bindings']['quality']==current.routing['bindings']['final_reviewer']
+            assert jobs.verified_terminal_quality_route(current.routing,quality)
+            assert not jobs.normalized_terminal_quality(current.routing,current.routing['bindings'],quality)
+        assert calls==['glm-5.3','glm-5.3-flash','deepseek-v4-pro','extra-expert','kimi-k3.1-pro']
+        jobs.execute.run(run_id)
+        with factory() as db:
+            current=db.get(jobs.Run,run_id)
+            assert current.status=='paused_review',(current.status,current.error,calls)
+            verifier=next(step for step in current.steps if step['role']=='quality_verifier')
+            assert verifier['transport']=='test' and verifier['actual_model']!=quality['actual_model']
+            assert current.steps[-1]['role']=='final_validate' and current.steps[-1]['status']=='INCONCLUSIVE'
+        archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+        assert archive.status_code==200,archive.text
+        from test_restore_original_ids import client_for,post_archive
+        restored,engine=client_for(tmp_path/'terminal-final-only.db')
+        try:
+            imported=post_archive(restored,archive.content)
+            assert imported.status_code==201,imported.text
+            assert restored.get(P+f'/projects/{project}/archive-export?include_evidence=true').status_code==200
+        finally:
+            restored.close();engine.dispose()
+        return
     if scenario.startswith('inplace_'):
         from bookfactory import scene_resume
         monkeypatch.setattr(scene_resume, 'ENABLED', True)

@@ -54,7 +54,7 @@ def enqueue_change(db, change):
             )
 
 
-def _routing_is_current(db, project_id, scene, run, source):
+def _routing_is_current(db, project_id, scene, run, source, *, allow_protected_review=False):
     """Check the frozen review's current configuration without sending requests."""
     import os
     from . import jobs, literature, providers, settings
@@ -74,10 +74,15 @@ def _routing_is_current(db, project_id, scene, run, source):
                 return False
         routing = run.routing
         if (run.kind != 'review' or run.instructions or not isinstance(routing, dict)
-            or routing.get('run_override') or routing.get('scene_pipeline')
+            or routing.get('run_override')
             or routing.get('software_version') != os.environ.get('APP_VERSION', 'development')
-            or routing.get('sequence') != jobs.PIPELINES['review']
             or routing.get('configuration') != settings.snapshot(db)):
+            return False
+        if routing.get('scene_pipeline'):
+            from .scene_resume import _v2_review_route
+            if not allow_protected_review or not _v2_review_route(routing):
+                return False
+        elif routing.get('sequence') != jobs.PIPELINES['review']:
             return False
         profile = providers.effective(db, project_id, scene.book_id)
         if any(routing.get(k) != profile.get(k) for k in ('version', 'preset', 'sources')):

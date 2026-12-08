@@ -116,6 +116,31 @@ def test_durable_prompt_version_and_schema_are_used_after_settings_change(
     assert record['output'] == {'facts': []}
 
 
+def test_new_extractor_guidance_keeps_legacy_wire_and_schema(isolated_engine, monkeypatch):
+    from bookfactory.extraction_guidance import OUTPUT_GUIDANCE
+
+    with Session(isolated_engine) as db:
+        configuration = settings.snapshot(db)
+    legacy = copy.deepcopy(configuration)
+    legacy["prompts"]["base_version"] = 1
+    legacy["prompts"]["base_templates"]["extractor"] = jobs.PROMPTS["extractor"]
+
+    captured = []
+    for snapshot in (legacy, configuration):
+        transport = Transport(20, '{"facts":[]}')
+        record = invoke("extractor", transport, snapshot, monkeypatch)
+        _, instruction, schema = transport.requests[0]
+        captured.append((instruction, schema, record["source_hash"]))
+        assert record["transport"] == "test"
+    old_instruction, old_schema, old_payload_hash = captured[0]
+    instruction, schema, payload_hash = captured[1]
+    assert instruction.replace(OUTPUT_GUIDANCE, "") == old_instruction
+    assert OUTPUT_GUIDANCE in instruction and OUTPUT_GUIDANCE not in old_instruction
+    assert schema == old_schema and payload_hash == old_payload_hash
+    quote = schema["$defs"]["Assertion"]["properties"]["quote"]
+    assert quote["type"] == "string"
+
+
 def test_model_counts_and_malformed_structured_output(monkeypatch):
     writer = Transport(8, "Написанная сцена")
     assert invoke("writer", writer, {}, monkeypatch, input_limit=100)["token_count"] == 8

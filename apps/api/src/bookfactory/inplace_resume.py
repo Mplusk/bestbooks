@@ -1,8 +1,9 @@
-"""Durable, in-place continuation of a narrowly verified writer pipeline."""
+"""Durable, in-place continuation of verified scene pipeline boundaries."""
 import copy
 import hashlib
 import json
 import os
+from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy import ForeignKey, Integer, JSON, String, UniqueConstraint, event, select
@@ -49,19 +50,82 @@ def snapshot(run,key_hash):
     return value
 
 
+def _unstarted_pipeline(db, run):
+    from . import jobs, providers, review_inplace_resume, scene_execution_dag
+    from . import scene_pipeline_preflight, scene_stage_evidence
+    from .campaigns import Campaign
+
+    if (run.kind not in {'write', 'review'} or run.retry_of is not None or run.fence != 0
+        or run.steps != [] or run.error is not None or not isinstance(run.routing, dict)
+        or not isinstance(run.source, dict) or run.routing.get('batch_draft') is not None
+        or run.routing.get('local_checkpoint_method') != 'scene-local-checkpoint-v1'
+        or not scene_stage_evidence.ENABLED or not review_inplace_resume.storage_installed(db)):
+        return False
+    intent = db.scalar(select(scene_pipeline_intent.ScenePipelineIntent).where(
+        scene_pipeline_intent.ScenePipelineIntent.run_id == run.id))
+    if (not intent or not scene_pipeline_intent.valid(db, run, intent)
+        or intent.intent['initial_source'] != run.source or intent.intent['initial_routing'] != run.routing
+        or not scene_execution_dag.valid_frozen_graph(intent.intent.get('execution_graph'), run.kind, run.routing)
+        or db.scalar(select(Campaign.id).where(Campaign.job_id == run.id).limit(1))
+        or db.scalar(select(scene_stage_evidence.SceneStageEvidence.id).where(
+            scene_stage_evidence.SceneStageEvidence.run_id == run.id).limit(1))
+        or db.scalar(select(scene_pipeline_preflight.SceneLocalCheckpoint.id).where(
+            scene_pipeline_preflight.SceneLocalCheckpoint.run_id == run.id).limit(1))):
+        return False
+    return (providers.try_lock_model_configuration(db) and _routing_current(db, run)
+            and jobs.current_run_source(db, run) == run.source)
+
+
+def _before_first_editor(db, run):
+    from . import jobs, lqe_edits, providers, scene_editor_resume, scene_initial_provenance
+    from . import scene_stage_evidence, scene_writer_provenance, specialist_source_guard
+
+    initial = list(scene_initial_provenance.SEQUENCE)
+    if (run.kind != 'write' or run.stage != len(initial) or run.source.get('branch_id') is not None
+        or run.routing.get('sequence') != [*initial, 'editor']
+        or run.routing.get('editor_regression_guard_method') != scene_editor_resume.GUARD_METHOD
+        or run.routing.get('provisional_base') is not None or run.error is not None
+        or len(run.steps) != run.stage or not scene_editor_resume.ENABLED or not scene_stage_evidence.ENABLED
+        or not scene_writer_provenance.ENABLED or not specialist_source_guard.installed(db)
+        or not scene_pipeline_intent.valid_stage_cursor(run, {'sequence': initial})
+        or not lqe_edits.targets(run) or lqe_edits.repair_limit_reason(run)):
+        return False
+    starts = db.scalars(select(scene_stage_evidence.SceneStageEvidence).where(
+        scene_stage_evidence.SceneStageEvidence.run_id == run.id,
+        scene_stage_evidence.SceneStageEvidence.kind == 'start')).all()
+    if any(not isinstance(row.data, dict) or type(row.data.get('stage_index')) is not int
+           or not 0 <= row.data['stage_index'] < run.stage for row in starts):
+        return False
+    prefix = SimpleNamespace(
+        **{key: getattr(run, key) for key in ('id', 'kind', 'project_id', 'scene_id', 'body_hash',
+                                              'status', 'error', 'source', 'steps')},
+        routing={**run.routing, 'sequence': initial},
+    )
+    return (providers.try_lock_model_configuration(db) and _routing_current(db, run)
+            and jobs.current_run_source(db, run) == run.source
+            and scene_initial_provenance.valid(db, prefix, run.stage, run.fence + 1, require_current=True))
+
+
 def current_evidence(db,run,*,reconstruct=True):
     """Rebuild route and verify completed nodes; never issues provider calls."""
     from . import jobs, providers, scene_pipeline_preflight, scene_review_provenance, scene_stage_evidence, scene_writer_provenance
     try:
         from .scene_resume import known_origin_history
         if not known_origin_history(run): return False
+        if type(run.stage) is int and run.stage == 0:
+            return _unstarted_pipeline(db, run)
         if isinstance(run.source,dict) and run.source.get('branch_id') is not None:
             from . import scene_branch_inplace_resume
             return scene_branch_inplace_resume.current_evidence(db,run,reconstruct=reconstruct)
         if run.kind=='review':
             from . import review_inplace_resume
             return review_inplace_resume.current_evidence(db,run)
+        from . import scene_specialist_provenance
+        if scene_specialist_provenance.specialist_sequence(run.routing):
+            return scene_specialist_provenance.current_evidence(db,run)
         sequence=run.routing.get('sequence') if isinstance(run.routing,dict) else None
+        if run.stage == 6 and isinstance(sequence, list) and sequence[6:] == ['editor']:
+            return _before_first_editor(db, run)
         if (isinstance(run.routing,dict) and run.routing.get('editor_regression_guard_method')=='editor-regression-source-fence-v1'
             and run.stage==8 and isinstance(sequence,list) and sequence[-1:] == ['regression_original']):
             from . import scene_editor_resume, specialist_source_guard
@@ -270,7 +334,7 @@ def resume_availability(run_id: str,db=Depends(get_db)):
         code,reason='disabled','Продолжение отключено настройкой сервера'
     elif run.status!='paused_user':
         code,reason='not_paused','Продолжить можно только приостановленное пользователем задание'
-    elif type(run.stage) is not int or run.stage<1:
+    elif type(run.stage) is not int or run.stage<0:
         code,reason='unsupported_stage','Для этого этапа безопасное продолжение пока недоступно'
     elif not current_evidence(db,run,reconstruct=False):
         code,reason='unverified','Не подтверждены этапы, версия сцены или текущие настройки моделей'
@@ -297,11 +361,20 @@ def resume_here(run_id: str,stage_index: int,idempotency_key: str=Header(min_len
     if (not scene_resume.ENABLED or run.status!='paused_user' or run.stage!=stage_index
         or not current_evidence(db,run)):
         raise HTTPException(409,'Этап или его зависимости не подтверждены')
-    try: value=snapshot(run,key_hash)
+    boundary=db.scalar(select(InplaceResumeDecision).where(
+        InplaceResumeDecision.run_id==run.id,InplaceResumeDecision.stage==run.stage,
+        InplaceResumeDecision.fence==run.fence))
+    try:
+        value=snapshot(run,boundary.key_hash if boundary else key_hash)
     except (ValueError,TypeError,KeyError,AttributeError,UnicodeEncodeError) as exc:
         raise HTTPException(409,'Нельзя безопасно сохранить решение о продолжении') from exc
-    db.add(InplaceResumeDecision(project_id=run.project_id,run_id=run.id,key_hash=key_hash,
-                                 stage=run.stage,fence=run.fence,snapshot=value,snapshot_hash=literature.manifest_hash(value)))
+    digest=literature.manifest_hash(value)
+    if boundary:
+        if boundary.project_id!=run.project_id or boundary.snapshot!=value or boundary.snapshot_hash!=digest:
+            raise HTTPException(409,'Ранее сохранённое решение о продолжении изменилось')
+    else:
+        db.add(InplaceResumeDecision(project_id=run.project_id,run_id=run.id,key_hash=key_hash,
+                                     stage=run.stage,fence=run.fence,snapshot=value,snapshot_hash=digest))
     run.inplace_resume_fence=run.fence
     run.status,run.error,run.lease,run.due='queued',None,0,0
     jobs.log(db,run); db.commit()

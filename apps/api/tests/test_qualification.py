@@ -66,10 +66,11 @@ def test_no_qualified_path_for_stale_profile_or_fallback(monkeypatch):
                 "model": "m",
                 "actual_model": "v",
                 "provider": "openai",
+                "transport": "provider",
                 "status": "succeeded",
             },
-            {"role": "extractor", "model": "m", "actual_model": "v", "provider": "openai", "status": "succeeded"},
-            *[{"role": role, "model": "r", "actual_model": "rv", "provider": "gemini", "status": "succeeded"} for role in ("continuity_reviewer", "style_reviewer")],
+            {"role": "extractor", "model": "m", "actual_model": "v", "provider": "openai", "transport": "provider", "status": "succeeded"},
+            *[{"role": role, "model": "r", "actual_model": "rv", "provider": "gemini", "transport": "provider", "status": "succeeded"} for role in ("continuity_reviewer", "style_reviewer")],
             {"role": "final_validate", "status": "PASS"},
         ],
     )

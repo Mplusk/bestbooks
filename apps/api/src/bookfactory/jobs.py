@@ -217,13 +217,17 @@ def verified_terminal_quality_route(routing, record):
     The caller must separately authenticate the immutable intent and receipt.
     """
     try:
+        from . import scene_branch_contract
         bindings = routing['bindings']
-        critic = bindings['literary_critic']
+        terminal = specialists.terminal(bindings)
+        if terminal not in {'literary_critic', 'final_reviewer'}:
+            return False
+        critic = bindings[terminal]
         actual = record.get('actual_model')
         resolved = critic.get('resolved_model')
         name = lambda value: value.strip().casefold().removeprefix('models/') if isinstance(value, str) else ''
-        return bool(routing.get('scene_branch_pipeline') and not specialists.passes(bindings)
-            and specialists.terminal(bindings) == 'literary_critic' and bindings.get('quality') == critic
+        return bool(routing.get('scene_branch_pipeline') == scene_branch_contract.METHOD and not specialists.passes(bindings)
+            and bindings.get('quality') == critic
             and isinstance(critic, dict) and critic.get('provider') == record.get('provider')
             and critic.get('model') == record.get('model') and name(actual) and name(actual) == name(resolved)
             and all(isinstance(bindings.get(role), dict) and not quality_identity_overlap(bindings[role], {'model': actual})
@@ -235,9 +239,12 @@ def verified_terminal_quality_route(routing, record):
 def normalized_terminal_quality(routing, profile_bindings, record):
     """Recognize only the frozen, provider-backed branch terminal without passes."""
     try:
+        terminal = specialists.terminal(profile_bindings)
         return bool(isinstance(profile_bindings, dict) and not specialists.passes(profile_bindings)
-            and specialists.terminal(profile_bindings) == 'literary_critic'
-            and routing.get('specialists') is None and record.get('reviewer_role') == 'literary_critic'
+            and terminal in {'literary_critic', 'final_reviewer'} and specialists.terminal(routing['bindings']) == terminal
+            and routing.get('specialists') is None
+            and (record.get('reviewer_role') == terminal
+                 or terminal == 'final_reviewer' and record.get('reviewer_role') is None)
             and record.get('transport') == 'provider' and verified_terminal_quality_route(routing, record))
     except (ValueError, KeyError, TypeError, AttributeError):
         return False
@@ -3172,10 +3179,8 @@ def execute(id):
             if (r.stage==18 and isinstance(r.routing,dict)
                 and r.routing.get('sequence')==scene_edit_resume.NEXT_SEQUENCE):
                 validated_preflight_decision=decision
-            # A local stage may yield on a busy source without creating its
-            # checkpoint. Retain the decision for the next worker in that case.
-            if validated_preflight_decision is None:
-                r.inplace_resume_fence=None
+            # The decision remains in force until the next stage is claimed.
+            # Slot contention can requeue the run before the role is entered.
         if isinstance(r.routing,dict) and 'batch_draft' in r.routing:
             from .batch_draft_guard import validate_completed_stages
             try: validate_completed_stages(r)
@@ -3264,6 +3269,8 @@ def execute(id):
                 and r.kind=='write' and r.routing.get('sequence')==scene_branch_inplace_resume.SEQUENCE
                 and type(r.stage) is int and r.stage==len(r.routing['sequence'])):
                 branch_final_stage.run_local(db,r)
+                if r.status != 'queued':
+                    r.inplace_resume_fence=None
                 return
             if (isinstance(r.routing,dict) and r.routing.get('review_defer_final_method')==review_final_stage.METHOD
                 and r.kind=='review' and isinstance(r.routing.get('sequence'),list)
@@ -3275,6 +3282,8 @@ def execute(id):
                     log(db,r)
                     return
                 review_final_stage.run_local(db,r)
+                if r.status != 'queued':
+                    r.inplace_resume_fence=None
                 return
             if (not scene_pipeline_intent.valid(db,r,pipeline_intent)
                 or not scene_pipeline_intent.valid_stage_cursor(r,pipeline_intent.intent.get('initial_routing'))
@@ -3512,12 +3521,10 @@ def execute(id):
         if r.routing.get('scene_pipeline') == 'local-preflight-v1':
             from .scene_pipeline_preflight import ROLE, extraction_allowed, run_local
             if role == ROLE:
-                if validated_preflight_decision is not None:
-                    run_local(db,r,resume_decision=validated_preflight_decision)
-                    if r.stage != 18:
-                        r.inplace_resume_fence=None
-                else:
-                    run_local(db,r)
+                previous_stage=r.stage
+                run_local(db,r,resume_decision=validated_preflight_decision)
+                if r.stage != previous_stage or r.status != 'queued':
+                    r.inplace_resume_fence=None
                 return
             if role == 'extractor':
                 graph = pipeline_intent.intent.get('execution_graph') if pipeline_intent else None
@@ -3818,6 +3825,7 @@ def execute(id):
                 log(db, r)
                 return
         r.status, r.fence, r.lease = "running", r.fence + 1, now() + 90
+        r.inplace_resume_fence=None
         fence = r.fence
         r.preview = None
         if (scene_stage_evidence.ENABLED and role in scene_stage_evidence.ROLES
@@ -4499,12 +4507,12 @@ def execute(id):
                                         if not branch_observations.valid(r.routing):
                                             record["output"] = specialists.combine(text, record["output"], prior, policy)
                                     elif (r.routing.get('scene_branch_pipeline') and not specialists.passes(r.routing['bindings'])
-                                          and specialists.terminal(r.routing['bindings']) == 'literary_critic'):
+                                          and specialists.terminal(r.routing['bindings']) in {'literary_critic','final_reviewer'}):
                                         # A terminal-only route has no specialist passes, but its
                                         # quality result still belongs to the explicitly assigned critic.
                                         if not verified_terminal_quality_route(r.routing, record):
                                             raise HTTPException(409, 'CHECKPOINT_INTEGRITY')
-                                        record['reviewer_role'] = 'literary_critic'
+                                        record['reviewer_role'] = specialists.terminal(r.routing['bindings'])
                                     record["quality"] = lqe_quality.assess(text, record["output"], policy)
                                     resumed_writer=(resume_row is not None and isinstance(resume_row.intent,dict)
                                                     and resume_row.intent.get('version')=='writer-resume-v1')

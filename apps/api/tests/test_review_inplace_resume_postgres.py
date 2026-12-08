@@ -16,6 +16,55 @@ from test_private_workspace import P, site  # noqa:F401
 from test_scene_resume import v2_real_migrations  # noqa:F401
 
 
+def test_review_paused_before_initial_preflight(trace_job, monkeypatch, v2_real_migrations):
+    if not os.getenv('BOOKFACTORY_TEST_POSTGRES'):
+        pytest.skip('Требуется PostgreSQL')
+    from bookfactory import inplace_resume
+    from test_scene_pipeline_preflight import start_local
+
+    client, factory, project, _, old_id, _ = trace_job
+    monkeypatch.setattr(scene_resume, 'ENABLED', True)
+    monkeypatch.setattr(scene_stage_evidence, 'ENABLED', True)
+    with factory.begin() as db:
+        db.execute(sa.text("CREATE FUNCTION protect_inplace_resume() RETURNS trigger AS $$ "
+                           "BEGIN RAISE EXCEPTION 'Inplace resume decision is immutable'; END; $$ LANGUAGE plpgsql"))
+        db.execute(sa.text('CREATE TRIGGER inplace_resume_immutable BEFORE UPDATE OR DELETE '
+                           'ON scene_inplace_resume_decisions FOR EACH ROW EXECUTE FUNCTION protect_inplace_resume()'))
+    monkeypatch.setattr(jobs, 'adapter', lambda *_: pytest.fail('Initial preflight must not call a model'))
+    run_id, _ = start_local(client, factory, old_id, project)
+    url = P + f'/jobs/{run_id}'
+    assert client.post(url+'/pause').status_code==200
+    preview=client.get(url+'/resume-here').json()
+    assert preview['available'] and preview['stage_index']==0,preview
+    for key in ('initial-boundary', 'same-boundary-after-pause'):
+        resumed=client.post(url+'/resume-here/0', headers={'Idempotency-Key': key})
+        assert resumed.status_code==202 and resumed.json()['id']==run_id,resumed.text
+        if key=='initial-boundary':
+            assert client.post(url+'/pause').status_code==200
+    with factory.begin() as db:
+        db.get(jobs.Run,old_id).status='running'
+    jobs.execute.run(run_id)
+    with factory.begin() as db:
+        queued=db.get(jobs.Run,run_id)
+        assert queued.status=='queued' and queued.stage==0 and queued.inplace_resume_fence==0
+        db.get(jobs.Run,old_id).status='queued'
+    jobs.execute.run(run_id)
+    with factory() as db:
+        run=db.get(jobs.Run,run_id)
+        decisions=db.scalars(select(inplace_resume.InplaceResumeDecision).where(
+            inplace_resume.InplaceResumeDecision.run_id==run_id)).all()
+        assert len(decisions)==1 and decisions[0].stage==0 and decisions[0].snapshot['steps']==[]
+        assert run.stage==1 and run.inplace_resume_fence is None and run.steps[0]['role']=='scene_local_preflight'
+    archive=client.get(P+f'/projects/{project}/archive-export?include_evidence=true')
+    assert archive.status_code==200,archive.text[:600]
+    from bookfactory.archive_full import Archive, validate_archive
+    with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+        replay=Archive.model_validate_json(zipped.read('project.json'))
+    validate_archive(replay, allow_original_canon=True)
+    assert any(item.kind=='scene_inplace_resume'
+               and item.data['archived_scene_inplace_resume']['stage']==0 for item in replay.history)
+
+
 @pytest.mark.parametrize('case',['success','rotated','stale_source','late_fact','unknown','late_unknown',
                                  'prior_attempt','fact_changed','storage','late_storage'])
 def test_review_resume_after_extraction(trace_job,monkeypatch,v2_real_migrations,tmp_path,case):

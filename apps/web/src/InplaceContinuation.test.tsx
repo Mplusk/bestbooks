@@ -103,9 +103,9 @@ it.each([408, 429])('keeps the original request after an uncertain HTTP %s and a
   expect(calls.map(call => new Headers(call[1]?.headers).get('Idempotency-Key'))).toEqual([key, key, key]);
 });
 
-it('allows recovery with the saved key when the availability endpoint is down', async () => {
+it.each([0, 3])('allows recovery of stage %i with the saved key when availability is down', async (stage) => {
   const key = 'b01f45a5-d454-47e3-ab09-d8f84f23f10a';
-  sessionStorage.setItem('bookfactory.inplace-resume.v1:task/1', JSON.stringify({key, stage: 3}));
+  sessionStorage.setItem('bookfactory.inplace-resume.v1:task/1', JSON.stringify({key, stage}));
   const fetcher = vi.fn(async (_url: string, init?: RequestInit) => init?.method === 'POST' ? json(job)
     : json({detail: 'unavailable'}, 503));
   vi.stubGlobal('fetch', fetcher);
@@ -114,7 +114,7 @@ it('allows recovery with the saved key when the availability endpoint is down', 
   await screen.findByRole('alert');
   fireEvent.click(screen.getByRole('button', {name: 'Проверить отправку с прежним ключом'}));
   await waitFor(() => expect(onQueued).toHaveBeenCalledOnce());
-  expect(fetcher.mock.calls[1][0]).toBe('/api/v1/jobs/task%2F1/resume-here/3');
+  expect(fetcher.mock.calls[1][0]).toBe('/api/v1/jobs/task%2F1/resume-here/' + stage);
   expect(new Headers(fetcher.mock.calls[1][1]?.headers).get('Idempotency-Key')).toBe(key);
 });
 

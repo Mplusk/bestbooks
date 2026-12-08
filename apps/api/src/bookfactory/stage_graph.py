@@ -16,7 +16,10 @@ _IDENTIFIER = re.compile(r"^[a-zA-Z0-9._:/-]{1,120}$")
 _PROVIDERS = frozenset({"openai", "deepseek", "gigachat", "ollama", "gemini"})
 _ACTIVE = {"running", "pause_requested", "cancel_requested"}
 _PAUSED = {"paused_user", "paused_provider", "paused_stale", "paused_review"}
-_STEP_STATES = {"succeeded", "reused", "failed", "deferred", "provisional", "invalid_quote", "model_version_changed", "checkpoint_invalid"}
+_TERMINAL = {"succeeded", "failed", "cancelled"}
+_STEP_STATES = {"succeeded", "reused", "failed", "deferred", "provisional", "invalid_quote",
+                "model_version_changed", "checkpoint_invalid", "incomplete"}
+_REGRESSION_STATES = {"PENDING", "PASS", "REJECT", "REVIEW"}
 _PHASES = {
     'scene_local_preflight': 'deterministic',
     "writer": "draft", "extractor": "facts", "continuity_reviewer": "canon",
@@ -30,7 +33,7 @@ def _safe(value):
     return value if isinstance(value, str) and _IDENTIFIER.fullmatch(value) else None
 
 
-def describe(run):
+def describe(run, *, visible_history=None):
     """Describe stored execution order without verifying evidence or claiming quality."""
     if not isinstance(run.routing, dict):
         raise ValueError("Invalid routing snapshot")
@@ -49,7 +52,7 @@ def describe(run):
 
     indexed = [[] for _ in sequence]
     unindexed = 0
-    for step in run.steps:
+    for step in run.steps if visible_history is None else visible_history:
         if not isinstance(step, dict):
             unindexed += 1
             continue
@@ -85,24 +88,34 @@ def describe(run):
         else:
             state = "unknown"
 
-        result = None
+        result, checkpoint = None, None
         review_required = (state == 'paused' and run.status == 'paused_review' and last
                            and last.get('status') in {'succeeded', 'provisional'})
-        if (state == "recorded" or review_required) and last:
+        if valid and last and role in _ROLES:
             transport = last.get("transport") if last.get("transport") in {"provider", "test", "local"} else "unknown"
             provider = last.get("provider") if last.get("provider") in _PROVIDERS else None
-            result = {"source": "reused" if last["status"] == "reused" else "recorded",
-                      "origin_run_id": _safe(last.get("origin_run_id")) if last["status"] == "reused" else None,
-                      "transport": transport, "provider": provider,
-                      "actual_model": _safe(last.get("actual_model"))}
+            model = _safe(last.get("actual_model"))
+            comparison = last.get("regression")
+            outcome = comparison.get("status") if isinstance(comparison, dict) else None
+            checkpoint = {
+                "last_status": last["status"], "transport": transport, "provider": provider, "actual_model": model,
+                "revision_id": _safe(last.get("revision_id")),
+                "result_revision_id": _safe(last.get("result_revision_id")),
+                "quote_rejections": sum(record["status"] == "invalid_quote" for record in records),
+                "regression_status": outcome if _safe(outcome) in _REGRESSION_STATES else None,
+            }
+            if state == "recorded" or review_required:
+                result = {"source": "reused" if last["status"] == "reused" else "recorded",
+                          "origin_run_id": _safe(last.get("origin_run_id")) if last["status"] == "reused" else None,
+                          "transport": transport, "provider": provider, "actual_model": model}
         stages.append({"index": index, "role": role if role in _ROLES else None,
                        "sequence_predecessor": index - 1 if index else None,
-                       "state": state, "record_count": len(records), "result": result})
+                       "state": state, "record_count": len(records), "result": result, "checkpoint": checkpoint})
     # This is the observed sequential executor, not a declaration that all
     # potential branches were planned or that stored results are reusable.
     nodes = [{"id": f"stage:{s['index']}", "type": "stage", "index": s["index"],
               "phase": _PHASES.get(s["role"]), "state": s["state"],
-              "result_recorded": bool(indexed[s["index"]] and indexed[s["index"]][-1].get("output") is not None)}
+              "result_recorded": s["result"] is not None and indexed[s["index"]][-1].get("output") is not None}
              for s in stages]
     edges = [{"from": f"stage:{i-1}", "to": f"stage:{i}", "kind": "execution_order"}
              for i in range(1, len(stages))]
@@ -131,6 +144,36 @@ def describe(run):
             "limitations": ["Показан сохранённый порядок запуска, а не полный граф зависимостей.",
                             "Состояния и метаданные не подтверждают актуальность источников, качество результата или возможность возобновления.",
                             "Проверки, не привязанные к позиции этапа, в список не входят."]}
+
+
+def _editor_cycles(run):
+    """Describe recorded editor nodes and the two supported protected rounds."""
+    from .lqe_edits import repair_limit
+    from .scene_editor_resume import NEXT_METHOD
+
+    sequence = run.routing["sequence"]
+    starts = [index for index, role in enumerate(sequence) if role == "editor"]
+    limit = repair_limit(run)
+    second_in_plan = run.routing.get("editor_next_cycle_method") == NEXT_METHOD
+    cycles = []
+    for number in range(1, max(2, len(starts)) + 1):
+        editor_index = starts[number - 1] if number <= len(starts) else None
+        decision_index = None
+        if editor_index is not None:
+            state = "scheduled"
+            if editor_index and sequence[editor_index - 1] == "quality_verifier":
+                decision_index = editor_index - 1
+        elif number == 2 and not second_in_plan:
+            state = "outside_plan"
+        elif number > limit:
+            state = "budget_exhausted"
+        elif run.status in _TERMINAL:
+            state = "not_scheduled"
+        else:
+            state = "conditional"
+        cycles.append({"number": number, "state": state, "editor_index": editor_index,
+                       "decision_index": decision_index})
+    return cycles
 
 
 def include_style_confirmation(db, run, graph, style_index):
@@ -196,6 +239,8 @@ def include_frozen_plan(db, run, projection):
     graph['plan_version'] = plan['version']
     graph['edit_branch'] = plan['edit_branch']
     graph['future_branches_known'] = True
+    if plan['edit_branch'] is not None:
+        graph['edit_cycles'] = _editor_cycles(run)
     for node, planned in zip(graph['nodes'], plan['nodes'], strict=False):
         node['transition'] = planned['transition']
     projection['limitations'] = ['Текущая доступность продолжения проверяется при запуске выбранного этапа.']
@@ -229,7 +274,9 @@ def get_stage_graph(run_id: str, db: Session = Depends(get_db)):
     if not run:
         raise HTTPException(404, "Запуск не найден")
     try:
-        return include_frozen_plan(db, run, describe(run))
+        from .scene_quote_retry import visible_steps
+        history = visible_steps(db, run) if isinstance(run.steps, list) else None
+        return include_frozen_plan(db, run, describe(run, visible_history=history))
     except ValueError as exc:
         raise HTTPException(409, "Сохранённая последовательность запуска повреждена") from exc
 
