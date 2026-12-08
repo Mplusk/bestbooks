@@ -5,6 +5,7 @@ import secrets
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import JSON, ForeignKey, Integer, String, UniqueConstraint, event, inspect, select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import jobs, literature, semantic_pair_runner, settings
@@ -361,11 +362,22 @@ def execute(task_id):
     def current(_source):
         with SessionLocal.begin() as db: return valid(db) and _source==snapshot
     def prepare(plan):
-        with SessionLocal.begin() as db:
-            row=db.scalar(select(SemanticPairTask).where(SemanticPairTask.id==task_id).with_for_update(skip_locked=True))
-            if not row or not valid(db) or len(row.attempts)!=plan['index']: return False
-            row.attempts=[*row.attempts, {'state':'reserved','plan':plan,'delivery_fence':fence}]
-            return True
+        nonlocal preflight_error
+        preflight_error = 'Не удалось сохранить первую попытку сверки.'
+        for attempt in range(3):
+            try:
+                # The worker may race a heartbeat or dispatcher write. Retry
+                # only a rolled-back local row lock, before any provider I/O.
+                with SessionLocal.begin() as db:
+                    if db.get_bind().dialect.name=='postgresql':
+                        db.execute(text("SET LOCAL lock_timeout = '2s'"))
+                    row=db.scalar(select(SemanticPairTask).where(SemanticPairTask.id==task_id).with_for_update())
+                    if not row or not valid(db) or len(row.attempts)!=plan['index']: return False
+                    row.attempts=[*row.attempts, {'state':'reserved','plan':plan,'delivery_fence':fence}]
+                    return True
+            except DBAPIError as exc:
+                if attempt==2 or getattr(exc.orig,'sqlstate',None)!='55P03':
+                    raise
     def capture_wire(plan, wire):
         from .semantic_raw_receipt import verify_wire
         checksum=literature.manifest_hash(wire)
@@ -472,19 +484,24 @@ def execute(task_id):
                 verify_wire(wire.get('wire'),wire.get('wire_hash'),item['plan'])
             row.attempts=[*row.attempts[:-1],{'state':'completed',**item,'delivery_fence':fence,**raw,**wire}]
             return True
+    preflight_error = 'Не удалось прочитать проверяемые версии и контекст.'
     try:
         with SessionLocal() as db:
             _, old, new, _ = _source(db,project_id,scene_id,snapshot['before_revision_id'],snapshot['after_revision_id'],snapshot['branch_id'],_fact_reports(snapshot))
+            preflight_error = 'Не удалось подтвердить подключения и модели для сверки.'
             connections=[]
             for binding in (routes['continuity_reviewer'], routes['style_reviewer']):
                 c, model, family = get_binding(db,binding)
                 if (c.provider != binding['provider'] or c.generation != binding['credential_generation'] or family != binding['family']):
                     raise ValueError('route stale')
                 if getattr(c,'managed',None) is not False:
+                    preflight_error = 'Для сверки требуется подключение с ключом, сохранённым в настройках приложения.'
                     raise ValueError('managed environment credentials are not protected by the configuration barrier')
                 require_operation(c,model,family,'regression_reviewer',operation='structured')
                 connections.append((binding,c))
+        preflight_error = 'Не удалось запустить исполнителя сверки.'
         with jobs.heartbeat(task_id,fence,model=SemanticPairTask):
+            preflight_error = 'Не удалось подготовить запрос на сверку.'
             if 'fact_review_source' in snapshot:
                 result=semantic_pair_runner.run_fact_reviews(snapshot,connections,current=current,prepare=prepare,
                     capture=capture,capture_raw=capture_raw,capture_wire=capture_wire,finish=finish,config=config)
@@ -533,5 +550,8 @@ def execute(task_id):
                         row.error='Контекст с резервом ответа превышает лимит; вызов модели не выполнен'
                 else:
                     row.status='unknown_remote_outcome' if any(a.get('state')=='reserved' for a in row.attempts) else 'failed'
-                if not row.error: row.error='Проверка остановлена; автоматический повтор выключен'
+                if not row.error:
+                    row.error = (preflight_error + ' Запрос модели не отправлен.'
+                                 if row.status=='failed' and not row.attempts
+                                 else 'Проверка остановлена; автоматический повтор выключен')
                 row.lease=0

@@ -89,6 +89,8 @@ jobs:
           python3 scripts/tests/test_pipeline_profile_compose.py
       - name: Build application images
         run: docker compose --env-file .env.ci build api web
+      - name: Verify graceful scheduler stop with Docker init
+        run: python3 scripts/tests/test_scheduler_stop_docker.py
       - name: Run backend tests
         run: |
           set -euo pipefail
@@ -311,7 +313,7 @@ jobs:
   verify-production:
     needs: deploy
     runs-on: ubuntu-24.04
-    timeout-minutes: 28
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: Confirm the live revision, readiness and private access

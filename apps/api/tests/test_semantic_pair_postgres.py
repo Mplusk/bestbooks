@@ -130,6 +130,70 @@ def test_received_answer_waits_for_row_lock_without_repeating_provider(postgres,
     client.close()
 
 
+def test_first_reservation_retries_local_lock_without_relaxing_source_guard(postgres, monkeypatch):
+    from test_semantic_source_guard_postgres import install
+
+    guard = semantic_pair_tasks.fact_review_barrier_supported
+    install(postgres, monkeypatch)
+    client, path, scene, task = build(postgres, monkeypatch)
+    monkeypatch.setattr(semantic_pair_tasks, 'fact_review_barrier_supported', guard)
+    with postgres() as db:
+        assert guard(db)
+        engine = db.get_bind()
+    before_reservation, holder_ready, timed_out = Event(), Event(), Event()
+    run = semantic_pair_runner.run
+    calls = []
+
+    def observe_reservation(*args, prepare, **kwargs):
+        def reserve(plan):
+            if plan['index'] == 0:
+                before_reservation.set()
+                assert holder_ready.wait(10)
+            return prepare(plan)
+        return run(*args, prepare=reserve, **kwargs)
+
+    def observe_timeout(error):
+        if getattr(error.original_exception, 'sqlstate', None) == '55P03':
+            timed_out.set()
+
+    def synthetic(binding, _connection, role, source, _hint, _previous, configuration):
+        calls.append(binding['model'])
+        return {'role': role, 'status': 'succeeded', 'provider': binding['provider'],
+                'model': binding['model'], 'actual_model': binding['model'], 'transport': 'test',
+                'output': {}, **semantic_pair_runner._manifest(source, configuration)}
+
+    monkeypatch.setattr(semantic_pair_runner, 'run', observe_reservation)
+    monkeypatch.setattr(jobs, 'call', synthetic)
+    sa.event.listen(engine, 'handle_error', observe_timeout)
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            worker = pool.submit(semantic_pair_tasks.execute, task)
+            try:
+                assert before_reservation.wait(10)
+                with postgres() as holder:
+                    row = holder.scalar(select(semantic_pair_tasks.SemanticPairTask).where(
+                        semantic_pair_tasks.SemanticPairTask.id == task).with_for_update())
+                    assert row.status == 'running' and row.attempts == []
+                    with pytest.raises(sa.exc.DBAPIError, match='Semantic source guard active'):
+                        with holder.begin_nested():
+                            holder.execute(sa.text("UPDATE literature_scenes SET title='blocked' WHERE id=:id"),
+                                           {'id': scene['id']})
+                    holder_ready.set()
+                    assert timed_out.wait(10)
+                    assert not calls
+                worker.result(timeout=15)
+            finally:
+                holder_ready.set()
+        result = client.get(path + '/semantic-pair/' + task).json()
+        assert result['status'] == 'succeeded' and result['is_current']
+        assert [item['state'] for item in result['attempts']] == ['completed', 'completed']
+        assert all(item['record']['transport'] == 'test' for item in result['attempts'])
+        assert calls == ['one', 'two']
+    finally:
+        sa.event.remove(engine, 'handle_error', observe_timeout)
+        client.close()
+
+
 @pytest.mark.parametrize('edit_during_call',[False,True])
 def test_fact_review_duplicate_worker_does_not_repeat_delivery(postgres,monkeypatch,edit_during_call):
     """PG fencing with synthetic responses; this does not verify a provider."""

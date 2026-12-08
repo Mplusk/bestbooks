@@ -13,6 +13,12 @@ test -r "$env_file"
 command -v docker >/dev/null
 command -v age >/dev/null
 command -v age-keygen >/dev/null
+# Check CLI support before entering maintenance, not after stopping services.
+docker_stop_help="$(docker stop --help)"
+if [[ "$docker_stop_help" != *--signal* ]]; then
+  echo 'Docker stop does not support --signal; graceful scheduler shutdown is unavailable.' >&2
+  exit 1
+fi
 mkdir -p "$state" "$backups"
 chmod 0755 "$state"
 chmod 0700 "$backups"
@@ -43,17 +49,40 @@ phase stop
 # The public gateway continues serving only maintenance responses while writers stop.
 # Expose a fixed phase name, never logs, configuration, or manuscript data.
 "${compose[@]}" up -d --no-deps web
-# Stop every application writer before copying database and blobs. No task is
-# intentionally hard-killed: deployments abort if a graceful stop fails.
-"${compose[@]}" stop -t 180 scheduler api
+# SIGINT raises KeyboardInterrupt in the Python dispatcher. Its executor waits
+# for already submitted work before exiting; unlike SIGTERM this preserves an
+# active qualification case when it completes within the bounded timeout.
+# Stop exactly the running scheduler containers of this Compose project.
+scheduler_ids="$("${compose[@]}" ps -q scheduler)"
+if [[ -n "$scheduler_ids" ]]; then
+  schedulers=()
+  while IFS= read -r container; do
+    [[ "$container" =~ ^[a-f0-9]{12,64}$ ]] || { echo 'Invalid scheduler container ID.' >&2; exit 1; }
+    schedulers+=("$container")
+  done <<< "$scheduler_ids"
+  docker stop --signal SIGINT --time 2100 "${schedulers[@]}"
+fi
+# Do not stop other services or begin a backup after a forced scheduler stop.
+check_stopped() {
+  local service="$1" ids container running exit_code oom inspect_state
+  ids="$("${compose[@]}" ps -aq "$service")"
+  while IFS= read -r container; do
+    [[ -z "$container" ]] && continue
+    [[ "$container" =~ ^[a-f0-9]{12,64}$ ]] || { echo "Invalid $service container ID." >&2; return 1; }
+    inspect_state="$(docker inspect -f '{{.State.Running}} {{.State.ExitCode}} {{.State.OOMKilled}}' "$container")" || return 1
+    read -r running exit_code oom <<< "$inspect_state"
+    if [[ "$running" != false || ! "$exit_code" =~ ^[0-9]+$ || "$exit_code" == 137 || "$oom" != false ]]; then
+      echo "Forced or unconfirmed stop detected for $service; leave maintenance enabled and reconcile jobs." >&2
+      return 1
+    fi
+  done <<< "$ids"
+}
+check_stopped scheduler
+# Stop every remaining application writer before copying database and blobs.
+"${compose[@]}" stop -t 180 api
 "${compose[@]}" stop -t 1800 worker
-for service in scheduler api worker; do
-  container="$("${compose[@]}" ps -aq "$service")"
-  if [[ -n "$container" ]] && [[ "$(docker inspect -f '{{.State.ExitCode}}' "$container")" == 137 ]]; then
-    echo "Forced stop detected for $service; leave maintenance enabled and reconcile jobs." >&2
-    exit 1
-  fi
-done
+check_stopped api
+check_stopped worker
 trap 'echo "Release failed; maintenance remains active. Inspect logs and restore plan." >&2' ERR
 phase backup
 identity="$deployment_root/shared/backup-age.key"

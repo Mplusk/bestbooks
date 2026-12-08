@@ -54,6 +54,22 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         assert client.post(path + '/' + document + '/approve').status_code == 200
     assert client.put(P + f'/projects/{project}/scenes/{scene}/scope',
                       json={'plan_id': document, 'at': 0, 'reading_order': 0}).status_code == 200
+    if scenario in ('guided', 'complete'):
+        entity = client.post(P + f'/projects/{project}/entities',
+                             json={'name': 'Кот', 'kind': 'character'})
+        assert entity.status_code == 201, entity.text
+        card_path = P + f'/projects/{project}/style/cards'
+        voice = client.post(card_path, json={'scope': 'voice', 'target_id': entity.json()['id'],
+            'title': 'Голос Кота', 'fields': {'speech': 'Короткие фразы'}, 'locks': ['speech']})
+        assert voice.status_code == 201, voice.text
+        voice_id = voice.json()['id']
+        assert client.post(f'{card_path}/{voice_id}/approve').status_code == 200
+        location = client.post(P + f'/projects/{project}/entities',
+                               json={'name': 'Окно', 'kind': 'place'})
+        assert location.status_code == 201, location.text
+        location_id = location.json()['id']
+        assert client.put(P + f'/projects/{project}/entities/{location_id}/aliases',
+                          json={'aliases': ['окна']}).status_code == 200
     with factory.begin() as db:
         from bookfactory.branches import Branch, BranchHead
         parent = db.query(Branch).filter_by(project_id=project, is_main=True).one()
@@ -629,6 +645,15 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                 guard = db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
                     specialist_source_guard.SpecialistSourceFence.run_id == run_id))
                 assert guard.status == 'completed'
+                transition = db.scalar(select(scene_stage_evidence.SceneStageEvidence).where(
+                    scene_stage_evidence.SceneStageEvidence.run_id == run_id,
+                    scene_stage_evidence.SceneStageEvidence.kind == 'transition'))
+                assert 'extractor_entity_hints' not in transition.data['before_source']
+                assert transition.data['after_source']['extractor_entity_hints'] == ['Кот', 'окна']
+                assert transition.data['after_source']['style_cards']['character_voices']['Кот'] == {
+                    'revision_id': voice_id, 'fields': {'speech': 'Короткие фразы'},
+                    'locks': ['speech'], 'samples': []}
+                assert scene_writer_provenance.valid_single_writer_transition(db, state)
         if position == 0 and scenario.endswith(('_pause', '_unknown')):
             assert calls == ['glm-5.3']
             pause = client.post(P + f'/campaigns/{campaign_id}/pause')
@@ -964,6 +989,33 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
         return  # The intentionally paused campaign has no completed warning archive yet.
     archive = client.get(P + f'/projects/{project}/archive-export?include_evidence=true')
     assert archive.status_code == 200, archive.text
+    if scenario == 'complete':
+        from bookfactory.archive_full import Archive, validate_archive
+        with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+            serialized = zipped.read('project.json')
+        for field, failure in (
+            ('extractor_entity_hints', 'Подсказки о сущностях'),
+            ('style', 'Контекст черновика'),
+            ('voice', 'Паспорт голоса не соответствует архивной ревизии'),
+        ):
+            altered = Archive.model_validate_json(serialized)
+            entry, = [entry for row in altered.history if row.kind == 'scene_stage_evidence'
+                      and row.data['archived_scene_stage_evidence']['run_id'] == run_id
+                      for entry in row.data['archived_scene_stage_evidence']['entries']
+                      if entry['kind'] == 'transition']
+            transition = entry['data']
+            after = transition['after_source']
+            assert transition['text_context_proof']['voice_cards'][0]['id'] == voice_id
+            if field == 'voice':
+                transition['text_context_proof']['voice_cards'][0]['fields']['speech'] = 'Другой голос'
+                after['style_cards']['character_voices']['Кот']['fields']['speech'] = 'Другой голос'
+            elif field == 'style':
+                after['style']['content'] = 'Другой стиль'
+            else:
+                after[field] = ['Сова']
+            entry['data_hash'] = literature.manifest_hash(transition)
+            with pytest.raises(ValueError, match=failure):
+                validate_archive(altered, allow_original_canon=True)
     from test_restore_original_ids import client_for, post_archive
     restored, engine = client_for(tmp_path / 'branch-api-archive.db')
     try:

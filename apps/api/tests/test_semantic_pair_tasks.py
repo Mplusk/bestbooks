@@ -77,6 +77,20 @@ def test_guarded_blind_comparison_refuses_managed_credentials(site,monkeypatch):
     taskmod.execute(task)
     result=client.get(path+'/semantic-pair/'+task).json()
     assert result['status']=='failed' and result['attempts']==[]
+    assert result['error']=='Для сверки требуется подключение с ключом, сохранённым в настройках приложения. Запрос модели не отправлен.'
+
+
+def test_pre_send_failure_does_not_expose_exception_details(site,monkeypatch):
+    client,_factory,path,body,_=ready(site,monkeypatch)
+    task=client.post(path+'/semantic-pair',headers={'Idempotency-Key':'pre-send'},json=body).json()['id']
+    def unreadable_binding(*_):
+        raise RuntimeError('private database details')
+    monkeypatch.setattr(taskmod,'get_binding',unreadable_binding)
+    monkeypatch.setattr(jobs,'call',lambda *_a,**_k:pytest.fail('Unverified route must not be sent'))
+    taskmod.execute(task)
+    result=client.get(path+'/semantic-pair/'+task).json()
+    assert result['status']=='failed' and result['is_current'] and result['attempts']==[]
+    assert result['error']=='Не удалось подтвердить подключения и модели для сверки. Запрос модели не отправлен.'
 
 
 def test_synthetic_two_calls_reserve_and_store_once(site,monkeypatch):

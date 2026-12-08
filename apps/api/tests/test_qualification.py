@@ -29,13 +29,20 @@ def test_gold_is_hidden_and_invalid_quotes_cannot_qualify(monkeypatch):
         },
         "settings": {},
     }
-    case = {"scene": "Свет погас.", "label": "inventory", "canon": "Есть фонарь.", "language": "ru"}
+    case = {"id": "hidden-example-123", "scene": "Свет погас.", "label": "hidden-category-123",
+            "evidence": ["hidden-evidence-123"], "canon": "Есть фонарь.", "language": "ru"}
 
     def provider(binding, c, role, source, instructions, previous, configuration):
         assert "label" not in source and "evidence" not in source
+        assert "hidden-" not in f"{source} {instructions}"
         if role == "extractor":
+            assert "inventory" not in instructions
             output = {"facts": []}
         else:
+            assert "inventory — наличие, владение, число отдельных предметов" in instructions
+            assert "целостность предмета" in instructions
+            assert "state — состояние и возможности персонажа" in instructions
+            assert "resource — доступный объём расходуемого запаса" in instructions
             output = {
                 "findings": [
                     {"severity": "major", "category": "inventory", "quote": "несуществующая цитата"}
@@ -254,29 +261,63 @@ def test_configuration_rotation_stops_qualification_without_losing_receipts(
             assert row.results == []
 
 
-def test_failing_model_retains_earlier_synthetic_receipts(evaluation, monkeypatch):
+@pytest.mark.parametrize(("transport_error", "expected"), (
+    ("read_timeout", "read_timeout"),
+    ("private transport description", None),
+))
+def test_failing_model_retains_earlier_synthetic_receipts(evaluation, monkeypatch, transport_error, expected):
     from bookfactory.adapters import ProviderError
 
     factory, qualification_id, _, _, _ = evaluation
+    current_time = q.now()
+    monkeypatch.setattr(q, "now", lambda: current_time)
+    calls = []
 
     def provider(target, connection, role, source, *_):
+        calls.append(role)
+        with factory() as db:
+            row = db.get(q.Qualification, qualification_id)
+            assert row.status == "running" and row.due == current_time + 2100
         if role == "continuity_reviewer":
             exc = ProviderError("unknown_remote_outcome")
             exc.bookfactory_result = {"transport": "test", "requested_output_limit": 9000,
-                                      "provider_finish_reason": "length", "private": "provider payload"}
+                                      "provider_finish_reason": "length", "private": "provider payload",
+                                      "transport_error": transport_error}
             raise exc
         return _model_result(target, role, source)
 
     monkeypatch.setattr(jobs, "call", provider)
     q.evaluate_one(qualification_id)
+    q.evaluate_one(qualification_id)
+    assert calls == ["extractor", "continuity_reviewer"]
     with factory() as db:
         row = db.get(q.Qualification, qualification_id)
-        assert row.status == "unavailable"
+        assert row.status == "unavailable" and row.metrics["reason"] == "unknown_remote_outcome"
         first, failed = row.results[0]["calls"]
         assert first["role"] == "extractor" and first["transport"] == "test"
         assert failed["role"] == "continuity_reviewer" and failed["transport"] == "test"
         assert failed["requested_output_limit"] == 9000 and failed["provider_finish_reason"] == "length"
-        assert "provider payload" not in str(q.summary(row, full=True))
+        assert failed.get("transport_error") == expected
+        summary = str(q.summary(row, full=True))
+        assert "provider payload" not in summary and "private transport description" not in summary
+
+
+def test_case_cannot_qualify_when_its_final_response_outlives_the_lease(evaluation, monkeypatch):
+    factory, qualification_id, _, _, _ = evaluation
+    clock = [q.now()]
+    monkeypatch.setattr(q, "now", lambda: clock[0])
+
+    def synthetic_response(target, connection, role, source, *_):
+        if role == "style_reviewer":
+            clock[0] += 2101
+        return _model_result(target, role, source)
+
+    monkeypatch.setattr(jobs, "call", synthetic_response)
+    q.evaluate_one(qualification_id)
+    with factory() as db:
+        row = db.get(q.Qualification, qualification_id)
+        assert row.status == "unavailable" and row.metrics["reason"] == "unknown_remote_outcome"
+        assert row.results[0]["result"] == "inconclusive" and len(row.results[0]["calls"]) == 3
 
 
 @pytest.mark.parametrize(("transport", "model_suffix", "expected"), (

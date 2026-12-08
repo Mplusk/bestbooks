@@ -152,6 +152,7 @@ from .adapters import (
     OllamaAdapter,
     OpenAIAdapter,
     ProviderError,
+    TRANSPORT_ERROR_KINDS,
     normalize_error,
 )
 from .db import Base, SessionLocal, get_db
@@ -3098,6 +3099,9 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
             if isinstance(api, OllamaAdapter) and isinstance(exc, ProviderError) and str(exc) == "incomplete" and isinstance(prior, dict):
                 diagnostic = OllamaAdapter.incomplete_details(prior.get("provider_finish_reason"), prior.get("usage"))
             if normalize_error(exc) == 'unknown_remote_outcome':
+                transport_error = prior.get("transport_error") if isinstance(prior, dict) else None
+                if isinstance(api, OllamaAdapter) and isinstance(transport_error, str) and transport_error in TRANSPORT_ERROR_KINDS:
+                    diagnostic["transport_error"] = transport_error
                 # Only a bounded, actually supplied UUID may survive an
                 # ambiguous delivery. Do not copy arbitrary provider fields.
                 candidates = [prior.get('response_id') if isinstance(prior,dict) else None, response.get('response_id')]

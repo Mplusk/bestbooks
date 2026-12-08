@@ -22,6 +22,17 @@ class ProviderError(Exception):
     """Sanitized failure code suitable for persistence and UI."""
 
 
+_TRANSPORT_ERROR_TYPES = (
+    (httpx.ReadTimeout, "read_timeout"),
+    (httpx.ConnectTimeout, "connect_timeout"),
+    (httpx.ConnectError, "connect_error"),
+    (httpx.WriteTimeout, "write_timeout"),
+    (httpx.PoolTimeout, "pool_timeout"),
+    (httpx.ProtocolError, "protocol_error"),
+)
+TRANSPORT_ERROR_KINDS = frozenset({"transport_error", *(code for _, code in _TRANSPORT_ERROR_TYPES)})
+
+
 def _semantic_wire(self, adapter_kind, instruction, payload, schema, options):
     """Optional semantic-only hook, before delivery and without headers."""
     callback = getattr(self, 'on_semantic_wire', None)
@@ -366,6 +377,9 @@ class ChatCompletionsAdapter:
     def validate_identity(self, requested, actual):
         pass
 
+    def inference_options(self, limit, schema):
+        return {}
+
     def generate(self, model, family, instruction, payload, limit, schema=None, stream=False):
         if family != "chatCompletions":
             raise ProviderError("schema_unsupported")
@@ -377,9 +391,10 @@ class ChatCompletionsAdapter:
         _semantic_wire(self, 'chat_completions', instruction, payload, schema,
                        {key:value for key,value in body.items() if key != 'messages'})
         url = self.endpoint + "/chat/completions"
+        request = {"json": body, **self.inference_options(limit, schema)}
         if stream:
             chunks, usage, actual, ident, finish = [], {}, None, None, None
-            with self.client.stream("POST", url, json=body) as response:
+            with self.client.stream("POST", url, **request) as response:
                 self.check(response)
                 try:
                     for line in response.iter_lines():
@@ -409,7 +424,7 @@ class ChatCompletionsAdapter:
             text = "".join(chunks)
         else:
             result = request_hop(self, lambda: self.check(self.client.post(
-                url, json=body)), "chat_completions").json()
+                url, **request)), "chat_completions").json()
             choices = result.get("choices") or []
             if len(choices) != 1:
                 raise ProviderError("empty_result")
@@ -504,6 +519,23 @@ class OllamaAdapter(ChatCompletionsAdapter):
     # Opt-in only. A caller using this must also record the setting with the
     # request's frozen routing evidence. Unset retains the provider default.
     structured_glm_reasoning_effort = None
+
+    def inference_options(self, limit, schema):
+        if schema and limit >= 64000:
+            return {"timeout": httpx.Timeout(600, connect=15, write=30, pool=10)}
+        return super().inference_options(limit, schema)
+
+    def generate(self, model, family, instruction, payload, limit, schema=None, stream=False):
+        try:
+            return super().generate(model, family, instruction, payload, limit, schema, stream)
+        except (httpx.TransportError, ProviderError) as exc:
+            cause = exc.__cause__ if isinstance(exc, ProviderError) and str(exc) == "unknown_remote_outcome" else exc
+            if not isinstance(cause, httpx.TransportError):
+                raise
+            reason = next((code for kind, code in _TRANSPORT_ERROR_TYPES if isinstance(cause, kind)), "transport_error")
+            failure = ProviderError("unknown_remote_outcome")
+            failure.bookfactory_result = {"transport_error": reason}
+            raise failure from exc
 
     def incomplete(self, finish, actual, ident, usage):
         exc = ProviderError("incomplete")

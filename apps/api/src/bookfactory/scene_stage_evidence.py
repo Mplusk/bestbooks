@@ -1073,6 +1073,8 @@ def capture_writer_transition(db, run, fence, record, before_source, before_acce
 
     It is not a permission to reuse checks or advance to the next snapshot.
     """
+    from . import writer_text_context
+
     plan=_checked_row(db,run.id,fence,'plan')
     delivery=_checked_row(db,run.id,fence,'dispatch')
     response=_checked_row(db,run.id,fence,'receipt')
@@ -1106,14 +1108,18 @@ def capture_writer_transition(db, run, fence, record, before_source, before_acce
         or run.source.get('text')!=after.text or not scope_ok
         or plan.data.get('accepted_revision_id')!=before_accepted
         or not head or head.draft_revision_id!=after.id or head.accepted_revision_id!=before_accepted
-        or not verified_writer_fields(before_source,run.source,before,after,record)
-        or stable_writer_context(before_source)!=stable_writer_context(run.source)):
+        or not verified_writer_fields(before_source,run.source,before,after,record)):
         raise ValueError('Writer draft transition is not supported by its receipt')
     value={'method':method,'status':'unverified_candidate',
            'project_id':run.project_id,'scene_id':run.scene_id,'run_id':run.id,'fence':fence,
            'plan_id':plan.id,'plan_hash':plan.data_hash,'receipt_id':response.id,'receipt_hash':response.data_hash,
            'before_revision_id':before.id,'after_revision_id':after.id,'before_source':copy.deepcopy(before_source),
            'after_source':copy.deepcopy(run.source),'accepted_revision_id':before_accepted}
+    if stable_writer_context(before_source)!=stable_writer_context(run.source):
+        proof=writer_text_context.capture(db,before_source,run.source)
+        if not writer_text_context.verify(before_source,run.source,plan.data,proof):
+            raise ValueError('Writer draft context projection is not supported by frozen source')
+        value[writer_text_context.FIELD]=proof
     return _append(db,run.project_id,run.id,fence,'transition',value)
 
 

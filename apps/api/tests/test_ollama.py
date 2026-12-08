@@ -12,15 +12,16 @@ from sqlalchemy.orm import sessionmaker
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 
 from bookfactory import providers
-from bookfactory.adapters import OllamaAdapter, ProviderError
+from bookfactory.adapters import DeepSeekAdapter, OllamaAdapter, ProviderError
 from bookfactory.capabilities import generation_limits
 
 
-def adapter(handler):
-    api = OllamaAdapter("test-ollama-key")
+def adapter(handler, adapter_type=OllamaAdapter):
+    api = adapter_type("test-ollama-key")
+    timeout = api.client.timeout
     api.client.close()
     api.client = httpx.Client(
-        transport=httpx.MockTransport(handler), headers={"Authorization": "Bearer test-ollama-key"}
+        transport=httpx.MockTransport(handler), headers={"Authorization": "Bearer test-ollama-key"}, timeout=timeout
     )
     return api
 
@@ -176,6 +177,58 @@ def test_extractor_incomplete_diagnostics_survive_job_call_without_private_data(
                                  "completion_tokens_details": {"reasoning_tokens": 15000}}
     assert "private" not in repr(evidence) and "secret" not in repr(evidence)
     assert OllamaAdapter.incomplete_details("secret", {"completion_tokens": True}) == {"provider_finish_reason": "unknown"}
+
+
+@pytest.mark.parametrize("adapter_type,limit,structured,read_timeout", [
+    (OllamaAdapter, 128000, True, 600),
+    (OllamaAdapter, 64000, True, 600),
+    (OllamaAdapter, 32000, True, 300),
+    (OllamaAdapter, 128000, False, 300),
+    (DeepSeekAdapter, 128000, True, 300),
+])
+def test_long_structured_inference_raises_only_ollama_read_timeout(adapter_type, limit, structured, read_timeout):
+    def handle(request):
+        body = json.loads(request.content)
+        assert body["max_tokens"] == limit
+        assert request.extensions["timeout"] == {"connect": 15, "read": read_timeout, "write": 30, "pool": 10}
+        return httpx.Response(200, json={"model": body["model"],
+            "choices": [{"message": {"content": '{"ok":true}'}, "finish_reason": "stop"}]})
+
+    api = adapter(handle, adapter_type)
+    try:
+        assert api.generate("glm-5.3", "chatCompletions", "test", "fixture", limit,
+                            {"type": "object"} if structured else None).text == '{"ok":true}'
+    finally:
+        api.close()
+
+
+@pytest.mark.parametrize("exception,reason", [
+    (httpx.ReadTimeout, "read_timeout"),
+    (httpx.ConnectTimeout, "connect_timeout"),
+    (httpx.ConnectError, "connect_error"),
+    (httpx.RemoteProtocolError, "protocol_error"),
+])
+def test_ollama_unknown_transport_has_bounded_metadata_and_no_retry(monkeypatch, exception, reason):
+    from types import SimpleNamespace
+    from bookfactory import jobs
+
+    sent = []
+
+    def handle(request):
+        sent.append(request)
+        assert request.extensions["timeout"]["read"] == 600
+        raise exception("private transport diagnostics", request=request)
+
+    api = adapter(handle)
+    monkeypatch.setattr(jobs, "adapter", lambda _: api)
+    binding = {"provider": "ollama", "model": "glm-5.3", "family": "chatCompletions", "output_limit": 128000}
+    with pytest.raises(ProviderError, match="^unknown_remote_outcome$") as caught:
+        jobs.call(binding, SimpleNamespace(provider="ollama"), "style_reviewer", {"text": "Текст."}, "", [])
+    details = caught.value.bookfactory_result
+    assert details["transport_error"] == reason
+    assert details["requested_output_limit"] == 128000
+    assert "private" not in repr(details)
+    assert len(sent) == 1
 
 
 def test_frozen_flash_extractor_budget_and_effort_preserve_explicit_limits(monkeypatch):

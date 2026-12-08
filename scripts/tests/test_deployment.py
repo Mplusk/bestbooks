@@ -1,5 +1,6 @@
 import hashlib
 import importlib.util
+import re
 from io import BytesIO
 from pathlib import Path
 import unittest
@@ -30,6 +31,27 @@ class Check(unittest.TestCase):
         with patch.object(deployment, "urlopen", side_effect=[response("new"), response("new")]):
             with self.assertRaises(RuntimeError):
                 deployment.check("new")
+
+    def test_deadline_is_bounded_and_fast_path_stays_immediate(self):
+        with patch.object(deployment, 'urlopen') as request:
+            with self.assertRaises(SystemExit):
+                deployment.check('new', timeout=0)
+            request.assert_not_called()
+
+    def test_release_timeouts_allow_scheduler_and_worker_drain(self):
+        root = Path(__file__).resolve().parents[2]
+        release = (root / 'scripts/release.sh').read_text(encoding='utf-8')
+        unit = (root / 'deploy/bestbooks-pull.service').read_text(encoding='utf-8')
+        workflow = (root / '.github/workflows/ci.yml').read_text(encoding='utf-8')
+        scheduler = int(re.search(r'docker stop --signal SIGINT --time (\d+)', release).group(1))
+        worker = int(re.search(r'"\$\{compose\[@\]\}" stop -t (\d+) worker', release).group(1))
+        service = int(re.search(r'^TimeoutStartSec=(\d+)$', unit, re.MULTILINE).group(1))
+        job = int(re.search(r'  verify-production:.*?    timeout-minutes: (\d+)', workflow, re.DOTALL).group(1)) * 60
+        self.assertEqual(scheduler, 2100)
+        self.assertEqual(worker, 1800)
+        self.assertGreaterEqual(service, scheduler + 300)
+        self.assertGreaterEqual(deployment.VERIFY_TIMEOUT_SECONDS, scheduler + 300)
+        self.assertGreaterEqual(job, deployment.VERIFY_TIMEOUT_SECONDS + 120)
 
 
 if __name__ == "__main__":

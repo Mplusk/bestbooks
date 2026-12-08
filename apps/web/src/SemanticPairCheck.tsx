@@ -5,7 +5,7 @@ const object=(v:unknown):v is Record<string,unknown>=>!!v && typeof v==='object'
 const dimensions:Record<string,string>={meaning:'Смысл',plot_facts:'Сюжетные факты',author_style:'Авторский стиль',emotion:'Эмоции',characters:'Персонажи',causality:'Причинные связи',literary_devices:'Художественные приёмы',spelling:'Грамотность',contradictions:'Противоречия',audience:'Возраст читателя',author_intent:'Авторский замысел',significant_losses:'Значимые потери'};
 type Dimension={dimension:string; stronger:string; quote_a:string; quote_b:string; before_quote:string; after_quote:string; explanation:string};
 type Critic={provider:string; actual_model:string; dimensions:Dimension[]};
-type Task={id:string;status:string;is_current:boolean;critics:Critic[]};
+type Task={id:string;status:string;is_current:boolean;critics:Critic[];error:string|null};
 function unique(text:string,quote:unknown):quote is string {
   return typeof quote==='string' && !!quote.trim() && text.indexOf(quote)>=0 && text.indexOf(quote,text.indexOf(quote)+1)<0;
 }
@@ -47,7 +47,8 @@ function parse(v:unknown,scene:string,beforeId:string,afterId:string,beforeText:
     const names=critics.map(c=>c.actual_model.trim().toLowerCase().replace(/^models\//,''));
     if (names[0]===names[1]) return null;
   } else if (v.result!==null) return null;
-  return {id:v.id,status:v.status as string,is_current:v.is_current,critics};
+  const error=typeof v.error==='string' && v.error.length<=160 ? v.error : null;
+  return {id:v.id,status:v.status as string,is_current:v.is_current,critics,error};
 }
 
 export function SemanticPairCheck({projectId,sceneId,beforeId,afterId,beforeText,afterText,disabled}:{projectId:string;sceneId:string;beforeId:string;afterId:string;beforeText:string;afterText:string;disabled:boolean}) {
@@ -115,7 +116,7 @@ export function SemanticPairCheck({projectId,sceneId,beforeId,afterId,beforeText
       {!task.is_current ? <p>Контекст или версия изменились. Старый результат скрыт; обновите редактор.</p> : <>
         <p>{status[task.status]}</p>
         {task.status==='unknown_remote_outcome' && <p>Автоматический повтор отключён. Проверьте состояние у провайдера.</p>}
-        {task.status==='failed' && <p>Сверка остановлена. Автоматического повтора не будет.</p>}
+        {task.status==='failed' && <p>{task.error || 'Сверка остановлена. Автоматического повтора не будет.'}</p>}
         {task.critics.map(c=><details key={c.actual_model}><summary>{c.provider} · {c.actual_model}</summary>
           {c.dimensions.map(d=><div key={d.dimension}><strong>{dimensions[d.dimension]}</strong><p>{d.explanation}</p>
             <p>Предыдущая версия: <q>{d.before_quote}</q></p><p>Текущая версия: <q>{d.after_quote}</q></p></div>)}

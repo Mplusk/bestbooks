@@ -47,6 +47,17 @@ it('remembers the task after reload and only reads its state',async()=>{
   expect(methods).toEqual(['POST','GET']);
 });
 
+it('explains a failed reservation without offering another send',async()=>{
+  const error='Не удалось сохранить первую попытку сверки. Запрос модели не отправлен.';
+  const fetcher=vi.fn(async ()=>Response.json({...response,status:'failed',error}));
+  vi.stubGlobal('fetch',fetcher);
+  render(<SemanticPairCheck {...props}/>);
+  fireEvent.click(screen.getByText('Запустить сверку двух версий'));
+  expect(await screen.findByText(error)).toBeTruthy();
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
 it('never sends a paid request when key storage fails',async()=>{
   const fetcher=vi.fn();vi.stubGlobal('fetch',fetcher);
   vi.spyOn(Storage.prototype,'setItem').mockImplementation(()=>{throw new Error('storage denied');});

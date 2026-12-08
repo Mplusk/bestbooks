@@ -2,7 +2,7 @@
 import copy
 import re
 
-from . import literature, scene_stage_evidence
+from . import literature, scene_stage_evidence, writer_text_context
 from .archive_evidence import check_sensitive
 from .semantic_raw_receipt import MAX_RAW_RESPONSE_BYTES, verify_wire
 
@@ -813,9 +813,11 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
                 or branch_intent.get('accepted_revision_id')!=t.get('accepted_revision_id'))
                 or not branch_transition and p['source'].get('branch_id') is not None):
                 raise ValueError('История черновика не соответствует версии контракта ветки')
-            if (set(t)!={'method','status','project_id','scene_id','run_id','fence','plan_id','plan_hash',
+            fields={'method','status','project_id','scene_id','run_id','fence','plan_id','plan_hash',
                       'receipt_id','receipt_hash','before_revision_id','after_revision_id','before_source',
                       'after_source','accepted_revision_id'}
+            has_proof=writer_text_context.FIELD in t
+            if (set(t)!=(fields|{writer_text_context.FIELD} if has_proof else fields)
             or t['status']!='unverified_candidate'
             or p['role']!='writer' or not scene_stage_evidence.matching_actual_model(p,raw)
             or t['project_id']!=bundle['project_id'] or t['scene_id']!=p['scene_id']
@@ -828,10 +830,15 @@ def _verify(bundle,intent,revision,after_revision=None,editor_entry=None,accepte
             or after_revision.sha256!=literature.digest(after_revision.text)
             or after_revision.text!=raw['raw_response'] or not isinstance(after,dict)
             or after.get('scene_revision_id')!=after_revision.id or after.get('text')!=after_revision.text
-            or not scene_stage_evidence.verified_writer_fields(p['source'],after,revision,after_revision,raw)
-            or scene_stage_evidence.stable_writer_context(after)!=
-               scene_stage_evidence.stable_writer_context(p['source'])):
+            or not scene_stage_evidence.verified_writer_fields(p['source'],after,revision,after_revision,raw)):
                 raise ValueError('История черновика не соответствует ответу и ревизии')
+            unchanged=scene_stage_evidence.stable_writer_context(after)==scene_stage_evidence.stable_writer_context(p['source'])
+            if has_proof:
+                context_verified=not unchanged and writer_text_context.verify(p['source'],after,p,t[writer_text_context.FIELD])
+            else:
+                context_verified=unchanged
+            if not context_verified:
+                raise ValueError('Контекст черновика не подтверждён исходным снимком')
         elif t.get('method')=='scene-editor-transition-candidate-v1':
             if (set(t)!={'method','status','project_id','scene_id','run_id','fence','regression_id','regression_hash',
                         'before_revision_id','after_revision_id','before_source','after_source','accepted_revision_id'}

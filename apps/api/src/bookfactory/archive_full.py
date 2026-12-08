@@ -3255,6 +3255,10 @@ def validate_archive(data: Archive, *, allow_original_canon=False):
             transitions=[e for e in entries if isinstance(e,dict) and e.get('kind')=='transition']
             target=(revs.get(transitions[0].get('data',{}).get('after_revision_id'))
                     if len(transitions)==1 and isinstance(transitions[0].get('data'),dict) else None)
+            from . import writer_text_context
+            if target and writer_text_context.FIELD in transitions[0]['data']:
+                writer_text_context.verify_archive_cards(
+                    transitions[0]['data'][writer_text_context.FIELD], styles, data.source_project_id)
             regression=[e for e in entries if isinstance(e,dict) and e.get('kind')=='regression']
             editor_id=(regression[0].get('data',{}).get('editor_id') if len(regression)==1
                        and isinstance(regression[0].get('data'),dict) else None)

@@ -11,7 +11,7 @@ from sqlalchemy import JSON, Integer, String, func, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import jobs
-from .adapters import normalize_error
+from .adapters import TRANSPORT_ERROR_KINDS, normalize_error
 from .capabilities import manual, smallest_limit
 from .db import Base, SessionLocal, get_db
 from .evaluation import corpus_dir, load_cases
@@ -24,7 +24,24 @@ from .settings import snapshot
 router = APIRouter(prefix="/qualifications", tags=["Квалификация ИИ"])
 CHECK_ROLES = ("extractor", "continuity_reviewer", "style_reviewer")
 REQUIRED_ROLES = ("writer", "editor", *CHECK_ROLES)
-CATEGORIES = "state, inventory, knowledge, time, rule, identity, location, thread, resource, style"
+# Three reviewer calls can each reach the Ollama read timeout. Leave time
+# for setup and local persistence while keeping expired delivery terminal.
+CASE_LEASE_SECONDS = 2100
+REVIEW_RUBRIC = (
+    "Для каждого существенного противоречия укажи точную цитату и одну наиболее конкретную категорию "
+    "по непосредственной причине. "
+    "inventory — наличие, владение, число отдельных предметов, комплектность или целостность предмета. "
+    "state — состояние и возможности персонажа либо состояние среды или стационарного объекта. "
+    "resource — доступный объём расходуемого запаса или невозможный расход. "
+    "knowledge — получение, доступность или использование сведений. "
+    "time — последовательность, дата или длительность событий. "
+    "rule — нарушение установленного условия или закона мира. "
+    "identity — личность, неизменная биография или отношения. "
+    "location — место, пространственные связи и возможность перемещения. "
+    "thread — состояние незавершённой сюжетной линии или преждевременное разрешение. "
+    "style — голос рассказчика, перспектива или последовательность повествовательного приёма. "
+    "Общее состояние не заменяет более конкретную категорию. Сообщай только о противоречиях с опорой на текст."
+)
 
 
 class Qualification(Base):
@@ -382,15 +399,11 @@ def judge(case, config, connections, *, current=None):
         "plan": "Проверить внутреннюю согласованность приведённой сцены.",
         "style": "Сохранять стиль исходного автора.",
     }
-    hint = (
-        "Для существенных замечаний укажи категорию из списка "
-        + CATEGORIES
-        + ". Укажи точную цитату."
-    )
     for role in CHECK_ROLES:
         if current is not None and not current():
             return {"result": "inconclusive", "reason": "configuration_changed", "calls": calls}
         target = config["bindings"][role]
+        hint = "Извлеки утверждения сцены с точными цитатами." if role == "extractor" else REVIEW_RUBRIC
         try:
             result = jobs.call(target, connections[target["connection_id"]], role, source, hint, previous,
                                config["settings"])
@@ -399,7 +412,11 @@ def judge(case, config, connections, *, current=None):
             details = getattr(exc, "bookfactory_result", None)
             details = details if isinstance(details, dict) else {}
             receipt = _call_evidence(role, target, details)
-            calls.append({**receipt, "error": reason, "provider_finish_reason": details.get("provider_finish_reason")})
+            transport_error = details.get("transport_error")
+            failure = {**receipt, "error": reason, "provider_finish_reason": details.get("provider_finish_reason")}
+            if isinstance(transport_error, str) and transport_error in TRANSPORT_ERROR_KINDS:
+                failure["transport_error"] = transport_error
+            calls.append(failure)
             return {"result": "inconclusive", "reason": reason, "calls": calls}
         calls.append(_call_evidence(role, target, result))
         if target.get("resolved") and result.get("actual_model") != target["resolved"]:
@@ -469,7 +486,7 @@ def evaluate_one(id):
             b["connection_id"]: db.get(Connection, b["connection_id"])
             for b in config["bindings"].values()
         }
-        row.status, row.due = "running", now() + 1800
+        row.status, row.due = "running", now() + CASE_LEASE_SECONDS
 
     def still_current():
         with SessionLocal.begin() as db:
@@ -490,7 +507,9 @@ def evaluate_one(id):
         row = db.scalar(select(Qualification).where(Qualification.id == id).with_for_update())
         if not row or row.status != "running" or len(row.results) != index:
             return
-        if not _configuration_matches(db, row):
+        if row.due <= now():
+            result = {**result, "result": "inconclusive", "reason": "unknown_remote_outcome"}
+        elif not _configuration_matches(db, row):
             result = {**result, "result": "inconclusive", "reason": "configuration_changed"}
         if result.get("reason") == "local_capacity":
             row.status, row.due = "pending", now() + 5

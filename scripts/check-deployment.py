@@ -6,10 +6,13 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
+VERIFY_TIMEOUT_SECONDS = 2520
 
-def check(sha):
+
+def check(sha, *, timeout=VERIFY_TIMEOUT_SECONDS):
     expected = hashlib.sha256(sha.encode()).hexdigest()
-    for _ in range(60):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         try:
             with urlopen("https://zapdf.ru/health/ready", timeout=10) as response:
                 ready = json.load(response) == {"status": "ok"}
@@ -31,7 +34,9 @@ def check(sha):
             print("HTTP", error.code, "phase", stage, flush=True)
         except (URLError, OSError, ValueError):
             print("Readiness unavailable", flush=True)
-        time.sleep(15)
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(15, remaining))
     raise SystemExit("Deployment could not be confirmed")
 
 
