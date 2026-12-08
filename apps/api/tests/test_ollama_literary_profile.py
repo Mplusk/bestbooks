@@ -129,7 +129,7 @@ def test_activation_replaces_series_and_book_overrides_and_queues_the_verified_r
             role: (bindings[role]["connection_id"], bindings[role]["model"], bindings[role]["family"], bindings[role]["output_limit"])
             for role in expected
         } == {
-            role: (cloud, model, "chatCompletions", 32000 if model == "deepseek-v4-pro" else None)
+            role: (cloud, model, "chatCompletions", None)
             for role, model in expected.items()
         }
         assert bindings["embeddings"] == base["bindings"]["embeddings"]

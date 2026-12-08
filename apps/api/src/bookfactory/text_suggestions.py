@@ -15,7 +15,7 @@ from .capabilities import generation_limits, manual
 from .db import Base, SessionLocal, get_db
 from .jobs import proposal_reviewer_binding, strict_schema
 from .permits import permit
-from .settings import policies
+from .settings import limits
 
 router = APIRouter(tags=["Подсказки автору"])
 
@@ -148,7 +148,7 @@ def suggest(data: Request, idempotency_key: str = Header(min_length=1, max_lengt
     selected = [creator, {**reviewer, "role": reviewer_role}]
     task = SuggestionTask(id=literature.uid(), request_key=idempotency_key, body_hash=digest,
                           status="queued", phase="generate", created_at=providers.now(),
-                          snapshot={"body": body, "context": context, "bindings": selected, "policy": policies(db)["values"]})
+                          snapshot={"body": body, "context": context, "bindings": selected, "limits": limits(db)})
     db.add(task)
     try:
         db.commit()
@@ -217,8 +217,12 @@ def run_one(task_id: str):
                      "Независимо оцени каждый вариант по исходным требованиям и контексту. Верни ровно один вердикт с номером 1..count и причиной для каждого варианта. Не переписывай варианты. При недостатке данных укажи INCONCLUSIVE. Верни JSON."))
         schema = strict_schema(Suggestions if phase == "generate" else Review)
         encoded = json.dumps(payload, ensure_ascii=False)
-        policy = snapshot["policy"]
-        cap, output = generation_limits(binding, policy.get("context_tokens", 64000), policy.get("review_output", 8000))
+        budget = snapshot.get("limits") or {"version": 0, "values": snapshot["policy"]}
+        values = budget["values"]
+        cap, output = generation_limits(
+            binding, values.get("context_tokens", 64000), values.get("review_output", 8000),
+            limits_version=budget["version"],
+        )
         material = prompt + encoded + json.dumps(schema, ensure_ascii=False)
         try:
             tokens = api.count_tokens(model.model, material)

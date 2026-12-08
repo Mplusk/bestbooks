@@ -29,7 +29,7 @@ def fake(monkeypatch, tmp_path):
     monkeypatch.setattr(subject.providers, "get_binding", binding)
     monkeypatch.setattr(subject.providers, "require_operation", lambda *a, **k: None)
     monkeypatch.setattr(subject, "manual", lambda *a: None)
-    monkeypatch.setattr(subject, "policies", lambda db: {"values": {}})
+    monkeypatch.setattr(subject, "limits", lambda db: {"version": 0, "values": {}})
     monkeypatch.setattr(subject, "permit", lambda: nullcontext())
     answers = {
         "author": {"variants": ["Первый", "Второй"]},
@@ -39,7 +39,7 @@ def fake(monkeypatch, tmp_path):
         network_attempts = 0
         def count_tokens(self, model, text): return 100
         def generate(self, model, family, system, payload, limit, schema, stream=False):
-            calls.append((model, json.loads(payload), self.network_attempts, stream))
+            calls.append((model, json.loads(payload), self.network_attempts, stream, limit))
             return Result(json.dumps(answers[model], ensure_ascii=False), model, None)
         def close(self): pass
     monkeypatch.setattr(subject.providers, "adapter", lambda c: Adapter())
@@ -71,7 +71,7 @@ def test_reviewed_variants_are_durable_idempotent_and_unsaved(fake):
     assert result["variants"] == ["Первый"]
     assert result["review_model"] == "reviewer" and len(calls) == 2
     assert result["transport"] == "test"
-    assert all(call[2:] == (1, False) for call in calls)
+    assert all(call[2:] == (1, False, 8000) for call in calls)
     assert calls[1][1]["variants"] == ["Первый", "Второй"]
 
 
@@ -127,12 +127,40 @@ def test_legacy_queued_suggestion_keeps_its_review_binding(fake):
             binding["generation"] = binding.pop("credential_generation")
             binding["resolved"] = binding.pop("resolved_model")
             binding.pop("role")
-        record.snapshot = {**record.snapshot, "bindings": bindings}
+        snapshot = dict(record.snapshot)
+        snapshot.pop("limits")
+        record.snapshot = {**snapshot, "bindings": bindings, "policy": {}}
     subject.run_one(task["id"])
     subject.run_one(task["id"])
     with factory() as db:
         assert subject.get_suggestions(task["id"], db)["variants"] == ["Первый"]
     assert [call[0] for call in calls] == ["author", "reviewer"]
+    assert [call[4] for call in calls] == [8000, 8000]
+
+
+def test_suggestion_freezes_technical_limits_and_respects_model_cap(fake, monkeypatch):
+    factory, calls, _, _, _ = fake
+    saved = {"version": 2, "values": {"context_tokens": 128000, "review_output": 128000}}
+    monkeypatch.setattr(subject, "limits", lambda db: saved)
+    default_binding = subject.providers.get_binding
+
+    def binding(db, target):
+        connection, model, family = default_binding(db, target)
+        model.input_limit = 128000
+        model.output_limit = 32000 if target["model"] == "reviewer" else None
+        return connection, model, family
+
+    monkeypatch.setattr(subject.providers, "get_binding", binding)
+    task = create(fake)
+    monkeypatch.setattr(subject, "limits", lambda db: {"version": 3, "values": {"review_output": 16000}})
+    subject.run_one(task["id"])
+    subject.run_one(task["id"])
+    with factory() as db:
+        record = db.get(subject.SuggestionTask, task["id"])
+        result = subject.get_suggestions(task["id"], db)
+        assert record.snapshot["limits"] == saved
+    assert result["transport"] == "test" and result["status"] == "succeeded"
+    assert [(call[0], call[4]) for call in calls] == [("author", 128000), ("reviewer", 32000)]
 
 
 def test_gemini_model_prefix_and_case_are_normalized():

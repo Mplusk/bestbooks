@@ -518,14 +518,22 @@ def start_book_audit(project_id: str, book_id: str, db: Session = Depends(get_db
         if conn.provider in authors:
             raise HTTPException(409, "Аудитор должен использовать другого провайдера")
     from .independent_audits import choose
+    from .settings import limits
+
     verification_binding = choose(db, project_id, book_id, binding)
+    configuration = limits(db)
+    audit_limits = {
+        "version": configuration["version"],
+        "context_tokens": configuration["values"]["context_tokens"],
+        "review_output": configuration["values"]["review_output"],
+    }
     obj = BookAudit(
         id=uid(),
         project_id=project_id,
         book_id=book_id,
         status="queued",
-        binding=binding,
-        verification_binding=verification_binding,
+        binding={**binding, "audit_limits": audit_limits},
+        verification_binding={**verification_binding, "audit_limits": audit_limits},
         manifest=manifest,
         manifest_sha256=manifest_hash(manifest),
     )

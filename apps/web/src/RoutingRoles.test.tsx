@@ -11,7 +11,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it('validates, sets and clears independent primary and fallback output limits', async () => {
+it.each(['extractor', 'series_auditor'])('validates, sets and clears output limits for %s', async (role) => {
   const request = vi.spyOn(api, 'api').mockResolvedValue([]);
   const saved = vi.fn();
   const target = { connection_id: 'c', model: 'm', output_limit: 1024 };
@@ -19,8 +19,8 @@ it('validates, sets and clears independent primary and fallback output limits', 
   const initial = {
     preset: 'custom',
     presets: ['custom'],
-    roles: ['extractor'],
-    bindings: { extractor: { ...target, fallbacks: [fallback] } },
+    roles: [role],
+    bindings: { [role]: { ...target, fallbacks: [fallback] } },
   };
   render(
     <QueryClientProvider client={new QueryClient()}>
@@ -38,7 +38,7 @@ it('validates, sets and clears independent primary and fallback output limits', 
   fireEvent.click(save);
   await waitFor(() => expect(saved).toHaveBeenCalledOnce());
   const options = request.mock.calls.find(([path]) => path === '/routing')?.[1];
-  expect(JSON.parse(String(options?.body)).bindings.extractor).toEqual({
+  expect(JSON.parse(String(options?.body)).bindings[role]).toEqual({
     ...target,
     output_limit: 128000,
     fallbacks: [{ ...fallback, output_limit: null }],

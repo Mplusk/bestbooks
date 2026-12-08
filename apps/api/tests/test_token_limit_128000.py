@@ -46,6 +46,12 @@ def test_new_explicit_budgets_and_shared_window_do_not_override_real_cap():
     assert generation_limits({'provider':'openai','model':'old','output_limit':32000},64000,8000)[1]==16000
 
 
+def test_ollama_deepseek_inherits_workspace_limits_without_losing_legacy_default():
+    binding = {'provider': 'ollama', 'model': 'deepseek-v4-pro', 'input_limit': 128000}
+    assert generation_limits(binding, 64000, 8000, structured=True) == (64000, 32000)
+    assert generation_limits(binding, 128000, 128000, structured=True, limits_version=2) == (128000, 128000)
+
+
 def test_ollama_wire_receives_explicit_128k_with_no_google(monkeypatch):
     import json
     import httpx

@@ -254,7 +254,7 @@ function RoleEditor({
             {families.map(([id, label]) => <option value={id} key={id}>{label}</option>)}
           </select>
         </label>
-        {role !== 'embeddings' && role !== 'series_auditor' && (
+        {role !== 'embeddings' && (
           <label style={{ gridColumn: '1 / -1' }}>
             Лимит ответа, токенов
             <input
@@ -269,7 +269,7 @@ function RoleEditor({
               }
             />
             <small>
-              Для задач ИИ и литературной проверки глав. Действует предел модели. Большой ответ может
+              Для задач ИИ и проверок глав и книг. Действует предел модели. Большой ответ может
               стоить дороже и оставлять меньше места для текста.
             </small>
           </label>

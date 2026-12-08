@@ -73,10 +73,17 @@ def test_literary_chapter_budget_on_primary_and_other_model(client, monkeypatch)
     assert observed == [32000, 8000]
 
 
-def test_book_audit_uses_pro_budget_and_preserves_input():
+@pytest.mark.parametrize("binding,catalog_output,count,expected", [
+    (PRO, None, 100, 32000),
+    ({**PRO, "audit_limits": {"version": 2, "context_tokens": 128000, "review_output": 128000}},
+     None, 75000, 128000),
+    ({**PRO, "audit_limits": {"version": 2, "context_tokens": 128000, "review_output": 128000}},
+     24000, 75000, 24000),
+])
+def test_book_audit_uses_frozen_budget_and_preserves_input(binding, catalog_output, count, expected):
     seen = []
     class Transport:
-        def count_tokens(self, *_): return 100
+        def count_tokens(self, *_): return count
         def generate(self, model, family, instruction, payload, limit, schema):
             seen.append((limit, json.loads(payload)))
             data = {"summary": "ok", "findings": [],
@@ -87,10 +94,53 @@ def test_book_audit_uses_pro_budget_and_preserves_input():
     manifest = {"book_id": "b", "scenes": [
         {"scene_id": "s", "revision_id": "r", "text": "Кот спал.", "source": {}}],
         "previous_releases": [], "assertion_time_anchors": []}
-    out = review_book(Transport(), PRO, manifest, 64000, None)
+    out = review_book(Transport(), binding, manifest, 150000, catalog_output)
     assert out["method"] == "complete_text"
-    assert seen[0][0] == 32000
+    assert seen[0][0] == out["calls"][0]["requested_output_limit"] == expected
     assert seen[0][1]["книги"][0][1][0]["text"] == "Кот спал."
+
+
+def test_book_audit_snapshots_same_limits_for_both_models(client, monkeypatch):  # noqa: F811
+    from bookfactory import book_audits, providers, settings
+    from test_literature import make_scene
+
+    for module in (book_audits, settings):
+        client.app.include_router(module.router, prefix="/api/v1")
+    project, book, scene = make_scene(client)
+    manifest = {"book_id": book["id"], "scenes": [scene], "previous_releases": []}
+    monkeypatch.setattr(book_audits, "build_book_manifest", lambda *_: manifest)
+    profile = {"version": 1, "preset": "custom", "bindings": {
+        "series_auditor": {"connection_id": "c", "model": "primary"},
+        "continuity_reviewer": {"connection_id": "c", "model": PRO["model"]},
+    }}
+    pair = (SimpleNamespace(generation=1, provider="deepseek"),
+            SimpleNamespace(input_limit=150000, output_limit=None, probes={}), "chatCompletions")
+    for module in (book_audits, providers):
+        monkeypatch.setattr(module, "get_binding", lambda *_: pair)
+        monkeypatch.setattr(module, "effective", lambda *_: profile)
+    monkeypatch.setattr(providers, "require_operation", lambda *_: None)
+    path = f"/api/v1/projects/{project['id']}/books/{book['id']}/audits"
+    values = {"context_tokens": 128000, "review_output": 128000}
+    settings_path = "/api/v1/settings/technical-limits"
+    saved = client.put(settings_path, json=values)
+    assert saved.status_code == 200
+    expected = {**values, "version": saved.json()["version"]}
+    started = client.post(path)
+    assert started.status_code == 202
+    assert started.json()["binding"]["audit_limits"] == expected
+    assert started.json()["verification_binding"]["audit_limits"] == expected
+
+    changed = client.put(settings_path, json={"context_tokens": 32000, "review_output": 16000})
+    assert changed.status_code == 200
+    with client.factory.begin() as db:
+        work = book_audits.claim_book_audit(db, started.json()["id"])
+        assert work["binding"]["audit_limits"] == expected
+    new_audit = client.post(path)
+    assert new_audit.status_code == 202
+    assert new_audit.json()["binding"]["audit_limits"] == {
+        "version": changed.json()["version"], "context_tokens": 32000, "review_output": 16000,
+    }
+    assert new_audit.json()["verification_binding"]["audit_limits"] == new_audit.json()["binding"]["audit_limits"]
 
 
 def test_independent_auditor_pins_manual_cap_and_keeps_old_no_cap_current(monkeypatch):

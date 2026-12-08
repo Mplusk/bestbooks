@@ -61,10 +61,18 @@ INSTRUCTION = (
 
 def review_book(api, binding, manifest, input_limit, output_limit, primary_report=None):
     from .capabilities import explicit_context_limit, generation_limits
+
+    audit_limits = binding.get("audit_limits", {})
+    review_output = audit_limits.get("review_output", 8000)
+    unknown_output = max(8000, review_output, binding.get("output_limit") or 0) if audit_limits else 8000
     input_cap, output_cap = generation_limits(
         {**binding, "input_limit": binding.get("input_limit") or input_limit,
          "catalog_output_limit": binding.get("catalog_output_limit") or output_limit},
-        explicit_context_limit(binding), 8000, unknown_output=8000, structured=True,
+        audit_limits.get("context_tokens", explicit_context_limit(binding)),
+        review_output,
+        unknown_output=unknown_output,
+        structured=True,
+        limits_version=audit_limits.get("version", 0),
     )
     meta = {k: v for k, v in manifest.items() if k not in {"scenes", "previous_releases", "assertion_time_anchors", "accepted_intentions"}}
     instruction = INSTRUCTION
@@ -114,6 +122,7 @@ def review_book(api, binding, manifest, input_limit, output_limit, primary_repor
             {
                 "model": result.model,
                 "id": result.response_id,
+                "requested_output_limit": output_cap,
                 "usage": result.usage,
                 "hops": result.hops,
             }
