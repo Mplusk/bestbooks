@@ -1,6 +1,7 @@
 """Frozen, evidence-scored holdout runs for a particular editorial configuration."""
 
 import hashlib
+import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -11,12 +12,13 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import jobs
 from .adapters import normalize_error
-from .capabilities import manual
+from .capabilities import manual, smallest_limit
 from .db import Base, SessionLocal, get_db
 from .evaluation import corpus_dir, load_cases
 from .literature import manifest_hash
+from .lqe_independent import model_name
 from .permits import permit
-from .providers import Connection, effective, get_binding, now, uid, lock_model_configuration
+from .providers import Connection, effective, get_binding, lock_configuration_barrier, now, uid
 from .settings import snapshot
 
 router = APIRouter(prefix="/qualifications", tags=["Квалификация ИИ"])
@@ -82,11 +84,12 @@ def configuration(db, project_id=None, book_id=None):
             **target,
             "provider": c.provider,
             "family": family,
+            "credential_generation": c.generation,
             "resolved": m.probes.get("resolved/" + family),
             "profile_id": capability.id if capability else None,
             "input_limit": flags.get("input_limit", m.input_limit),
             "shared_window": flags.get("shared_window"),
-            "catalog_output_limit": flags.get("output_limit", m.output_limit),
+            "catalog_output_limit": smallest_limit(flags.get("output_limit"), m.output_limit),
         }
     return {
         "bindings": bindings,
@@ -284,7 +287,7 @@ def report(id: str, db: Session = Depends(get_db)):
 def enqueue(body: Scope, db: Session = Depends(get_db)):
     from sqlalchemy import text
 
-    lock_model_configuration(db)
+    lock_configuration_barrier(db)
     config = configuration(db, body.project_id, body.book_id)
     if not config:
         raise HTTPException(409, "Назначьте модели для обязательных ролей")
@@ -302,7 +305,8 @@ def enqueue(body: Scope, db: Session = Depends(get_db)):
     timestamp = max(now(), (latest + 1) if latest is not None else 0)
     if timestamp > 2147483647:
         raise HTTPException(409, "Не удалось безопасно упорядочить оценки квалификации")
-    row = Qualification(key=key, source=config, status="pending", results=[], metrics={}, at=timestamp)
+    row = Qualification(key=key, source={**config, "scope": body.model_dump()}, status="pending",
+                        results=[], metrics={}, at=timestamp)
     db.add(row)
     db.commit()
     return summary(row)
@@ -338,7 +342,36 @@ def score(rows):
     }
 
 
-def judge(case, config, connections):
+def _call_evidence(role, target, details):
+    transport = details.get("transport")
+    limit = details.get("requested_output_limit")
+    response_id = details.get("response_id")
+    return {
+        "role": role, "model": target["model"], "actual_model": details.get("actual_model"),
+        "provider": target["provider"], "family": target["family"],
+        "transport": transport if transport in ("provider", "test") else "unknown",
+        "requested_output_limit": limit if type(limit) is int and 0 < limit <= 128000 else None,
+        "response_id": response_id if isinstance(response_id, str)
+        and re.fullmatch(r"[A-Za-z0-9._:/-]{1,256}", response_id) else None,
+    }
+
+
+def _provider_evidence_confirmed(rows):
+    identities = {}
+    for row in rows:
+        calls = row.get("calls", [])
+        if len(calls) != len(CHECK_ROLES):
+            return False
+        for role, call in zip(CHECK_ROLES, calls):
+            identity = model_name(call.get("actual_model"))
+            if call["role"] != role or call["transport"] != "provider" or not identity:
+                return False
+            if identities.setdefault(role, identity) != identity:
+                return False
+    return True
+
+
+def judge(case, config, connections, *, current=None):
     previous = []
     findings = []
     calls = []
@@ -355,25 +388,20 @@ def judge(case, config, connections):
         + ". Укажи точную цитату."
     )
     for role in CHECK_ROLES:
+        if current is not None and not current():
+            return {"result": "inconclusive", "reason": "configuration_changed", "calls": calls}
         target = config["bindings"][role]
-        result = jobs.call(
-            target,
-            connections[target["connection_id"]],
-            role,
-            source,
-            hint,
-            previous,
-            config["settings"],
-        )
-        calls.append(
-            {
-                "role": role,
-                "model": target["model"],
-                "actual_model": result.get("actual_model"),
-                "provider": target["provider"],
-                "family": target["family"],
-            }
-        )
+        try:
+            result = jobs.call(target, connections[target["connection_id"]], role, source, hint, previous,
+                               config["settings"])
+        except Exception as exc:
+            reason = normalize_error(exc)
+            details = getattr(exc, "bookfactory_result", None)
+            details = details if isinstance(details, dict) else {}
+            receipt = _call_evidence(role, target, details)
+            calls.append({**receipt, "error": reason, "provider_finish_reason": details.get("provider_finish_reason")})
+            return {"result": "inconclusive", "reason": reason, "calls": calls}
+        calls.append(_call_evidence(role, target, result))
         if target.get("resolved") and result.get("actual_model") != target["resolved"]:
             return {"result": "inconclusive", "reason": "model_version_changed", "calls": calls}
         output = result["output"]
@@ -399,32 +427,71 @@ def judge(case, config, connections):
     }
 
 
+def _configuration_matches(db, row):
+    try:
+        source = row.source
+        scope = source["scope"]
+        if not isinstance(scope, dict) or set(scope) != {"project_id", "book_id"}:
+            return False
+        saved = {key: value for key, value in source.items() if key != "scope"}
+        if manifest_hash(saved) != row.key:
+            return False
+        live = configuration(db, scope["project_id"], scope["book_id"])
+        return live is not None and manifest_hash(live) == row.key
+    except (HTTPException, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def _stop(row, reason):
+    row.status, row.due = "unavailable", 0
+    row.metrics = {**row.metrics, "reason": reason}
+
+
 def evaluate_one(id):
     cases = load_cases("holdout") + load_cases("correct")
     with SessionLocal.begin() as db:
-        lock_model_configuration(db)
+        # Reading and recording this benchmark do not modify model settings.
+        # Keep the barrier for a consistent snapshot even when another
+        # operation retains a durable in-flight guard.
+        lock_configuration_barrier(db)
         row = db.scalar(select(Qualification).where(Qualification.id == id).with_for_update())
-        if not row or row.status != "pending":
+        if not row or row.status != "pending" or row.due > now():
+            return
+        if not _configuration_matches(db, row):
+            _stop(row, "configuration_changed")
             return
         index = len(row.results)
+        if index >= len(cases):
+            _stop(row, "invalid_progress")
+            return
         config = row.source
         connections = {
             b["connection_id"]: db.get(Connection, b["connection_id"])
             for b in config["bindings"].values()
         }
         row.status, row.due = "running", now() + 1800
+
+    def still_current():
+        with SessionLocal.begin() as db:
+            lock_configuration_barrier(db)
+            row = db.get(Qualification, id)
+            return bool(row and row.status == "running" and row.due > now()
+                        and len(row.results) == index and _configuration_matches(db, row))
+
     case = cases[index]
     try:
         with permit(config["settings"]["limits"]["values"]["call_concurrency"]):
-            result = judge(case, config, connections)
+            result = judge(case, config, connections, current=still_current)
     except Exception as exc:
         error = normalize_error(exc)
         result = {"result": "inconclusive", "reason": error}
     with SessionLocal.begin() as db:
-        lock_model_configuration(db)
+        lock_configuration_barrier(db)
         row = db.scalar(select(Qualification).where(Qualification.id == id).with_for_update())
-        if row.status != "running" or len(row.results) != index:
+        if not row or row.status != "running" or len(row.results) != index:
             return
+        if not _configuration_matches(db, row):
+            result = {**result, "result": "inconclusive", "reason": "configuration_changed"}
         if result.get("reason") == "local_capacity":
             row.status, row.due = "pending", now() + 5
             return
@@ -437,8 +504,9 @@ def evaluate_one(id):
             "auth",
             "permission",
             "quota_exhausted",
+            "configuration_changed",
         }:
-            row.status = "unavailable"
+            _stop(row, result["reason"])
         elif len(row.results) < len(cases):
             row.status = "pending"
         elif (
@@ -446,20 +514,23 @@ def evaluate_one(id):
             and row.metrics["precision"] >= 0.85
             and row.metrics["inconclusive_rate"] == 0
         ):
-            row.status = "qualified"
+            if _provider_evidence_confirmed(row.results):
+                row.status = "qualified"
+            else:
+                row.status = "experimental"
+                row.metrics = {**row.metrics, "reason": "provider_evidence_unverified"}
         else:
             row.status = "experimental"
 
 
 def candidate(db):
-    lock_model_configuration(db)
+    lock_configuration_barrier(db)
     for row in db.scalars(
         select(Qualification)
         .where(Qualification.status == "running", Qualification.due < now())
         .with_for_update(skip_locked=True)
     ):
-        row.status = "unavailable"
-        row.metrics = {**row.metrics, "reason": "unknown_remote_outcome"}
+        _stop(row, "unknown_remote_outcome")
     db.commit()
     return db.scalar(
         select(Qualification.id)

@@ -755,8 +755,8 @@ def create_campaign(
         # These are the same frozen prerequisites enforced by the dispatcher.
         # Reject an impossible campaign before returning 202, rather than
         # creating a job that is guaranteed to stop on its first tick.
-        if policy.get("mode") != "autopilot":
-            raise HTTPException(409, "Для пакетного черновика включите автоматический профиль и подтвердите квалификацию моделей")
+        if policy.get("mode") not in {"assisted", "autopilot"}:
+            raise HTTPException(409, "Для пакетного черновика выберите сопровождаемый режим или автопилот и подтвердите квалификацию моделей")
         if not config.get("batch_context_required"):
             raise HTTPException(409, "Защищённая передача контекста пакета отключена; запуск невозможен")
     if policy["mode"] == "manual" and len(body.scene_ids) > 1:
@@ -1196,7 +1196,7 @@ def qualified_runs(db: Session, obj: Campaign):
 
 
 def begin_branch_audit(db: Session, obj: Campaign):
-    if obj.config_snapshot.get("campaign_workflow_mode") == "guided":
+    if obj.config_snapshot.get("campaign_workflow_mode") in {"guided", "batch_draft"}:
         obj.status = "needs_audit"
         obj.reason = "Проверьте главу и подтвердите перенос в основную ветку."
         return
@@ -1242,7 +1242,7 @@ def finish_autopilot(db: Session, obj: Campaign):
     from .chapter_audits import ChapterAudit
     from .qualification import configuration
 
-    if obj.config_snapshot.get("campaign_workflow_mode") == "guided":
+    if obj.config_snapshot.get("campaign_workflow_mode") in {"guided", "batch_draft"}:
         obj.status = "needs_audit"
         obj.reason = "Ручной режим: подтвердите перенос главы отдельно."
         return
@@ -1252,7 +1252,7 @@ def finish_autopilot(db: Session, obj: Campaign):
     lock_model_configuration(db)
     db.flush()
     db.expire_all()
-    if obj.config_snapshot.get("campaign_workflow_mode") == "guided":
+    if obj.config_snapshot.get("campaign_workflow_mode") in {"guided", "batch_draft"}:
         obj.status = "needs_audit"
         obj.reason = "Ручной режим: подтвердите перенос главы отдельно."
         return
@@ -1476,8 +1476,9 @@ def tick_campaigns(db: Session):
                                                    .with_for_update(skip_locked=True))
                         if not locked_project:
                             raise HTTPException(409, "Проект занят; повторите позже")
-                        if obj.config_snapshot.get("policies", {}).get("values", {}).get("mode") != "autopilot":
-                            raise HTTPException(409, "Для пакета требуется квалифицированный автоматический профиль")
+                        mode = obj.config_snapshot.get("policies", {}).get("values", {}).get("mode")
+                        if mode != "autopilot" and not (branch_pipeline and mode == "assisted"):
+                            raise HTTPException(409, "Для пакета требуется квалифицированный сопровождаемый режим или автопилот")
                         assessment = current_qualification(db, obj.project_id, chapter(db, obj.project_id, obj.chapter_id).book_id)
                         if assessment.get("status") != "qualified" or not assessment.get("configuration_hash"):
                             raise HTTPException(409, "Квалификация моделей не подтверждена; вызов не выполнен")
@@ -1513,6 +1514,10 @@ def tick_campaigns(db: Session):
                         key=f"campaign:{obj.id}:{obj.cursor}",
                         commit=False,
                         **({'campaign_marker':batch_marker} if batch_marker is not None else {}),
+                        **({'assisted_campaign_id': obj.id} if branch_pipeline
+                           and obj.config_snapshot.get('campaign_workflow_mode') in {'semi_auto', 'batch_draft'}
+                           and obj.config_snapshot.get('policies', {}).get('values', {}).get('mode') == 'assisted'
+                           else {}),
                     )
                     if obj.config_snapshot.get("campaign_workflow_mode") == "batch_draft":
                         pins = obj.config_snapshot.get("batch_pins")

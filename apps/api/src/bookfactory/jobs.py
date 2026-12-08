@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -137,6 +138,7 @@ from sqlalchemy import (
     text as sql_text,
     update,
 )
+from sqlalchemy.exc import DBAPIError, TimeoutError as DBPoolTimeout
 from sqlalchemy.orm import Mapped, Session, mapped_column, object_session
 
 from . import literature, semantic, lqe_edits, lqe_regression, lqe_quality, stage_checkpoints
@@ -1266,7 +1268,46 @@ def review_retry_feedback(db, project_id, scene_id, source, prior):
     return retry_feedback(source["text"], report.issues)
 
 
-def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origin_id=None, lqe_resume_origin_id=None, campaign_marker=None):
+def _assisted_campaign_qualification(db, data, key, campaign_id, campaign_marker, source, configuration, book_id):
+    """Bind assisted automation to the actual locked campaign, never API input."""
+    from .branches import Branch
+    from .campaigns import Campaign
+    from .qualification import current
+
+    campaign = db.scalar(select(Campaign).where(Campaign.id == campaign_id)
+                         .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    branch = db.get(Branch, data.branch_id) if data.branch_id else None
+    snapshot = campaign.config_snapshot if campaign and isinstance(campaign.config_snapshot, dict) else {}
+    mode = snapshot.get('campaign_workflow_mode')
+    cursor = campaign.cursor if campaign else None
+    if (not campaign or campaign.status != 'queued' or campaign.job_id is not None or campaign.project_id != data.project_id
+        or campaign.branch_id != data.branch_id or campaign.kind != 'write' or data.kind != 'write'
+        or not branch or branch.project_id != data.project_id or branch.is_main or branch.archived or not branch.parent_id
+        or not data.scene_pipeline or data.routing_override or mode not in {'semi_auto', 'batch_draft'}
+        or snapshot.get('scene_pipeline_policy') != 'guarded_branch'
+        or snapshot.get('book_routing', {}).get('book_id') != book_id
+        or snapshot.get('policies', {}).get('values', {}).get('mode') != 'assisted'
+        or type(cursor) is not int or not isinstance(campaign.scene_ids, list)
+        or cursor < 0 or cursor >= len(campaign.scene_ids) or campaign.scene_ids[cursor] != data.scene_id
+        or key != f'campaign:{campaign.id}:{cursor}' or campaign.instructions != data.instructions
+        or source.get('branch_id') != branch.id
+        or any(snapshot.get(k) != configuration.get(k) for k in ('policies', 'limits', 'prompts'))):
+        raise HTTPException(409, 'Не подтверждены границы кампании и её настройки')
+    if mode == 'batch_draft':
+        expected = {'campaign_id': campaign.id, 'cursor': cursor, 'pins': snapshot.get('batch_pins'),
+                    'initial_revision_id': source.get('scene_revision_id')}
+        if (not isinstance(snapshot.get('batch_pins'), list) or len(snapshot['batch_pins']) != cursor
+            or campaign_marker != expected):
+            raise HTTPException(409, 'Не подтверждён снимок пакетной кампании')
+    elif campaign_marker is not None:
+        raise HTTPException(409, 'Не подтверждён режим кампании')
+    assessment = current(db, data.project_id, book_id)
+    if mode == 'batch_draft' and assessment.get('status') != 'qualified':
+        raise HTTPException(409, 'Квалификация моделей не подтверждена')
+    return assessment.get('configuration_hash')
+
+
+def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origin_id=None, lqe_resume_origin_id=None, campaign_marker=None, assisted_campaign_id=None):
     from sqlalchemy.exc import IntegrityError
 
     h = hashlib.sha256(data.model_dump_json(exclude_none=True).encode()).hexdigest()
@@ -1479,7 +1520,12 @@ def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origi
             from .fact_state_review import METHOD as FACT_STATE_METHOD
             routing['fact_state_review_method'] = FACT_STATE_METHOD
     routing["software_version"] = os.environ.get("APP_VERSION", "development")
-    if (
+    if assisted_campaign_id is not None:
+        if commit or retry_of or writer_resume_origin_id or lqe_resume_origin_id:
+            raise HTTPException(409, 'Не подтверждён запуск кампании')
+        routing['qualification_hash'] = _assisted_campaign_qualification(
+            db, data, key, assisted_campaign_id, campaign_marker, source, routing['configuration'], book_id)
+    elif (
         routing["configuration"]["policies"]["values"]["mode"] == "autopilot"
         and not data.routing_override
     ):
@@ -2374,6 +2420,10 @@ def events(
 
 def _heartbeat_once(id, fence, model=Run):
     with SessionLocal.begin() as db:
+        if db.get_bind().dialect.name == "postgresql":
+            # Leave enough lease time for the next tick if a writer holds a lock.
+            db.execute(sql_text("SET LOCAL lock_timeout = '2s'"))
+            db.execute(sql_text("SET LOCAL statement_timeout = '5s'"))
         from .chapter_audits import ChapterAudit, lock_project_and_audit
         if model is ChapterAudit:
             audit = lock_project_and_audit(db, id)
@@ -2407,7 +2457,17 @@ def heartbeat(id, fence, model=Run):
 
     def beat():
         while not stop.wait(10):
-            _heartbeat_once(id, fence, model)
+            try:
+                _heartbeat_once(id, fence, model)
+            except (DBAPIError, DBPoolTimeout) as exc:
+                # The failed transaction cannot renew the lease. A new tick
+                # retries under the same fence while the watchdog stays active.
+                sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
+                logging.getLogger(__name__).warning(
+                    "Lease heartbeat failed for %s %s, fence=%s, error=%s, SQLSTATE=%s",
+                    model.__name__, id, fence, type(exc).__name__,
+                    sqlstate if isinstance(sqlstate, str) and re.fullmatch(r"[A-Z0-9]{5}", sqlstate) else "unknown",
+                )
 
     thread = Thread(target=beat, daemon=True)
     thread.start()

@@ -39,13 +39,17 @@ def configured_test_route(db, project_id, book_id, bindings):
 
 
 @pytest.fixture
-def client(tmp_path):
+def client(tmp_path, request):
     from bookfactory import main  # noqa: F401  Register all mapped tables before create_all.
 
-    engine = create_engine(
-        f"sqlite:///{tmp_path / 'campaign.db'}", connect_args={"check_same_thread": False}
-    )
-    Base.metadata.create_all(engine)
+    external_engine = getattr(request, 'param', None) == 'isolated'
+    if external_engine:
+        engine = request.getfixturevalue('isolated_engine')
+    else:
+        engine = create_engine(
+            f"sqlite:///{tmp_path / 'campaign.db'}", connect_args={"check_same_thread": False}
+        )
+        Base.metadata.create_all(engine)
     factory = sessionmaker(engine, expire_on_commit=False)
     app = FastAPI()
     app.include_router(literature.router, prefix="/api/v1")
@@ -61,7 +65,8 @@ def client(tmp_path):
     with TestClient(app) as c:
         c.factory = factory
         yield c
-    engine.dispose()
+    if not external_engine:
+        engine.dispose()
 
 
 def test_campaign_boundaries_idempotency_and_gate(client, monkeypatch):
@@ -199,14 +204,14 @@ def test_batch_campaign_checks_frozen_prerequisites_before_creation(client,monke
     monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',False)
     monkeypatch.setattr(batch_disclosure,'CONTEXT_TRANSFER_AVAILABLE',False)
     rejected=client.post('/api/v1/campaigns',json=body,headers=headers)
-    assert rejected.status_code==409 and 'автоматический профиль' in rejected.text
+    assert rejected.status_code==409 and 'передача контекста' in rejected.text
     with client.factory.begin() as db:
         assert db.query(campaigns.Campaign).count()==0 and db.query(jobs.Run).count()==0
-        db.add(settings.ConfigRevision(name='policies',payload={'mode':'autopilot'}))
+        db.add(settings.ConfigRevision(name='policies',payload={'mode':'manual'}))
     rejected=client.post('/api/v1/campaigns',json=body,headers=headers)
-    assert rejected.status_code==409 and 'передача контекста' in rejected.text
-    with client.factory() as db:
-        assert db.query(campaigns.Campaign).count()==0 and db.query(jobs.Run).count()==0
+    assert rejected.status_code==409 and 'сопровождаемый режим или автопилот' in rejected.text
+    with client.factory.begin() as db:
+        db.add(settings.ConfigRevision(name='policies',payload={'mode':'assisted'}))
     monkeypatch.setattr(batch_disclosure,'WORKER_AVAILABLE',True)
     monkeypatch.setattr(batch_disclosure,'CONTEXT_TRANSFER_AVAILABLE',True)
     created=client.post('/api/v1/campaigns',json=body,headers=headers)
@@ -221,6 +226,93 @@ def test_batch_campaign_checks_frozen_prerequisites_before_creation(client,monke
     legacy=client.post('/api/v1/campaigns',json=body,headers={'Idempotency-Key':'legacy-batch'})
     assert legacy.status_code==202,legacy.text
     assert legacy.json()['batch_context_required'] is False
+
+
+@pytest.mark.parametrize('client', ['isolated'], indirect=True)
+@pytest.mark.parametrize('workflow_mode', ['semi_auto', 'batch_draft'])
+def test_assisted_guarded_campaign_qualification_is_scoped(client, monkeypatch, workflow_mode):
+    from fastapi import HTTPException
+    from bookfactory import batch_disclosure, qualification, scene_branch_contract
+
+    monkeypatch.setattr(scene_branch_contract, 'ENABLED', True)
+    monkeypatch.setattr(batch_disclosure, 'WORKER_AVAILABLE', True)
+    monkeypatch.setattr(batch_disclosure, 'CONTEXT_TRANSFER_AVAILABLE', True)
+    p = client.post('/api/v1/projects', json={'title': 'Пилот'}).json()
+    base = '/api/v1/projects/' + p['id']
+    book = client.post(base + '/books', json={'title': 'Книга'}).json()
+    scene = client.post(base + '/books/' + book['id'] + '/scenes', json={'title': 'Сцена'}).json()
+    ch = client.post(base + '/books/' + book['id'] + '/chapters', json={'title': 'Глава'}).json()
+    assert client.post(base + '/chapters/' + ch['id'] + '/scenes', json={'scene_id': scene['id']}).status_code == 201
+    branch = client.post(base + '/branches', json={'title': 'Черновик'}).json()
+    with client.factory.begin() as db:
+        db.add(semantic.SceneScope(scene_id=scene['id'], project_id=p['id'], at=0, reading_order=0, layer='reality'))
+    response = client.post('/api/v1/campaigns', headers={'Idempotency-Key': 'assisted-' + workflow_mode},
+        json={'project_id': p['id'], 'chapter_id': ch['id'], 'branch_id': branch['id'],
+              'scene_ids': [scene['id']], 'kind': 'write', 'workflow_mode': workflow_mode})
+    assert response.status_code == 202, response.text
+    campaign_id = response.json()['id']
+    data = jobs.TaskInput(project_id=p['id'], scene_id=scene['id'], branch_id=branch['id'],
+                          kind='write', scene_pipeline='local-preflight-v1')
+    monkeypatch.setattr(qualification, 'current', lambda *_: {'status': 'qualified', 'configuration_hash': 'qualified-assisted'})
+    with client.factory() as db:
+        campaign = db.get(campaigns.Campaign, campaign_id)
+        source = jobs.scene_context(db, p['id'], scene['id'], branch['id'])
+        config = settings.snapshot(db)
+        key = f'campaign:{campaign_id}:0'
+        marker = ({'campaign_id': campaign_id, 'cursor': 0, 'pins': [],
+                   'initial_revision_id': source['scene_revision_id']} if workflow_mode == 'batch_draft' else None)
+        verify = lambda candidate_data=data, candidate_key=key, candidate_marker=marker, candidate_source=source, candidate_config=config: (
+            jobs._assisted_campaign_qualification(db, candidate_data, candidate_key, campaign_id,
+                                                   candidate_marker, candidate_source, candidate_config, book['id']))
+        assert verify() == 'qualified-assisted'
+        with pytest.raises(HTTPException):
+            verify(candidate_key='campaign:someone-else:0')
+        with pytest.raises(HTTPException):
+            verify(candidate_source={**source, 'branch_id': 'other'})
+        with pytest.raises(HTTPException):
+            verify(candidate_config={**config, 'policies': {**config['policies'], 'version': -1}})
+        with pytest.raises(HTTPException):
+            verify(candidate_marker={'campaign_id': 'other'})
+        monkeypatch.setattr(qualification, 'current', lambda *_: {'status': 'unverified', 'configuration_hash': 'unverified-assisted'})
+        if workflow_mode == 'batch_draft':
+            with pytest.raises(HTTPException):
+                verify()
+        else:
+            # An unqualified Semi-Auto run may execute, but the normal
+            # qualification gate still prevents automatic branch acceptance.
+            assert verify() == 'unverified-assisted'
+        campaign.status = 'cancelled'
+        with pytest.raises(HTTPException):
+            verify()
+
+    # Exercise the real campaign dispatcher up to the job boundary. The fake
+    # start makes no provider call and asserts the internal scope it receives.
+    monkeypatch.setattr(qualification, 'current', lambda *_: {'status': 'qualified', 'configuration_hash': 'qualified-assisted'})
+    calls = []
+    def stopped_start(db, data, key=None, commit=True, **kwargs):
+        calls.append(kwargs)
+        assert commit is False and kwargs.get('assisted_campaign_id') == campaign_id
+        assert jobs._assisted_campaign_qualification(db, data, key, kwargs['assisted_campaign_id'],
+            kwargs.get('campaign_marker'), jobs.scene_context(db, p['id'], scene['id'], branch['id']),
+            settings.snapshot(db), book['id']) == 'qualified-assisted'
+        raise HTTPException(409, 'stopped before test provider call')
+    monkeypatch.setattr(jobs, 'start', stopped_start)
+    with client.factory() as db:
+        campaigns.tick_campaigns(db)
+    assert len(calls) == 1
+    assert client.get('/api/v1/campaigns/' + campaign_id).json()['status'] == 'paused_provider'
+
+
+def test_batch_never_starts_automatic_audit_or_promotion():
+    from types import SimpleNamespace
+    obj = SimpleNamespace(config_snapshot={'campaign_workflow_mode': 'batch_draft',
+                                            'policies': {'values': {'mode': 'autopilot'}}},
+                          status='queued', reason=None)
+    campaigns.begin_branch_audit(None, obj)
+    assert obj.status == 'needs_audit'
+    obj.status = 'auditing'
+    campaigns.finish_autopilot(None, obj)
+    assert obj.status == 'needs_audit'
 
 
 @pytest.mark.parametrize('mode,qualified,expected,advances', [

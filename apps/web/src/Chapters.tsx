@@ -274,7 +274,11 @@ export function Chapters() {
                 </p>
                 <label>
                   Режим работы
-                  <select value={workflowMode} onChange={(e) => setWorkflowMode(e.target.value as 'guided' | 'semi_auto' | 'batch_draft')}>
+                  <select value={workflowMode} onChange={(e) => {
+                    const mode = e.target.value as typeof workflowMode;
+                    setWorkflowMode(mode);
+                    if (mode === 'batch_draft') setKind('write');
+                  }}>
                     <option value="guided">С участием автора</option>
                     <option value="semi_auto" disabled={!branchId}>Полуавтоматический — рабочая ветка</option>
                     <option value="batch_draft" disabled={!branchId}>Пакетный черновик — рабочая ветка</option>
@@ -283,9 +287,9 @@ export function Chapters() {
                 <p className="muted">{workflowMode === 'guided'
                   ? 'После успешной сцены кампания остановится и будет ждать вашего подтверждения продолжения.'
                   : workflowMode === 'semi_auto'
-                    ? 'В рабочей ветке продолжение возможно автоматически при подходящих настройках и успешных проверках. При неопределённости кампания остановится.'
+                    ? 'Кампания продолжится автоматически после успешных проверок при действующей квалификации моделей для этой книги. При неопределённости кампания остановится.'
                     : 'Пустые сцены создаются по очереди в рабочей ветке, мягкие замечания собираются в конце. Черновики не принимаются автоматически.'}</p>
-                {workflowMode === 'batch_draft' && <p className="muted">Для передачи контекста предыдущего черновика требуется его проверка двумя моделями. Связность главы проверяется при аудите. После отмены или завершения кампании её можно сохранить в архив с доказательствами.</p>}
+                {workflowMode === 'batch_draft' && <p className="muted">Нужна действующая квалификация моделей для этой книги. Для передачи контекста предыдущего черновика требуется его проверка двумя моделями. Связность главы проверяется при аудите. После отмены или завершения кампании её можно сохранить в архив с доказательствами.</p>}
                 <p className="muted">Выберите до 20 последовательных сцен. Условия перехода и проверки зависят от выбранной ветки и режима.</p>
                 <p className="muted">Работа использует назначенные модели и может потребовать платных вызовов. При ошибке, изменении данных или неполной проверке процесс остановится.</p>
                 <button type="button" className="button" disabled={!current.scene_ids.length || current.scene_ids.length > 20}
@@ -309,7 +313,7 @@ export function Chapters() {
                   Задача
                   <select value={kind} onChange={(e) => setKind(e.target.value)}>
                     <option value="write">Написать или отредактировать</option>
-                    <option value="review">Проверить</option>
+                    <option value="review" disabled={workflowMode === 'batch_draft'}>Проверить</option>
                   </select>
                 </label>
                 <label>

@@ -86,13 +86,16 @@ it('offers batch drafts only for a working branch and explains their limits', as
   const mode = screen.getByLabelText('Режим работы') as HTMLSelectElement;
   fireEvent.click(screen.getByRole('button', {name: 'Выбрать рабочую ветку'}));
   expect((screen.getByRole('option', {name: /Пакетный черновик — рабочая ветка/}) as HTMLOptionElement).disabled).toBe(false);
+  fireEvent.change(screen.getByLabelText('Задача'), {target: {value: 'review'}});
   fireEvent.change(mode, {target: {value: 'batch_draft'}});
+  expect((screen.getByLabelText('Задача') as HTMLSelectElement).value).toBe('write');
+  expect((screen.getByRole('option', {name: 'Проверить'}) as HTMLOptionElement).disabled).toBe(true);
   expect(screen.getByText(/Связность главы проверяется при аудите/)).toBeTruthy();
   fireEvent.click(screen.getByRole('checkbox', {name: 'Сцена 1'}));
   fireEvent.click(screen.getByRole('button', {name: 'Начать последовательную работу'}));
   await waitFor(() => expect(fetcher.mock.calls.some(([url, opts]) => String(url).endsWith('/campaigns') && opts?.method === 'POST')).toBe(true));
   const call = fetcher.mock.calls.find(([url, opts]) => String(url).endsWith('/campaigns') && opts?.method === 'POST')!;
-  expect(JSON.parse(String(call[1]?.body))).toMatchObject({branch_id: 'branch', workflow_mode: 'batch_draft'});
+  expect(JSON.parse(String(call[1]?.body))).toMatchObject({branch_id: 'branch', kind: 'write', workflow_mode: 'batch_draft'});
   fireEvent.click(screen.getByRole('button', {name: 'Основная ветка'}));
   expect(mode.value).toBe('guided');
 });

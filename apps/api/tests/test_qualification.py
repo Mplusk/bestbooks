@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import pytest
 from bookfactory import jobs, qualification as q
 
 
@@ -140,3 +141,170 @@ def test_tied_historical_qualification_is_unverified_and_new_attempt_orders_afte
             assert created['status']=='pending' and created['at']==1001
             assert q.current(db)['status']=='pending'
     finally: engine.dispose()
+
+
+@pytest.fixture
+def evaluation(isolated_engine, monkeypatch):
+    from sqlalchemy.orm import sessionmaker
+
+    from bookfactory import literature, providers
+
+    factory = sessionmaker(isolated_engine, expire_on_commit=False)
+    project_id, run_id, connection_id = [literature.uid() for _ in range(3)]
+    with factory.begin() as db:
+        db.add(literature.Project(id=project_id, title="Тест"))
+        db.add(providers.Connection(id=connection_id, name="Тест", provider="ollama", generation=1))
+        db.flush()
+        db.add(jobs.Run(id=run_id, project_id=project_id, kind="write", body_hash="fixture",
+                        status="running", source={}, routing={}, steps=[]))
+        bindings = {}
+        for role in q.REQUIRED_ROLES:
+            db.add(providers.Catalog(connection_id=connection_id, model=role, name=role, raw={}, methods=[],
+                                    input_limit=64000, output_limit=10000, state="available", probes={}))
+            bindings[role] = {"connection_id": connection_id, "model": role}
+        db.add(providers.Profile(scope=project_id, preset="custom", bindings=bindings))
+
+    case = {"id": "h1", "scene": "Свет погас.", "canon": "Есть фонарь.",
+            "label": "inventory", "language": "ru"}
+    monkeypatch.setattr(q, "load_cases", lambda group: [case] if group == "holdout" else [])
+    monkeypatch.setattr(q, "SessionLocal", factory)
+    from contextlib import nullcontext
+    monkeypatch.setattr(q, "permit", lambda *_: nullcontext())
+    with factory() as db:
+        qualification_id = q.enqueue(q.Scope(project_id=project_id), db)["id"]
+    return factory, qualification_id, project_id, run_id, connection_id
+
+
+def _model_result(target, role, source, conflict=True):
+    if role == "extractor":
+        output = {"facts": []}
+    else:
+        findings = [{"severity": "major", "category": "inventory", "quote": source["text"]}]
+        output = {"findings": findings if conflict else [], "extraction_coverage": {"status": "PASS"}}
+    return {"actual_model": target["model"], "transport": "test",
+            "requested_output_limit": 10000, "output": output}
+
+
+def test_running_source_guard_allows_synthetic_qualification_result_and_queue_recovery(evaluation, monkeypatch):
+    from fastapi import HTTPException
+
+    from bookfactory import literature, providers, specialist_source_guard
+
+    factory, qualification_id, project_id, run_id, _ = evaluation
+
+    def provider(target, connection, role, source, *_):
+        if role == "style_reviewer":
+            with factory.begin() as db:
+                db.add(specialist_source_guard.SpecialistSourceFence(
+                    id=literature.uid(), project_id=project_id, run_id=run_id, fence=1, wire_id="wire",
+                    wire_hash="fixture", status="running",
+                ))
+        return _model_result(target, role, source, conflict=False)
+
+    monkeypatch.setattr(jobs, "call", provider)
+    q.evaluate_one(qualification_id)
+    with factory() as db:
+        row = db.get(q.Qualification, qualification_id)
+        assert row.status == "experimental" and row.due == 0
+        assert [call["transport"] for call in row.results[0]["calls"]] == ["test"] * 3
+        assert all(call["requested_output_limit"] == 10000 for call in row.results[0]["calls"])
+        with pytest.raises(HTTPException, match="Настройки заняты"):
+            providers.ensure_configuration_idle(db)
+        row.status, row.due = "running", q.now() - 1
+        db.commit()
+        assert q.candidate(db) is None
+        assert row.status == "unavailable" and row.metrics["reason"] == "unknown_remote_outcome"
+        assert len(row.results) == 1
+
+
+@pytest.mark.parametrize(("changed", "expected_calls"), [("claim", 0), ("extractor", 1), ("style_reviewer", 3)])
+def test_configuration_rotation_stops_qualification_without_losing_receipts(
+    evaluation, monkeypatch, changed, expected_calls,
+):
+    from bookfactory import providers
+
+    factory, qualification_id, project_id, _, connection_id = evaluation
+    seen = []
+
+    def rotate():
+        with factory.begin() as db:
+            providers.lock_model_configuration(db)
+            db.get(providers.Connection, connection_id).generation += 1
+
+    def provider(target, connection, role, source, *_):
+        seen.append(role)
+        if role == changed:
+            rotate()
+        return _model_result(target, role, source)
+
+    monkeypatch.setattr(jobs, "call", provider)
+    if changed == "claim":
+        rotate()
+    q.evaluate_one(qualification_id)
+    with factory() as db:
+        row = db.get(q.Qualification, qualification_id)
+        assert row.status == "unavailable" and row.metrics["reason"] == "configuration_changed"
+        assert len(seen) == expected_calls
+        assert q.current(db, project_id)["status"] == "unverified"
+        if expected_calls:
+            result, = row.results
+            assert result["result"] == "inconclusive" and result["reason"] == "configuration_changed"
+            assert [call["role"] for call in result["calls"]] == seen
+        else:
+            assert row.results == []
+
+
+def test_failing_model_retains_earlier_synthetic_receipts(evaluation, monkeypatch):
+    from bookfactory.adapters import ProviderError
+
+    factory, qualification_id, _, _, _ = evaluation
+
+    def provider(target, connection, role, source, *_):
+        if role == "continuity_reviewer":
+            exc = ProviderError("unknown_remote_outcome")
+            exc.bookfactory_result = {"transport": "test", "requested_output_limit": 9000,
+                                      "provider_finish_reason": "length", "private": "provider payload"}
+            raise exc
+        return _model_result(target, role, source)
+
+    monkeypatch.setattr(jobs, "call", provider)
+    q.evaluate_one(qualification_id)
+    with factory() as db:
+        row = db.get(q.Qualification, qualification_id)
+        assert row.status == "unavailable"
+        first, failed = row.results[0]["calls"]
+        assert first["role"] == "extractor" and first["transport"] == "test"
+        assert failed["role"] == "continuity_reviewer" and failed["transport"] == "test"
+        assert failed["requested_output_limit"] == 9000 and failed["provider_finish_reason"] == "length"
+        assert "provider payload" not in str(q.summary(row, full=True))
+
+
+@pytest.mark.parametrize(("transport", "model_suffix", "expected"), (
+    ("test", ":version-1", "experimental"),
+    (None, ":version-1", "experimental"),
+    ("provider", None, "experimental"),
+    ("provider", ":version-1", "qualified"),
+))
+def test_qualification_requires_returned_provider_identity(
+    evaluation, monkeypatch, transport, model_suffix, expected,
+):
+    factory, qualification_id, _, _, _ = evaluation
+
+    def synthetic_response(target, connection, role, source, *_):
+        return {
+            **_model_result(target, role, source),
+            "transport": transport,
+            "actual_model": target["model"] + model_suffix if model_suffix else None,
+            "response_id": "response-123" if role == "style_reviewer" else None,
+        }
+
+    monkeypatch.setattr(jobs, "call", synthetic_response)
+    q.evaluate_one(qualification_id)
+    with factory() as db:
+        row = db.get(q.Qualification, qualification_id)
+        assert row.status == expected
+        assert row.metrics["recall"] == row.metrics["precision"] == 1
+        if expected == "experimental":
+            assert row.metrics["reason"] == "provider_evidence_unverified"
+        assert row.results[0]["calls"][-1]["response_id"] == "response-123"
+        assert row.results[0]["calls"][0]["response_id"] is None
