@@ -10,7 +10,7 @@ vi.mock('./TaskUsageSummary', () => ({ TaskUsageSummary: () => null }));
 vi.mock('./TaskStageGraph', () => ({ TaskStageGraph: () => null }));
 vi.mock('./InplaceContinuation', () => ({ InplaceContinuation: () => <div>Продолжение этапа</div> }));
 vi.mock('./BatchDisclosureRecovery', () => ({ BatchDisclosureRecovery: () => <div>Восстановление исхода</div> }));
-vi.mock('./BatchWriterRecovery', () => ({ BatchWriterRecovery: () => null }));
+vi.mock('./BatchWriterRecovery', () => ({ BatchWriterRecovery: ({kind}:{kind?:string}) => kind === 'specialist' ? <div>Проверка защищённого запроса</div> : null }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 function openTask(status:string, linked:boolean) {
@@ -47,4 +47,10 @@ it('retains the independent unknown-outcome recovery and the legacy standalone c
   expect(await screen.findByRole('button',{name:'Продолжить'})).toBeTruthy();
   expect(screen.getByRole('button',{name:'Отменить'})).toBeTruthy();
   expect(screen.queryByText('Этой задачей управляет кампания.')).toBeNull();
+});
+
+it('offers the protected-source recovery on an unknown task', async () => {
+  openTask('unknown_remote_outcome',true);
+  expect(await screen.findByText('Проверка защищённого запроса')).toBeTruthy();
+  expect(screen.queryByRole('button',{name:'Продолжить'})).toBeNull();
 });

@@ -1163,6 +1163,7 @@ export function RunsPage() {
               <TaskUsageSummary job={details.data} />
               <TaskStageGraph key={'graph:'+selected} runId={selected} continuationAnchor={resumeAnchor} />
               {details.data.status === 'unknown_remote_outcome' && <BatchWriterRecovery key={'writer:'+selected} runId={selected} />}
+              {details.data.status === 'unknown_remote_outcome' && <BatchWriterRecovery key={'specialist:'+selected} runId={selected} kind="specialist" />}
               {(details.data.status === 'unknown_remote_outcome' || details.data.status === 'waiting_disclosure') && <BatchDisclosureRecovery key={'disclosure:'+selected} runId={selected} />}
               {resumeAnchor && <div id={resumeAnchor}>
                 <InplaceContinuation key={'continuation:'+selected} runId={selected} kind={details.data.kind === 'review' ? 'review' : 'write'}

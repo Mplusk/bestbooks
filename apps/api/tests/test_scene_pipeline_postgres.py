@@ -85,6 +85,17 @@ def test_pipeline_preview_drops_busy_output_without_waiting(postgres,monkeypatch
         assert not list(s.scalars(select(jobs.Event).where(jobs.Event.run_id==run_id)))
 
 
+def test_pipeline_preview_flushes_without_inflight_source_fence(postgres):
+    _, run_id = seed(postgres, full_context=True, role='writer')
+    buffer = jobs.PreviewBuffer(run_id, 1)
+    buffer.add('Тестовый фрагмент')
+    buffer.flush()
+    with postgres() as db:
+        assert db.get(jobs.Run, run_id).preview == 'Тестовый фрагмент'
+        event = db.scalar(select(jobs.Event).where(jobs.Event.run_id == run_id))
+        assert event.delta == 'Тестовый фрагмент'
+
+
 @pytest.mark.parametrize('locked_row',['project','run'])
 @pytest.mark.parametrize(('action','status'),[('pause','queued'),('resume','paused_user'),('cancel','running')])
 def test_pipeline_action_fails_closed_when_rows_busy(postgres,locked_row,action,status):

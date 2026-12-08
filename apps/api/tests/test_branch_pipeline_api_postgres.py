@@ -247,6 +247,12 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
                                 probe.execute(text(statement), values)
             if stream:
                 output = 'Кот у окна.'
+                if scenario == 'guided':
+                    from sqlalchemy import update
+                    from sqlalchemy.exc import DBAPIError
+                    with factory() as probe, pytest.raises(DBAPIError, match='Semantic source guard active'):
+                        probe.execute(update(jobs.Run).where(jobs.Run.id == run_id).values(preview=output))
+                    self.on_delta(output)
             elif scenario.startswith(('writer_resume', 'inplace_')) and schema and 'coverage' in schema.get('properties', {}):
                 from bookfactory.lqe_metrics import KEYS
                 output = json.dumps({'coverage': [{'criterion': key, 'status': 'CHECKED',
@@ -608,6 +614,21 @@ def test_branch_api_freezes_terminal_critic_or_refuses_extra_pass(trace_job, mon
             diagnostic = (state.status, state.stage, state.error, state.due, calls, state.steps)
         assert scheduled == [run_id], diagnostic
         jobs.execute.run(scheduled.pop())
+        if position == 0 and scenario == 'guided':
+            with factory() as db:
+                state = db.get(jobs.Run, run_id)
+                assert (state.status, state.stage, state.error) == ('queued', 1, None)
+                assert state.preview is None
+                written, = state.steps
+                assert (written['role'], written['actual_model'], written['transport']) == ('writer', 'glm-5.3', 'test')
+                assert db.get(literature.Revision, written['result_revision_id']).text == 'Кот у окна.'
+                receipt = db.scalar(select(scene_stage_evidence.SceneStageEvidence).where(
+                    scene_stage_evidence.SceneStageEvidence.run_id == run_id,
+                    scene_stage_evidence.SceneStageEvidence.kind == 'receipt'))
+                assert receipt.data['response']['transport'] == 'test'
+                guard = db.scalar(select(specialist_source_guard.SpecialistSourceFence).where(
+                    specialist_source_guard.SpecialistSourceFence.run_id == run_id))
+                assert guard.status == 'completed'
         if position == 0 and scenario.endswith(('_pause', '_unknown')):
             assert calls == ['glm-5.3']
             pause = client.post(P + f'/campaigns/{campaign_id}/pause')

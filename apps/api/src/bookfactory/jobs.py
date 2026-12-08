@@ -3929,9 +3929,13 @@ def execute(id):
                 .get("call_concurrency", 2)
             )
             with permit(maximum):
+                from . import specialist_source_guard
+
                 preview = PreviewBuffer(id, fence)
-                if batch_call_context is not None:
-                    # Incremental prose must not mutate the frozen source row.
+                if batch_call_context is not None or (
+                    role == "writer" and specialist_source_guard.required(r.routing, role)
+                ):
+                    # The live source fence also protects the run's preview.
                     preview.add = lambda _text: None
                 call_source = pair_source if role in PAIRS else r.source
                 if role == "writer" and "writer_context" in r.routing:
