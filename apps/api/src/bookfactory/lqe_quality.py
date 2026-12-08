@@ -19,8 +19,7 @@ PROMPT = """Оцени сцену на русском языке. Рукопис
 Отличай намеренные приёмы от ошибок. Не требуй выравнивания ритма, не оценивай
 происхождение текста. Не придумывай недостатки. Для каждого применимого критерия
 приведи уникальную точную цитату и обоснование. Если критерий неприменим,
-укажи NOT_APPLICABLE с причиной и пустой цитатой. Если контекста недостаточно,
-используй INCOMPLETE. Оригинальность здесь означает внутреннюю самобытность,
+укажи NOT_APPLICABLE с причиной и пустой цитатой. Если контекста недостаточно, используй INCOMPLETE. Но если в источниках ещё нет прошлых фактов о персонаже, его чертах или внешних событиях (начало книги или пустой канон), проверяй внутреннюю согласованность внутри самой сцены и соответствие переданным плану и стилю: ставь CHECKED (и CLEAR для contradictions) с пояснением в reason, что внешняя история ещё не зафиксирована; INCOMPLETE ставь только если отсутствует сама сцена или невозможна даже внутренняя проверка. Оригинальность здесь означает внутреннюю самобытность,
 внешние заимствования не проверены. Для каждой проблемы дай однозначную точную
 цитату, объяснение, серьёзность и рекомендацию. HIGH и CRITICAL требуют исправления.
 Объясни, что именно не так в цитате и как это влияет на восприятие или смысл.
@@ -68,14 +67,33 @@ def assess(text, output, policy):
     if sorted(c.criterion for c in report.coverage) != sorted(KEYS):
         raise ValueError("Неполный набор критериев")
     na = {}
+    sparse_canon_criteria = []
+    allow_sparse_canon = isinstance(policy, dict) and bool(policy.get("lqe_allow_sparse_canon"))
 
     def locate(q):
         if not q.strip() or text.find(q) < 0 or text.find(q) != text.rfind(q):
             raise InvalidQuote("Цитата отсутствует в сцене или встречается несколько раз")
         return text.index(q)
 
+    checks = {
+        key: getattr(report, key)
+        for key in ("spelling", "punctuation", "contradictions")
+    }
     for c in report.coverage:
-        if not c.reason.strip() or c.status == "INCOMPLETE":
+        if not c.reason.strip():
+            raise ValueError("Недостаточно контекста или обоснования для проверки")
+        if c.status == "INCOMPLETE":
+            # In early chapters where external canon/history does not exist yet,
+            # allow sparse-canon policy to keep internal scene checks passing
+            # instead of blocking the whole campaign on missing prior facts.
+            if (
+                allow_sparse_canon
+                and c.criterion in ("characters", "plot")
+                and "INCOMPLETE" not in checks.values()
+            ):
+                na[c.criterion] = c.reason
+                sparse_canon_criteria.append(c.criterion)
+                continue
             raise ValueError("Недостаточно контекста или обоснования для проверки")
         if c.status == "NOT_APPLICABLE":
             if c.criterion not in ("dialogue", "characters", "emotion") or c.quote:
@@ -89,10 +107,6 @@ def assess(text, output, policy):
             raise IncompleteFinding("Для каждого замечания нужны объяснение и действие или указание недостающих данных")
         start = locate(f.quote)
         issues.append(dict(**f.model_dump(), start=start, end=start + len(f.quote)))
-    checks = {
-        key: getattr(report, key)
-        for key in ("spelling", "punctuation", "contradictions")
-    }
     if "INCOMPLETE" in checks.values() or ("ISSUES" in checks.values() and not issues):
         raise ValueError("Не завершена обязательная проверка")
     result = dict(
@@ -109,6 +123,7 @@ def assess(text, output, policy):
         external_originality="NOT_RUN",
         publication="NOT_ASSESSED",
         checks=checks,
+        **({"sparse_canon_criteria": sparse_canon_criteria} if sparse_canon_criteria else {}),
     )
     result["blockers"].extend(k for k, v in checks.items() if v != "CLEAR")
     return result

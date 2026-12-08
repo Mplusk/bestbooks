@@ -11,7 +11,7 @@ from sqlalchemy import JSON, Integer, String, func, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import jobs
-from .adapters import TRANSPORT_ERROR_KINDS, normalize_error
+from .adapters import OllamaAdapter, TRANSPORT_ERROR_KINDS, normalize_error
 from .capabilities import manual, smallest_limit
 from .db import Base, SessionLocal, get_db
 from .evaluation import corpus_dir, load_cases
@@ -97,7 +97,7 @@ def configuration(db, project_id=None, book_id=None):
         c, m, family = get_binding(db, target)
         capability = manual(db, c.id, m.model, family)
         flags = capability.flags if capability else {}
-        bindings[role] = {
+        entry = {
             **target,
             "provider": c.provider,
             "family": family,
@@ -108,6 +108,8 @@ def configuration(db, project_id=None, book_id=None):
             "shared_window": flags.get("shared_window"),
             "catalog_output_limit": smallest_limit(flags.get("output_limit"), m.output_limit),
         }
+        jobs.apply_ollama_glm_policy(role, c.provider, entry)
+        bindings[role] = entry
     return {
         "bindings": bindings,
         "preset": profile["preset"],
@@ -359,11 +361,17 @@ def score(rows):
     }
 
 
+def _bounded_usage(usage):
+    if not isinstance(usage, dict):
+        return None
+    return OllamaAdapter.incomplete_details("stop", usage).get("usage") or None
+
+
 def _call_evidence(role, target, details):
     transport = details.get("transport")
     limit = details.get("requested_output_limit")
     response_id = details.get("response_id")
-    return {
+    evidence = {
         "role": role, "model": target["model"], "actual_model": details.get("actual_model"),
         "provider": target["provider"], "family": target["family"],
         "transport": transport if transport in ("provider", "test") else "unknown",
@@ -371,6 +379,10 @@ def _call_evidence(role, target, details):
         "response_id": response_id if isinstance(response_id, str)
         and re.fullmatch(r"[A-Za-z0-9._:/-]{1,256}", response_id) else None,
     }
+    usage = _bounded_usage(details.get("usage"))
+    if usage is not None:
+        evidence["usage"] = usage
+    return evidence
 
 
 def _provider_evidence_confirmed(rows):
@@ -433,7 +445,38 @@ def judge(case, config, connections, *, current=None):
         else:
             findings.extend(f for f in output["findings"] if f["severity"] in {"major", "blocker"})
             if role == "continuity_reviewer" and output["extraction_coverage"]["status"] != "PASS":
-                return {"result": "inconclusive", "reason": "incomplete_extraction", "calls": calls}
+                cov = output["extraction_coverage"]
+                cov_status = cov.get("status") if cov.get("status") in {"FAIL", "INCONCLUSIVE"} else "unknown"
+                cov_reason = cov.get("reason")
+                diagnostic = {"status": cov_status}
+                if isinstance(cov_reason, str) and cov_reason.strip():
+                    diagnostic["reason"] = " ".join(cov_reason.split())[:600]
+                extracted = []
+                if previous and isinstance(previous[0], dict):
+                    for item in previous[0].get("facts", []):
+                        quote = item.get("quote") if isinstance(item, dict) else None
+                        if (isinstance(quote, str) and quote and len(quote) <= 400
+                                and quote in case["scene"] and quote not in extracted):
+                            extracted.append(quote)
+                            if len(extracted) == 20:
+                                break
+                omissions = []
+                for item in output.get("findings", []):
+                    if isinstance(item, dict) and item.get("category") == "EXTRACTION_OMISSION":
+                        quote = item.get("quote")
+                        if (isinstance(quote, str) and quote and len(quote) <= 400
+                                and quote in case["scene"] and quote not in omissions):
+                            omissions.append(quote)
+                            if len(omissions) == 10:
+                                break
+                return {
+                    "result": "inconclusive",
+                    "reason": "incomplete_extraction",
+                    "extraction_coverage": diagnostic,
+                    "extracted_quotes": extracted,
+                    **({"omission_quotes": omissions} if omissions else {}),
+                    "calls": calls,
+                }
     if any(not f["quote"] or case["scene"].count(f["quote"]) != 1 for f in findings):
         return {"result": "inconclusive", "reason": "invalid_evidence", "calls": calls}
     return {

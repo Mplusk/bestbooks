@@ -14,7 +14,7 @@ from .lqe_independent import model_name
 _ALLOWED = {"openai", "deepseek", "gigachat", "ollama"}
 # Disabled by default. Opt-in is process-wide and must be applied to every
 # relevant worker; only PostgreSQL provides the required transactional locks.
-AUTO_CONSENSUS_PROMOTION_AVAILABLE = os.environ.get('BOOKFACTORY_ENABLE_AUTO_CONSENSUS') == '1'
+AUTO_CONSENSUS_PROMOTION_AVAILABLE = os.environ.get('BOOKFACTORY_ENABLE_AUTO_CONSENSUS', '').strip().casefold() in {'1', 'true'}
 # Historical archives do not yet retain an immutable auto-acceptance origin
 # for state facts. Keep promotion closed until that link can be replayed.
 AUTO_FACT_STATE_AVAILABLE = False
@@ -172,7 +172,17 @@ def require_consensus(db, project_id, branch_id, audit, scene_ids, revisions, re
                     _stop("нет единственного ответа модели для роли " + role)
                 _provider_call(run.routing, steps[0], role)
             from .review_triage import verified_warnings
-            if report.issues or verified_warnings(report.coverage, report.issues, revision.text):
+            policy_values = (
+                (run.routing.get("configuration") or {}).get("policies", {}).get("values", {})
+                if isinstance(run.routing, dict)
+                else {}
+            )
+            ignore_minor = bool(isinstance(policy_values, dict) and policy_values.get("autopilot_ignore_minor_warnings"))
+            has_blocking = any(
+                isinstance(i, dict) and i.get("severity") in {"major", "blocker"}
+                for i in (report.issues or [])
+            )
+            if (has_blocking or (not ignore_minor and (report.issues or verified_warnings(report.coverage, report.issues, revision.text)))):
                 _stop("предупреждения сцены требуют рассмотрения")
             from .fact_state_review import STATE_PREDICATES
             if any(f.predicate.strip().casefold() not in STATE_PREDICATES | {'story_event'}

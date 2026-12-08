@@ -8,7 +8,13 @@ type Result = {
   reason?: string;
   completed?: number;
   total?: number;
-  metrics?: { precision?: number; recall?: number; inconclusive_rate?: number };
+  metrics?: {
+    precision?: number;
+    recall?: number;
+    false_positive_rate?: number | null;
+    inconclusive_rate?: number | null;
+    reason?: string;
+  };
 };
 
 const labels: Record<string, string> = {
@@ -60,10 +66,22 @@ export function Qualification({ projectId, bookId }: { projectId?: string; bookI
         </p>
       )}
       {data?.reason && <p className="muted">{data.reason}</p>}
+      {data?.metrics?.reason && <p className="muted">Причина: {data.metrics.reason}</p>}
       {data?.metrics?.precision != null && (
         <p>
           Точность {Math.round(100 * data.metrics.precision)}% · Полнота{' '}
           {Math.round(100 * (data.metrics.recall ?? 0))}%
+          {data.metrics.inconclusive_rate != null
+            ? ` · Неопределённых ${Math.round(100 * data.metrics.inconclusive_rate)}%`
+            : ''}
+          {data.metrics.false_positive_rate != null
+            ? ` · Ложных срабатываний ${Math.round(100 * data.metrics.false_positive_rate)}%`
+            : ''}
+        </p>
+      )}
+      {data?.metrics?.inconclusive_rate != null && data.metrics.inconclusive_rate > 0 && (
+        <p className="muted">
+          Для допуска требуется точность ≥ 85%, полнота ≥ 90% и 0% неопределённых исходов.
         </p>
       )}
       {data?.id && (

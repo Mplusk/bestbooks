@@ -73,6 +73,7 @@ from . import scene_resume
 from . import inplace_resume
 from . import stage_checkpoints
 from . import stage_graph
+from . import book_autopilot
 
 app = FastAPI(title="BookFactory", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -150,6 +151,7 @@ for module in (
     inplace_resume,
     stage_checkpoints,
     stage_graph,
+    book_autopilot,
 ):
     app.include_router(module.router, prefix="/api/v1", dependencies=[Depends(auth.owner)])
 

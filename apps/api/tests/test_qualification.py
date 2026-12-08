@@ -349,3 +349,137 @@ def test_qualification_requires_returned_provider_identity(
             assert row.metrics["reason"] == "provider_evidence_unverified"
         assert row.results[0]["calls"][-1]["response_id"] == "response-123"
         assert row.results[0]["calls"][0]["response_id"] is None
+
+
+def test_qualification_configuration_applies_ollama_glm_reasoning_policy(isolated_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from bookfactory import literature, providers
+
+    sessions = sessionmaker(isolated_engine, expire_on_commit=False)
+    project_id, conn_id = literature.uid(), literature.uid()
+    models = {
+        "writer": "glm-5.3",
+        "editor": "kimi-k3.1-pro",
+        "extractor": "glm-5.3-flash",
+        "continuity_reviewer": "deepseek-v4-pro",
+        "style_reviewer": "glm-5.3",
+    }
+    with sessions.begin() as db:
+        db.add(literature.Project(id=project_id, title="Ollama GLM"))
+        db.add(providers.Connection(id=conn_id, name="Ollama Cloud", provider="ollama", generation=1))
+        db.flush()
+        for model in set(models.values()):
+            db.add(providers.Catalog(
+                connection_id=conn_id, model=model, name=model, raw={}, methods=[],
+                input_limit=128000, output_limit=None, state="available", probes={},
+            ))
+        bindings = {role: {"connection_id": conn_id, "model": model} for role, model in models.items()}
+        db.add(providers.Profile(scope=project_id, preset="custom", bindings=bindings))
+    with sessions() as db:
+        cfg = q.configuration(db, project_id)
+        assert cfg["bindings"]["extractor"]["reasoning_effort"] == "high"
+        assert cfg["bindings"]["extractor"]["extraction_output_default"] == 128000
+        assert cfg["bindings"]["style_reviewer"]["reasoning_effort"] == "high"
+        assert "reasoning_effort" not in cfg["bindings"]["continuity_reviewer"]
+        assert "reasoning_effort" not in cfg["bindings"]["writer"]
+    with sessions.begin() as db:
+        upgraded = {role: {"connection_id": conn_id, "model": model} for role, model in models.items()}
+        upgraded["extractor"] = {"connection_id": conn_id, "model": "glm-5.3"}
+        db.add(providers.Profile(scope=project_id, preset="custom", bindings=upgraded))
+    with sessions() as db:
+        cfg = q.configuration(db, project_id)
+        assert cfg["bindings"]["extractor"]["reasoning_effort"] == "high"
+        assert "extraction_output_default" not in cfg["bindings"]["extractor"]
+
+
+def test_qualification_records_bounded_usage_and_incomplete_extraction_quotes(monkeypatch):
+    from bookfactory.adapters import ProviderError
+
+    cfg = {
+        "bindings": {
+            role: {"connection_id": "c", "model": role, "family": "chatCompletions", "provider": "ollama"}
+            for role in q.CHECK_ROLES
+        },
+        "settings": {},
+    }
+    case = {
+        "id": "synthetic-h9",
+        "scene": "Лина закрыла окно. Затем Лина убрала ключ в карман.",
+        "canon": "Окно было открыто.",
+        "label": "hidden-label",
+        "evidence": ["hidden-evidence"],
+        "language": "ru",
+    }
+
+    def incomplete_provider(target, conn, role, source, *_):
+        if role == "extractor":
+            return {
+                "actual_model": "glm-5.3-flash",
+                "transport": "test",
+                "requested_output_limit": 128000,
+                "usage": {"prompt_tokens": 500, "completion_tokens": 200, "private": "drop-me"},
+                "output": {"facts": [{"quote": "Лина закрыла окно."}]},
+            }
+        return {
+            "actual_model": "deepseek-v4-pro",
+            "transport": "test",
+            "requested_output_limit": 128000,
+            "usage": {
+                "prompt_tokens": 900,
+                "completion_tokens": 350,
+                "completion_tokens_details": {"reasoning_tokens": 250, "secret": "drop"},
+            },
+            "output": {
+                "findings": [
+                    {"severity": "minor", "category": "EXTRACTION_OMISSION", "quote": "Затем Лина убрала ключ в карман."},
+                    {"severity": "minor", "category": "EXTRACTION_OMISSION", "quote": "вымышленная цитата"},
+                ],
+                "extraction_coverage": {"status": "FAIL", "reason": "  Пропущено перемещение ключа.  "},
+            },
+        }
+
+    monkeypatch.setattr(jobs, "call", incomplete_provider)
+    result = q.judge(case, cfg, {"c": object()})
+    assert result["result"] == "inconclusive"
+    assert result["reason"] == "incomplete_extraction"
+    assert result["extraction_coverage"] == {"status": "FAIL", "reason": "Пропущено перемещение ключа."}
+    assert result["extracted_quotes"] == ["Лина закрыла окно."]
+    assert result["omission_quotes"] == ["Затем Лина убрала ключ в карман."]
+    assert result["calls"][0]["usage"] == {"prompt_tokens": 500, "completion_tokens": 200}
+    assert result["calls"][1]["usage"] == {
+        "prompt_tokens": 900,
+        "completion_tokens": 350,
+        "completion_tokens_details": {"reasoning_tokens": 250},
+    }
+    assert "drop-me" not in repr(result) and "hidden-" not in repr(result)
+
+    def length_provider(target, conn, role, source, *_):
+        if role == "style_reviewer":
+            exc = ProviderError("incomplete")
+            exc.bookfactory_result = {
+                "transport": "test",
+                "requested_output_limit": 128000,
+                "provider_finish_reason": "length",
+                "usage": {
+                    "prompt_tokens": 1100,
+                    "completion_tokens": 16384,
+                    "completion_tokens_details": {"reasoning_tokens": 16384},
+                    "raw_blob": "do-not-keep",
+                },
+            }
+            raise exc
+        return _model_result(target, role, source, conflict=False)
+
+    monkeypatch.setattr(jobs, "call", length_provider)
+    truncated = q.judge(case, cfg, {"c": object()})
+    assert truncated["result"] == "inconclusive" and truncated["reason"] == "incomplete"
+    style_call = truncated["calls"][-1]
+    assert style_call["provider_finish_reason"] == "length"
+    assert style_call["usage"] == {
+        "prompt_tokens": 1100,
+        "completion_tokens": 16384,
+        "completion_tokens_details": {"reasoning_tokens": 16384},
+    }
+    assert "do-not-keep" not in repr(truncated)
+

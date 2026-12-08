@@ -4,7 +4,14 @@ import { QualityFields, qualityValues, type QualityPolicy } from './QualityPolic
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, json } from './api';
-type Policy = QualityPolicy & { mode: string; repair_rounds: number; chapter_audit_interval: number; minor_details: string };
+type Policy = QualityPolicy & {
+  mode: string;
+  repair_rounds: number;
+  chapter_audit_interval: number;
+  minor_details: string;
+  lqe_allow_sparse_canon?: boolean;
+  autopilot_ignore_minor_warnings?: boolean;
+};
 type Limits = {
   context_tokens: number;
   max_scenes: number;
@@ -101,6 +108,8 @@ export function EditorialSettings() {
                     repair_rounds: Number(f.get('repair_rounds')),
                     chapter_audit_interval: Number(f.get('chapter_audit_interval')),
                     minor_details: f.get('minor_details'),
+                    lqe_allow_sparse_canon: f.get('lqe_allow_sparse_canon') === 'on',
+                    autopilot_ignore_minor_warnings: f.get('autopilot_ignore_minor_warnings') === 'on',
                     ...qualityValues(f),
                   },
                   'policies',
@@ -157,6 +166,22 @@ export function EditorialSettings() {
                 </select>
               </label>
               <p className="muted">Литературный профиль действует во всей мастерской. После изменения правил потребуется обновить проверки.</p>
+              <label>
+                <input
+                  type="checkbox"
+                  name="lqe_allow_sparse_canon"
+                  defaultChecked={Boolean(policies.data.values.lqe_allow_sparse_canon)}
+                />{' '}
+                Разрешать ранний старт LQE без накопленного канона
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  name="autopilot_ignore_minor_warnings"
+                  defaultChecked={Boolean(policies.data.values.autopilot_ignore_minor_warnings)}
+                />{' '}
+                Автопилот: не останавливать главу на мягких minor-замечаниях
+              </label>
               <QualityFields values={policies.data.values} />
               <button className="button primary" disabled={busy}>
                 Сохранить политику

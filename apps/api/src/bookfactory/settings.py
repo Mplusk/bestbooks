@@ -50,6 +50,8 @@ class Policy(Profile):
 
     chapter_audit_interval: int = Field(default=5, ge=1, le=20)
     minor_details: Literal["propose", "allow_after_review"] = "allow_after_review"
+    lqe_allow_sparse_canon: bool = False
+    autopilot_ignore_minor_warnings: bool = False
 
     @model_validator(mode="before")
     @classmethod

@@ -24,6 +24,7 @@ import { CorrectionIssueHistory } from './CorrectionIssueHistory';
 import { ProjectDescription } from './ProjectDescription';
 import { ProposalReport } from './ProposalReport';
 import { BookProgress } from './BookProgress';
+import { BookAutopilot } from './BookAutopilot';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -225,6 +226,7 @@ function Shell({ session }: { session: Session }) {
           <Route path="/projects/:id/world" element={<WorldPage />} />
           <Route path="/projects/:id/branches" element={<Branches />} />
           <Route path="/projects/:id/chapters" element={<Chapters />} />
+          <Route path="/projects/:id/autopilot" element={<BookAutopilot />} />
           <Route path="/projects/:id/scenes/:sceneId" element={<ScenePage />} />
           <Route path="/settings/ai" element={<AISettings key={search} search={search} />} />
           <Route path="/settings/system" element={<SystemStatus />} />
@@ -511,6 +513,7 @@ function ProjectPage() {
         <button className={tab === 'facts' ? 'selected' : ''} onClick={() => setTab('facts')}>
           Факты мира
         </button>
+        <Link to={'/projects/' + urlId(id) + '/autopilot'}>Автопилот книги</Link>
         <Link to={'/projects/' + urlId(id) + '/chapters'}>Главы</Link>
         <Link to={'/projects/' + urlId(id) + '/branches'}>Ветки</Link>
         <Link to={'/projects/' + urlId(id) + '/world'}>Мир и хронология</Link>

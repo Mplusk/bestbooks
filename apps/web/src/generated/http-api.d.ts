@@ -89,6 +89,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/book-autopilots/{autopilot_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Book Autopilot */
+        get: operations["get_book_autopilot_api_v1_book_autopilots__autopilot_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/book-autopilots/{autopilot_id}/{action}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Book Autopilot Action */
+        post: operations["book_autopilot_action_api_v1_book_autopilots__autopilot_id___action__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/campaigns": {
         parameters: {
             query?: never;
@@ -609,6 +643,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/books/{book_id}/autopilot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Book Autopilots */
+        get: operations["list_book_autopilots_api_v1_projects__project_id__books__book_id__autopilot_get"];
+        put?: never;
+        /**
+         * Start Book Autopilot
+         * @description Queue a whole-book multi-chapter autopilot run.
+         */
+        post: operations["start_book_autopilot_api_v1_projects__project_id__books__book_id__autopilot_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/books/{book_id}/chapter-quality": {
         parameters: {
             query?: never;
@@ -915,6 +970,26 @@ export interface paths {
         get: operations["export_release_api_v1_projects__project_id__books__book_id__releases__release_id__export_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/books/{book_id}/scaffold-plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Scaffold Book From Plan
+         * @description Turn a book plan into ordered chapters, empty scenes, approved scene plans, scopes, and entities.
+         */
+        post: operations["scaffold_book_from_plan_api_v1_projects__project_id__books__book_id__scaffold_plan_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2937,6 +3012,34 @@ export interface components {
             /** File */
             file: string;
         };
+        /** BookAutopilotInput */
+        BookAutopilotInput: {
+            /**
+             * Auto Audit Book
+             * @default true
+             */
+            auto_audit_book: boolean;
+            /**
+             * Auto Export
+             * @default true
+             */
+            auto_export: boolean;
+            /** Chapter Ids */
+            chapter_ids?: string[] | null;
+            /** Export Formats */
+            export_formats?: ("txt" | "md" | "docx" | "epub" | "pdf")[];
+            /**
+             * Instructions
+             * @default
+             */
+            instructions: string;
+            /**
+             * Workflow Mode
+             * @default semi_auto
+             * @enum {string}
+             */
+            workflow_mode: "semi_auto" | "batch_draft" | "guided";
+        };
         /** BookCreate */
         BookCreate: {
             /**
@@ -3488,6 +3591,11 @@ export interface components {
         /** Policy */
         Policy: {
             /**
+             * Autopilot Ignore Minor Warnings
+             * @default false
+             */
+            autopilot_ignore_minor_warnings: boolean;
+            /**
              * Chapter Audit Interval
              * @default 5
              */
@@ -3496,6 +3604,11 @@ export interface components {
             lqe_age_rules?: {
                 [key: string]: string;
             };
+            /**
+             * Lqe Allow Sparse Canon
+             * @default false
+             */
+            lqe_allow_sparse_canon: boolean;
             /**
              * Lqe Audience
              * @default project
@@ -3943,6 +4056,70 @@ export interface components {
             source: string;
             /** Text */
             text: string;
+        };
+        /** ScaffoldBookInput */
+        ScaffoldBookInput: {
+            /** Chapters */
+            chapters?: components["schemas"]["ScaffoldChapterInput"][] | null;
+            /**
+             * Create Entities
+             * @default true
+             */
+            create_entities: boolean;
+            /** Entities */
+            entities?: components["schemas"]["ScaffoldEntityInput"][];
+            /**
+             * Instructions
+             * @default
+             */
+            instructions: string;
+            /** Plan Document Id */
+            plan_document_id?: string | null;
+            /** Start At */
+            start_at?: number | null;
+            /**
+             * Time Step
+             * @default 10
+             */
+            time_step: number;
+        };
+        /** ScaffoldChapterInput */
+        ScaffoldChapterInput: {
+            /** Scenes */
+            scenes: components["schemas"]["ScaffoldSceneInput"][];
+            /** Title */
+            title: string;
+        };
+        /** ScaffoldEntityInput */
+        ScaffoldEntityInput: {
+            /** Aliases */
+            aliases?: string[];
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Kind
+             * @default character
+             * @enum {string}
+             */
+            kind: "character" | "place" | "item" | "rule";
+            /** Name */
+            name: string;
+        };
+        /** ScaffoldSceneInput */
+        ScaffoldSceneInput: {
+            /** Location Name */
+            location_name?: string | null;
+            /** Plan Text */
+            plan_text: string;
+            /** Pov Name */
+            pov_name?: string | null;
+            /** Time Offset */
+            time_offset?: number | null;
+            /** Title */
+            title: string;
         };
         /** SceneCreate */
         SceneCreate: {
@@ -4637,6 +4814,69 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccountSession"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_book_autopilot_api_v1_book_autopilots__autopilot_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                autopilot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    book_autopilot_action_api_v1_book_autopilots__autopilot_id___action__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                autopilot_id: string;
+                action: "pause" | "resume" | "cancel";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -5857,6 +6097,76 @@ export interface operations {
             };
         };
     };
+    list_book_autopilots_api_v1_projects__project_id__books__book_id__autopilot_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                book_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_book_autopilot_api_v1_projects__project_id__books__book_id__autopilot_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "idempotency-key"?: string | null;
+            };
+            path: {
+                project_id: string;
+                book_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BookAutopilotInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     queue_book_api_v1_projects__project_id__books__book_id__chapter_quality_post: {
         parameters: {
             query?: never;
@@ -6659,6 +6969,42 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    scaffold_book_from_plan_api_v1_projects__project_id__books__book_id__scaffold_plan_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                book_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScaffoldBookInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };

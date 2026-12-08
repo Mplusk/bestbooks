@@ -11,6 +11,8 @@
 | GET | `/api/v1/auth/me` | Me |
 | POST | `/api/v1/auth/request` | Request Link |
 | POST | `/api/v1/auth/verify` | Verify |
+| GET | `/api/v1/book-autopilots/{autopilot_id}` | Get Book Autopilot |
+| POST | `/api/v1/book-autopilots/{autopilot_id}/{action}` | Book Autopilot Action |
 | GET | `/api/v1/campaigns` | List Campaigns |
 | POST | `/api/v1/campaigns` | Create Campaign |
 | GET | `/api/v1/campaigns/{campaign_id}` | Get Campaign |
@@ -49,6 +51,8 @@
 | POST | `/api/v1/projects/{project_id}/books` | Create Book |
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/audits` | List Book Audits |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/audits` | Start Book Audit |
+| GET | `/api/v1/projects/{project_id}/books/{book_id}/autopilot` | List Book Autopilots |
+| POST | `/api/v1/projects/{project_id}/books/{book_id}/autopilot` | Start Book Autopilot |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/chapter-quality` | Queue Book |
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/chapters` | List Chapters |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/chapters` | Create Chapter |
@@ -73,6 +77,7 @@
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/releases` | List Releases |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/releases` | Create Release |
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/releases/{release_id}/export` | Export Release |
+| POST | `/api/v1/projects/{project_id}/books/{book_id}/scaffold-plan` | Scaffold Book From Plan |
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/scenes` | List Scenes |
 | POST | `/api/v1/projects/{project_id}/books/{book_id}/scenes` | Create Scene |
 | GET | `/api/v1/projects/{project_id}/books/{book_id}/storyline-check` | Check |

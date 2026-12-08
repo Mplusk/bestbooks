@@ -282,9 +282,11 @@ def main():
         while True:
             try:
                 from .campaigns import tick_campaigns
+                from .book_autopilot import tick_book_autopilots
 
                 with SessionLocal() as db:
                     tick_campaigns(db)
+                    tick_book_autopilots(db)
                 # This opt-in creates at most one protected comparison; it
                 # never calls a model or accepts a revision in this process.
                 from . import semantic_auto_compare

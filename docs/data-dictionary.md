@@ -27,6 +27,7 @@ erDiagram
     batch_disclosure_wires
     batch_writer_fence_releases
     batch_writer_fences
+    book_autopilot_runs
     canon_change_requests
     canon_fact_revision_links
     canon_revalidations
@@ -179,6 +180,8 @@ erDiagram
     batch_writer_fences ||--o{ batch_writer_fence_releases : "fence_id"
     literature_projects ||--o{ batch_writer_fences : "project_id"
     editorial_runs ||--o{ batch_writer_fences : "run_id"
+    literature_books ||--o{ book_autopilot_runs : "book_id"
+    literature_projects ||--o{ book_autopilot_runs : "project_id"
     literature_facts |o--o{ canon_change_requests : "old_id"
     literature_projects ||--o{ canon_change_requests : "project_id"
     literature_facts |o--o{ canon_change_requests : "proposed_id"
@@ -627,6 +630,31 @@ erDiagram
 | `run_id` | VARCHAR(36) | нет | editorial_runs.id |
 | `fence` | INTEGER | нет | — |
 | `status` | VARCHAR(32) | нет | — |
+
+## book_autopilot_runs
+
+| Столбец | Тип | NULL | Ключ или ссылка |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | нет | PK |
+| `project_id` | VARCHAR(36) | нет | literature_projects.id |
+| `book_id` | VARCHAR(36) | нет | literature_books.id |
+| `request_key` | VARCHAR(128) | нет | — |
+| `body_hash` | VARCHAR(64) | нет | — |
+| `status` | VARCHAR(32) | нет | — |
+| `workflow_mode` | VARCHAR(24) | нет | — |
+| `chapter_ids` | JSON | нет | — |
+| `cursor` | INTEGER | нет | — |
+| `attempt` | INTEGER | нет | — |
+| `current_branch_id` | VARCHAR(36) | да | — |
+| `current_campaign_id` | VARCHAR(36) | да | — |
+| `book_audit_id` | VARCHAR(36) | да | — |
+| `export_formats` | JSON | нет | — |
+| `export_file_ids` | JSON | нет | — |
+| `instructions` | TEXT | нет | — |
+| `config_snapshot` | JSON | нет | — |
+| `reason` | TEXT | да | — |
+| `created_at` | INTEGER | нет | — |
+| `updated_at` | INTEGER | нет | — |
 
 ## canon_change_requests
 

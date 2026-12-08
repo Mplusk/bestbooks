@@ -557,6 +557,68 @@
         "title": "Body_preview_import_api_v1_projects_import_preview_post",
         "type": "object"
       },
+      "BookAutopilotInput": {
+        "additionalProperties": false,
+        "properties": {
+          "auto_audit_book": {
+            "default": true,
+            "title": "Auto Audit Book",
+            "type": "boolean"
+          },
+          "auto_export": {
+            "default": true,
+            "title": "Auto Export",
+            "type": "boolean"
+          },
+          "chapter_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Ids"
+          },
+          "export_formats": {
+            "items": {
+              "enum": [
+                "txt",
+                "md",
+                "docx",
+                "epub",
+                "pdf"
+              ],
+              "type": "string"
+            },
+            "title": "Export Formats",
+            "type": "array"
+          },
+          "instructions": {
+            "default": "",
+            "maxLength": 8000,
+            "title": "Instructions",
+            "type": "string"
+          },
+          "workflow_mode": {
+            "default": "semi_auto",
+            "enum": [
+              "semi_auto",
+              "batch_draft",
+              "guided"
+            ],
+            "title": "Workflow Mode",
+            "type": "string"
+          }
+        },
+        "title": "BookAutopilotInput",
+        "type": "object"
+      },
       "BookCreate": {
         "properties": {
           "description": {
@@ -2136,6 +2198,11 @@
       "Policy": {
         "additionalProperties": false,
         "properties": {
+          "autopilot_ignore_minor_warnings": {
+            "default": false,
+            "title": "Autopilot Ignore Minor Warnings",
+            "type": "boolean"
+          },
           "chapter_audit_interval": {
             "default": 5,
             "maximum": 20.0,
@@ -2149,6 +2216,11 @@
             },
             "title": "Lqe Age Rules",
             "type": "object"
+          },
+          "lqe_allow_sparse_canon": {
+            "default": false,
+            "title": "Lqe Allow Sparse Canon",
+            "type": "boolean"
           },
           "lqe_audience": {
             "default": "project",
@@ -3293,6 +3365,206 @@
           "source"
         ],
         "title": "Sample",
+        "type": "object"
+      },
+      "ScaffoldBookInput": {
+        "additionalProperties": false,
+        "properties": {
+          "chapters": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ScaffoldChapterInput"
+                },
+                "maxItems": 60,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapters"
+          },
+          "create_entities": {
+            "default": true,
+            "title": "Create Entities",
+            "type": "boolean"
+          },
+          "entities": {
+            "items": {
+              "$ref": "#/components/schemas/ScaffoldEntityInput"
+            },
+            "maxItems": 200,
+            "title": "Entities",
+            "type": "array"
+          },
+          "instructions": {
+            "default": "",
+            "maxLength": 8000,
+            "title": "Instructions",
+            "type": "string"
+          },
+          "plan_document_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Document Id"
+          },
+          "start_at": {
+            "anyOf": [
+              {
+                "maximum": 10000000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start At"
+          },
+          "time_step": {
+            "default": 10,
+            "maximum": 10000.0,
+            "minimum": 1.0,
+            "title": "Time Step",
+            "type": "integer"
+          }
+        },
+        "title": "ScaffoldBookInput",
+        "type": "object"
+      },
+      "ScaffoldChapterInput": {
+        "additionalProperties": false,
+        "properties": {
+          "scenes": {
+            "items": {
+              "$ref": "#/components/schemas/ScaffoldSceneInput"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Scenes",
+            "type": "array"
+          },
+          "title": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "scenes"
+        ],
+        "title": "ScaffoldChapterInput",
+        "type": "object"
+      },
+      "ScaffoldEntityInput": {
+        "additionalProperties": false,
+        "properties": {
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Aliases",
+            "type": "array"
+          },
+          "description": {
+            "default": "",
+            "maxLength": 8000,
+            "title": "Description",
+            "type": "string"
+          },
+          "kind": {
+            "default": "character",
+            "enum": [
+              "character",
+              "place",
+              "item",
+              "rule"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "ScaffoldEntityInput",
+        "type": "object"
+      },
+      "ScaffoldSceneInput": {
+        "additionalProperties": false,
+        "properties": {
+          "location_name": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location Name"
+          },
+          "plan_text": {
+            "maxLength": 12000,
+            "minLength": 1,
+            "title": "Plan Text",
+            "type": "string"
+          },
+          "pov_name": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pov Name"
+          },
+          "time_offset": {
+            "anyOf": [
+              {
+                "maximum": 1000000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time Offset"
+          },
+          "title": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "plan_text"
+        ],
+        "title": "ScaffoldSceneInput",
         "type": "object"
       },
       "SceneCreate": {
@@ -5261,6 +5533,100 @@
         "summary": "Verify"
       }
     },
+    "/api/v1/book-autopilots/{autopilot_id}": {
+      "get": {
+        "operationId": "get_book_autopilot_api_v1_book_autopilots__autopilot_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "autopilot_id",
+            "required": true,
+            "schema": {
+              "title": "Autopilot Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Book Autopilot",
+        "tags": [
+          "Автопилот книги"
+        ]
+      }
+    },
+    "/api/v1/book-autopilots/{autopilot_id}/{action}": {
+      "post": {
+        "operationId": "book_autopilot_action_api_v1_book_autopilots__autopilot_id___action__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "autopilot_id",
+            "required": true,
+            "schema": {
+              "title": "Autopilot Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "action",
+            "required": true,
+            "schema": {
+              "enum": [
+                "pause",
+                "resume",
+                "cancel"
+              ],
+              "title": "Action",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Book Autopilot Action",
+        "tags": [
+          "Автопилот книги"
+        ]
+      }
+    },
     "/api/v1/campaigns": {
       "get": {
         "operationId": "list_campaigns_api_v1_campaigns_get",
@@ -6990,6 +7356,130 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/books/{book_id}/autopilot": {
+      "get": {
+        "operationId": "list_book_autopilots_api_v1_projects__project_id__books__book_id__autopilot_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "title": "Book Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Book Autopilots",
+        "tags": [
+          "Автопилот книги"
+        ]
+      },
+      "post": {
+        "description": "Queue a whole-book multi-chapter autopilot run.",
+        "operationId": "start_book_autopilot_api_v1_projects__project_id__books__book_id__autopilot_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "title": "Book Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "idempotency-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BookAutopilotInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Book Autopilot",
+        "tags": [
+          "Автопилот книги"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/books/{book_id}/chapter-quality": {
       "post": {
         "operationId": "queue_book_api_v1_projects__project_id__books__book_id__chapter_quality_post",
@@ -8322,6 +8812,66 @@
         "tags": [
           "literature",
           "releases"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/books/{book_id}/scaffold-plan": {
+      "post": {
+        "description": "Turn a book plan into ordered chapters, empty scenes, approved scene plans, scopes, and entities.",
+        "operationId": "scaffold_book_from_plan_api_v1_projects__project_id__books__book_id__scaffold_plan_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "book_id",
+            "required": true,
+            "schema": {
+              "title": "Book Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScaffoldBookInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Scaffold Book From Plan",
+        "tags": [
+          "Автопилот книги"
         ]
       }
     },

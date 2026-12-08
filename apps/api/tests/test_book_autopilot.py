@@ -1,0 +1,434 @@
+"""Synthetic tests for whole-book scaffolding, BookAutopilot orchestration, and sparse-canon LQE."""
+
+from types import SimpleNamespace
+
+from bookfactory import (
+    automatic_consensus as consensus_gate,
+    book_autopilot,
+    campaigns,
+    files,
+    literature,
+    lqe_quality,
+    providers,
+    semantic,
+)
+from bookfactory.lqe_metrics import KEYS
+from test_private_workspace import P, login, site  # noqa: F401
+
+
+def test_sparse_canon_lqe_allows_incomplete_characters_and_plot_when_enabled():
+    text = "Мира вышла на крыльцо и посмотрела на фонарь у ворот."
+    coverage = [
+        {"criterion": key, "status": "INCOMPLETE" if key in {"characters", "plot"} else "CHECKED",
+         "quote": "" if key in {"characters", "plot"} else text,
+         "reason": "Нет предыстории в каноне" if key in {"characters", "plot"} else "Внутри сцены всё верно"}
+        for key in KEYS
+    ]
+    output = {
+        "spelling": "CLEAR",
+        "punctuation": "CLEAR",
+        "contradictions": "CLEAR",
+        "coverage": coverage,
+        "findings": [],
+    }
+    try:
+        lqe_quality.assess(text, output, {})
+        raise AssertionError("Default strict mode must reject INCOMPLETE")
+    except ValueError:
+        pass
+
+    result = lqe_quality.assess(text, output, {"lqe_allow_sparse_canon": True})
+    assert result["sparse_canon_criteria"] == ["plot", "characters"]
+    assert result["blockers"] == []
+    assert result["total"] == 100
+
+
+def test_auto_consensus_can_ignore_minor_warnings_when_policy_enables_it(monkeypatch):
+    monkeypatch.setattr(consensus_gate, "AUTO_CONSENSUS_PROMOTION_AVAILABLE", True)
+    monkeypatch.setattr(consensus_gate, "enabled", lambda _: True)
+    monkeypatch.setattr(consensus_gate, "_audit_provenance", lambda *_: None)
+    monkeypatch.setattr(consensus_gate, "_provider_call", lambda *_: None)
+
+    from bookfactory import qualification
+    from bookfactory.fact_span_coverage import METHOD
+
+    monkeypatch.setattr(qualification, "qualifies_for_automatic_acceptance", lambda *_: True)
+
+    revision = SimpleNamespace(id="rev-1", scene_id="s-1", text="Мира открыла дверь.")
+    coverage = {
+        "story_events": [],
+        "extraction_span_coverage": {},
+        "not_run": [],
+        "blocked_facts": [],
+        "triage": {"version": "triage-v1", "hard_blockers": [], "soft_warnings": [{"description": "Повтор слова"}]},
+    }
+    issues = [{"category": "REPETITION", "severity": "minor", "description": "Повтор слова"}]
+    report = SimpleNamespace(id="rep-1", scene_id="s-1", coverage=coverage, issues=issues)
+    run = SimpleNamespace(
+        id="run-1",
+        status="succeeded",
+        error=None,
+        routing={
+            "bindings": {
+                "extractor": {"provider": "ollama", "model": "a"},
+                "continuity_reviewer": {"provider": "deepseek", "model": "b"},
+                "style_reviewer": {"provider": "openai", "model": "c"},
+            },
+            "extraction_span_method": METHOD,
+            "triage_method": "triage-v1",
+            "configuration": {"policies": {"values": {"autopilot_ignore_minor_warnings": True}}},
+        },
+        source={"project_id": "p", "scene_id": "s-1", "scene_revision_id": "rev-1", "branch_id": "b", "text": revision.text},
+        steps=[
+            {"role": "extractor", "status": "succeeded"},
+            {"role": "continuity_reviewer", "status": "succeeded"},
+            {"role": "style_reviewer", "status": "succeeded"},
+            {"role": "final_validate", "status": "PASS", "output": {"id": "rep-1"}},
+        ],
+    )
+
+    class DB:
+        def scalars(self, stmt):
+            entity = stmt.column_descriptions[0]["entity"]
+            return SimpleNamespace(all=lambda: [] if entity is literature.Fact else [run])
+
+        def get(self, cls, key):
+            if cls is literature.Scene:
+                return SimpleNamespace(project_id="p", book_id="book-1", accepted_revision_id=None)
+            if cls is literature.Revision:
+                return revision
+            raise AssertionError(cls)
+
+    audit = SimpleNamespace(
+        binding={"provider": "openai"},
+        verification_binding={"provider": "deepseek"},
+    )
+    consensus_gate.require_consensus(
+        DB(), "p", "b", audit, ["s-1"], {"s-1": "rev-1"}, {"s-1": report}, {"s-1": []}, {"s-1": []}, lambda f: f.id
+    )
+
+
+def test_scaffold_from_plan_and_whole_book_autopilot_flow(site, monkeypatch):
+    client, mailbox, factory = site
+    login(client, mailbox)
+
+    project_id = client.post(P + "/projects", json={"title": "Хроники ветра"}).json()["id"]
+    book_id = client.post(P + f"/projects/{project_id}/books", json={"title": "Книга первая"}).json()["id"]
+
+    style = client.post(
+        P + f"/projects/{project_id}/documents",
+        json={"kind": "style", "title": "Стиль", "content": "Ясная динамичная проза."},
+    ).json()
+    assert client.post(P + f"/projects/{project_id}/documents/{style['id']}/approve").status_code == 200
+
+    # 1. Scaffold chapters, scenes, approved scene plans, scopes, and entities in one call.
+    scaffold_resp = client.post(
+        P + f"/projects/{project_id}/books/{book_id}/scaffold-plan",
+        json={
+            "entities": [{"name": "Ключ от башни", "kind": "item", "description": "Старый медный ключ"}],
+            "chapters": [
+                {
+                    "title": "Глава 1. Письмо",
+                    "scenes": [
+                        {
+                            "title": "Утренняя встреча",
+                            "plan_text": "Мира получает письмо на станции.",
+                            "pov_name": "Мира",
+                            "location_name": "Станция",
+                        }
+                    ],
+                },
+                {
+                    "title": "Глава 2. Башня",
+                    "scenes": [
+                        {
+                            "title": "Закрытая дверь",
+                            "plan_text": "Мира находит ключ от башни.",
+                            "pov_name": "Мира",
+                            "location_name": "Старая башня",
+                        }
+                    ],
+                },
+            ],
+        },
+    )
+    assert scaffold_resp.status_code == 201, scaffold_resp.text
+    scaffold_data = scaffold_resp.json()
+    assert len(scaffold_data["chapters"]) == 2
+    entity_names = {e["name"] for e in scaffold_data["created_entities"]}
+    assert {"Ключ от башни", "Мира", "Станция", "Старая башня"} <= entity_names
+
+    chapters = client.get(P + f"/projects/{project_id}/books/{book_id}/chapters").json()
+    assert len(chapters) == 2
+
+    # 2. Start whole-book autopilot across both chapters with EPUB + TXT auto-export.
+    # Avoid touching real provider connections by mocking campaign creation/tick and book audit.
+    with factory.begin() as db:
+        conn_id = providers.uid()
+        db.add(providers.Connection(id=conn_id, provider="openai", name="Mock OpenAI"))
+        db.flush()
+        db.add(
+            providers.Catalog(
+                connection_id=conn_id,
+                model="mock-writer",
+                name="mock-writer",
+                raw={},
+                methods=["completion"],
+                probes={"responses/writer": {"result": "supported", "generation": 1}},
+            )
+        )
+
+    started = client.post(
+        P + f"/projects/{project_id}/books/{book_id}/autopilot",
+        headers={"Idempotency-Key": "book-auto-1"},
+        json={
+            "workflow_mode": "semi_auto",
+            "instructions": "Пиши живо и точно по плану.",
+            "auto_audit_book": False,
+            "auto_export": True,
+            "export_formats": ["epub", "txt"],
+        },
+    )
+    assert started.status_code == 202, started.text
+    auto_id = started.json()["id"]
+    assert started.json()["total_chapters"] == 2
+    assert started.json()["status"] == "queued"
+
+    # Idempotency check
+    again = client.post(
+        P + f"/projects/{project_id}/books/{book_id}/autopilot",
+        headers={"Idempotency-Key": "book-auto-1"},
+        json={
+            "workflow_mode": "semi_auto",
+            "instructions": "Пиши живо и точно по плану.",
+            "auto_audit_book": False,
+            "auto_export": True,
+            "export_formats": ["epub", "txt"],
+        },
+    )
+    assert again.status_code == 202 and again.json()["id"] == auto_id
+
+    # Simulate campaign progression across Chapter 1 -> Chapter 2 -> Auto Export.
+    monkeypatch.setattr(
+        campaigns,
+        "create_campaign",
+        lambda body, idempotency_key=None, db=None: _create_stub_campaign(db, body, idempotency_key),
+    )
+
+    with factory() as db:
+        book_autopilot.tick_book_autopilots(db)
+        row = db.get(book_autopilot.BookAutopilotRun, auto_id)
+        assert row.status == "running" and row.cursor == 0
+        camp1 = db.get(campaigns.Campaign, row.current_campaign_id)
+        assert camp1.chapter_id == chapters[0]["id"]
+        # Pause propagation check
+        camp1.status = "paused_review"
+        camp1.reason = "Требуется уточнение сцены 1"
+        db.commit()
+
+        book_autopilot.tick_book_autopilots(db)
+        row = db.get(book_autopilot.BookAutopilotRun, auto_id)
+        assert row.status == "paused_review"
+        assert "Требуется уточнение" in row.reason
+
+    # Resume autopilot after fixing issue
+    monkeypatch.setattr(
+        campaigns,
+        "campaign_action",
+        lambda cid, act, db=None: _resume_stub_campaign(db, cid, act),
+    )
+    resumed = client.post(P + f"/book-autopilots/{auto_id}/resume")
+    assert resumed.status_code == 200 and resumed.json()["status"] == "running"
+
+    with factory() as db:
+        row = db.get(book_autopilot.BookAutopilotRun, auto_id)
+        camp1 = db.get(campaigns.Campaign, row.current_campaign_id)
+        # Complete Chapter 1 and populate chapter scenes text for export
+        _fill_scene_text(db, chapters[0]["scene_ids"][0], "Мира стояла на перроне и держала письмо.")
+        camp1.status = "accepted"
+        db.commit()
+
+        # Tick 1: moves cursor to Chapter 2 and sets status='queued'
+        book_autopilot.tick_book_autopilots(db)
+        # Tick 2: starts Chapter 2 campaign
+        book_autopilot.tick_book_autopilots(db)
+        row = db.get(book_autopilot.BookAutopilotRun, auto_id)
+        assert row.status == "running" and row.cursor == 1
+        camp2 = db.get(campaigns.Campaign, row.current_campaign_id)
+        assert camp2.chapter_id == chapters[1]["id"]
+
+        _fill_scene_text(db, chapters[1]["scene_ids"][0], "У башни она достала старый медный ключ.")
+        camp2.status = "accepted"
+        db.commit()
+
+        # Tick 3: cursor -> 2, queued
+        book_autopilot.tick_book_autopilots(db)
+        # Tick 4: queued -> exporting
+        book_autopilot.tick_book_autopilots(db)
+        # Tick 5: exporting -> succeeded + EPUB/TXT stored
+        book_autopilot.tick_book_autopilots(db)
+
+    final_state = client.get(P + f"/book-autopilots/{auto_id}").json()
+    assert final_state["status"] == "succeeded"
+    assert final_state["completed_chapters"] == 2
+    assert len(final_state["exported_files"]) == 2
+    assert {f["name"].rsplit(".", 1)[-1] for f in final_state["exported_files"]} == {"epub", "txt"}
+
+    # Verify files exist in project file storage
+    project_files = client.get(P + f"/projects/{project_id}/files").json()
+    assert len(project_files) >= 2
+
+
+def test_book_autopilot_pause_cancel_and_ai_scaffold_with_mock_adapter(site, monkeypatch):
+    client, mailbox, factory = site
+    login(client, mailbox)
+
+    project_id = client.post(P + "/projects", json={"title": "AI-планирование"}).json()["id"]
+    book_id = client.post(
+        P + f"/projects/{project_id}/books",
+        json={"title": "Тестовая книга", "description": "История о путешествии по маякам."},
+    ).json()["id"]
+
+    style = client.post(
+        P + f"/projects/{project_id}/documents",
+        json={"kind": "style", "title": "Стиль", "content": "Лаконичная проза."},
+    ).json()
+    assert client.post(P + f"/projects/{project_id}/documents/{style['id']}/approve").status_code == 200
+
+    plan = client.post(
+        P + f"/projects/{project_id}/documents",
+        json={"kind": "plan", "title": "План книги", "content": "Глава 1: Маяк у моря. Герой: Лев."},
+    ).json()
+    assert client.post(P + f"/projects/{project_id}/documents/{plan['id']}/approve").status_code == 200
+
+    with factory.begin() as db:
+        conn_id = providers.uid()
+        db.add(providers.Connection(id=conn_id, provider="openai", name="Mock OpenAI"))
+        db.flush()
+        db.add(
+            providers.Catalog(
+                connection_id=conn_id,
+                model="mock-planner",
+                name="mock-planner",
+                raw={},
+                methods=["completion"],
+                probes={
+                    "responses/text": {"result": "supported", "generation": 1},
+                    "responses/structured": {"result": "supported", "generation": 1},
+                },
+            )
+        )
+        db.add(
+            providers.Profile(
+                scope="workspace",
+                preset="custom",
+                bindings={"planner": {"connection_id": conn_id, "model": "mock-planner", "family": "responses"}},
+            )
+        )
+
+    class FakePlannerAdapter:
+        def generate(self, model, family, prompt, payload, budget, schema=None):
+            assert model == "mock-planner"
+            assert schema is not None
+            return SimpleNamespace(
+                text='{"entities":[{"name":"Лев","kind":"character","description":"Смотритель","aliases":[]}],'
+                '"chapters":[{"title":"Глава 1. Маяк","scenes":[{"title":"Сигнал в тумане",'
+                '"plan_text":"Лев зажигает маяк в шторм.","pov_name":"Лев","location_name":"Маяк"}]}]}'
+            )
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(providers, "adapter", lambda _conn: FakePlannerAdapter())
+
+    scaffold = client.post(
+        P + f"/projects/{project_id}/books/{book_id}/scaffold-plan",
+        json={"plan_document_id": plan["id"], "instructions": "Одна глава для пробы"},
+    )
+    assert scaffold.status_code == 201, scaffold.text
+    assert scaffold.json()["chapters"][0]["title"] == "Глава 1. Маяк"
+    assert any(e["name"] == "Лев" for e in scaffold.json()["created_entities"])
+
+    monkeypatch.setattr(
+        campaigns,
+        "create_campaign",
+        lambda body, idempotency_key=None, db=None: _create_stub_campaign(db, body, idempotency_key),
+    )
+
+    started = client.post(
+        P + f"/projects/{project_id}/books/{book_id}/autopilot",
+        json={"workflow_mode": "batch_draft", "auto_audit_book": False, "auto_export": False},
+    )
+    assert started.status_code == 202
+    auto_id = started.json()["id"]
+
+    with factory() as db:
+        book_autopilot.tick_book_autopilots(db)
+        assert db.get(book_autopilot.BookAutopilotRun, auto_id).status == "running"
+
+    paused = client.post(P + f"/book-autopilots/{auto_id}/pause")
+    assert paused.status_code == 200 and paused.json()["status"] == "pause_requested"
+
+    with factory() as db:
+        row = db.get(book_autopilot.BookAutopilotRun, auto_id)
+        camp = db.get(campaigns.Campaign, row.current_campaign_id)
+        camp.status = "paused_user"
+        db.commit()
+        book_autopilot.tick_book_autopilots(db)
+        assert db.get(book_autopilot.BookAutopilotRun, auto_id).status == "paused_user"
+
+    cancelled = client.post(P + f"/book-autopilots/{auto_id}/cancel")
+    assert cancelled.status_code == 200 and cancelled.json()["status"] == "cancel_requested"
+
+    with factory() as db:
+        row = db.get(book_autopilot.BookAutopilotRun, auto_id)
+        camp = db.get(campaigns.Campaign, row.current_campaign_id)
+        camp.status = "cancelled"
+        db.commit()
+        book_autopilot.tick_book_autopilots(db)
+        assert db.get(book_autopilot.BookAutopilotRun, auto_id).status == "cancelled"
+
+
+def _create_stub_campaign(db, body, key):
+    obj = campaigns.Campaign(
+        id=literature.uid(),
+        project_id=body.project_id,
+        chapter_id=body.chapter_id,
+        branch_id=body.branch_id,
+        kind=body.kind,
+        scene_ids=body.scene_ids,
+        instructions=body.instructions,
+        request_key=key,
+        body_hash=literature.digest(key),
+        config_snapshot={"campaign_workflow_mode": body.workflow_mode},
+        status="queued",
+    )
+    db.add(obj)
+    db.commit()
+    return {"id": obj.id, "status": obj.status}
+
+
+def _resume_stub_campaign(db, cid, action):
+    camp = db.get(campaigns.Campaign, cid)
+    if action == "resume":
+        camp.status = "running"
+        camp.reason = None
+    db.commit()
+    return {"id": camp.id, "status": camp.status}
+
+
+def _fill_scene_text(db, scene_id, text):
+    sc = db.get(literature.Scene, scene_id)
+    rev = literature.Revision(
+        id=literature.uid(),
+        scene_id=scene_id,
+        parent_id=sc.revision_id,
+        text=text,
+        sha256=literature.digest(text),
+        source="ai",
+        provider="openai",
+    )
+    db.add(rev)
+    db.flush()
+    sc.revision_id = rev.id
+    sc.accepted_revision_id = rev.id

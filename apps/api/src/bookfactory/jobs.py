@@ -917,6 +917,20 @@ def lock_snapshot_attempt_history(db, project_id, scene_id, prior):
     return locked_runs
 
 
+def apply_ollama_glm_policy(role, provider, target):
+    """Apply the bounded Ollama Cloud GLM reasoning policy shared by runs and qualification."""
+    if provider != "ollama":
+        return
+    base_model = target.get("model", "").casefold().partition(":")[0]
+    if role == "extractor" and base_model == "glm-5.3-flash":
+        # This policy travels with the frozen route and applies only to
+        # new structured extractor requests, including matched fallbacks.
+        target["reasoning_effort"] = "high"
+        target["extraction_output_default"] = 128000
+    elif (role, base_model) in {("extractor", "glm-5.3"), ("style_reviewer", "glm-5.3")}:
+        target["reasoning_effort"] = "high"
+
+
 def current_run_source(db, run):
     if run.kind == "intention_review":
         from .intention_source import build
@@ -1588,15 +1602,7 @@ def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origi
                 catalog_output_limit=smallest_limit(overrides.get("output_limit"), m.output_limit),
             )
             selected["resolved_model"] = getattr(m, "probes", {}).get("resolved/" + family)
-            if (role == "extractor" and c.provider == "ollama"
-                and selected["model"].casefold().partition(":")[0] == "glm-5.3-flash"):
-                # This policy travels with the frozen route and applies only to
-                # new structured extractor requests, including matched fallbacks.
-                selected["reasoning_effort"] = "high"
-                selected["extraction_output_default"] = 128000
-            elif (role == "style_reviewer" and c.provider == "ollama"
-                  and selected["model"].casefold().partition(":")[0] == "glm-5.3"):
-                selected["reasoning_effort"] = "high"
+            apply_ollama_glm_policy(role, c.provider, selected)
     if data.kind in {"plan", "summarize", "concept", "outline"}:
         from .capabilities import freeze_manual_limits
 
@@ -2722,7 +2728,7 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     api.on_delta = on_delta
     if (isinstance(api, OllamaAdapter)
         and (role, binding.get("model", "").casefold().partition(":")[0]) in {
-            ("extractor", "glm-5.3-flash"), ("style_reviewer", "glm-5.3")}
+            ("extractor", "glm-5.3-flash"), ("extractor", "glm-5.3"), ("style_reviewer", "glm-5.3")}
         and binding.get("reasoning_effort") == "high"):
         api.structured_glm_reasoning_effort = "high"
     configured_attempts = min(3, max(1, limits.get("network_attempts", 3)))
