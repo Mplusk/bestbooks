@@ -216,6 +216,8 @@ def test_batch_campaign_checks_frozen_prerequisites_before_creation(client,monke
     monkeypatch.setattr(batch_disclosure,'CONTEXT_TRANSFER_AVAILABLE',False)
     assert client.post('/api/v1/campaigns',json=body,headers=headers).json()['id']==created.json()['id']
     monkeypatch.setattr(scene_branch_contract,'ENABLED',False)
+    with client.factory.begin() as db:
+        db.add(settings.ConfigRevision(name='policies',payload={'mode':'guided'}))
     legacy=client.post('/api/v1/campaigns',json=body,headers={'Idempotency-Key':'legacy-batch'})
     assert legacy.status_code==202,legacy.text
     assert legacy.json()['batch_context_required'] is False
