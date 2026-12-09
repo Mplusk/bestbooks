@@ -6,11 +6,9 @@ from bookfactory import (
     automatic_consensus as consensus_gate,
     book_autopilot,
     campaigns,
-    files,
     literature,
     lqe_quality,
     providers,
-    semantic,
 )
 from bookfactory.lqe_metrics import KEYS
 from test_private_workspace import P, login, site  # noqa: F401
@@ -432,3 +430,53 @@ def _fill_scene_text(db, scene_id, text):
     db.flush()
     sc.revision_id = rev.id
     sc.accepted_revision_id = rev.id
+
+
+def test_book_autopilot_injects_rolling_chapter_recap_and_entity_roster(site):
+    client, mailbox, factory = site
+    login(client, mailbox)
+    project_id = client.post(P + "/projects", json={"title": "Хроники моста"}).json()["id"]
+    book_id = client.post(P + f"/projects/{project_id}/books", json={"title": "Том 1"}).json()["id"]
+    scaffold = client.post(
+        P + f"/projects/{project_id}/books/{book_id}/scaffold-plan",
+        json={
+            "entities": [
+                {"name": "Мира", "kind": "character", "aliases": ["Мирка"]},
+                {"name": "Птичий мост", "kind": "place"},
+            ],
+            "chapters": [
+                {"title": "Глава 1", "scenes": [{"title": "Сцена 1", "plan_text": "Мира находит ключ."}]},
+                {"title": "Глава 2", "scenes": [{"title": "Сцена 2", "plan_text": "Мира открывает башню."}]},
+            ],
+        },
+    )
+    assert scaffold.status_code == 201
+    ch1, ch2 = scaffold.json()["chapters"]
+
+    with factory() as db:
+        _fill_scene_text(db, ch1["scenes"][0]["scene_id"], "Мира подобрала медный ключ у парапета Птичьего моста.")
+        run = book_autopilot.BookAutopilotRun(
+            id=literature.uid(),
+            project_id=project_id,
+            book_id=book_id,
+            request_key="recap-test",
+            body_hash=literature.digest("recap-test"),
+            status="queued",
+            workflow_mode="semi_auto",
+            chapter_ids=[ch1["chapter_id"], ch2["chapter_id"]],
+            cursor=1,
+            instructions="Сохраняй плотный ритм.",
+            config_snapshot={},
+        )
+        db.add(run)
+        db.commit()
+        instructions = book_autopilot._build_chapter_autopilot_instructions(db, run)
+
+    assert "Сохраняй плотный ритм." in instructions
+    assert "Контекст предыдущих глав" in instructions
+    assert "Глава «Глава 1»" in instructions
+    assert "медный ключ" in instructions
+    assert "Мира (character)" in instructions
+    assert "Птичий мост (place)" in instructions
+    assert len(instructions) <= 7800
+

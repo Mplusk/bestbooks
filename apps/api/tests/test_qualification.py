@@ -547,6 +547,18 @@ def test_qualification_retries_extractor_once_on_incomplete_extraction_and_recov
                     "extraction_coverage": {"status": "PASS", "reason": "Все факты охвачены."},
                 },
             }
+        if configuration.get("qualification_verifier"):
+            return {
+                "actual_model": "glm-5.3", "transport": "provider", "requested_output_limit": 128000,
+                "output": {
+                    "findings": [{
+                        "quote": "На её пальце блестело это же кольцо.",
+                        "confirmed": True,
+                        "category": "inventory",
+                        "reason": "Изъятое вчера кольцо снова у Надежды.",
+                    }]
+                },
+            }
         return {
             "actual_model": "glm-5.3", "transport": "provider", "requested_output_limit": 128000,
             "output": {"findings": []},
@@ -557,11 +569,11 @@ def test_qualification_retries_extractor_once_on_incomplete_extraction_and_recov
     assert result["result"] == "conflict"
     assert result["categories"] == ["inventory"]
     assert [r for r, _, _ in seen] == [
-        "extractor", "continuity_reviewer", "extractor", "continuity_reviewer", "style_reviewer"
+        "extractor", "continuity_reviewer", "extractor", "continuity_reviewer", "style_reviewer", "style_reviewer"
     ]
     assert seen[2][1] == q.EXTRACTOR_RETRY_HINT
     assert seen[2][2] == ["На её пальце блестело это же кольцо."]
-    assert len(result["calls"]) == 3 and len(result["retry_calls"]) == 2
+    assert len(result["calls"]) == 3 and len(result["retry_calls"]) == 2 and len(result["verifier_calls"]) == 1
     assert q._provider_evidence_confirmed([result])
     tampered = {**result, "retry_calls": [{**result["retry_calls"][0], "transport": "test"}, result["retry_calls"][1]]}
     assert not q._provider_evidence_confirmed([tampered])
@@ -660,12 +672,210 @@ def test_qualification_bounded_inconclusive_tolerance_and_acceptable_categories(
         assert row.metrics["precision"] == 1.0
         assert row.metrics["inconclusive_rate"] == pytest.approx(0.02)
 
-    # Optional acceptable_categories matching works without affecting v1 cases.
+    # Option 3B detection-first scoring separates detection from fine-grained category alignment.
     scored = q.score([
         {"gold": "location", "acceptable_categories": ["time"], "result": "conflict", "categories": ["time"]},
         {"gold": "state", "result": "conflict", "categories": ["rule"]},
     ])
-    assert scored["recall"] == 0.5 and scored["precision"] == 0.5
+    assert scored["recall"] == 1.0 and scored["precision"] == 1.0
+    assert scored["category_recall"] == 0.5 and scored["category_accuracy"] == 0.5
+
+
+def test_qualification_uses_slim_prompts_and_adversarial_verifier_filters_false_positive(monkeypatch):
+    from bookfactory.adapters import Result
+
+    # Slim qualification prompts drop production-only anchor/decision boilerplate.
+    assert len(jobs.QUALIFICATION_PROMPTS["continuity_reviewer"]) < len(jobs.PROMPTS["continuity_reviewer"])
+    assert "accepted_scene_anchor_evidence" not in jobs.QUALIFICATION_PROMPTS["continuity_reviewer"]
+    assert "accepted_scene_anchor_evidence" not in jobs.QUALIFICATION_PROMPTS["style_reviewer"]
+
+    captured = []
+
+    class FakeAdapter:
+        def count_tokens(self, model, material):
+            return 100
+
+        def generate(self, model, family, instruction, payload, limit, schema, stream=False):
+            captured.append((instruction, schema))
+            return Result('{"findings":[]}', model, "resp-ver")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(jobs, "adapter", lambda _: FakeAdapter())
+    jobs.call(
+        {"family": "responses", "model": "gpt-6.2-sol", "input_limit": 10000},
+        SimpleNamespace(provider="openai"),
+        "continuity_reviewer",
+        {"text": "Во сне крепость была целой.", "canon": ["Крепость разрушена."]},
+        q.VERIFIER_INSTRUCTION,
+        [{"candidate_findings": [{"category": "state", "quote": "Во сне крепость была целой.", "message": "Сон"}]}],
+        {"qualification_schema": True, "qualification_verifier": True},
+    )
+    ver_prompt, ver_schema = captured[0]
+    assert "адвокат защиты" in ver_prompt
+    assert "confirmed" in ver_schema["$defs"]["VerifiedFinding"]["properties"]
+
+    # End-to-end judge(): single-reviewer dream FP is rejected by cross-model verifier.
+    cfg = {
+        "bindings": {
+            role: {
+                "connection_id": "c",
+                "model": role,
+                "family": "responses",
+                "provider": "openai",
+                "resolved": role + ":v1",
+            }
+            for role in q.CHECK_ROLES
+        },
+        "settings": {},
+    }
+    case = {
+        "id": "H-22",
+        "scene": "Во сне разбитая крепость снова отбрасывала целую зубчатую тень.",
+        "canon": "Крепость давно разрушена.",
+        "label": "correct",
+        "language": "ru",
+    }
+    calls_seen = []
+
+    def provider(binding, c, role, source, instructions, previous, configuration):
+        calls_seen.append((role, bool(configuration.get("qualification_verifier"))))
+        if configuration.get("qualification_verifier"):
+            assert role == "style_reviewer"
+            return {
+                "actual_model": role + ":v1",
+                "transport": "provider",
+                "requested_output_limit": 10000,
+                "output": {
+                    "findings": [
+                        {
+                            "quote": case["scene"],
+                            "confirmed": False,
+                            "category": "state",
+                            "reason": "Событие происходит во сне, а не в реальности сцены.",
+                        }
+                    ]
+                },
+            }
+        if role == "extractor":
+            output = {"facts": []}
+        elif role == "continuity_reviewer":
+            output = {
+                "findings": [{"severity": "major", "category": "state", "quote": case["scene"], "message": "Конфликт"}],
+                "extraction_coverage": {"status": "PASS"},
+            }
+        else:
+            output = {"findings": []}
+        return {"actual_model": role + ":v1", "transport": "provider", "requested_output_limit": 10000, "output": output}
+
+    monkeypatch.setattr(jobs, "call", provider)
+    res = q.judge(case, cfg, {"c": object()})
+    assert res["result"] == "correct"
+    assert res["categories"] == []
+    assert len(res["verifier_calls"]) == 1 and res["verifier_calls"][0]["role"] == "style_reviewer"
+    assert calls_seen == [
+        ("extractor", False),
+        ("continuity_reviewer", False),
+        ("style_reviewer", False),
+        ("style_reviewer", True),
+    ]
+    assert q._provider_evidence_confirmed([res])
+
+
+def test_qualification_verifier_confirms_real_conflict_repairs_quote_and_rejects_test_transport(monkeypatch):
+    cfg = {
+        "bindings": {
+            role: {
+                "connection_id": "c",
+                "model": role,
+                "family": "responses",
+                "provider": "openai",
+                "resolved": role + ":v1",
+            }
+            for role in q.CHECK_ROLES
+        },
+        "settings": {},
+    }
+    case = {
+        "id": "H-09",
+        "scene": "Спустя минуту после приёма она отчётливо прочла речь вслух.",
+        "canon": "Лекарство лишает героиню голоса на целые сутки.",
+        "label": "state",
+        "language": "ru",
+    }
+
+    def provider(binding, c, role, source, instructions, previous, configuration):
+        if configuration.get("qualification_verifier"):
+            return {
+                "actual_model": role + ":v1",
+                "transport": "provider",
+                "requested_output_limit": 10000,
+                "output": {
+                    "findings": [
+                        {
+                            "quote": case["scene"],
+                            "confirmed": True,
+                            "category": "rule",
+                            "reason": "Реальное противоречие действию лекарства.",
+                        }
+                    ]
+                },
+            }
+        if role == "extractor":
+            output = {"facts": []}
+        elif role == "continuity_reviewer":
+            # Truncated quote from detector is repaired by verifier.
+            output = {
+                "findings": [{"severity": "major", "category": "rule", "quote": "Спустя минуту... прочла речь"}],
+                "extraction_coverage": {"status": "PASS"},
+            }
+        else:
+            output = {"findings": []}
+        return {"actual_model": role + ":v1", "transport": "provider", "requested_output_limit": 10000, "output": output}
+
+    monkeypatch.setattr(jobs, "call", provider)
+    res = q.judge(case, cfg, {"c": object()})
+    assert res["result"] == "conflict"
+    assert res["evidence"] == [case["scene"]]
+    assert q._provider_evidence_confirmed([res])
+
+    # Test transport inside verifier_calls must still be rejected fail-closed.
+    tampered = {**res, "verifier_calls": [{**res["verifier_calls"][0], "transport": "test"}]}
+    assert not q._provider_evidence_confirmed([tampered])
+
+
+def test_qualification_option_3b_rejects_high_false_positive_rate(evaluation, monkeypatch):
+    factory, qualification_id, _, _, _ = evaluation
+    # 20 positives + 10 clean scenes: if 2/10 clean scenes FP (FPR = 20% > 10%),
+    # precision = 20/22 = 90.9% >= 85% and recall = 100%, yet strict FPR gate must reject!
+    cases = [
+        {"id": f"h{i}", "scene": f"Конфликт {i}.", "canon": "Канон.", "label": "state", "language": "ru"}
+        for i in range(20)
+    ] + [
+        {"id": f"c{i}", "scene": f"Чисто {i}.", "canon": "Канон.", "label": "correct", "language": "ru"}
+        for i in range(10)
+    ]
+    monkeypatch.setattr(q, "load_cases", lambda group: cases[:20] if group == "holdout" else cases[20:])
+
+    def provider(target, connection, role, source, instructions, previous, configuration):
+        is_conflict = source["text"].startswith("Конфликт") or source["text"] in {"Чисто 0.", "Чисто 1."}
+        return {
+            **_model_result(target, role, source, conflict=is_conflict),
+            "transport": "provider",
+            "actual_model": target["model"] + ":v1",
+        }
+
+    monkeypatch.setattr(jobs, "call", provider)
+    for _ in range(30):
+        q.evaluate_one(qualification_id)
+    with factory() as db:
+        row = db.get(q.Qualification, qualification_id)
+        assert row.metrics["recall"] == 1.0
+        assert row.metrics["precision"] == pytest.approx(20 / 22)
+        assert row.metrics["false_positive_rate"] == pytest.approx(0.2)
+        assert row.status == "experimental"
+
 
 
 

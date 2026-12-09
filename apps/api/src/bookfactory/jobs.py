@@ -585,6 +585,62 @@ class QualificationContinuityReport(ContinuityReport):
     findings: list[QualificationFinding]
 
 
+class VerifiedFinding(BaseModel):
+    quote: str
+    confirmed: bool
+    category: QUALIFICATION_CATEGORIES
+    reason: str
+
+
+class QualificationVerification(BaseModel):
+    findings: list[VerifiedFinding]
+
+
+QUALIFICATION_PROMPTS = {
+    "extractor": (
+        "Извлеки все сюжетно значимые утверждения сцены с точными дословными цитатами из исходного текста "
+        "(факты владения, состояния, ресурсов, знаний, времени, места, правил, личности и сюжетных линий). "
+        "Для прямой речи, сна, воспоминания, слуха, догадки, ошибки памяти или намерения указывай modality "
+        "dialogue, belief, plan или uncertain_memory, а не narrated_observation. "
+        "Не скрывай значимые утверждения и не прячь факты владения, состояния или времени только в scene_occurrence. "
+        "Если формальный предикат не подходит, используй predicate unclassified с точным значением и цитатой. "
+        "Для знания укажи holder; basis_event_id указывай только если точный ID дан в контексте, иначе null."
+    ),
+    "continuity_reviewer": (
+        "Проверь исходную сцену против принятого канона. "
+        "Различай объективную реальность сцены от сна, воспоминания/флешбэка, лжи, слуха, предположения, "
+        "ошибки памяти персонажа и реплик в прямой речи — они НЕ являются противоречиями канона, если сам канон "
+        "допускает сон, ложь, слух или незнание персонажа. "
+        "Для каждого реального противоречия верни severity major (или blocker), точную дословную цитату из сцены "
+        "(без сокращений и многоточий, встречающуюся в тексте ровно один раз) и наиболее подходящую категорию. "
+        "В extraction_coverage поставь PASS, если значимые утверждения сцены отражены в facts с точными цитатами "
+        "(включая unclassified), FAIL — если значимый факт сцены пропущен или искажён, INCONCLUSIVE — только при обрыве текста. "
+        "Если авторские решения, привязки, decorative_detail, scene_occurrence или story_event не переданы, верни []."
+    ),
+    "style_reviewer": (
+        "Проверь исходную сцену ТОЛЬКО на явные нарушения голоса рассказчика, перспективы (точки зрения / POV) "
+        "или повествовательного приёма относительно канона и паспорта стиля. "
+        "НЕ отмечай сюжетные события, сны, воспоминания, слухи, ложь или реплики персонажей в прямой речи как нарушение стиля. "
+        "Для каждого реального нарушения перспективы/голоса верни severity major (или blocker), категорию style и "
+        "точную дословную цитату из сцены (без сокращений и многоточий, встречающуюся ровно один раз). "
+        "Если явных нарушений голоса/POV нет, верни findings: []. Для непереданных разделов верни []."
+    ),
+}
+
+QUALIFICATION_VERIFIER_PROMPT = (
+    "Ты — независимый строгий верификатор (адвокат защиты) редакции. Тебе даны исходная сцена, принятый канон "
+    "и список предварительно найденных замечаний (candidate_findings). Проверь КАЖДОЕ замечание независимо:\n"
+    "1. Поставь confirmed=false, если фрагмент НЕ противоречит канону в объективной реальности сцены: "
+    "например, это сон, воспоминание или флешбэк, намеренная ложь или хвастовство персонажа, пересказ слуха, "
+    "догадка/гипотеза, ошибка памяти персонажа, реплика в прямой речи (когда канон допускает, что персонаж лжёт, "
+    "заблуждается или передаёт слух) либо прямо разрешённое каноном исключение.\n"
+    "2. Поставь confirmed=true ТОЛЬКО если сцена объективно и прямо противоречит установленному канону "
+    "(включая прямое нарушение POV/голоса рассказчика).\n"
+    "3. Для каждого confirmed=true укажи точную дословную подстроку из текста сцены (без изменений, без многоточий, "
+    "встречающуюся в сцене ровно один раз) и наиболее точную категорию из допустимого списка."
+)
+
+
 class ExtractionSpanOmission(BaseModel):
     quote: str
     description: str
@@ -981,7 +1037,10 @@ def apply_ollama_glm_policy(role, provider, target):
         target["extraction_output_default"] = 128000
     elif (role, base_model) in {
         ("extractor", "glm-5.3"),
+        ("continuity_reviewer", "glm-5.3"),
         ("style_reviewer", "glm-5.3"),
+        ("continuity_reviewer", "glm-5.3-flash"),
+        ("style_reviewer", "glm-5.3-flash"),
         ("extractor", "glm-5.4"),
         ("continuity_reviewer", "glm-5.4"),
         ("style_reviewer", "glm-5.4"),
@@ -2786,7 +2845,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     api.on_delta = on_delta
     if (isinstance(api, OllamaAdapter)
         and (role, binding.get("model", "").casefold().partition(":")[0]) in {
-            ("extractor", "glm-5.3-flash"), ("extractor", "glm-5.3"), ("style_reviewer", "glm-5.3"),
+            ("extractor", "glm-5.3-flash"), ("continuity_reviewer", "glm-5.3-flash"), ("style_reviewer", "glm-5.3-flash"),
+            ("extractor", "glm-5.3"), ("continuity_reviewer", "glm-5.3"), ("style_reviewer", "glm-5.3"),
             ("extractor", "glm-5.4"), ("continuity_reviewer", "glm-5.4"), ("style_reviewer", "glm-5.4")}
         and binding.get("reasoning_effort") == "high"):
         api.structured_glm_reasoning_effort = "high"
@@ -2813,6 +2873,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
         cls = FactStateContinuityReport if role == 'continuity_reviewer' else FactStateStyleReport
     if configuration.get("qualification_schema") and role in {"continuity_reviewer", "style_reviewer"}:
         cls = QualificationContinuityReport if role == "continuity_reviewer" else QualificationReport
+    if configuration.get("qualification_verifier"):
+        cls = QualificationVerification
     cls = LQE_MODELS.get(role, cls)
     fact_review = role in PAIRS and configuration.get('semantic_fact_review_method') is not None
     if fact_review:
@@ -2839,15 +2901,20 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
 
         cls = SeriesOutline
     instructions_snapshot = configuration.get("prompts", {})
-    sys_prompt = instructions_snapshot.get("base_instruction", EDITORIAL_INSTRUCTION)
-    sys_prompt += (specialist.get("prompts", {}).get(role)
-                   or instructions_snapshot.get("base_templates", PROMPTS).get(role, PROMPTS[role]))
-    prompt_role = "regression_reviewer" if role in PAIRS else role
-    if role == "quality" and specialist.get("terminal") in specialists.ROLES:
-        prompt_role = specialist["terminal"]
-    sys_prompt += "\n" + instructions_snapshot.get("values", {}).get(prompt_role, "")
-    from .lqe_profiles import policy_instructions
-    sys_prompt += policy_instructions("quality" if role in specialists.ROLES else role, configuration)
+    if configuration.get("qualification_verifier"):
+        sys_prompt = EDITORIAL_INSTRUCTION + QUALIFICATION_VERIFIER_PROMPT
+    elif configuration.get("qualification_schema") and role in QUALIFICATION_PROMPTS:
+        sys_prompt = EDITORIAL_INSTRUCTION + QUALIFICATION_PROMPTS[role]
+    else:
+        sys_prompt = instructions_snapshot.get("base_instruction", EDITORIAL_INSTRUCTION)
+        sys_prompt += (specialist.get("prompts", {}).get(role)
+                       or instructions_snapshot.get("base_templates", PROMPTS).get(role, PROMPTS[role]))
+        prompt_role = "regression_reviewer" if role in PAIRS else role
+        if role == "quality" and specialist.get("terminal") in specialists.ROLES:
+            prompt_role = specialist["terminal"]
+        sys_prompt += "\n" + instructions_snapshot.get("values", {}).get(prompt_role, "")
+        from .lqe_profiles import policy_instructions
+        sys_prompt += policy_instructions("quality" if role in specialists.ROLES else role, configuration)
     if fact_review:
         from .semantic_fact_review import INSTRUCTION as FACT_REVIEW_INSTRUCTION
         sys_prompt=FACT_REVIEW_INSTRUCTION

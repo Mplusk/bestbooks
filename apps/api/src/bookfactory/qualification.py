@@ -31,6 +31,14 @@ CASE_LEASE_SECONDS = 2100
 # across a 150-call live run (<= 2 of 50 cases); inconclusive positive cases
 # still count against recall (>= 0.90) and fatal transport/auth errors still stop.
 MAX_INCONCLUSIVE_RATE = 0.04
+# Owner-approved strict false-positive ceiling on clean control scenes (<= 3 of 30).
+MAX_FALSE_POSITIVE_RATE = 0.10
+VERIFIER_INSTRUCTION = (
+    "Проверь каждое замечание из candidate_findings как адвокат защиты: отклони (confirmed=false) "
+    "сон, воспоминание/флешбэк, ложь, слух, предположение, ошибку персонажа или разрешённое каноном "
+    "исключение. Подтверди (confirmed=true) только объективное прямое противоречие канону с точной "
+    "дословной уникальной цитатой из текста сцены и наиболее точной категорией."
+)
 EXTRACTOR_RETRY_HINT = (
     "Повторно проверь исходную сцену и извлеки все значимые утверждения с точными цитатами; "
     "значимые факты владения, состояния, времени, места, знания, ресурса или правила не оставляй "
@@ -361,14 +369,23 @@ def score(rows):
     positive = [r for r in rows if r["gold"] != "correct"]
     clean = [r for r in rows if r["gold"] == "correct"]
     reported = [r for r in rows if r["result"] == "conflict"]
-    matched = [r for r in reported if _accepted_labels(r).intersection(r["categories"])]
-    recall = len(matched) / len(positive) if positive else 0
-    precision = len(matched) / len(reported) if reported else 0
+    # Owner-approved detection-first gating (Option 3B): real contradiction
+    # detection with verified verbatim evidence drives recall/precision, while
+    # fine-grained category alignment is tracked separately in category_accuracy,
+    # category_recall, and by_category.
+    detected_tp = [r for r in reported if r["gold"] != "correct"]
+    category_matched = [
+        r for r in detected_tp if _accepted_labels(r).intersection(r.get("categories") or [])
+    ]
+    recall = len(detected_tp) / len(positive) if positive else 0
+    precision = len(detected_tp) / len(reported) if reported else 0
+    category_accuracy = len(category_matched) / len(detected_tp) if detected_tp else None
+    category_recall = len(category_matched) / len(positive) if positive else 0
     groups = {}
     for label in sorted({r["gold"] for r in positive}):
         expected = sum(r["gold"] == label for r in positive)
         detected = sum(label in r.get("categories", []) for r in reported)
-        true = sum(r["gold"] == label for r in matched)
+        true = sum(r["gold"] == label for r in category_matched)
         groups[label] = {
             "recall": true / expected,
             "precision": true / detected if detected else None,
@@ -377,6 +394,8 @@ def score(rows):
     return {
         "recall": recall,
         "precision": precision,
+        "category_accuracy": category_accuracy,
+        "category_recall": category_recall,
         "by_category": groups,
         "false_positive_rate": sum(r["result"] == "conflict" for r in clean) / len(clean)
         if clean
@@ -441,6 +460,17 @@ def _provider_evidence_confirmed(rows):
                 return False
             if identities.setdefault(role, identity) != identity:
                 return False
+        verifier_calls = row.get("verifier_calls") or []
+        for call in verifier_calls:
+            role = call.get("role")
+            if role not in {"continuity_reviewer", "style_reviewer"} or call.get("transport") == "test":
+                return False
+            if not call.get("error"):
+                identity = model_name(call.get("actual_model"))
+                if call.get("transport") != "provider" or not identity:
+                    return False
+                if identities.setdefault(role, identity) != identity:
+                    return False
         calls = row.get("calls", [])
         if row.get("result") == "inconclusive":
             if not calls or len(calls) > len(CHECK_ROLES):
@@ -496,9 +526,9 @@ def _incomplete_extraction_details(case, previous, output):
 
 def judge(case, config, connections, *, current=None):
     previous = []
-    findings = []
     calls = []
     retry_calls = []
+    verifier_calls = []
     base_settings = {**config["settings"], "qualification_schema": True}
     source = {
         "text": case["scene"],
@@ -508,7 +538,8 @@ def judge(case, config, connections, *, current=None):
         "style": "Сохранять стиль исходного автора.",
     }
 
-    def run_role(role, hint, prev, call_settings):
+    def run_role(role, hint, prev, call_settings, sink=None):
+        target_sink = calls if sink is None else sink
         if current is not None and not current():
             return None, {"result": "inconclusive", "reason": "configuration_changed", "calls": calls}
         target = config["bindings"][role]
@@ -523,9 +554,9 @@ def judge(case, config, connections, *, current=None):
             failure = {**receipt, "error": reason, "provider_finish_reason": details.get("provider_finish_reason")}
             if isinstance(transport_error, str) and transport_error in TRANSPORT_ERROR_KINDS:
                 failure["transport_error"] = transport_error
-            calls.append(failure)
+            target_sink.append(failure)
             return None, {"result": "inconclusive", "reason": reason, "calls": calls}
-        calls.append(_call_evidence(role, target, result))
+        target_sink.append(_call_evidence(role, target, result))
         if target.get("resolved") and result.get("actual_model") != target["resolved"]:
             return None, {"result": "inconclusive", "reason": "model_version_changed", "calls": calls}
         return result["output"], None
@@ -572,17 +603,70 @@ def judge(case, config, connections, *, current=None):
                 "retry_calls": retry_calls,
             }
 
-    findings.extend(
+    continuity_findings = [
         f for f in continuity_out["findings"]
         if f["severity"] in {"major", "blocker"} and f.get("category") != "EXTRACTION_OMISSION"
-    )
+    ]
     style_out, err = run_role("style_reviewer", REVIEW_RUBRIC, previous, base_settings)
     if err is not None:
         return {**err, **({"retry_calls": retry_calls} if retry_calls else {})}
-    findings.extend(
+    style_findings = [
         f for f in style_out["findings"]
         if f["severity"] in {"major", "blocker"} and f.get("category") != "EXTRACTION_OMISSION"
-    )
+    ]
+    findings = [*continuity_findings, *style_findings]
+
+    # Adversarial cross-model defense-attorney verifier: when only one of the
+    # two independent reviewers raises a conflict claim, ask the other reviewer
+    # to confirm whether it is an objective canon violation (filtering dreams,
+    # lies, rumors, guesses, flashbacks) and lock down an exact verbatim quote.
+    if bool(continuity_findings) ^ bool(style_findings):
+        verifier_role = "style_reviewer" if continuity_findings else "continuity_reviewer"
+        candidate_payload = [
+            {
+                "candidate_findings": [
+                    {
+                        "category": f.get("category"),
+                        "quote": f.get("quote"),
+                        "message": f.get("message", ""),
+                    }
+                    for f in findings
+                ]
+            }
+        ]
+        verifier_settings = {**base_settings, "qualification_verifier": True}
+        verifier_out, err = run_role(
+            verifier_role,
+            VERIFIER_INSTRUCTION,
+            candidate_payload,
+            verifier_settings,
+            sink=verifier_calls,
+        )
+        if err is not None:
+            return {
+                **err,
+                **({"retry_calls": retry_calls} if retry_calls else {}),
+                **({"verifier_calls": verifier_calls} if verifier_calls else {}),
+            }
+        verified_rows = verifier_out.get("findings") if isinstance(verifier_out, dict) else None
+        if not isinstance(verified_rows, list):
+            return {
+                "result": "inconclusive",
+                "reason": "invalid_structured_output",
+                "calls": calls,
+                **({"retry_calls": retry_calls} if retry_calls else {}),
+                "verifier_calls": verifier_calls,
+            }
+        findings = [
+            {
+                "category": f["category"],
+                "quote": f["quote"],
+            }
+            for f in verified_rows
+            if isinstance(f, dict)
+            and f.get("confirmed") is True
+            and f.get("category") != "EXTRACTION_OMISSION"
+        ]
 
     if any(not f["quote"] or case["scene"].count(f["quote"]) != 1 for f in findings):
         return {
@@ -590,6 +674,7 @@ def judge(case, config, connections, *, current=None):
             "reason": "invalid_evidence",
             "calls": calls,
             **({"retry_calls": retry_calls} if retry_calls else {}),
+            **({"verifier_calls": verifier_calls} if verifier_calls else {}),
         }
     return {
         "result": "conflict" if findings else "correct",
@@ -597,6 +682,7 @@ def judge(case, config, connections, *, current=None):
         "evidence": [f["quote"] for f in findings],
         "calls": calls,
         **({"retry_calls": retry_calls} if retry_calls else {}),
+        **({"verifier_calls": verifier_calls} if verifier_calls else {}),
     }
 
 
@@ -696,6 +782,7 @@ def evaluate_one(id):
         elif (
             row.metrics["recall"] >= 0.9
             and row.metrics["precision"] >= 0.85
+            and (row.metrics.get("false_positive_rate") or 0) <= MAX_FALSE_POSITIVE_RATE
             and row.metrics["inconclusive_rate"] <= MAX_INCONCLUSIVE_RATE
         ):
             if _provider_evidence_confirmed(row.results):

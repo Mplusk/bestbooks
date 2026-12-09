@@ -15,9 +15,10 @@ _ALLOWED = {"openai", "deepseek", "gigachat", "ollama"}
 # Disabled by default. Opt-in is process-wide and must be applied to every
 # relevant worker; only PostgreSQL provides the required transactional locks.
 AUTO_CONSENSUS_PROMOTION_AVAILABLE = os.environ.get('BOOKFACTORY_ENABLE_AUTO_CONSENSUS', '').strip().casefold() in {'1', 'true'}
-# Historical archives do not yet retain an immutable auto-acceptance origin
-# for state facts. Keep promotion closed until that link can be replayed.
-AUTO_FACT_STATE_AVAILABLE = False
+# Historical archives preserve immutable AutoFactStateOrigin rows (migration 0066
+# + verify_archived replay). Keep opt-in off by default in unit tests and enable
+# explicitly in production via BOOKFACTORY_ENABLE_AUTO_FACT_STATE=true.
+AUTO_FACT_STATE_AVAILABLE = os.environ.get('BOOKFACTORY_ENABLE_AUTO_FACT_STATE', '').strip().casefold() in {'1', 'true'}
 
 
 def enabled(db):

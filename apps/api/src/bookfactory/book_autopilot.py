@@ -204,9 +204,11 @@ def _generate_scaffold_with_planner(
     try:
         prompt = (
             "Разбей утверждённый план книги на последовательные главы и конкретные сцены.\n"
-            "Для каждой сцены задай короткое название, подробный пошаговый план (цель, конфликт, события, "
+            "Для каждой сцены задай короткое название, подробный пошаговый план из 4–6 конкретных сюжетных битов "
+            "(вход в сцену, цель и конфликт, поворот/открытие, эмоциональный финал и мостик к следующей сцене, "
             "какие герои присутствуют), имя главного POV-персонажа (если есть) и название локации.\n"
-            "Также перечисли ключевых персонажей, локации и значимые предметы в entities.\n"
+            "Также перечисли ВСЕХ упоминаемых именованных персонажей, локации и ключевые предметы в entities "
+            "(с вариантами/сокращениями имён в aliases, чтобы дальнейшая проверка канона не создавала неизвестных сущностей).\n"
             "Верни строго JSON по схеме без лишнего текста."
         )
         custom_prompt = get_prompts(db)["values"].get("planner")
@@ -701,6 +703,72 @@ def _chapter_pending_scenes(db: Session, project_id: str, chapter_id: str, workf
     return scene_ids[first_unaccepted:]
 
 
+def _build_chapter_autopilot_instructions(db: Session, obj: BookAutopilotRun) -> str:
+    """Build bounded chapter writing instructions with rolling prior-chapter recap and canon entity discipline."""
+    parts: list[str] = []
+    base = (obj.instructions or "").strip()
+    if base:
+        parts.append(base[:3600])
+
+    # Rolling recap of up to 3 most recent already-completed chapters so even
+    # lightweight writer models preserve plot momentum, tone, and chapter bridges.
+    prior_ids = list((obj.chapter_ids or [])[: obj.cursor])[-3:]
+    recap_lines: list[str] = []
+    recap_budget = 2400
+    for ch_id in prior_ids:
+        ch = db.get(campaigns.Chapter, ch_id)
+        if not ch or ch.project_id != obj.project_id:
+            continue
+        scene_ids = campaigns.chapter_json(db, ch)["scene_ids"]
+        scene_snippets: list[str] = []
+        for sid in scene_ids[-2:]:
+            sc = db.get(Scene, sid)
+            if not sc:
+                continue
+            rev_id = sc.accepted_revision_id or sc.revision_id
+            rev = db.get(Revision, rev_id) if rev_id else None
+            text = (rev.text or "").strip() if rev else ""
+            if not text:
+                continue
+            excerpt = text if len(text) <= 420 else f"{text[:180].rstrip()} … {text[-220:].lstrip()}"
+            excerpt = " ".join(excerpt.split())
+            scene_snippets.append(f"• {sc.title}: {excerpt}")
+        if scene_snippets:
+            block = f"Глава «{ch.title}»:\n" + "\n".join(scene_snippets)
+            if sum(len(x) for x in recap_lines) + len(block) <= recap_budget:
+                recap_lines.append(block)
+    if recap_lines:
+        parts.append(
+            "Контекст предыдущих глав (продолжай сюжет и эмоциональную линию без противоречий):\n"
+            + "\n".join(recap_lines)
+        )
+
+    # Compact canon entity roster so lightweight writers stay grounded and avoid
+    # spawning unregistered named entities that stall formal validation.
+    entities = db.scalars(
+        select(semantic.Entity)
+        .where(semantic.Entity.project_id == obj.project_id)
+        .order_by(semantic.Entity.name)
+        .limit(30)
+    ).all()
+    if entities:
+        roster = ", ".join(
+            f"{e.name} ({e.kind})" for e in entities if isinstance(e.name, str) and e.name.strip()
+        )
+        if roster:
+            parts.append(
+                "Дисциплина канона и сцен: строго следуй пошаговым битам плана сцены, используй "
+                "зарегистрированные сущности канона и не вводи случайных новых именованных персонажей "
+                f"без опоры на план. Известные сущности: {roster[:900]}."
+            )
+    else:
+        parts.append(
+            "Дисциплина сцен: строго следуй пошаговым битам плана сцены, избегай воды и повторов."
+        )
+
+    return "\n\n".join(parts)[:7800]
+
+
 def _export_book_artifacts(db: Session, obj: BookAutopilotRun) -> list[str]:
     from .transfers import export_book
 
@@ -816,13 +884,14 @@ def tick_book_autopilots(db: Session):
                     db=db,
                 )
                 branch_id = branch_data["id"]
+                chapter_instructions = _build_chapter_autopilot_instructions(db, obj)
                 camp_data = campaigns.create_campaign(
                     campaigns.CampaignInput(
                         project_id=obj.project_id,
                         chapter_id=chapter_id,
                         kind="write",
                         scene_ids=pending_scenes,
-                        instructions=obj.instructions,
+                        instructions=chapter_instructions,
                         branch_id=branch_id,
                         workflow_mode=obj.workflow_mode,
                     ),

@@ -11,6 +11,8 @@ type Result = {
   metrics?: {
     precision?: number;
     recall?: number;
+    category_accuracy?: number | null;
+    category_recall?: number | null;
     false_positive_rate?: number | null;
     inconclusive_rate?: number | null;
     reason?: string;
@@ -77,11 +79,15 @@ export function Qualification({ projectId, bookId }: { projectId?: string; bookI
           {data.metrics.false_positive_rate != null
             ? ` · Ложных срабатываний ${Math.round(100 * data.metrics.false_positive_rate)}%`
             : ''}
+          {data.metrics.category_accuracy != null
+            ? ` · Категории ${Math.round(100 * data.metrics.category_accuracy)}%`
+            : ''}
         </p>
       )}
-      {data?.metrics?.inconclusive_rate != null && data.metrics.inconclusive_rate > 0.04 && (
+      {((data?.metrics?.inconclusive_rate != null && data.metrics.inconclusive_rate > 0.04) ||
+        (data?.metrics?.false_positive_rate != null && data.metrics.false_positive_rate > 0.1)) && (
         <p className="muted">
-          Для допуска требуется точность ≥ 85%, полнота ≥ 90% и ≤ 4% неопределённых исходов.
+          Для допуска требуется точность ≥ 85%, полнота ≥ 90%, ≤ 10% ложных срабатываний и ≤ 4% неопределённых исходов.
         </p>
       )}
       {data?.id && (
