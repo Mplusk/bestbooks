@@ -370,3 +370,71 @@ def test_incomplete_cache_usage_is_bounded_and_excludes_arbitrary_provider_field
         "prompt_tokens_details": {"cached_tokens": 80},
         "prompt_cache_hit_tokens": 80,
     }
+
+
+def test_ollama_probe_populates_context_limit_for_non_seed_models(isolated_engine, monkeypatch):
+    sessions = sessionmaker(isolated_engine, expire_on_commit=False)
+    monkeypatch.setattr(providers, "SessionLocal", sessions)
+    monkeypatch.setenv("APP_SECRET", base64.urlsafe_b64encode(os.urandom(32)).decode())
+    with sessions() as db:
+        created = providers.connect(providers.Connect(provider="ollama", name="Ollama Cloud", api_key="fixture-only-key"), db)
+
+    def handle(request):
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "mistral-large-4"}]})
+        if request.url.path == "/api/show":
+            return httpx.Response(200, json={
+                "capabilities": ["completion", "tools"],
+                "model_info": {"general.architecture": "mistral3", "mistral3.context_length": 1048576},
+            })
+        return httpx.Response(200, json={"model": "mistral-large-4", "choices": [{
+            "message": {"content": '{"ok":true}'}, "finish_reason": "stop",
+        }]})
+
+    monkeypatch.setattr(providers, "adapter", lambda _: adapter(handle))
+    providers.sync_one(created["id"])
+    with sessions() as db:
+        before = db.get(providers.Catalog, (created["id"], "mistral-large-4"))
+        assert before.input_limit is None
+        res = providers.probe(created["id"], providers.Probe(model="mistral-large-4", operation="structured"), db)
+        assert res["result"] == "supported"
+        after = db.get(providers.Catalog, (created["id"], "mistral-large-4"))
+        assert after.input_limit == 1048576
+        assert "completion" in after.methods
+
+
+def test_ollama_glm_5_4_structured_uses_high_reasoning_effort():
+    from bookfactory import jobs
+
+    for role in ("extractor", "continuity_reviewer", "style_reviewer"):
+        target = {"model": "glm-5.4"}
+        jobs.apply_ollama_glm_policy(role, "ollama", target)
+        assert target["reasoning_effort"] == "high"
+    api = adapter(lambda _: httpx.Response(200, json={}))
+    try:
+        api.structured_glm_reasoning_effort = "high"
+        opts = api.request_options("glm-5.4", {"type": "object"}, False)
+        assert opts["reasoning_effort"] == "high"
+    finally:
+        api.close()
+
+
+def test_gigachat_incomplete_retains_bounded_finish_reason():
+    from bookfactory.adapters import GigaChatAdapter
+
+    api = GigaChatAdapter("fixture-key")
+    api.token, api.expires = "tok", 10**12
+    api.client = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(200, json={
+        "model": "GigaChat-3-Ultra:32.9.16.9",
+        "choices": [{"message": {"content": ""}, "finish_reason": "blacklist"}],
+        "usage": {"prompt_tokens": 50, "completion_tokens": 10, "raw_secret": "drop"},
+    })))
+    try:
+        with pytest.raises(ProviderError, match="^incomplete$") as err:
+            api.generate("GigaChat-3-Ultra", "chatCompletions", "sys", "usr", 1024, {"type": "object"})
+        assert err.value.bookfactory_result["provider_finish_reason"] == "blacklist"
+        assert err.value.bookfactory_result["usage"] == {"prompt_tokens": 50, "completion_tokens": 10}
+        assert "drop" not in repr(err.value.bookfactory_result)
+    finally:
+        api.close()
+

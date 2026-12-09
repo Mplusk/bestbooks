@@ -952,7 +952,13 @@ def apply_ollama_glm_policy(role, provider, target):
         # new structured extractor requests, including matched fallbacks.
         target["reasoning_effort"] = "high"
         target["extraction_output_default"] = 128000
-    elif (role, base_model) in {("extractor", "glm-5.3"), ("style_reviewer", "glm-5.3")}:
+    elif (role, base_model) in {
+        ("extractor", "glm-5.3"),
+        ("style_reviewer", "glm-5.3"),
+        ("extractor", "glm-5.4"),
+        ("continuity_reviewer", "glm-5.4"),
+        ("style_reviewer", "glm-5.4"),
+    }:
         target["reasoning_effort"] = "high"
 
 
@@ -2753,7 +2759,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     api.on_delta = on_delta
     if (isinstance(api, OllamaAdapter)
         and (role, binding.get("model", "").casefold().partition(":")[0]) in {
-            ("extractor", "glm-5.3-flash"), ("extractor", "glm-5.3"), ("style_reviewer", "glm-5.3")}
+            ("extractor", "glm-5.3-flash"), ("extractor", "glm-5.3"), ("style_reviewer", "glm-5.3"),
+            ("extractor", "glm-5.4"), ("continuity_reviewer", "glm-5.4"), ("style_reviewer", "glm-5.4")}
         and binding.get("reasoning_effort") == "high"):
         api.structured_glm_reasoning_effort = "high"
     configured_attempts = min(3, max(1, limits.get("network_attempts", 3)))

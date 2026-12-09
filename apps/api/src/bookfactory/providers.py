@@ -533,6 +533,8 @@ def probe(id: str, data: Probe, db: Session = Depends(get_db)):
     if assessment["state"] == "unsupported":
         raise HTTPException(409, assessment["reason"])
     generation = c.generation
+    needs_ollama_details = c.provider == "ollama" and m.input_limit is None
+    probed_methods, probed_context = [], None
     api = adapter(c)
     db.commit()
     try:
@@ -566,6 +568,11 @@ def probe(id: str, data: Probe, db: Session = Depends(get_db)):
                     if not isinstance(obj, dict) or set(obj) != {"ok"} or obj["ok"] is not True:
                         raise ProviderError("invalid_structured_output")
         status = "supported"
+        if needs_ollama_details and hasattr(api, "model_details"):
+            try:
+                probed_methods, probed_context = api.model_details(m.model)
+            except Exception:
+                probed_methods, probed_context = [], None
     except Exception as exc:
         status = normalize_error(exc)
     finally:
@@ -580,6 +587,10 @@ def probe(id: str, data: Probe, db: Session = Depends(get_db)):
 
     if status == "supported" and data.operation != "embeddings":
         observe(db, id, data.model, family, result.model)
+    if status == "supported" and probed_context is not None and m.input_limit is None:
+        m.input_limit = probed_context
+    if status == "supported" and probed_methods and not m.methods:
+        m.methods = probed_methods
     add(db, id, data.model, family, "probe", {data.operation: status}, "Результат пробного запроса")
     m.probes = {
         **m.probes,

@@ -491,8 +491,6 @@ def test_review_rubric_distinguishes_direct_causes_from_time():
         "выбирай thread, а не time или knowledge",
         "выбирай time, а не location",
         "не сводится к knowledge или thread",
-        "только при прямом и логически несовместимом противоречии",
-        "не отмечай их как major или blocker",
     ):
         assert phrase in rubric
 

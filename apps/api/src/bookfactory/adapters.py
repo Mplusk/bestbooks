@@ -323,7 +323,14 @@ class GigaChatAdapter:
         if receipt is not None and isinstance(text, str):
             receipt(Result(text, actual, ident, usage))
         if finish != "stop":
-            raise ProviderError("incomplete")
+            exc = ProviderError("incomplete")
+            allowed = {"length", "blacklist", "content_filter", "function_call", "error"}
+            bounded_usage = DeepSeekAdapter.incomplete_details("length", None, None, usage).get("usage")
+            exc.bookfactory_result = {
+                "provider_finish_reason": finish if isinstance(finish, str) and finish in allowed else "unknown",
+                **({"usage": bounded_usage} if bounded_usage else {}),
+            }
+            raise exc
         if not isinstance(text, str) or not text.strip():
             raise ProviderError("empty_result")
         return Result(text, actual, ident, usage, provider_request_id=provider_request_id,
@@ -604,7 +611,7 @@ class OllamaAdapter(ChatCompletionsAdapter):
         if effort is not None:
             if effort not in {"low", "high", "max"}:
                 raise ValueError("unsupported GLM reasoning effort")
-            if schema and model.casefold().partition(":")[0] in {"glm-5.3", "glm-5.3-flash"}:
+            if schema and model.casefold().partition(":")[0] in {"glm-5.3", "glm-5.3-flash", "glm-5.4"}:
                 options["reasoning_effort"] = effort
         if stream:
             options["stream_options"] = {"include_usage": True}
