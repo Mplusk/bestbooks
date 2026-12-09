@@ -40,7 +40,7 @@ it('displays inconclusive rate, false positive rate, thresholds, and stop reason
   await screen.findByText(/Экспериментальный профиль · 40 из 50/);
   expect(screen.getByText(/Точность 83% · Полнота 75% · Неопределённых 15% · Ложных срабатываний 5%/)).toBeTruthy();
   expect(screen.getByText(/Причина: incomplete_extraction/)).toBeTruthy();
-  expect(screen.getByText(/0% неопределённых исходов/)).toBeTruthy();
+  expect(screen.getByText(/≤ 4% неопределённых исходов/)).toBeTruthy();
   const reportLink = screen.getByRole('link', { name: 'Полный отчёт с цитатами' });
   expect(reportLink.getAttribute('href')).toBe('/api/v1/qualifications/qual-1');
 });

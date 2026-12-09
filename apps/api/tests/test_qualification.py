@@ -495,3 +495,177 @@ def test_review_rubric_distinguishes_direct_causes_from_time():
         assert phrase in rubric
 
 
+def test_qualification_retries_extractor_once_on_incomplete_extraction_and_recovers(monkeypatch):
+    cfg = {
+        "bindings": {
+            role: {"connection_id": "c", "model": role, "family": "chatCompletions", "provider": "ollama"}
+            for role in q.CHECK_ROLES
+        },
+        "settings": {"prompts": {"values": {}}},
+    }
+    case = {
+        "id": "synthetic-retry",
+        "scene": "Надежда прошла по коридору. На её пальце блестело это же кольцо.",
+        "canon": "Кольцо было изъято вчера.",
+        "label": "inventory",
+        "evidence": ["hidden-evidence"],
+        "language": "ru",
+    }
+    seen = []
+
+    def provider(target, conn, role, source, instructions, previous, configuration):
+        assert "hidden-" not in f"{source} {instructions}"
+        assert configuration.get("qualification_schema") is True
+        seen.append((role, instructions, configuration.get("prompts", {}).get("retry_extraction_quotes")))
+        if role == "extractor":
+            attempt = sum(1 for r, _, _ in seen if r == "extractor")
+            if attempt == 1:
+                return {
+                    "actual_model": "kimi-k3.1-pro", "transport": "provider", "requested_output_limit": 128000,
+                    "output": {"facts": [{"quote": "Надежда прошла по коридору."}]},
+                }
+            return {
+                "actual_model": "kimi-k3.1-pro", "transport": "provider", "requested_output_limit": 128000,
+                "output": {"facts": [{"quote": "На её пальце блестело это же кольцо."}]},
+            }
+        if role == "continuity_reviewer":
+            attempt = sum(1 for r, _, _ in seen if r == "continuity_reviewer")
+            if attempt == 1:
+                return {
+                    "actual_model": "gpt-6.2-sol", "transport": "provider", "requested_output_limit": 32000,
+                    "output": {
+                        "findings": [{"severity": "minor", "category": "EXTRACTION_OMISSION",
+                                      "quote": "На её пальце блестело это же кольцо."}],
+                        "extraction_coverage": {"status": "FAIL", "reason": "Владение кольцом не извлечено."},
+                    },
+                }
+            return {
+                "actual_model": "gpt-6.2-sol", "transport": "provider", "requested_output_limit": 32000,
+                "output": {
+                    "findings": [{"severity": "major", "category": "inventory",
+                                  "quote": "На её пальце блестело это же кольцо."}],
+                    "extraction_coverage": {"status": "PASS", "reason": "Все факты охвачены."},
+                },
+            }
+        return {
+            "actual_model": "glm-5.3", "transport": "provider", "requested_output_limit": 128000,
+            "output": {"findings": []},
+        }
+
+    monkeypatch.setattr(jobs, "call", provider)
+    result = q.judge(case, cfg, {"c": object()})
+    assert result["result"] == "conflict"
+    assert result["categories"] == ["inventory"]
+    assert [r for r, _, _ in seen] == [
+        "extractor", "continuity_reviewer", "extractor", "continuity_reviewer", "style_reviewer"
+    ]
+    assert seen[2][1] == q.EXTRACTOR_RETRY_HINT
+    assert seen[2][2] == ["На её пальце блестело это же кольцо."]
+    assert len(result["calls"]) == 3 and len(result["retry_calls"]) == 2
+    assert q._provider_evidence_confirmed([result])
+    tampered = {**result, "retry_calls": [{**result["retry_calls"][0], "transport": "test"}, result["retry_calls"][1]]}
+    assert not q._provider_evidence_confirmed([tampered])
+
+
+def test_qualification_uses_strict_literal_category_schema_and_openai_responses_usage(monkeypatch):
+    import json
+    from bookfactory.adapters import Result
+
+    captured = []
+
+    class Transport:
+        def count_tokens(self, *_): return 10
+        def generate(self, model, family, instruction, payload, output, schema, stream=False):
+            captured.append(schema)
+            return Result(
+                json.dumps({
+                    "findings": [],
+                    "summary": "ok",
+                    "extraction_coverage": {"status": "PASS", "reason": "ok"},
+                    "plan_compliance": {"status": "PASS", "reason": "ok", "quote": "Текст."},
+                    "creative_details": [],
+                    "occurrence_assessments": [],
+                    "story_event_assessments": [],
+                    "decision_assessments": [],
+                    "anchor_assessments": [],
+                }),
+                model, "resp-1",
+                usage={
+                    "input_tokens": 1200, "output_tokens": 450, "total_tokens": 1650,
+                    "input_tokens_details": {"cached_tokens": 800, "secret": "drop"},
+                    "output_tokens_details": {"reasoning_tokens": 300, "secret": "drop"},
+                },
+            )
+        def close(self): pass
+
+    monkeypatch.setattr(jobs, "adapter", lambda _: Transport())
+    record = jobs.call(
+        {"family": "responses", "model": "gpt-6.2-sol", "input_limit": 128000},
+        SimpleNamespace(provider="openai"), "continuity_reviewer",
+        {"text": "Текст.", "canon": [], "language": "ru", "plan": "", "style": ""},
+        q.REVIEW_RUBRIC, [{"facts": []}], {"qualification_schema": True},
+    )
+    finding_def = captured[0]["$defs"]["QualificationFinding"]["properties"]["category"]
+    assert set(finding_def["enum"]) == {
+        "inventory", "state", "resource", "knowledge", "time",
+        "rule", "identity", "location", "thread", "style", "EXTRACTION_OMISSION",
+    }
+    # Production ContinuityReport schema remains untouched (unrestricted str).
+    prod_finding = jobs.strict_schema(jobs.ContinuityReport)["$defs"]["Finding"]["properties"]["category"]
+    assert "enum" not in prod_finding
+    normalized = q._bounded_usage(record["usage"])
+    assert normalized == {
+        "prompt_tokens": 1200,
+        "completion_tokens": 450,
+        "total_tokens": 1650,
+        "prompt_tokens_details": {"cached_tokens": 800},
+        "completion_tokens_details": {"reasoning_tokens": 300},
+    }
+
+
+def test_qualification_bounded_inconclusive_tolerance_and_acceptable_categories(evaluation, monkeypatch):
+    factory, qualification_id, project_id, _, _ = evaluation
+    cases = [
+        {"id": f"h{i}", "scene": "Свет погас.", "canon": "Есть фонарь.", "label": "inventory", "language": "ru"}
+        for i in range(20)
+    ] + [
+        {"id": f"c{i}", "scene": "Свет горит.", "canon": "Есть фонарь.", "label": "correct", "language": "ru"}
+        for i in range(30)
+    ]
+    monkeypatch.setattr(q, "load_cases", lambda group: cases[:20] if group == "holdout" else cases[20:])
+
+    def provider(target, connection, role, source, *_):
+        # 1 clean scene fails structured output -> inconclusive_rate = 1/50 = 0.02 <= 0.04
+        if source["text"] == "Свет горит." and role == "continuity_reviewer":
+            if not hasattr(provider, "dropped"):
+                provider.dropped = True
+                from bookfactory.adapters import ProviderError
+                exc = ProviderError("invalid_structured_output")
+                exc.bookfactory_result = {"transport": "provider"}
+                raise exc
+        conflict = source["text"] == "Свет погас."
+        return {
+            **_model_result(target, role, source, conflict=conflict),
+            "transport": "provider",
+            "actual_model": target["model"] + ":v1",
+        }
+
+    monkeypatch.setattr(jobs, "call", provider)
+    for _ in range(50):
+        q.evaluate_one(qualification_id)
+    with factory() as db:
+        row = db.get(q.Qualification, qualification_id)
+        assert row.status == "qualified"
+        assert row.metrics["recall"] == 1.0
+        assert row.metrics["precision"] == 1.0
+        assert row.metrics["inconclusive_rate"] == pytest.approx(0.02)
+
+    # Optional acceptable_categories matching works without affecting v1 cases.
+    scored = q.score([
+        {"gold": "location", "acceptable_categories": ["time"], "result": "conflict", "categories": ["time"]},
+        {"gold": "state", "result": "conflict", "categories": ["rule"]},
+    ])
+    assert scored["recall"] == 0.5 and scored["precision"] == 0.5
+
+
+

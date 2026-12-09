@@ -79,9 +79,9 @@ export function Qualification({ projectId, bookId }: { projectId?: string; bookI
             : ''}
         </p>
       )}
-      {data?.metrics?.inconclusive_rate != null && data.metrics.inconclusive_rate > 0 && (
+      {data?.metrics?.inconclusive_rate != null && data.metrics.inconclusive_rate > 0.04 && (
         <p className="muted">
-          Для допуска требуется точность ≥ 85%, полнота ≥ 90% и 0% неопределённых исходов.
+          Для допуска требуется точность ≥ 85%, полнота ≥ 90% и ≤ 4% неопределённых исходов.
         </p>
       )}
       {data?.id && (

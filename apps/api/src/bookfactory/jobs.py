@@ -558,6 +558,33 @@ class ContinuityReport(Report):
     creative_details: list[CreativeDetail] = Field(default_factory=list)
 
 
+QUALIFICATION_CATEGORIES = Literal[
+    "inventory",
+    "state",
+    "resource",
+    "knowledge",
+    "time",
+    "rule",
+    "identity",
+    "location",
+    "thread",
+    "style",
+    "EXTRACTION_OMISSION",
+]
+
+
+class QualificationFinding(Finding):
+    category: QUALIFICATION_CATEGORIES
+
+
+class QualificationReport(Report):
+    findings: list[QualificationFinding]
+
+
+class QualificationContinuityReport(ContinuityReport):
+    findings: list[QualificationFinding]
+
+
 class ExtractionSpanOmission(BaseModel):
     quote: str
     description: str
@@ -2784,6 +2811,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
         cls = SpanContinuityReport if role == "continuity_reviewer" else SpanStyleReport
     if state_review:
         cls = FactStateContinuityReport if role == 'continuity_reviewer' else FactStateStyleReport
+    if configuration.get("qualification_schema") and role in {"continuity_reviewer", "style_reviewer"}:
+        cls = QualificationContinuityReport if role == "continuity_reviewer" else QualificationReport
     cls = LQE_MODELS.get(role, cls)
     fact_review = role in PAIRS and configuration.get('semantic_fact_review_method') is not None
     if fact_review:

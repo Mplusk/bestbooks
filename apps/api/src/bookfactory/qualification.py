@@ -27,6 +27,15 @@ REQUIRED_ROLES = ("writer", "editor", *CHECK_ROLES)
 # Three reviewer calls can each reach the Ollama read timeout. Leave time
 # for setup and local persistence while keeping expired delivery terminal.
 CASE_LEASE_SECONDS = 2100
+# Owner-approved bounded tolerance for rare single-call inconclusive outcomes
+# across a 150-call live run (<= 2 of 50 cases); inconclusive positive cases
+# still count against recall (>= 0.90) and fatal transport/auth errors still stop.
+MAX_INCONCLUSIVE_RATE = 0.04
+EXTRACTOR_RETRY_HINT = (
+    "Повторно проверь исходную сцену и извлеки все значимые утверждения с точными цитатами; "
+    "значимые факты владения, состояния, времени, места, знания, ресурса или правила не оставляй "
+    "только внутри scene_occurrence."
+)
 REVIEW_RUBRIC = (
     "Для каждого существенного противоречия укажи точную цитату и одну наиболее конкретную категорию "
     "по непосредственной причине. "
@@ -341,11 +350,18 @@ def enqueue(body: Scope, db: Session = Depends(get_db)):
     return summary(row)
 
 
+def _accepted_labels(row):
+    extra = row.get("acceptable_categories")
+    if isinstance(extra, list):
+        return {row["gold"], *(c.strip().lower() for c in extra if isinstance(c, str) and c.strip())}
+    return {row["gold"]}
+
+
 def score(rows):
     positive = [r for r in rows if r["gold"] != "correct"]
     clean = [r for r in rows if r["gold"] == "correct"]
     reported = [r for r in rows if r["result"] == "conflict"]
-    matched = [r for r in reported if r["gold"] in r["categories"]]
+    matched = [r for r in reported if _accepted_labels(r).intersection(r["categories"])]
     recall = len(matched) / len(positive) if positive else 0
     precision = len(matched) / len(reported) if reported else 0
     groups = {}
@@ -371,10 +387,29 @@ def score(rows):
     }
 
 
+def _bounded_int(value):
+    return value if type(value) is int and 0 <= value <= 2**63 - 1 else None
+
+
 def _bounded_usage(usage):
     if not isinstance(usage, dict):
         return None
-    return OllamaAdapter.incomplete_details("stop", usage).get("usage") or None
+    normalized = dict(OllamaAdapter.incomplete_details("stop", usage).get("usage") or {})
+    # Also support OpenAI Responses API usage keys (input_tokens/output_tokens).
+    for src, dst in (("input_tokens", "prompt_tokens"), ("output_tokens", "completion_tokens")):
+        if dst not in normalized and (val := _bounded_int(usage.get(src))) is not None:
+            normalized[dst] = val
+    if "total_tokens" not in normalized and (val := _bounded_int(usage.get("total_tokens"))) is not None:
+        normalized["total_tokens"] = val
+    in_details = usage.get("input_tokens_details")
+    if isinstance(in_details, dict) and (cached := _bounded_int(in_details.get("cached_tokens"))) is not None:
+        normalized.setdefault("prompt_tokens_details", {})
+        normalized["prompt_tokens_details"].setdefault("cached_tokens", cached)
+    out_details = usage.get("output_tokens_details")
+    if isinstance(out_details, dict) and (reasoning := _bounded_int(out_details.get("reasoning_tokens"))) is not None:
+        normalized.setdefault("completion_tokens_details", {})
+        normalized["completion_tokens_details"].setdefault("reasoning_tokens", reasoning)
+    return normalized or None
 
 
 def _call_evidence(role, target, details):
@@ -398,7 +433,28 @@ def _call_evidence(role, target, details):
 def _provider_evidence_confirmed(rows):
     identities = {}
     for row in rows:
+        retry_calls = row.get("retry_calls") or []
+        for call in retry_calls:
+            role = call.get("role")
+            identity = model_name(call.get("actual_model"))
+            if role not in {"extractor", "continuity_reviewer"} or call.get("transport") != "provider" or not identity:
+                return False
+            if identities.setdefault(role, identity) != identity:
+                return False
         calls = row.get("calls", [])
+        if row.get("result") == "inconclusive":
+            if not calls or len(calls) > len(CHECK_ROLES):
+                return False
+            for role, call in zip(CHECK_ROLES, calls):
+                if call.get("role") != role or call.get("transport") == "test":
+                    return False
+                if not call.get("error"):
+                    identity = model_name(call.get("actual_model"))
+                    if call.get("transport") != "provider" or not identity:
+                        return False
+                    if identities.setdefault(role, identity) != identity:
+                        return False
+            continue
         if len(calls) != len(CHECK_ROLES):
             return False
         for role, call in zip(CHECK_ROLES, calls):
@@ -407,13 +463,43 @@ def _provider_evidence_confirmed(rows):
                 return False
             if identities.setdefault(role, identity) != identity:
                 return False
-    return True
+    return set(identities) == set(CHECK_ROLES)
+
+
+def _incomplete_extraction_details(case, previous, output):
+    cov = output["extraction_coverage"]
+    cov_status = cov.get("status") if cov.get("status") in {"FAIL", "INCONCLUSIVE"} else "unknown"
+    cov_reason = cov.get("reason")
+    diagnostic = {"status": cov_status}
+    if isinstance(cov_reason, str) and cov_reason.strip():
+        diagnostic["reason"] = " ".join(cov_reason.split())[:600]
+    extracted = []
+    if previous and isinstance(previous[0], dict):
+        for item in previous[0].get("facts", []):
+            quote = item.get("quote") if isinstance(item, dict) else None
+            if (isinstance(quote, str) and quote and len(quote) <= 400
+                    and quote in case["scene"] and quote not in extracted):
+                extracted.append(quote)
+                if len(extracted) == 20:
+                    break
+    omissions = []
+    for item in output.get("findings", []):
+        if isinstance(item, dict) and item.get("category") == "EXTRACTION_OMISSION":
+            quote = item.get("quote")
+            if (isinstance(quote, str) and quote and len(quote) <= 400
+                    and quote in case["scene"] and quote not in omissions):
+                omissions.append(quote)
+                if len(omissions) == 10:
+                    break
+    return diagnostic, extracted, omissions
 
 
 def judge(case, config, connections, *, current=None):
     previous = []
     findings = []
     calls = []
+    retry_calls = []
+    base_settings = {**config["settings"], "qualification_schema": True}
     source = {
         "text": case["scene"],
         "canon": [case["canon"]],
@@ -421,14 +507,13 @@ def judge(case, config, connections, *, current=None):
         "plan": "Проверить внутреннюю согласованность приведённой сцены.",
         "style": "Сохранять стиль исходного автора.",
     }
-    for role in CHECK_ROLES:
+
+    def run_role(role, hint, prev, call_settings):
         if current is not None and not current():
-            return {"result": "inconclusive", "reason": "configuration_changed", "calls": calls}
+            return None, {"result": "inconclusive", "reason": "configuration_changed", "calls": calls}
         target = config["bindings"][role]
-        hint = "Извлеки утверждения сцены с точными цитатами." if role == "extractor" else REVIEW_RUBRIC
         try:
-            result = jobs.call(target, connections[target["connection_id"]], role, source, hint, previous,
-                               config["settings"])
+            result = jobs.call(target, connections[target["connection_id"]], role, source, hint, prev, call_settings)
         except Exception as exc:
             reason = normalize_error(exc)
             details = getattr(exc, "bookfactory_result", None)
@@ -439,61 +524,79 @@ def judge(case, config, connections, *, current=None):
             if isinstance(transport_error, str) and transport_error in TRANSPORT_ERROR_KINDS:
                 failure["transport_error"] = transport_error
             calls.append(failure)
-            return {"result": "inconclusive", "reason": reason, "calls": calls}
+            return None, {"result": "inconclusive", "reason": reason, "calls": calls}
         calls.append(_call_evidence(role, target, result))
         if target.get("resolved") and result.get("actual_model") != target["resolved"]:
-            return {"result": "inconclusive", "reason": "model_version_changed", "calls": calls}
-        output = result["output"]
-        if role == "extractor":
-            if any(not f["quote"] or case["scene"].count(f["quote"]) != 1 for f in output["facts"]):
-                return {
-                    "result": "inconclusive",
-                    "reason": "invalid_extraction_evidence",
-                    "calls": calls,
-                }
-            previous = [output]
-        else:
-            findings.extend(f for f in output["findings"] if f["severity"] in {"major", "blocker"})
-            if role == "continuity_reviewer" and output["extraction_coverage"]["status"] != "PASS":
-                cov = output["extraction_coverage"]
-                cov_status = cov.get("status") if cov.get("status") in {"FAIL", "INCONCLUSIVE"} else "unknown"
-                cov_reason = cov.get("reason")
-                diagnostic = {"status": cov_status}
-                if isinstance(cov_reason, str) and cov_reason.strip():
-                    diagnostic["reason"] = " ".join(cov_reason.split())[:600]
-                extracted = []
-                if previous and isinstance(previous[0], dict):
-                    for item in previous[0].get("facts", []):
-                        quote = item.get("quote") if isinstance(item, dict) else None
-                        if (isinstance(quote, str) and quote and len(quote) <= 400
-                                and quote in case["scene"] and quote not in extracted):
-                            extracted.append(quote)
-                            if len(extracted) == 20:
-                                break
-                omissions = []
-                for item in output.get("findings", []):
-                    if isinstance(item, dict) and item.get("category") == "EXTRACTION_OMISSION":
-                        quote = item.get("quote")
-                        if (isinstance(quote, str) and quote and len(quote) <= 400
-                                and quote in case["scene"] and quote not in omissions):
-                            omissions.append(quote)
-                            if len(omissions) == 10:
-                                break
-                return {
-                    "result": "inconclusive",
-                    "reason": "incomplete_extraction",
-                    "extraction_coverage": diagnostic,
-                    "extracted_quotes": extracted,
-                    **({"omission_quotes": omissions} if omissions else {}),
-                    "calls": calls,
-                }
+            return None, {"result": "inconclusive", "reason": "model_version_changed", "calls": calls}
+        return result["output"], None
+
+    def extract_and_check_continuity(hint, call_settings):
+        ext_out, err = run_role("extractor", hint, [], call_settings)
+        if err is not None:
+            return None, None, err
+        if any(not f["quote"] or case["scene"].count(f["quote"]) != 1 for f in ext_out["facts"]):
+            return None, None, {"result": "inconclusive", "reason": "invalid_extraction_evidence", "calls": calls}
+        cont_out, err = run_role("continuity_reviewer", REVIEW_RUBRIC, [ext_out], call_settings)
+        if err is not None:
+            return [ext_out], None, err
+        return [ext_out], cont_out, None
+
+    previous, continuity_out, err = extract_and_check_continuity(
+        "Извлеки утверждения сцены с точными цитатами.", base_settings
+    )
+    if err is not None:
+        return err
+
+    if continuity_out["extraction_coverage"]["status"] != "PASS":
+        _, _, omissions = _incomplete_extraction_details(case, previous, continuity_out)
+        if current is not None and not current():
+            return {"result": "inconclusive", "reason": "configuration_changed", "calls": calls}
+        retry_calls = list(calls)
+        calls = []
+        retry_settings = base_settings
+        if omissions:
+            base_prompts = base_settings.get("prompts") if isinstance(base_settings.get("prompts"), dict) else {}
+            retry_settings = {**base_settings, "prompts": {**base_prompts, "retry_extraction_quotes": omissions}}
+        previous, continuity_out, err = extract_and_check_continuity(EXTRACTOR_RETRY_HINT, retry_settings)
+        if err is not None:
+            return {**err, "retry_calls": retry_calls}
+        if continuity_out["extraction_coverage"]["status"] != "PASS":
+            diagnostic, extracted, retry_omissions = _incomplete_extraction_details(case, previous, continuity_out)
+            return {
+                "result": "inconclusive",
+                "reason": "incomplete_extraction",
+                "extraction_coverage": diagnostic,
+                "extracted_quotes": extracted,
+                **({"omission_quotes": retry_omissions} if retry_omissions else {}),
+                "calls": calls,
+                "retry_calls": retry_calls,
+            }
+
+    findings.extend(
+        f for f in continuity_out["findings"]
+        if f["severity"] in {"major", "blocker"} and f.get("category") != "EXTRACTION_OMISSION"
+    )
+    style_out, err = run_role("style_reviewer", REVIEW_RUBRIC, previous, base_settings)
+    if err is not None:
+        return {**err, **({"retry_calls": retry_calls} if retry_calls else {})}
+    findings.extend(
+        f for f in style_out["findings"]
+        if f["severity"] in {"major", "blocker"} and f.get("category") != "EXTRACTION_OMISSION"
+    )
+
     if any(not f["quote"] or case["scene"].count(f["quote"]) != 1 for f in findings):
-        return {"result": "inconclusive", "reason": "invalid_evidence", "calls": calls}
+        return {
+            "result": "inconclusive",
+            "reason": "invalid_evidence",
+            "calls": calls,
+            **({"retry_calls": retry_calls} if retry_calls else {}),
+        }
     return {
         "result": "conflict" if findings else "correct",
         "categories": sorted({f["category"].strip().lower() for f in findings}),
         "evidence": [f["quote"] for f in findings],
         "calls": calls,
+        **({"retry_calls": retry_calls} if retry_calls else {}),
     }
 
 
@@ -567,7 +670,16 @@ def evaluate_one(id):
         if result.get("reason") == "local_capacity":
             row.status, row.due = "pending", now() + 5
             return
-        row.results = [*row.results, {"id": case["id"], "gold": case["label"], **result}]
+        row.results = [
+            *row.results,
+            {
+                "id": case["id"],
+                "gold": case["label"],
+                **({"acceptable_categories": case["acceptable_categories"]}
+                   if isinstance(case.get("acceptable_categories"), list) else {}),
+                **result,
+            },
+        ]
         row.metrics = score(row.results)
         row.due = 0
         if result.get("reason") in {
@@ -584,7 +696,7 @@ def evaluate_one(id):
         elif (
             row.metrics["recall"] >= 0.9
             and row.metrics["precision"] >= 0.85
-            and row.metrics["inconclusive_rate"] == 0
+            and row.metrics["inconclusive_rate"] <= MAX_INCONCLUSIVE_RATE
         ):
             if _provider_evidence_confirmed(row.results):
                 row.status = "qualified"
