@@ -9,8 +9,8 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import JSON, ForeignKey, Integer, String, Text, UniqueConstraint, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import JSON, ForeignKey, Integer, String, Text, UniqueConstraint, exists, select
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import branches, campaigns, files, jobs, providers, semantic
@@ -537,6 +537,14 @@ def start_book_autopilot(
     if not style_doc:
         raise HTTPException(409, "Перед запуском автопилота утвердите стиль проекта")
 
+    blocked_run_id = _open_project_source_fence_run_id(db, project_id)
+    if blocked_run_id:
+        raise HTTPException(
+            409,
+            "В проекте есть задача с неизвестным исходом (блокировка данных и настроек). "
+            "Откройте страницу «Задачи», проверьте остановку старого исполнителя и нажмите «Подтвердить остановку».",
+        )
+
     active_conflict = db.scalar(
         select(BookAutopilotRun).where(
             BookAutopilotRun.project_id == project_id,
@@ -786,6 +794,40 @@ def _build_chapter_autopilot_instructions(db: Session, obj: BookAutopilotRun) ->
     return "\n\n".join(parts)[:7800]
 
 
+def _open_project_source_fence_run_id(db: Session, project_id: str) -> str | None:
+    from .specialist_source_guard import SpecialistSourceFence, SpecialistSourceFenceRelease
+
+    return db.scalar(
+        select(SpecialistSourceFence.run_id)
+        .where(
+            SpecialistSourceFence.project_id == project_id,
+            SpecialistSourceFence.status.in_(("running", "unknown_remote_outcome")),
+            ~exists(
+                select(SpecialistSourceFenceRelease.id).where(
+                    SpecialistSourceFenceRelease.fence_id == SpecialistSourceFence.id
+                )
+            ),
+        )
+        .limit(1)
+    )
+
+
+def _autopilot_runtime_error_reason(exc: Exception) -> str:
+    """Return a safe, user-facing explanation when a database guard or unexpected error stops a tick."""
+    if isinstance(exc, DBAPIError):
+        orig = getattr(exc, "orig", None)
+        sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+        msg = str(orig or exc).casefold()
+        if sqlstate == "55000" or "guard active" in msg or "disclosure active" in msg:
+            return (
+                "проект заблокирован незавершённой задачей с неизвестным исходом; "
+                "подтвердите остановку исполнителя на странице «Задачи» и возобновите автопилот."
+            )
+        if sqlstate == "40001" or "busy" in msg:
+            return "данные или настройки проекта временно заняты другой операцией; возобновите автопилот."
+    return "не удалось подготовить шаг автопилота; проверьте состояние задач и журнала сервера."
+
+
 def _export_book_artifacts(db: Session, obj: BookAutopilotRun) -> list[str]:
     from .transfers import export_book
 
@@ -932,8 +974,21 @@ def tick_book_autopilots(db: Session):
                     .where(BookAutopilotRun.id == autopilot_id)
                     .with_for_update()
                 )
+                if obj is None:
+                    continue
                 obj.status = "paused_provider"
                 obj.reason = f"Глава {obj.cursor + 1}: {exc.detail}"
+            except Exception as exc:
+                db.rollback()
+                obj = db.scalar(
+                    select(BookAutopilotRun)
+                    .where(BookAutopilotRun.id == autopilot_id)
+                    .with_for_update()
+                )
+                if obj is None:
+                    continue
+                obj.status = "paused_provider"
+                obj.reason = f"Глава {obj.cursor + 1}: {_autopilot_runtime_error_reason(exc)}"
             obj.updated_at = _ts()
             db.commit()
             continue
@@ -1013,12 +1068,25 @@ def tick_book_autopilots(db: Session):
                         .where(BookAutopilotRun.id == autopilot_id)
                         .with_for_update()
                     )
+                    if obj is None:
+                        continue
                     if obj.config_snapshot.get("auto_export"):
                         obj.status = "exporting"
                         obj.reason = f"Финальный аудит пропущен ({exc.detail}); выполняется черновой экспорт."
                     else:
                         obj.status = "paused_review"
                         obj.reason = f"Не удалось запустить аудит книги: {exc.detail}"
+                except Exception as exc:
+                    db.rollback()
+                    obj = db.scalar(
+                        select(BookAutopilotRun)
+                        .where(BookAutopilotRun.id == autopilot_id)
+                        .with_for_update()
+                    )
+                    if obj is None:
+                        continue
+                    obj.status = "paused_provider"
+                    obj.reason = f"Не удалось запустить аудит книги: {_autopilot_runtime_error_reason(exc)}"
                 obj.updated_at = _ts()
                 db.commit()
                 continue
@@ -1052,5 +1120,16 @@ def tick_book_autopilots(db: Session):
             except HTTPException as exc:
                 obj.status = "paused_review"
                 obj.reason = f"Ошибка финального экспорта книги: {exc.detail}"
+            except Exception as exc:
+                db.rollback()
+                obj = db.scalar(
+                    select(BookAutopilotRun)
+                    .where(BookAutopilotRun.id == autopilot_id)
+                    .with_for_update()
+                )
+                if obj is None:
+                    continue
+                obj.status = "paused_provider"
+                obj.reason = f"Ошибка финального экспорта книги: {_autopilot_runtime_error_reason(exc)}"
             obj.updated_at = _ts()
             db.commit()

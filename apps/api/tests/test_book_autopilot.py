@@ -526,3 +526,102 @@ def test_chapter_pending_scenes_selects_review_for_non_empty_unaccepted_drafts(s
         assert batch2 == [s2] and kind2 == "write"
 
 
+def test_book_autopilot_tick_isolates_source_guard_db_error(site, monkeypatch):
+    from sqlalchemy.exc import DBAPIError
+
+    client, mailbox, factory = site
+    login(client, mailbox)
+    project_id = client.post(P + "/projects", json={"title": "Защита барьера"}).json()["id"]
+    book_id = client.post(P + f"/projects/{project_id}/books", json={"title": "Том 1"}).json()["id"]
+    style = client.post(
+        P + f"/projects/{project_id}/documents",
+        json={"kind": "style", "title": "Стиль", "content": "Ясный стиль."},
+    ).json()
+    assert client.post(P + f"/projects/{project_id}/documents/{style['id']}/approve").status_code == 200
+    assert (
+        client.post(
+            P + f"/projects/{project_id}/books/{book_id}/scaffold-plan",
+            json={"chapters": [{"title": "Глава 1", "scenes": [{"title": "Сцена 1", "plan_text": "План."}]}]},
+        ).status_code
+        == 201
+    )
+
+    started = client.post(
+        P + f"/projects/{project_id}/books/{book_id}/autopilot",
+        json={"workflow_mode": "semi_auto", "auto_audit_book": False, "auto_export": False},
+    )
+    assert started.status_code == 202
+    auto_id = started.json()["id"]
+
+    class FakeGuardError(Exception):
+        sqlstate = "55000"
+
+    def _raise_guard(*_args, **_kwargs):
+        raise DBAPIError("INSERT INTO literature_branches ...", {}, FakeGuardError("Semantic source guard active"))
+
+    monkeypatch.setattr(book_autopilot.branches, "create_branch", _raise_guard)
+    with factory() as db:
+        book_autopilot.tick_book_autopilots(db)
+        row = db.get(book_autopilot.BookAutopilotRun, auto_id)
+        assert row.status == "paused_provider"
+        assert "Подтвердите остановку" in (row.reason or "") or "подтвердите остановку" in (row.reason or "")
+
+
+def test_book_autopilot_start_rejects_when_specialist_source_fence_open(site):
+    from bookfactory import jobs
+    from bookfactory.specialist_source_guard import SpecialistSourceFence
+
+    client, mailbox, factory = site
+    login(client, mailbox)
+    project_id = client.post(P + "/projects", json={"title": "Открытый барьер"}).json()["id"]
+    book_id = client.post(P + f"/projects/{project_id}/books", json={"title": "Том 1"}).json()["id"]
+    style = client.post(
+        P + f"/projects/{project_id}/documents",
+        json={"kind": "style", "title": "Стиль", "content": "Ясный стиль."},
+    ).json()
+    assert client.post(P + f"/projects/{project_id}/documents/{style['id']}/approve").status_code == 200
+    scaffold = client.post(
+        P + f"/projects/{project_id}/books/{book_id}/scaffold-plan",
+        json={"chapters": [{"title": "Глава 1", "scenes": [{"title": "Сцена 1", "plan_text": "План."}]}]},
+    )
+    assert scaffold.status_code == 201
+    scene_id = scaffold.json()["chapters"][0]["scenes"][0]["scene_id"]
+
+    with factory.begin() as db:
+        run_id = literature.uid()
+        db.add(
+            jobs.Run(
+                id=run_id,
+                project_id=project_id,
+                scene_id=scene_id,
+                kind="write",
+                request_key="fence-test",
+                body_hash="0" * 64,
+                status="unknown_remote_outcome",
+                source={},
+                routing={},
+                steps=[],
+            )
+        )
+        db.flush()
+        db.add(
+            SpecialistSourceFence(
+                id=literature.uid(),
+                project_id=project_id,
+                run_id=run_id,
+                fence=1,
+                wire_id=literature.uid(),
+                wire_hash="0" * 64,
+                status="unknown_remote_outcome",
+            )
+        )
+
+    blocked = client.post(
+        P + f"/projects/{project_id}/books/{book_id}/autopilot",
+        json={"workflow_mode": "semi_auto", "auto_audit_book": False, "auto_export": False},
+    )
+    assert blocked.status_code == 409
+    assert "неизвестным исходом" in blocked.json()["detail"]
+
+
+
