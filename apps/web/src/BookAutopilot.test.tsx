@@ -23,7 +23,10 @@ vi.mock('./api', () => ({
       ];
     }
     if (path === '/projects/p1/books/b1/chapters') {
-      return [{ id: 'ch1', title: 'Глава 1', scene_ids: ['s1'] }];
+      return [
+        { id: 'ch1', title: 'Глава 1', scene_ids: ['s1'] },
+        { id: 'ch2', title: 'Глава 2', scene_ids: ['s2'] },
+      ];
     }
     if (path === '/settings/policies') {
       if (method === 'PUT') return { version: 2, values: body };
@@ -110,8 +113,13 @@ it('enables fast autopilot policy, scaffolds plan, starts whole-book run, and sh
   fireEvent.click(screen.getByRole('button', { name: 'Нарезать план на главы и сцены' }));
   await screen.findByText(/Структура создана: глав 2/);
 
+  const ch1Box = await screen.findByLabelText(/Глава 1 \(1 сцен\)/);
+  fireEvent.click(ch1Box);
+
   fireEvent.click(screen.getByRole('button', { name: 'Запустить производство книги' }));
   await screen.findByText('Книга готова и экспортирована.');
+  const startCall = state.calls.find((c) => c.path === '/projects/p1/books/b1/autopilot' && c.method === 'POST');
+  expect((startCall?.body as { chapter_ids?: string[] })?.chapter_ids).toEqual(['ch2']);
   const link = await screen.findByRole('link', { name: 'Скачать autopilot-b1.epub' });
   expect(link.getAttribute('href')).toBe('/api/v1/projects/p1/files/f1');
 });

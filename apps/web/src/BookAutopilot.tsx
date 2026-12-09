@@ -62,6 +62,7 @@ export function BookAutopilot() {
   const [instructions, setInstructions] = useState('');
   const [autoAuditBook, setAutoAuditBook] = useState(true);
   const [formats, setFormats] = useState<string[]>(['epub', 'docx']);
+  const [selectedChapters, setSelectedChapters] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -72,6 +73,10 @@ export function BookAutopilot() {
   useEffect(() => {
     if (!bookId && books.data?.[0]?.id) setBookId(books.data[0].id);
   }, [bookId, books.data]);
+
+  useEffect(() => {
+    setSelectedChapters(null);
+  }, [effectiveBook]);
 
   const docs = useQuery({
     queryKey: ['documents', id],
@@ -99,6 +104,8 @@ export function BookAutopilot() {
   const approvedStyle = docs.data?.find((d) => d.kind === 'style' && d.approved_at);
   const planCandidates = docs.data?.filter((d) => d.kind === 'plan' || d.kind === 'concept') ?? [];
   const latestRun = runs.data?.[0] ?? null;
+  const allChapterIds = chapters.data?.map((ch) => ch.id) ?? [];
+  const activeChapterIds = selectedChapters === null ? allChapterIds : selectedChapters.filter((cid) => allChapterIds.includes(cid));
   const totalScenes = chapters.data?.reduce((sum, ch) => sum + ch.scene_ids.length, 0) ?? 0;
   const isFastPolicyReady =
     policies.data?.values.mode === 'autopilot' &&
@@ -107,6 +114,13 @@ export function BookAutopilot() {
 
   function toggleFormat(fmt: string) {
     setFormats((prev) => (prev.includes(fmt) ? prev.filter((item) => item !== fmt) : [...prev, fmt]));
+  }
+
+  function toggleChapter(chapterId: string) {
+    setSelectedChapters((prev) => {
+      const current = prev === null ? allChapterIds : prev;
+      return current.includes(chapterId) ? current.filter((item) => item !== chapterId) : [...current, chapterId];
+    });
   }
 
   async function enableFastAutopilotPolicy() {
@@ -162,15 +176,19 @@ export function BookAutopilot() {
     setError('');
     setNotice('');
     try {
+      const payload: Record<string, unknown> = {
+        workflow_mode: workflowMode,
+        instructions,
+        auto_audit_book: autoAuditBook,
+        auto_export: formats.length > 0,
+        export_formats: formats,
+      };
+      if (selectedChapters !== null && activeChapterIds.length > 0 && activeChapterIds.length < allChapterIds.length) {
+        payload.chapter_ids = activeChapterIds;
+      }
       await api<AutopilotRun>(
         base + '/books/' + enc(effectiveBook) + '/autopilot',
-        json({
-          workflow_mode: workflowMode,
-          instructions,
-          auto_audit_book: autoAuditBook,
-          auto_export: formats.length > 0,
-          export_formats: formats,
-        }),
+        json(payload),
       );
       await qc.invalidateQueries({ queryKey: ['book-autopilots', id, effectiveBook] });
       setNotice('Автопилот книги поставлен в очередь.');
@@ -302,6 +320,24 @@ export function BookAutopilot() {
               <option value="guided">Guided (пауза после каждой сцены)</option>
             </select>
           </label>
+          {chapters.data && chapters.data.length > 0 && (
+            <fieldset style={{ border: '1px solid var(--border)', borderRadius: 8, padding: '8px 12px', margin: '8px 0' }}>
+              <legend>Главы для запуска ({activeChapterIds.length} из {chapters.data.length})</legend>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                {chapters.data.map((ch) => (
+                  <label key={ch.id}>
+                    <input
+                      type="checkbox"
+                      checked={activeChapterIds.includes(ch.id)}
+                      onChange={() => toggleChapter(ch.id)}
+                      disabled={busy}
+                    />{' '}
+                    {ch.title} ({ch.scene_ids.length} сцен)
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          )}
           <label>
             Общие указания автору ИИ
             <textarea
@@ -338,7 +374,7 @@ export function BookAutopilot() {
           <button
             type="button"
             className="button primary"
-            disabled={busy || !effectiveBook || totalScenes === 0 || !approvedStyle}
+            disabled={busy || !effectiveBook || totalScenes === 0 || !approvedStyle || activeChapterIds.length === 0}
             onClick={() => void startAutopilot()}
           >
             Запустить производство книги

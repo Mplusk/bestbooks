@@ -62,7 +62,16 @@ def generation_limits(binding, context, default_output, *, unknown_output=16000,
         binding.get("output_limit") or default_output,
         binding.get("catalog_output_limit") or unknown_output,
     )
-    cap = min(binding.get("input_limit") or 16000, context)
+    default_input = 16000
+    if (
+        provider == "openai"
+        and any(model.startswith(p) for p in ("gpt-6", "gpt-5", "gpt-4o", "gpt-4.1", "o3", "o4"))
+        and not any(tok in model for tok in ("embedding", "moderation", "audio", "tts", "whisper", "image", "realtime"))
+    ):
+        # OpenAI /v1/models omits context_length; avoid falsely capping modern
+        # 128k+ OpenAI chat/responses models to 16k UTF-8 bytes in preflight.
+        default_input = 128000
+    cap = min(binding.get("input_limit") or default_input, context)
     if binding.get("shared_window"):
         cap = min(cap, binding["shared_window"] - output - 2048)
     return cap, output

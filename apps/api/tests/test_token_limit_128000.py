@@ -77,3 +77,17 @@ def test_specialist_context_ceiling_changes_only_for_new_explicit_limit():
     assert explicit_context_limit({'output_limit':128000}) == 128000
     binding={'input_limit':90000,'output_limit':128000,'catalog_output_limit':32000}
     assert generation_limits(binding,explicit_context_limit(binding),8000)==(90000,32000)
+
+
+def test_modern_openai_models_without_catalog_input_limit_use_128k_floor():
+    cap, output = generation_limits(
+        {'provider': 'openai', 'model': 'gpt-6.2-sol', 'input_limit': None, 'output_limit': 32000},
+        128000,
+        8000,
+        structured=True,
+    )
+    assert cap == 128000 and output == 16000
+    # Explicit lower input_limit and legacy/non-chat OpenAI models remain conservatively capped.
+    assert generation_limits({'provider': 'openai', 'model': 'gpt-6.2-sol', 'input_limit': 32000}, 128000, 8000)[0] == 32000
+    assert generation_limits({'provider': 'openai', 'model': 'gpt-3.5-turbo', 'input_limit': None}, 128000, 8000)[0] == 16000
+

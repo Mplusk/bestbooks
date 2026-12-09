@@ -480,3 +480,49 @@ def test_book_autopilot_injects_rolling_chapter_recap_and_entity_roster(site):
     assert "Птичий мост (place)" in instructions
     assert len(instructions) <= 7800
 
+
+def test_chapter_pending_scenes_selects_review_for_non_empty_unaccepted_drafts(site):
+    client, mailbox, factory = site
+    login(client, mailbox)
+    project_id = client.post(P + "/projects", json={"title": "Черновик"}).json()["id"]
+    book_id = client.post(P + f"/projects/{project_id}/books", json={"title": "Том 1"}).json()["id"]
+    scaffold = client.post(
+        P + f"/projects/{project_id}/books/{book_id}/scaffold-plan",
+        json={
+            "chapters": [
+                {
+                    "title": "Глава 1",
+                    "scenes": [
+                        {"title": "Сцена 1", "plan_text": "Первая сцена."},
+                        {"title": "Сцена 2", "plan_text": "Вторая сцена."},
+                    ],
+                },
+            ],
+        },
+    )
+    ch1 = scaffold.json()["chapters"][0]
+    s1, s2 = ch1["scenes"][0]["scene_id"], ch1["scenes"][1]["scene_id"]
+    with factory() as db:
+        sc1 = db.get(literature.Scene, s1)
+        rev = literature.Revision(
+            id=literature.uid(),
+            scene_id=s1,
+            parent_id=sc1.revision_id,
+            text="Уже написанный, но не принятый черновик.",
+            sha256=literature.digest("Уже написанный, но не принятый черновик."),
+            source="human",
+        )
+        db.add(rev)
+        db.flush()
+        sc1.revision_id = rev.id
+        db.commit()
+
+        batch, kind = book_autopilot._chapter_pending_scenes(db, project_id, ch1["chapter_id"], "semi_auto")
+        assert batch == [s1] and kind == "review"
+
+        sc1.accepted_revision_id = rev.id
+        db.commit()
+        batch2, kind2 = book_autopilot._chapter_pending_scenes(db, project_id, ch1["chapter_id"], "semi_auto")
+        assert batch2 == [s2] and kind2 == "write"
+
+

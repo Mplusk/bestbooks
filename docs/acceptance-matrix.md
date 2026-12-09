@@ -1139,6 +1139,14 @@ PostgreSQL-сценарии проверяют прежний ключ прод�
 
 Локальные проверки (`test_qualification.py`, `test_book_autopilot.py`, `test_frozen_contracts.py`, `test_portable_fact_state.py`, `Qualification.test.tsx`, `pnpm build`) выполнены на синтетических ответах и тестовом транспорте; подтверждение статуса `qualified` и сквозного автопилота книги выполняется на живых провайдерах (`transport=provider`) после деплоя.
 
+Живое подтверждение на https://zapdf.ru (`transport=provider`, релиз `751fa0a`, 12/12 ролей `ready: true`, без Google API):
+- **`bf01dde9-2e5a-466d-9dc1-f1310d292339`** (`50/50`, **`status: "qualified"`**, `167/167` вызовов `transport=provider`, `extractor=openai/gpt-6.2-sol`, `continuity_reviewer`+`regression_reviewer=ollama/deepseek-v4.1-flash`, `style_reviewer=ollama/glm-5.3`, `writer/editor=ollama/glm-5.4`, ~12 минут): **`precision=1,00` (`18/18`), `recall=0,90` (`18/20`), `false_positive_rate=0,00` (`0/30`), `inconclusive_rate=0,02` (`1/50`), `category_accuracy=0,8889` (`16/18`)**.
+- **`1f20d889-69a7-4f66-9667-32553e105393`** (`50/50`, **`status: "qualified"`** на финальных политиках `mode: "autopilot"`, `lqe_allow_sparse_canon: true`, `autopilot_ignore_minor_warnings: true`, та же связка): воспроизведены идентичные метрики **`precision=1,00`, `recall=0,90`, `false_positive_rate=0,00`, `inconclusive_rate=0,02`, `category_accuracy=0,8889`**.
+- По итогам первого живого запуска `BookAutopilot` (`5ccdb67a`, задача `439b590d`: `scaffold-plan` через `glm-5.4` создал 2 главы и 4 сущности, `writer` написал сцену 295 слов, но `extractor=openai/gpt-6.2-sol` остановился на локальном `context_overflow_required` из-за `input_limit=null` → `16000` байт, а непустой черновик в Главе 1 блокировал запуск всей книги) внесены точечные исправления:
+  - В `capabilities.generation_limits()` для современных моделей OpenAI (`gpt-6*`/`gpt-5*`/`gpt-4o*`/`gpt-4.1*`/`o3*`/`o4*`) без каталожного `input_limit` используется консервативный порог `128000` вместо `16000` (при сохранении приоритета явного `input_limit`, `context` и `shared_window`); проверено в `test_token_limit_128000.py`.
+  - В `jobs.QUALIFICATION_VERIFIER_PROMPT` уточнено, что верификатор не отклоняет объективные физические/временные/правовые противоречия повествования.
+  - В `book_autopilot._chapter_pending_scenes()` и `BookAutopilot.tsx` добавлены автоматический режим `kind="review"` для непустых непринятых черновиков и выбор конкретных глав чекбоксами в UI (`test_book_autopilot.py`, `BookAutopilot.test.tsx`).
+
 ## Версия корпуса квалификации `v2` (`evals/manifests/v2.json`, ТЗ §13.7)
 
 По явному решению владельца и в соответствии с [ТЗ §13.7](specification.md#L708) («не менять holdout после просмотра результатов без новой версии набора; для каждого — labels, evidence, ожидаемые категории и допустимая неоднозначность») выпущен манифест `evals/manifests/v2.json`:

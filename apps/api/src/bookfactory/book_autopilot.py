@@ -674,20 +674,23 @@ def book_autopilot_action(
     return _encode(db, obj)
 
 
-def _chapter_pending_scenes(db: Session, project_id: str, chapter_id: str, workflow_mode: str) -> list[str]:
+def _chapter_pending_scenes(
+    db: Session, project_id: str, chapter_id: str, workflow_mode: str
+) -> tuple[list[str], Literal["write", "review"]]:
     ch = campaigns.chapter(db, project_id, chapter_id)
     scene_ids = campaigns.chapter_json(db, ch)["scene_ids"]
     if not scene_ids:
-        return []
+        return [], "write"
     scenes = {sid: db.get(Scene, sid) for sid in scene_ids}
+
+    def _is_empty_draft(sid: str) -> bool:
+        sc = scenes.get(sid)
+        rev = db.get(Revision, sc.revision_id) if sc and sc.revision_id else None
+        return not sc or not rev or (not rev.text.strip() and sc.accepted_revision_id != rev.id)
+
     if workflow_mode == "batch_draft":
-        pending = []
-        for sid in scene_ids:
-            sc = scenes.get(sid)
-            rev = db.get(Revision, sc.revision_id) if sc and sc.revision_id else None
-            if not sc or not rev or (not rev.text.strip() and sc.accepted_revision_id != rev.id):
-                pending.append(sid)
-        return pending
+        pending = [sid for sid in scene_ids if _is_empty_draft(sid)]
+        return pending, "write"
     first_unaccepted = next(
         (
             idx
@@ -699,8 +702,17 @@ def _chapter_pending_scenes(db: Session, project_id: str, chapter_id: str, workf
         None,
     )
     if first_unaccepted is None:
-        return []
-    return scene_ids[first_unaccepted:]
+        return [], "write"
+    remaining = scene_ids[first_unaccepted:]
+    # Guarded branch write requires empty drafts; if the leading unaccepted
+    # scene(s) already contain draft prose, review/accept them instead of failing.
+    first_empty = _is_empty_draft(remaining[0])
+    batch: list[str] = []
+    for sid in remaining:
+        if _is_empty_draft(sid) != first_empty:
+            break
+        batch.append(sid)
+    return batch, ("write" if first_empty else "review")
 
 
 def _build_chapter_autopilot_instructions(db: Session, obj: BookAutopilotRun) -> str:
@@ -854,7 +866,9 @@ def tick_book_autopilots(db: Session):
 
             chapter_id = obj.chapter_ids[obj.cursor]
             try:
-                pending_scenes = _chapter_pending_scenes(db, obj.project_id, chapter_id, obj.workflow_mode)
+                pending_scenes, campaign_kind = _chapter_pending_scenes(
+                    db, obj.project_id, chapter_id, obj.workflow_mode
+                )
             except HTTPException as exc:
                 obj.status = "paused_stale"
                 obj.reason = str(exc.detail)
@@ -889,7 +903,7 @@ def tick_book_autopilots(db: Session):
                     campaigns.CampaignInput(
                         project_id=obj.project_id,
                         chapter_id=chapter_id,
-                        kind="write",
+                        kind=campaign_kind,
                         scene_ids=pending_scenes,
                         instructions=chapter_instructions,
                         branch_id=branch_id,
@@ -935,10 +949,28 @@ def tick_book_autopilots(db: Session):
             if camp.status == "accepted":
                 obj.current_campaign_id = None
                 obj.current_branch_id = None
-                obj.cursor += 1
-                obj.attempt = 0
-                obj.status = "queued"
-                obj.reason = f"Глава {obj.cursor} принята; переход к следующей."
+                chapter_id = (
+                    obj.chapter_ids[obj.cursor]
+                    if obj.chapter_ids and 0 <= obj.cursor < len(obj.chapter_ids)
+                    else None
+                )
+                more_in_chapter = []
+                if chapter_id:
+                    try:
+                        more_in_chapter, _ = _chapter_pending_scenes(
+                            db, obj.project_id, chapter_id, obj.workflow_mode
+                        )
+                    except HTTPException:
+                        more_in_chapter = []
+                if more_in_chapter:
+                    obj.attempt += 1
+                    obj.status = "queued"
+                    obj.reason = f"Глава {obj.cursor + 1}: переход к следующим сценам главы."
+                else:
+                    obj.cursor += 1
+                    obj.attempt = 0
+                    obj.status = "queued"
+                    obj.reason = f"Глава {obj.cursor} принята; переход к следующей."
             elif camp.status in {"queued", "running", "auditing"}:
                 obj.reason = (
                     camp.reason
