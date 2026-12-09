@@ -397,8 +397,13 @@ def sync_one(id):
         }
         for name, (_, label, raw, methods, il, ol) in rows.items():
             entry = existing.pop(name, None) or Catalog(connection_id=id, model=name)
-            entry.name, entry.raw, entry.methods = label, raw, methods
-            entry.input_limit, entry.output_limit = il, ol
+            entry.name, entry.raw = label, raw
+            if methods or not entry.methods or c.provider != "ollama":
+                entry.methods = methods
+            if il is not None or c.provider != "ollama":
+                entry.input_limit = il
+            if ol is not None or c.provider != "ollama":
+                entry.output_limit = ol
             entry.last_seen, entry.state, entry.missing_since = now(), "available", 0
             db.add(entry)
         for entry in existing.values():

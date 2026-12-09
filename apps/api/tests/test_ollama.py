@@ -401,6 +401,15 @@ def test_ollama_probe_populates_context_limit_for_non_seed_models(isolated_engin
         after = db.get(providers.Catalog, (created["id"], "mistral-large-4"))
         assert after.input_limit == 1048576
         assert "completion" in after.methods
+        # A subsequent catalog sync must not erase probed Ollama context_length/methods.
+        conn = db.get(providers.Connection, created["id"])
+        conn.due = 0
+        db.commit()
+    providers.sync_one(created["id"])
+    with sessions() as db:
+        synced = db.get(providers.Catalog, (created["id"], "mistral-large-4"))
+        assert synced.input_limit == 1048576
+        assert "completion" in synced.methods
 
 
 def test_ollama_glm_5_4_structured_uses_high_reasoning_effort():
