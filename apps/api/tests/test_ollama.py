@@ -415,10 +415,16 @@ def test_ollama_probe_populates_context_limit_for_non_seed_models(isolated_engin
 def test_ollama_glm_5_4_structured_uses_high_reasoning_effort():
     from bookfactory import jobs
 
-    for role in ("extractor", "continuity_reviewer", "style_reviewer"):
+    for role in ("extractor", "continuity_reviewer", "style_reviewer", "quality", "quality_verifier", "literary_critic", "editor"):
         target = {"model": "glm-5.4"}
         jobs.apply_ollama_glm_policy(role, "ollama", target)
         assert target["reasoning_effort"] == "high"
+    glm53_quality = {"model": "glm-5.3"}
+    jobs.apply_ollama_glm_policy("literary_critic", "ollama", glm53_quality)
+    assert glm53_quality["reasoning_effort"] == "high"
+    writer_target = {"model": "glm-5.4"}
+    jobs.apply_ollama_glm_policy("writer", "ollama", writer_target)
+    assert "reasoning_effort" not in writer_target
     api = adapter(lambda _: httpx.Response(200, json={}))
     try:
         api.structured_glm_reasoning_effort = "high"

@@ -1027,6 +1027,25 @@ def lock_snapshot_attempt_history(db, project_id, scene_id, prior):
     return locked_runs
 
 
+OLLAMA_GLM_STRUCTURED_MODELS = frozenset({"glm-5.3", "glm-5.3-flash", "glm-5.4"})
+OLLAMA_GLM_STRUCTURED_ROLES = frozenset({
+    "extractor",
+    "continuity_reviewer",
+    "style_reviewer",
+    "regression_reviewer",
+    "regression_previous",
+    "regression_original",
+    "editor",
+    "quality",
+    "quality_verifier",
+    "series_auditor",
+    "planner",
+    "architect",
+    "summarizer",
+    *specialists.ROLES,
+})
+
+
 def apply_ollama_glm_policy(role, provider, target):
     """Apply the bounded Ollama Cloud GLM reasoning policy shared by runs and qualification."""
     if provider != "ollama":
@@ -1037,16 +1056,7 @@ def apply_ollama_glm_policy(role, provider, target):
         # new structured extractor requests, including matched fallbacks.
         target["reasoning_effort"] = "high"
         target["extraction_output_default"] = 128000
-    elif (role, base_model) in {
-        ("extractor", "glm-5.3"),
-        ("continuity_reviewer", "glm-5.3"),
-        ("style_reviewer", "glm-5.3"),
-        ("continuity_reviewer", "glm-5.3-flash"),
-        ("style_reviewer", "glm-5.3-flash"),
-        ("extractor", "glm-5.4"),
-        ("continuity_reviewer", "glm-5.4"),
-        ("style_reviewer", "glm-5.4"),
-    }:
+    elif role in OLLAMA_GLM_STRUCTURED_ROLES and base_model in OLLAMA_GLM_STRUCTURED_MODELS:
         target["reasoning_effort"] = "high"
 
 
@@ -1797,6 +1807,7 @@ def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origi
                                     capability_revision=profile.id if profile else None,
                                     credential_generation=c.generation,
                                     catalog_output_limit=smallest_limit(overrides.get("output_limit"), m.output_limit))
+                    apply_ollama_glm_policy("quality_verifier", c.provider, selected)
                 if any(quality_identity_overlap(a, b) for p in participants for a in [p, *p.get("fallbacks", [])]
                        for b in [candidate, *candidate.get("fallbacks", [])]):
                     continue
@@ -2846,10 +2857,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
     api = adapter(c)
     api.on_delta = on_delta
     if (isinstance(api, OllamaAdapter)
-        and (role, binding.get("model", "").casefold().partition(":")[0]) in {
-            ("extractor", "glm-5.3-flash"), ("continuity_reviewer", "glm-5.3-flash"), ("style_reviewer", "glm-5.3-flash"),
-            ("extractor", "glm-5.3"), ("continuity_reviewer", "glm-5.3"), ("style_reviewer", "glm-5.3"),
-            ("extractor", "glm-5.4"), ("continuity_reviewer", "glm-5.4"), ("style_reviewer", "glm-5.4")}
+        and role in OLLAMA_GLM_STRUCTURED_ROLES
+        and binding.get("model", "").casefold().partition(":")[0] in OLLAMA_GLM_STRUCTURED_MODELS
         and binding.get("reasoning_effort") == "high"):
         api.structured_glm_reasoning_effort = "high"
     configured_attempts = min(3, max(1, limits.get("network_attempts", 3)))

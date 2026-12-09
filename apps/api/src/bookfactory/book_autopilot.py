@@ -201,6 +201,11 @@ def _generate_scaffold_with_planner(
     }
     schema = jobs.strict_schema(ScaffoldPlanOutput)
     api = providers.adapter(conn)
+    if (
+        conn.provider == "ollama"
+        and resolved_binding["model"].casefold().partition(":")[0] in jobs.OLLAMA_GLM_STRUCTURED_MODELS
+    ):
+        api.structured_glm_reasoning_effort = "high"
     try:
         prompt = (
             "Разбей утверждённый план книги на последовательные главы и конкретные сцены.\n"
