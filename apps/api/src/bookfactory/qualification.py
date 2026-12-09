@@ -14,7 +14,7 @@ from . import jobs
 from .adapters import OllamaAdapter, TRANSPORT_ERROR_KINDS, normalize_error
 from .capabilities import manual, smallest_limit
 from .db import Base, SessionLocal, get_db
-from .evaluation import corpus_dir, load_cases
+from .evaluation import ACTIVE_MANIFEST, corpus_dir, load_cases
 from .literature import manifest_hash
 from .lqe_independent import model_name
 from .permits import permit
@@ -100,7 +100,7 @@ def implementation():
         )
     }
     versions["corpus"] = hashlib.sha256(
-        (corpus_dir() / "manifests/v1.json").read_bytes()
+        (corpus_dir() / ACTIVE_MANIFEST).read_bytes()
     ).hexdigest()
     return versions
 

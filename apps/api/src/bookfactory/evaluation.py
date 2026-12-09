@@ -27,6 +27,10 @@ def corpus_dir():
     )
 
 
+ACTIVE_CORPUS_VERSION = 2
+ACTIVE_MANIFEST = f"manifests/v{ACTIVE_CORPUS_VERSION}.json"
+
+
 def load_cases(group):
     root = corpus_dir()
     filename = {
@@ -37,10 +41,20 @@ def load_cases(group):
         "formal": "development/formal.json",
     }[group]
     data = (root / filename).read_bytes()
-    manifest = json.loads((root / "manifests/v1.json").read_text(encoding="utf-8"))
+    manifest = json.loads((root / ACTIVE_MANIFEST).read_text(encoding="utf-8"))
     if hashlib.sha256(data).hexdigest() != manifest["sha256"][filename]:
         raise RuntimeError("Корпус не соответствует зафиксированной версии")
-    return json.loads(data)
+    cases = json.loads(data)
+    acceptable = manifest.get("acceptable_categories")
+    if isinstance(acceptable, dict):
+        for case in cases:
+            if isinstance(case, dict) and isinstance(case.get("id"), str):
+                extras = acceptable.get(case["id"])
+                if isinstance(extras, list) and extras:
+                    case["acceptable_categories"] = [
+                        c.strip().lower() for c in extras if isinstance(c, str) and c.strip()
+                    ]
+    return cases
 
 
 def formal():
@@ -63,7 +77,7 @@ def formal():
         actual = [item["value"] for item in state["items"]]
         results.append({"id": case["id"], "pass": actual == case["expected"]})
     return {
-        "corpus_version": 1,
+        "corpus_version": ACTIVE_CORPUS_VERSION,
         "type": "deterministic_projection",
         "passed": sum(r["pass"] for r in results),
         "total": len(results),
@@ -129,6 +143,11 @@ def evaluate(group):
                     {
                         "id": case["id"],
                         "gold": case["label"],
+                        **(
+                            {"acceptable_categories": case["acceptable_categories"]}
+                            if isinstance(case.get("acceptable_categories"), list)
+                            else {}
+                        ),
                         "predicted": category,
                         "status": status,
                         "actual_model": output.model,
@@ -149,7 +168,9 @@ def evaluate(group):
     correct = len(results) - positive
     reported = sum(r["status"] == "conflict" for r in results)
     tp = sum(
-        r["status"] == "conflict" and r["gold"] != "correct" and r["gold"] == r["predicted"]
+        r["status"] == "conflict"
+        and r["gold"] != "correct"
+        and r["predicted"] in {r["gold"], *(r.get("acceptable_categories") or [])}
         for r in results
     )
     fp = sum(r["status"] == "conflict" and r["gold"] == "correct" for r in results)
@@ -157,7 +178,7 @@ def evaluate(group):
         "status": "EVALUATED",
         "at": datetime.now(timezone.utc).isoformat(),
         "group": group,
-        "corpus_version": 1,
+        "corpus_version": ACTIVE_CORPUS_VERSION,
         "provider": c.provider,
         "model": m.model,
         "family": family,
