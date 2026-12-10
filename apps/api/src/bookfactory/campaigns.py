@@ -1628,8 +1628,8 @@ def _queue_semi_auto_branch_repair(db: Session, obj: Campaign, run: jobs.Run) ->
         parent_id=draft_id,
         text="",
         sha256=digest(""),
-        source="ai",
-        provider=draft_rev.provider,
+        source="human",
+        provider=None,
     )
     db.add(reset_rev)
     db.flush()

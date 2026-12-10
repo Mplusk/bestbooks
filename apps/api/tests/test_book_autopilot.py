@@ -1443,6 +1443,8 @@ def test_semi_auto_branch_autopilot_auto_repairs_quality_blocked_draft_within_bu
         reset_rev = db.get(literature.Revision, repairs["reset_revision_id"])
         assert reset_rev.text == ""
         assert reset_rev.parent_id == ai_draft.id
+        assert reset_rev.source == "human"
+        assert reset_rev.provider is None
         assert db.get(literature.Revision, ai_draft.id).text.startswith("Мира прошла")
 
         # Exhaust budget (attempts == repair_rounds == 2): must refuse further auto-repair and fall back to paused_review.
