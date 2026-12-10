@@ -105,6 +105,7 @@ def targets(run):
             )
         if step["role"] in ("quality", "quality_verifier"):
             quality = step.get("quality") or step.get("verification_quality") or {}
+            blocked_criteria = {b for b in quality.get("blockers", []) if isinstance(b, str)}
             issues.extend(
                 {
                     "quote": f["quote"],
@@ -114,6 +115,7 @@ def targets(run):
                 }
                 for f in quality.get("evidence", [])
                 if f["severity"] in ("HIGH", "CRITICAL")
+                or (f["severity"] == "MEDIUM" and f.get("criterion") in blocked_criteria)
             )
     return list({(f["quote"], f["message"], f.get("category", ""), f.get("suggestion", "")): f for f in issues}.values())
 

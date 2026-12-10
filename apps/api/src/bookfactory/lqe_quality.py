@@ -109,13 +109,26 @@ def assess(text, output, policy):
         issues.append(dict(**f.model_dump(), start=start, end=start + len(f.quote)))
     if "INCOMPLETE" in checks.values() or ("ISSUES" in checks.values() and not issues):
         raise ValueError("Не завершена обязательная проверка")
+    configured_thresholds = policy.get("lqe_thresholds", DEFAULT_THRESHOLDS)
+    ignore_minor = isinstance(policy, dict) and bool(policy.get("autopilot_ignore_minor_warnings"))
+    if (
+        ignore_minor
+        and all(v == "CLEAR" for v in checks.values())
+        and not any(i["severity"] in ("HIGH", "CRITICAL") for i in issues)
+    ):
+        # When autopilot explicitly tolerates minor warnings and there are zero
+        # HIGH/CRITICAL defects or failed checks, a single MEDIUM remark (-7 -> 93)
+        # on a 95-threshold criterion (plot/audience) must not deadlock a >=90 scene.
+        effective_thresholds = {k: min(v, 90) for k, v in configured_thresholds.items()}
+    else:
+        effective_thresholds = configured_thresholds
     result = dict(
         **score_text(
             text,
             issues,
             na,
             policy.get("lqe_weights", DEFAULT_WEIGHTS),
-            policy.get("lqe_thresholds", DEFAULT_THRESHOLDS),
+            effective_thresholds,
             policy.get("lqe_minimum", 90),
         ),
         statistics=analyze_text(text),

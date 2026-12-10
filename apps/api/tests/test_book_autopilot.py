@@ -708,5 +708,99 @@ def test_branch_pipeline_rejects_overlapping_style_reviewer_and_literary_critic(
         assert "Для проверки стиля и литературной оценки назначьте разные модели" in str(exc.value.detail)
 
 
+def test_lqe_autopilot_minor_warnings_allows_single_medium_on_95_criterion_and_blocks_high_or_double_medium():
+    text = "Мира вышла на мост, заметила жёлтую тесёмку у перил и запомнила низкую ступень."
+    coverage = [
+        {"criterion": key, "status": "CHECKED", "quote": text, "reason": "Оценено"}
+        for key in KEYS
+    ]
+    single_medium = {
+        "spelling": "CLEAR",
+        "punctuation": "CLEAR",
+        "contradictions": "CLEAR",
+        "coverage": coverage,
+        "findings": [
+            {
+                "criterion": "plot",
+                "severity": "MEDIUM",
+                "quote": "заметила жёлтую тесёмку у перил",
+                "explanation": "Можно чуть усилить акцент на мотиве находки.",
+                "recommendation": "Добавить короткую реплику или внутренний отклик.",
+            }
+        ],
+    }
+    strict_res = lqe_quality.assess(text, single_medium, {})
+    assert strict_res["scores"]["plot"] == 93
+    assert "plot" in strict_res["blockers"]
+
+    auto_res = lqe_quality.assess(text, single_medium, {"autopilot_ignore_minor_warnings": True})
+    assert auto_res["scores"]["plot"] == 93
+    assert auto_res["blockers"] == []
+
+    # Two MEDIUM remarks on plot (86 < 90) or any HIGH defect must still block even in autopilot.
+    double_medium = {
+        **single_medium,
+        "findings": [
+            single_medium["findings"][0],
+            {
+                "criterion": "plot",
+                "severity": "MEDIUM",
+                "quote": "запомнила низкую ступень",
+                "explanation": "Второй нюанс мотивации.",
+                "recommendation": "Уточнить, зачем Мире нужна отметка.",
+            },
+        ],
+    }
+    double_res = lqe_quality.assess(text, double_medium, {"autopilot_ignore_minor_warnings": True})
+    assert double_res["scores"]["plot"] == 86
+    assert "plot" in double_res["blockers"]
+
+    high_defect = {
+        **single_medium,
+        "findings": [{**single_medium["findings"][0], "severity": "HIGH"}],
+    }
+    high_res = lqe_quality.assess(text, high_defect, {"autopilot_ignore_minor_warnings": True})
+    assert any(b.startswith("HIGH:plot:") for b in high_res["blockers"])
+
+
+def test_lqe_edits_targets_include_medium_findings_that_block_criterion_threshold():
+    from bookfactory import lqe_edits
+
+    run = SimpleNamespace(
+        source={"scene_revision_id": "rev-1"},
+        steps=[
+            {
+                "role": "quality_verifier",
+                "status": "succeeded",
+                "revision_id": "rev-1",
+                "verification_quality": {
+                    "blockers": ["plot"],
+                    "evidence": [
+                        {
+                            "criterion": "plot",
+                            "severity": "MEDIUM",
+                            "quote": "заметила жёлтую тесёмку",
+                            "explanation": "Нужен акцент на мотиве.",
+                            "recommendation": "Уточнить реакцию героини.",
+                        },
+                        {
+                            "criterion": "narrative",
+                            "severity": "MEDIUM",
+                            "quote": "вышла на мост",
+                            "explanation": "Мелкий нюанс темпа.",
+                            "recommendation": "Оставить без правки.",
+                        },
+                    ],
+                },
+            }
+        ],
+    )
+    items = lqe_edits.targets(run)
+    assert len(items) == 1
+    assert items[0]["category"] == "plot"
+    assert items[0]["quote"] == "заметила жёлтую тесёмку"
+
+
+
 
 
