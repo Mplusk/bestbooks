@@ -957,6 +957,15 @@ def test_sparse_autopilot_final_validate_defers_open_world_proposals_and_blocks_
                 "holder": "Мира",
                 "basis_event_id": None,
             },
+            {
+                "subject": "Мира",
+                "predicate": "scene_occurrence",
+                "value": "Мира сняла жёлтую тесёмку",
+                "quote": q_story,
+                "modality": "narrated_observation",
+                "holder": None,
+                "basis_event_id": None,
+            },
         ]
         fact_ids = []
         for rf in raw_facts:
@@ -1046,7 +1055,14 @@ def test_sparse_autopilot_final_validate_defers_open_world_proposals_and_blocks_
                     "plan_compliance": {"status": "PASS", "reason": "Ок", "quote": q_story},
                     "extraction_coverage": {"status": "PASS", "reason": "Ок"},
                     "story_event_assessments": story_assess,
-                    "occurrence_assessments": [],
+                    "occurrence_assessments": [
+                        {
+                            "subject": "Мира",
+                            "quote": q_story,
+                            "status": "FAIL",
+                            "reason": "Уже извлечено как story_event.",
+                        }
+                    ],
                     "extraction_span_assessments": [
                         {"span_id": sid, "status": "COVERED", "extracted_quotes": [q_story], "omissions": [], "reason": "Ок"}
                         for sid in span_ids
@@ -1074,7 +1090,14 @@ def test_sparse_autopilot_final_validate_defers_open_world_proposals_and_blocks_
                         }
                     ],
                     "story_event_assessments": story_assess,
-                    "occurrence_assessments": [],
+                    "occurrence_assessments": [
+                        {
+                            "subject": "Мира",
+                            "quote": q_story,
+                            "status": "FAIL",
+                            "reason": "Уже извлечено как story_event.",
+                        }
+                    ],
                     "extraction_span_assessments": [
                         {
                             "span_id": sid,

@@ -1471,6 +1471,27 @@ def _branch_semi_auto_repair_notes(run: jobs.Run, attempt: int) -> str | None:
                 line += f" («{quote}»)"
             priority_items.append(line)
 
+    final_step = _latest("final_validate")
+    if final_step is None:
+        for step in reversed(steps):
+            if isinstance(step, dict) and step.get("role") == "final_validate":
+                final_step = step
+                break
+    if final_step:
+        for item in (final_step.get("output") or {}).get("issues") or []:
+            if not isinstance(item, dict):
+                continue
+            sev = str(item.get("severity") or "").lower()
+            if sev not in {"blocker", "critical", "major"}:
+                continue
+            cat = str(item.get("category") or "final_validate")
+            desc = str(item.get("description") or "").strip()[:260]
+            quote = str(item.get("quote") or "").strip()[:180]
+            line = f"[{sev.upper()}/{cat}] {desc}"
+            if quote:
+                line += f" («{quote}»)"
+            priority_items.append(line)
+
     chosen = []
     seen = set()
     for line in [*priority_items, *secondary_items]:
@@ -1509,7 +1530,10 @@ def _queue_semi_auto_branch_repair(db: Session, obj: Campaign, run: jobs.Run) ->
     max_repairs = min(max(int(policies.get("repair_rounds", 3) or 0), 0), 3)
     if max_repairs <= 0:
         return False
-    if run.error != "Остаются замечания или не достигнуты пороги качества":
+    if run.error not in {
+        "Остаются замечания или не достигнуты пороги качества",
+        "Нужна проверка автора: FAIL",
+    }:
         return False
     if uncertain_campaign_run(run):
         return False

@@ -1823,14 +1823,17 @@ def final_validate(
                 blocked(fact, "story_event_actor_status")
             continue
         missing, problems, verified = assess_story_event(fact, actor, scoped, source, selected, run)
-        issues.extend(problems)
-        if problems:
-            blocked(fact, "story_event_review_failed")
-        if missing:
-            if sparse_autopilot and not problems:
+        if sparse_autopilot:
+            if problems:
+                defer_proposal(fact, "story_event_review_failed")
+            elif missing:
                 for reason in missing:
                     defer_proposal(fact, reason)
-            else:
+        else:
+            issues.extend(problems)
+            if problems:
+                blocked(fact, "story_event_review_failed")
+            if missing:
                 incomplete.extend(missing)
                 for reason in missing:
                     blocked(fact, reason)
@@ -1986,6 +1989,9 @@ def final_validate(
                 accepted_candidates.append(fact.id)
             continue
         if predicate == occurrence:
+            if sparse_autopilot:
+                defer_proposal(fact, "sparse_autopilot_occurrence_proposal")
+                continue
             if has_scene_anchors and anchor is None:
                 incomplete.append("fact_time_anchor_missing")
                 blocked(fact, "fact_time_anchor_missing")
@@ -1996,16 +2002,12 @@ def final_validate(
             issues.extend(problems)
             if problems:
                 blocked(fact, "occurrence_review_failed")
-            if sparse_autopilot:
-                if not problems:
-                    defer_proposal(fact, "sparse_autopilot_occurrence_proposal")
-            else:
-                incomplete.extend(missing)
-                for reason in missing:
-                    blocked(fact, reason)
-                if observation:
-                    observations.append(observation)
-                    accepted_candidates.append(fact.id)
+            incomplete.extend(missing)
+            for reason in missing:
+                blocked(fact, reason)
+            if observation:
+                observations.append(observation)
+                accepted_candidates.append(fact.id)
             continue
         if predicate not in FORMAL_PREDICATES:
             if sparse_autopilot:
