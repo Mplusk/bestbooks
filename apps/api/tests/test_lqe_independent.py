@@ -43,6 +43,16 @@ def test_independent_literary_evidence_is_current_and_separate():
     changed = {**review, "coverage": [{**c, "status": "NOT_APPLICABLE", "quote": ""} if c["criterion"] == "dialogue" else c for c in review["coverage"]]}
     with pytest.raises(ValueError):
         lqe_independent.assess(run, {**second, "output": changed})
+    # In explicit autopilot_ignore_minor_warnings mode, dialogue CHECKED vs NOT_APPLICABLE is accepted,
+    # while INCOMPLETE or disagreement on other criteria (e.g., plot) still fails closed.
+    auto_routing = {**routing, "configuration": {"policies": {"values": {"autopilot_ignore_minor_warnings": True}}}}
+    auto_first = {**first, "quality": lqe_quality.assess(source["text"], review, {"autopilot_ignore_minor_warnings": True})}
+    auto_run = SimpleNamespace(steps=[auto_first, second], source=source, routing=auto_routing)
+    _, _, auto_second = lqe_independent.assess(auto_run, {**second, "output": changed})
+    assert auto_second["blockers"] == []
+    incomplete_dialogue = {**review, "coverage": [{**c, "status": "INCOMPLETE", "quote": ""} if c["criterion"] == "dialogue" else c for c in review["coverage"]]}
+    with pytest.raises(ValueError):
+        lqe_independent.assess(auto_run, {**second, "output": incomplete_dialogue})
 
 
 def test_comparison_requires_another_model_for_ai_edit_but_accepts_author_edit(monkeypatch):

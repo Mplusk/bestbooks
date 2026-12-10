@@ -127,7 +127,23 @@ def assess(run, checker, *, verified_author=None):
     primary_coverage = {c["criterion"]: c["status"] for c in primary["output"]["coverage"]}
     checker_coverage = {c["criterion"]: c["status"] for c in checker["output"]["coverage"]}
     if primary_coverage != checker_coverage:
-        raise ValueError("Литературные проверяющие расходятся в применимости критериев")
+        ignore_minor = bool(isinstance(policy, dict) and policy.get("autopilot_ignore_minor_warnings"))
+        disagreements = [
+            key
+            for key in set(primary_coverage) | set(checker_coverage)
+            if primary_coverage.get(key) != checker_coverage.get(key)
+        ]
+        # In explicit autopilot mode, allow CHECKED vs NOT_APPLICABLE on dialogue
+        # alone (e.g., silent/thought-only scenes) while still rejecting INCOMPLETE
+        # or any disagreement on the remaining criteria.
+        allowed_dialogue_only = (
+            ignore_minor
+            and disagreements == ["dialogue"]
+            and {primary_coverage.get("dialogue"), checker_coverage.get("dialogue")}
+            == {"CHECKED", "NOT_APPLICABLE"}
+        )
+        if not allowed_dialogue_only:
+            raise ValueError("Литературные проверяющие расходятся в применимости критериев")
     return primary, first, second
 
 
