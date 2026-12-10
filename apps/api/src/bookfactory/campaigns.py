@@ -1409,6 +1409,182 @@ def _locked_waiting_disclosure(db, run):
     return (not task or task.status=='running'),task
 
 
+def _branch_semi_auto_repair_notes(run: jobs.Run, attempt: int) -> str | None:
+    """Summarize verified quality/review blockers from a paused branch run for a fresh write attempt."""
+    steps = run.steps if isinstance(run.steps, list) else []
+    priority_items = []
+    secondary_items = []
+    blockers_seen = []
+
+    def _latest(role_name: str):
+        for step in reversed(steps):
+            if isinstance(step, dict) and step.get("role") == role_name and step.get("status") == "succeeded":
+                return step
+        return None
+
+    for role_name in ("quality_verifier", "quality"):
+        step = _latest(role_name)
+        if not step:
+            continue
+        q = step.get("verification_quality") or step.get("quality") or {}
+        if not isinstance(q, dict):
+            continue
+        for b in q.get("blockers") or []:
+            if isinstance(b, str) and b not in blockers_seen:
+                blockers_seen.append(b)
+        raw_findings = q.get("evidence") or (step.get("output") or {}).get("findings") or []
+        for item in raw_findings:
+            if not isinstance(item, dict):
+                continue
+            sev = str(item.get("severity") or "").upper()
+            if sev not in {"CRITICAL", "HIGH", "MEDIUM"}:
+                continue
+            crit = str(item.get("criterion") or "quality")
+            quote = str(item.get("quote") or "").strip()[:180]
+            expl = str(item.get("explanation") or "").strip()[:260]
+            rec = str(item.get("recommendation") or "").strip()[:200]
+            line = f"[{sev}/{crit}] {expl}"
+            if quote:
+                line += f" (проблемный фрагмент прошлого черновика: «{quote}»)"
+            if rec:
+                line += f" — рекомендация: {rec}"
+            if sev in {"CRITICAL", "HIGH"}:
+                priority_items.append(line)
+            else:
+                secondary_items.append(line)
+
+    for role_name in ("continuity_reviewer", "style_reviewer"):
+        step = _latest(role_name)
+        if not step:
+            continue
+        for item in (step.get("output") or {}).get("findings") or []:
+            if not isinstance(item, dict):
+                continue
+            sev = str(item.get("severity") or "").lower()
+            if sev not in {"critical", "major"}:
+                continue
+            cat = str(item.get("category") or role_name)
+            desc = str(item.get("description") or "").strip()[:260]
+            quote = str(item.get("quote") or "").strip()[:180]
+            line = f"[{sev.upper()}/{cat}] {desc}"
+            if quote:
+                line += f" («{quote}»)"
+            priority_items.append(line)
+
+    chosen = []
+    seen = set()
+    for line in [*priority_items, *secondary_items]:
+        if line and line not in seen:
+            seen.add(line)
+            chosen.append(line)
+        if len(chosen) >= 5:
+            break
+
+    if not chosen and not blockers_seen:
+        return None
+
+    header = (
+        f"АВТОИСПРАВЛЕНИЕ ЧЕРНОВИКА (попытка {attempt}): предыдущий черновик не прошёл независимую проверку качества. "
+        "Напиши сцену заново по утверждённому плану, полностью устранив указанные дефекты:"
+    )
+    body_lines = [f"{idx}. {text}" for idx, text in enumerate(chosen, 1)]
+    if not body_lines:
+        body_lines = [f"1. Устранить блокирующие замечания проверки: {', '.join(blockers_seen[:6])}."]
+    footer = (
+        "Обязательно проверь внутреннюю логику между всеми абзацами сцены (без взаимоисключающих деталей), "
+        "согласование и грамотность русских фраз, а также строгое соответствие плану и фактам."
+    )
+    return "\n".join([header, *body_lines, footer])[:2600]
+
+
+def _queue_semi_auto_branch_repair(db: Session, obj: Campaign, run: jobs.Run) -> bool:
+    """In Semi-Auto autopilot mode, retry a cleanly quality-blocked branch draft up to repair_rounds."""
+    if not obj.branch_id or obj.kind != "write" or not isinstance(obj.config_snapshot, dict):
+        return False
+    if obj.config_snapshot.get("campaign_workflow_mode") != "semi_auto":
+        return False
+    policies = (obj.config_snapshot.get("policies") or {}).get("values") or {}
+    if not isinstance(policies, dict) or policies.get("mode") != "autopilot":
+        return False
+    max_repairs = min(max(int(policies.get("repair_rounds", 3) or 0), 0), 3)
+    if max_repairs <= 0:
+        return False
+    if run.error != "Остаются замечания или не достигнуты пороги качества":
+        return False
+    if uncertain_campaign_run(run):
+        return False
+    try:
+        _require_campaign_run_route(obj, run)
+    except (HTTPException, KeyError, TypeError, AttributeError):
+        return False
+
+    repairs = dict(obj.config_snapshot.get("scene_repairs") or {})
+    entry = repairs.get(str(obj.cursor)) if isinstance(repairs.get(str(obj.cursor)), dict) else {}
+    attempts = int(entry.get("attempts") or 0)
+    if attempts >= max_repairs:
+        return False
+
+    notes = _branch_semi_auto_repair_notes(run, attempts + 1)
+    if not notes:
+        return False
+
+    from sqlalchemy import update as sa_update
+    from .branches import Branch, BranchHead
+    from .literature import Revision, digest
+
+    branch = db.get(Branch, obj.branch_id)
+    if not branch or branch.project_id != obj.project_id or branch.is_main or branch.archived:
+        return False
+    draft_id = (run.source or {}).get("scene_revision_id") if isinstance(run.source, dict) else None
+    if not draft_id:
+        return False
+    head = db.scalar(
+        select(BranchHead)
+        .where(BranchHead.branch_id == obj.branch_id, BranchHead.scene_id == run.scene_id)
+        .with_for_update()
+    )
+    if not head or head.draft_revision_id != draft_id or head.accepted_revision_id == draft_id:
+        return False
+    draft_rev = db.get(Revision, draft_id)
+    if not draft_rev or draft_rev.scene_id != run.scene_id or draft_rev.source != "ai":
+        return False
+
+    reset_rev = Revision(
+        id=uid(),
+        scene_id=run.scene_id,
+        parent_id=draft_id,
+        text="",
+        sha256=digest(""),
+        source="ai",
+        provider=draft_rev.provider,
+    )
+    db.add(reset_rev)
+    db.flush()
+    updated = db.execute(
+        sa_update(BranchHead)
+        .where(
+            BranchHead.branch_id == obj.branch_id,
+            BranchHead.scene_id == run.scene_id,
+            BranchHead.draft_revision_id == draft_id,
+        )
+        .values(draft_revision_id=reset_rev.id)
+    )
+    if updated.rowcount != 1:
+        return False
+
+    repairs[str(obj.cursor)] = {
+        "attempts": attempts + 1,
+        "notes": notes,
+        "previous_run_id": run.id,
+        "reset_revision_id": reset_rev.id,
+    }
+    obj.config_snapshot = {**obj.config_snapshot, "scene_repairs": repairs}
+    obj.job_id = None
+    obj.status = "queued"
+    obj.reason = f"Автоповтор черновика ({attempts + 1}/{max_repairs}) по замечаниям проверки качества."
+    return True
+
+
 def tick_campaigns(db: Session):
     """Called by the durable dispatcher. A row lock serializes actions and job creation."""
     ids = db.scalars(
@@ -1572,17 +1748,31 @@ def tick_campaigns(db: Session):
                                     or not previous.routing.get('scene_branch_pipeline')):
                                     raise HTTPException(409,'Нельзя смешивать прежний и новый маршруты пакета')
                             batch_marker={'campaign_id':obj.id,'cursor':obj.cursor,'pins':pins,'initial_revision_id':initial.id}
+                    repair_map = obj.config_snapshot.get("scene_repairs") if isinstance(obj.config_snapshot, dict) else None
+                    repair_state = repair_map.get(str(obj.cursor)) if isinstance(repair_map, dict) else None
+                    repair_attempt = int(repair_state.get("attempts") or 0) if isinstance(repair_state, dict) else 0
+                    repair_notes = str(repair_state.get("notes") or "").strip() if isinstance(repair_state, dict) else ""
+                    step_instructions = (
+                        (f"{obj.instructions}\n\n{repair_notes}".strip() if obj.instructions else repair_notes)[:7800]
+                        if repair_notes
+                        else obj.instructions
+                    )
+                    step_key = (
+                        f"campaign:{obj.id}:{obj.cursor}"
+                        if repair_attempt <= 0
+                        else f"campaign:{obj.id}:{obj.cursor}:repair:{repair_attempt}"
+                    )
                     run = jobs.start(
                         db,
                         jobs.TaskInput(
                             project_id=obj.project_id,
                             scene_id=obj.scene_ids[obj.cursor],
                             kind=obj.kind,
-                            instructions=obj.instructions,
+                            instructions=step_instructions,
                             branch_id=obj.branch_id,
                             scene_pipeline=SCENE_PIPELINE_METHOD if pipeline_policy else None,
                         ),
-                        key=f"campaign:{obj.id}:{obj.cursor}",
+                        key=step_key,
                         commit=False,
                         **({'campaign_marker':batch_marker} if batch_marker is not None else {}),
                         **({'assisted_campaign_id': obj.id} if branch_pipeline
@@ -1745,8 +1935,9 @@ def tick_campaigns(db: Session):
                     obj.status = "paused_review"
                     obj.reason = "Примите текущую сцену перед переходом к следующей."
             elif run.status == "paused_review":
-                obj.status = "paused_review"
-                obj.reason = run.error or "Требуется проверка автора."
+                if not _queue_semi_auto_branch_repair(db, obj, run):
+                    obj.status = "paused_review"
+                    obj.reason = run.error or "Требуется проверка автора."
             elif run.status in (
                 "failed",
                 "cancelled",

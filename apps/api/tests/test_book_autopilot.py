@@ -1310,6 +1310,123 @@ def test_branch_chapter_audit_uses_workspace_review_output_limit(site, monkeypat
     assert captured["output_limit"] == 64000
 
 
+def test_semi_auto_branch_autopilot_auto_repairs_quality_blocked_draft_within_budget(site, monkeypatch):
+    from bookfactory import branches, campaigns, jobs, literature
+
+    client, mailbox, factory = site
+    login(client, mailbox)
+    project_id = client.post(P + "/projects", json={"title": "Автоповтор ветки"}).json()["id"]
+    book_id = client.post(P + f"/projects/{project_id}/books", json={"title": "Книга"}).json()["id"]
+    chapter = client.post(P + f"/projects/{project_id}/books/{book_id}/chapters", json={"title": "Глава 1"}).json()
+    scene = client.post(P + f"/projects/{project_id}/books/{book_id}/scenes", json={"title": "Сцена 1", "text": ""}).json()
+    branch = client.post(P + f"/projects/{project_id}/branches", json={"title": "Ветка"}).json()
+
+    with factory.begin() as db:
+        head = db.get(branches.BranchHead, (branch["id"], scene["id"]))
+        ai_draft = literature.Revision(
+            id=literature.uid(),
+            scene_id=scene["id"],
+            parent_id=head.draft_revision_id,
+            text="Мира прошла по мосту. В сумерках тесёмку не видно, но она яркая издалека.",
+            sha256=literature.digest("Мира прошла по мосту. В сумерках тесёмку не видно, но она яркая издалека."),
+            source="ai",
+            provider="ollama",
+        )
+        db.add(ai_draft)
+        db.flush()
+        head.draft_revision_id = ai_draft.id
+        run = jobs.Run(
+            id=literature.uid(),
+            project_id=project_id,
+            scene_id=scene["id"],
+            kind="write",
+            request_key="camp-repair-1",
+            body_hash="0" * 64,
+            status="paused_review",
+            error="Остаются замечания или не достигнуты пороги качества",
+            source={"scene_revision_id": ai_draft.id, "branch_id": branch["id"]},
+            routing={"bindings": {}},
+            steps=[
+                {
+                    "role": "quality_verifier",
+                    "status": "succeeded",
+                    "verification_quality": {
+                        "blockers": ["HIGH:plot:1", "contradictions"],
+                        "evidence": [
+                            {
+                                "criterion": "plot",
+                                "severity": "HIGH",
+                                "quote": "В сумерках тесёмку не видно",
+                                "explanation": "Противоречит утверждению, что тесёмка яркая издалека.",
+                                "recommendation": "Согласовать видимость тесёмки в сумерках.",
+                            }
+                        ],
+                    },
+                }
+            ],
+        )
+        camp = campaigns.Campaign(
+            id=literature.uid(),
+            project_id=project_id,
+            chapter_id=chapter["id"],
+            branch_id=branch["id"],
+            scene_ids=[scene["id"]],
+            kind="write",
+            status="running",
+            cursor=0,
+            job_id=run.id,
+            request_key="camp-key-repair",
+            body_hash="0" * 64,
+            config_snapshot={
+                "campaign_workflow_mode": "semi_auto",
+                "policies": {"values": {"mode": "autopilot", "repair_rounds": 2}},
+            },
+        )
+        db.add(run)
+        db.add(camp)
+        db.flush()
+        monkeypatch.setattr(campaigns, "_require_campaign_run_route", lambda *_a, **_kw: None)
+
+        # Attempt 1: cleanly queues repair, creates immutable empty reset revision, preserves failed AI draft.
+        assert campaigns._queue_semi_auto_branch_repair(db, camp, run) is True
+        assert camp.status == "queued"
+        assert camp.job_id is None
+        repairs = camp.config_snapshot["scene_repairs"]["0"]
+        assert repairs["attempts"] == 1
+        assert "Противоречит утверждению" in repairs["notes"]
+        refreshed_head = db.get(branches.BranchHead, (branch["id"], scene["id"]))
+        assert refreshed_head.draft_revision_id == repairs["reset_revision_id"]
+        reset_rev = db.get(literature.Revision, repairs["reset_revision_id"])
+        assert reset_rev.text == ""
+        assert reset_rev.parent_id == ai_draft.id
+        assert db.get(literature.Revision, ai_draft.id).text.startswith("Мира прошла")
+
+        # Exhaust budget (attempts == repair_rounds == 2): must refuse further auto-repair and fall back to paused_review.
+        camp.config_snapshot = {**camp.config_snapshot, "scene_repairs": {"0": {**repairs, "attempts": 2}}}
+        run.source = {"scene_revision_id": refreshed_head.draft_revision_id, "branch_id": branch["id"]}
+        assert campaigns._queue_semi_auto_branch_repair(db, camp, run) is False
+
+        # Human prose or assisted mode must never be auto-repaired.
+        human_rev = literature.Revision(
+            id=literature.uid(),
+            scene_id=scene["id"],
+            parent_id=refreshed_head.draft_revision_id,
+            text="Авторский текст.",
+            sha256=literature.digest("Авторский текст."),
+            source="human",
+        )
+        db.add(human_rev)
+        db.flush()
+        refreshed_head.draft_revision_id = human_rev.id
+        camp.config_snapshot = {
+            **camp.config_snapshot,
+            "scene_repairs": {},
+        }
+        run.source = {"scene_revision_id": human_rev.id, "branch_id": branch["id"]}
+        assert campaigns._queue_semi_auto_branch_repair(db, camp, run) is False
+
+
+
 
 
 
