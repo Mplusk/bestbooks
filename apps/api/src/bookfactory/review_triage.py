@@ -14,8 +14,12 @@ HARD_CATEGORIES = {
 }
 HARD_MARKERS = ("CANON", "CONTRADICT", "CONTINUITY", "CHRONOLOG", "TIMELINE", "TEMPORAL",
                 "WORLD_STATE", "FACTUAL", "КАНОН", "ПРОТИВОРЕЧ", "ХРОНОЛОГ", "ВРЕМЕНН", "СОСТОЯНИЕ МИРА")
-SOFT_STYLE_CATEGORIES = {"STYLE", "STYLISTIC", "STYLISTICS", "RHYTHM", "REPETITION",
-                         "СТИЛЬ", "СТИЛИСТИКА", "РИТМ", "ПОВТОР", "ПОВТОРЫ"}
+SOFT_STYLE_CATEGORIES = {
+    "STYLE", "STYLISTIC", "STYLISTICS", "RHYTHM", "REPETITION",
+    "CLARITY", "WORDING", "TONE", "PACING", "PUNCTUATION", "VOCABULARY", "CLICHES", "DIALOGUE",
+    "СТИЛЬ", "СТИЛИСТИКА", "РИТМ", "ПОВТОР", "ПОВТОРЫ",
+    "ЛЕКСИКА", "ТОН", "ТЕМП", "ПУНКТУАЦИЯ", "ЯСНОСТЬ", "КЛИШЕ", "ДИАЛОГ", "ФОРМУЛИРОВКА",
+}
 
 
 def build(issues, incomplete, blocked_facts, text):

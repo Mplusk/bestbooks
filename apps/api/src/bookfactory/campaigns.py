@@ -1136,7 +1136,8 @@ def accept_local_step(db: Session, obj: Campaign, run: jobs.Run):
             Fact.modality == "narrated_observation",
         )
     ).all()
-    if any(f.id not in set(c.get("canon_fact_ids", [])) for f in proposed):
+    allow_deferred = bool(c.get("sparse_autopilot_proposals"))
+    if not allow_deferred and any(f.id not in set(c.get("canon_fact_ids", [])) for f in proposed):
         raise HTTPException(409, "Предложения канона требуют рассмотрения")
     head.accepted_revision_id = head.draft_revision_id
     db.flush()

@@ -819,6 +819,308 @@ def test_lqe_edits_targets_include_medium_findings_that_block_criterion_threshol
     assert lqe_edits.targets(branch_run) == []
 
 
+def test_sparse_autopilot_final_validate_defers_open_world_proposals_and_blocks_real_conflicts(site, monkeypatch):
+    from sqlalchemy import select
+    from bookfactory import fact_span_coverage, jobs, review_triage, semantic, story_event_review
+
+    client, mailbox, factory = site
+    login(client, mailbox)
+    project_id = client.post(P + "/projects", json={"title": "Автопилот канон"}).json()["id"]
+    book_id = client.post(P + f"/projects/{project_id}/books", json={"title": "Том 1"}).json()["id"]
+    style = client.post(
+        P + f"/projects/{project_id}/documents",
+        json={"kind": "style", "title": "Стиль", "content": "Ясная проза."},
+    ).json()
+    assert client.post(P + f"/projects/{project_id}/documents/{style['id']}/approve").status_code == 200
+    scaffold = client.post(
+        P + f"/projects/{project_id}/books/{book_id}/scaffold-plan",
+        json={
+            "entities": [
+                {"name": "Мира", "kind": "character"},
+                {"name": "Птичий мост", "kind": "place"},
+                {"name": "жёлтая тесёмка", "kind": "item"},
+            ],
+            "chapters": [
+                {
+                    "title": "Глава 1",
+                    "scenes": [
+                        {
+                            "title": "Сцена 1",
+                            "plan_text": "Мира снимает жёлтую тесёмку на Птичьем мосту.",
+                            "pov_name": "Мира",
+                            "location_name": "Птичий мост",
+                        }
+                    ],
+                }
+            ],
+        },
+    )
+    assert scaffold.status_code == 201
+    scene_id = scaffold.json()["chapters"][0]["scenes"][0]["scene_id"]
+    text = (
+        "Вечерний ветер гулял по доскам. "
+        "Мира сняла жёлтую тесёмку с перил Птичьего моста. "
+        "Она сразу поняла, зачем здесь оставили знак."
+    )
+    with factory.begin() as db:
+        sc = db.get(literature.Scene, scene_id)
+        rev = literature.Revision(
+            id=literature.uid(),
+            scene_id=scene_id,
+            parent_id=sc.revision_id,
+            text=text,
+            sha256=literature.digest(text),
+            source="ai",
+            provider="ollama",
+        )
+        db.add(rev)
+        db.flush()
+        sc.revision_id = rev.id
+        entities = db.scalars(select(semantic.Entity).where(semantic.Entity.project_id == project_id)).all()
+        world_snapshot = {
+            "entities": [
+                {"id": e.id, "project_id": e.project_id, "kind": e.kind, "name": e.name, "aliases": e.aliases or []}
+                for e in entities
+            ],
+            "events": [],
+            "assertion_time_anchors": [],
+        }
+        source = {
+            "project_id": project_id,
+            "scene_id": scene_id,
+            "scene_revision_id": rev.id,
+            "text": text,
+            "plan": {"id": "p"},
+            "style": {"id": "s"},
+            "minor_details": "allow_after_review",
+            "canon": [],
+            "world": {
+                "frame": {"at": 0, "reading_order": 0, "layer": "reality", "calendar_id": "story"},
+                "source_hash": literature.manifest_hash(world_snapshot),
+            },
+        }
+        q_story = "Мира сняла жёлтую тесёмку с перил Птичьего моста."
+        q_unclass = "Вечерний ветер гулял по доскам."
+        q_knows = "Она сразу поняла, зачем здесь оставили знак."
+        raw_facts = [
+            {
+                "subject": "Мира",
+                "predicate": story_event_review.PREDICATE,
+                "value": "Мира сняла жёлтую тесёмку",
+                "quote": q_story,
+                "modality": "narrated_observation",
+                "holder": None,
+                "basis_event_id": None,
+            },
+            {
+                "subject": "ветер",
+                "predicate": "unclassified",
+                "value": "Ветер гулял по доскам",
+                "quote": q_unclass,
+                "modality": "narrated_observation",
+                "holder": None,
+                "basis_event_id": None,
+            },
+            {
+                "subject": "Мира",
+                "predicate": "knows",
+                "value": "зачем оставили знак",
+                "quote": q_knows,
+                "modality": "narrated_observation",
+                "holder": "Мира",
+                "basis_event_id": None,
+            },
+            {
+                "subject": "Мира",
+                "predicate": "location",
+                "value": "у перил Птичьего моста",
+                "quote": q_story,
+                "modality": "narrated_observation",
+                "holder": None,
+                "basis_event_id": None,
+            },
+        ]
+        fact_ids = []
+        for rf in raw_facts:
+            start = text.index(rf["quote"])
+            row = literature.Fact(
+                id=literature.uid(),
+                project_id=project_id,
+                subject=rf["subject"],
+                predicate=rf["predicate"],
+                value=rf["value"],
+                source_type="model_extraction",
+                status="proposal",
+                source_revision_id=rev.id,
+                quote=rf["quote"],
+                quote_sha256=literature.digest(rf["quote"]),
+                start_offset=start,
+                end_offset=start + len(rf["quote"]),
+                modality=rf["modality"],
+                holder=rf["holder"],
+                basis_event_id=rf["basis_event_id"],
+            )
+            db.add(row)
+            fact_ids.append(row.id)
+        db.flush()
+
+        digest_hash = literature.manifest_hash(source)
+        span_manifest = fact_span_coverage.manifest(text)
+        span_ids = [chunk["id"] for chunk in fact_span_coverage.spans(text)]
+        story_assess = [
+            {
+                "subject": "Мира",
+                "quote": q_story,
+                "value": "Мира сняла жёлтую тесёмку",
+                "status": "PASS",
+                "actor_reason": "Мира",
+                "event_reason": "Сняла тесёмку",
+                "consequence_reason": "Локальное действие",
+            }
+        ]
+        run_id = literature.uid()
+        routing_base = {
+            "bindings": {
+                "extractor": {"provider": "openai", "model": "gpt-6.2-sol"},
+                "continuity_reviewer": {"provider": "ollama", "model": "deepseek-v4.1-flash"},
+                "style_reviewer": {"provider": "ollama", "model": "glm-5.3"},
+            },
+            "story_event_world_snapshot": world_snapshot,
+            "extraction_span_method": fact_span_coverage.METHOD,
+            "triage_method": review_triage.METHOD,
+            "configuration": {
+                "policies": {
+                    "values": {
+                        "mode": "autopilot",
+                        "lqe_allow_sparse_canon": True,
+                        "autopilot_ignore_minor_warnings": True,
+                    }
+                }
+            },
+        }
+        run = SimpleNamespace(id=run_id, project_id=project_id, scene_id=scene_id, source=source, routing=routing_base)
+        steps = [
+            {
+                "role": "extractor",
+                "status": "succeeded",
+                "provider": "openai",
+                "model": "gpt-6.2-sol",
+                "actual_model": "gpt-6.2-sol",
+                "transport": "provider",
+                "target_revision_id": rev.id,
+                "source_manifest_hash": digest_hash,
+                "output": {"facts": raw_facts},
+                "extraction": {"ids": fact_ids, "rejected": []},
+            },
+            {
+                "role": "continuity_reviewer",
+                "status": "succeeded",
+                "provider": "ollama",
+                "model": "deepseek-v4.1-flash",
+                "actual_model": "deepseek-v4.1-flash",
+                "transport": "provider",
+                "target_revision_id": rev.id,
+                "source_manifest_hash": digest_hash,
+                "extraction_span_method": fact_span_coverage.METHOD,
+                "extraction_span_manifest": span_manifest,
+                "output": {
+                    "findings": [],
+                    "plan_compliance": {"status": "PASS", "reason": "Ок", "quote": q_story},
+                    "extraction_coverage": {"status": "PASS", "reason": "Ок"},
+                    "story_event_assessments": story_assess,
+                    "occurrence_assessments": [],
+                    "extraction_span_assessments": [
+                        {"span_id": sid, "status": "COVERED", "extracted_quotes": [q_story], "omissions": [], "reason": "Ок"}
+                        for sid in span_ids
+                    ],
+                },
+            },
+            {
+                "role": "style_reviewer",
+                "status": "succeeded",
+                "provider": "ollama",
+                "model": "glm-5.3",
+                "actual_model": "glm-5.3",
+                "transport": "provider",
+                "target_revision_id": rev.id,
+                "source_manifest_hash": digest_hash,
+                "extraction_span_method": fact_span_coverage.METHOD,
+                "extraction_span_manifest": span_manifest,
+                "output": {
+                    "findings": [
+                        {
+                            "severity": "minor",
+                            "category": "clarity",
+                            "quote": q_unclass,
+                            "description": "Можно короче.",
+                        }
+                    ],
+                    "story_event_assessments": story_assess,
+                    "occurrence_assessments": [],
+                    "extraction_span_assessments": [
+                        {
+                            "span_id": sid,
+                            "status": "MISSING",
+                            "extracted_quotes": [],
+                            "omissions": [
+                                {"quote": q_unclass, "description": "Помечено unclassified", "suggestion": "Уточнить тип"}
+                            ],
+                            "reason": "unclassified",
+                        }
+                        for sid in span_ids
+                    ],
+                },
+            },
+        ]
+        monkeypatch.setattr(jobs, "scene_context", lambda *_a, **_kw: source)
+        monkeypatch.setattr(literature, "independent_scene_review", lambda *_a, **_kw: True)
+
+        # In sparse autopilot mode: PASS, only verified story_event enters canon_fact_ids,
+        # while unclassified/knows/location proposals stay deferred as status="proposal".
+        auto_report = literature.final_validate(db, project_id, scene_id, rev.id, source, steps, run=run)
+        assert auto_report["status"] == "PASS"
+        assert auto_report["coverage"]["canon_fact_ids"] == [fact_ids[0]]
+        assert auto_report["coverage"]["sparse_autopilot_proposals"] is True
+        assert len(auto_report["coverage"]["deferred_proposals"]) == 3
+        assert auto_report["coverage"]["deferred_span_notes"]
+        assert len(auto_report["coverage"]["story_events"]) == 1
+
+        # In strict default mode: still rejects unclassified / knows / omissions fail-closed.
+        strict_run = SimpleNamespace(
+            id=run_id,
+            project_id=project_id,
+            scene_id=scene_id,
+            source=source,
+            routing={**routing_base, "configuration": {"policies": {"values": {"mode": "assisted"}}}},
+        )
+        strict_report = literature.final_validate(db, project_id, scene_id, rev.id, source, steps, run=strict_run)
+        assert strict_report["status"] in {"FAIL", "INCONCLUSIVE"}
+        assert "ambiguous_or_unknown_entity" in strict_report["coverage"]["not_run"]
+
+        # Real major contradiction MUST still FAIL even in sparse autopilot mode.
+        conflict_steps = [
+            steps[0],
+            {
+                **steps[1],
+                "output": {
+                    **steps[1]["output"],
+                    "findings": [
+                        {
+                            "severity": "major",
+                            "category": "continuity",
+                            "quote": q_story,
+                            "description": "Прямое противоречие канону.",
+                        }
+                    ],
+                },
+            },
+            steps[2],
+        ]
+        conflict_report = literature.final_validate(db, project_id, scene_id, rev.id, source, conflict_steps, run=run)
+        assert conflict_report["status"] == "FAIL"
+
+
+
 
 
 

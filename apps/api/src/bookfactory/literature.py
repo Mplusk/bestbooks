@@ -1690,6 +1690,44 @@ def final_validate(
     entity_names = entity_index(entities)
     accepted_candidates = []
     blocked_facts = []
+    deferred_proposals = []
+    deferred_span_notes = []
+    policy_values = (
+        (run.routing.get("configuration") or {}).get("policies", {}).get("values", {})
+        if run is not None and isinstance(run.routing, dict)
+        else {}
+    )
+    sparse_autopilot = bool(
+        isinstance(policy_values, dict)
+        and policy_values.get("mode") == "autopilot"
+        and policy_values.get("lqe_allow_sparse_canon")
+        and policy_values.get("autopilot_ignore_minor_warnings")
+    )
+    existing_accepted_keys = set()
+    seen_story_keys = set()
+    story_dedup_key = None
+    if sparse_autopilot:
+        from .temporal_facts import fact_identity_factory
+
+        _, story_dedup_key, _ = fact_identity_factory(db, project_id)
+        existing_accepted_keys = {
+            story_dedup_key(item)
+            for item in db.scalars(
+                select(Fact).where(Fact.project_id == project_id, Fact.status == "accepted")
+            ).all()
+        }
+
+    def defer_proposal(fact, reason):
+        deferred_proposals.append(
+            {
+                "fact_id": fact.id,
+                "subject": fact.subject,
+                "predicate": fact.predicate,
+                "quote": fact.quote,
+                "reason": reason,
+            }
+        )
+
     def blocked(fact, reason):
         # Diagnostics refer only to the immutable extracted evidence; they do
         # not change the proposal, review outcome, or canon.
@@ -1724,15 +1762,21 @@ def final_validate(
             continue
         frozen_world = run.routing.get("story_event_world_snapshot") if run else None
         if not isinstance(frozen_world, dict) or manifest_hash(frozen_world) != source.get("world", {}).get("source_hash"):
-            incomplete.append("story_event_world_snapshot")
-            blocked(fact, "story_event_world_snapshot")
+            if sparse_autopilot:
+                defer_proposal(fact, "story_event_world_snapshot")
+            else:
+                incomplete.append("story_event_world_snapshot")
+                blocked(fact, "story_event_world_snapshot")
             continue
         subjects = list(entity_names.get(entity_name_key(fact.subject), {}).values())
         if (len(subjects) != 1 or not scoped or scoped.get("at") is None
             or scoped.get("reading_order") is None or has_scene_anchors
             or any(e.kind == "rule" for e in entities)):
-            incomplete.append("story_event_scope")
-            blocked(fact, "story_event_scope")
+            if sparse_autopilot:
+                defer_proposal(fact, "story_event_scope")
+            else:
+                incomplete.append("story_event_scope")
+                blocked(fact, "story_event_scope")
             continue
         actor = subjects[0]
         names = {entity_name_key(name) for name in [actor.name, *(actor.aliases or [])]}
@@ -1746,21 +1790,35 @@ def final_validate(
                         if entity_name_key(item["subject"]) in names and item["predicate"].strip().casefold() == "status")
         if state["uncertain"] or any(value.strip().casefold() not in
                                      {"жив", "жива", "живой", "живая", "alive"} for value in statuses):
-            incomplete.append("story_event_actor_status")
-            blocked(fact, "story_event_actor_status")
+            if sparse_autopilot:
+                defer_proposal(fact, "story_event_actor_status")
+            else:
+                incomplete.append("story_event_actor_status")
+                blocked(fact, "story_event_actor_status")
             continue
         missing, problems, verified = assess_story_event(fact, actor, scoped, source, selected, run)
-        incomplete.extend(missing)
         issues.extend(problems)
-        for reason in missing:
-            blocked(fact, reason)
         if problems:
             blocked(fact, "story_event_review_failed")
+        if missing:
+            if sparse_autopilot and not problems:
+                for reason in missing:
+                    defer_proposal(fact, reason)
+            else:
+                incomplete.extend(missing)
+                for reason in missing:
+                    blocked(fact, reason)
         if verified:
+            if sparse_autopilot and story_dedup_key is not None:
+                key = story_dedup_key(fact)
+                if key in existing_accepted_keys or key in seen_story_keys:
+                    defer_proposal(fact, "duplicate_or_existing_story_event")
+                    continue
+                seen_story_keys.add(key)
             story_events.append(verified)
     fact_states = []
     state_method = run.routing.get('fact_state_review_method') if run else None
-    if state_method:
+    if state_method and not sparse_autopilot:
         from .fact_state_review import METHOD as STATE_METHOD, STATE_PREDICATES, assess as assess_state, item as state_item
         state_facts = [f for f in proposals.values() if f.modality == 'narrated_observation'
                        and f.predicate.strip().casefold() in STATE_PREDICATES]
@@ -1801,8 +1859,14 @@ def final_validate(
                 raise ValueError("unsupported coverage method or revision")
             quotes = [proposals[event["fact_id"]].quote for event in story_events]
             missing, omissions, span_summary = assess(rev.text, extracted_facts, selected, manifest(rev.text), quotes)
-            incomplete.extend(missing)
-            issues.extend(omissions)
+            if sparse_autopilot and plan.get("status") == "PASS" and extraction_coverage.get("status") == "PASS":
+                if missing:
+                    deferred_span_notes.extend({"code": code} for code in sorted(set(missing)))
+                if omissions:
+                    deferred_span_notes.extend(omissions)
+            else:
+                incomplete.extend(missing)
+                issues.extend(omissions)
         except (TypeError, ValueError):
             incomplete.append("extraction_span_manifest_invalid")
     from .scene_occurrences import PREDICATE as occurrence, assess_occurrence
@@ -1877,11 +1941,14 @@ def final_validate(
             fact_scope.update(at=anchor.at, calendar_id=anchor.calendar_id, layer=anchor.layer)
         subjects = list(entity_names.get(entity_name_key(fact.subject), {}).values())
         if len(subjects) != 1:
-            incomplete.append("ambiguous_or_unknown_entity")
-            blocked(fact, "ambiguous_or_unknown_entity")
+            if sparse_autopilot:
+                defer_proposal(fact, "ambiguous_or_unknown_entity")
+            else:
+                incomplete.append("ambiguous_or_unknown_entity")
+                blocked(fact, "ambiguous_or_unknown_entity")
             continue
         predicate = fact.predicate.strip().casefold()
-        if state_method:
+        if state_method and not sparse_autopilot:
             from .fact_state_review import STATE_PREDICATES
             if predicate in STATE_PREDICATES and not any(state['fact_id']==fact.id for state in fact_states):
                 blocked(fact, 'fact_state_review_unverified')
@@ -1898,19 +1965,26 @@ def final_validate(
             missing, problems, observation = assess_occurrence(
                 fact, subjects[0], fact_scope, entities, events, source, selected
             )
-            incomplete.extend(missing)
             issues.extend(problems)
-            for reason in missing:
-                blocked(fact, reason)
             if problems:
                 blocked(fact, "occurrence_review_failed")
-            if observation:
-                observations.append(observation)
-                accepted_candidates.append(fact.id)
+            if sparse_autopilot:
+                if not problems:
+                    defer_proposal(fact, "sparse_autopilot_occurrence_proposal")
+            else:
+                incomplete.extend(missing)
+                for reason in missing:
+                    blocked(fact, reason)
+                if observation:
+                    observations.append(observation)
+                    accepted_candidates.append(fact.id)
             continue
         if predicate not in FORMAL_PREDICATES:
-            incomplete.append("unsupported_formal_predicate")
-            blocked(fact, "unsupported_formal_predicate")
+            if sparse_autopilot:
+                defer_proposal(fact, "unsupported_formal_predicate")
+            else:
+                incomplete.append("unsupported_formal_predicate")
+                blocked(fact, "unsupported_formal_predicate")
             continue
         if anchor and any(e.kind == "rule" for e in entities) and (
             anchor.calendar_id != "story" or any(getattr(e, "timing", None) for e in events)
@@ -1946,12 +2020,18 @@ def final_validate(
             )
             continue
         if predicate in {"belief", "revealed"}:
-            incomplete.append("knowledge_holder_or_reader_scope")
+            if sparse_autopilot:
+                defer_proposal(fact, "knowledge_holder_or_reader_scope")
+            else:
+                incomplete.append("knowledge_holder_or_reader_scope")
             continue
         if not fact_scope or fact_scope.get("at") is None:
             incomplete.append("scene_time_scope")
             continue
         if predicate == "decorative_detail":
+            if sparse_autopilot:
+                defer_proposal(fact, "sparse_autopilot_decorative_proposal")
+                continue
             if source.get("minor_details", "allow_after_review") == "propose":
                 incomplete.append("author_decision_on_new_detail")
                 continue
@@ -1972,6 +2052,9 @@ def final_validate(
             accepted_candidates.append(fact.id)
             continue
         if predicate in {"knows", "holds_clue", "inferred"}:
+            if sparse_autopilot:
+                defer_proposal(fact, "sparse_autopilot_knowledge_proposal")
+                continue
             holders = list(entity_names.get(entity_name_key(fact.holder or ""), {}).values())
             if len(holders) != 1 or holders[0].kind != "character":
                 incomplete.append("knowledge_holder_ambiguous_or_missing")
@@ -2107,7 +2190,10 @@ def final_validate(
             ]
             declared_values = {normalized(d.value).casefold().strip() for d in declarations}
             if declared_values == {normalized(fact.value).casefold().strip()}:
-                accepted_candidates.append(fact.id)
+                if sparse_autopilot:
+                    defer_proposal(fact, "sparse_autopilot_state_proposal")
+                else:
+                    accepted_candidates.append(fact.id)
                 continue
             # Only a fully reviewed state without a conflicting declaration may
             # enter the candidate set.  Previous and future world events were
@@ -2116,8 +2202,11 @@ def final_validate(
                 accepted_candidates.append(fact.id)
                 continue
             # Open-world default: an unclassified fact is a proposal, not automatically true.
-            incomplete.append("new_fact_requires_review")
-            blocked(fact, "new_fact_requires_review")
+            if sparse_autopilot:
+                defer_proposal(fact, "new_fact_requires_review")
+            else:
+                incomplete.append("new_fact_requires_review")
+                blocked(fact, "new_fact_requires_review")
             continue
         known_values = {normalized(e["value"]).casefold().strip() for e in matching}
         if len(known_values) > 1:
@@ -2162,10 +2251,15 @@ def final_validate(
                         "source_ids": [e["id"] for e in matching],
                     }
                 )
+            elif sparse_autopilot:
+                defer_proposal(fact, "unresolved_value_difference")
             else:
                 incomplete.append("unresolved_value_difference")
             continue
-        accepted_candidates.append(fact.id)
+        if sparse_autopilot:
+            defer_proposal(fact, "sparse_autopilot_state_proposal")
+        else:
+            accepted_candidates.append(fact.id)
     identity_links = []
     if all_decisions:
         from .scoped_identity import links
@@ -2251,6 +2345,12 @@ def final_validate(
         coverage["scene_review_method"] = "two-actual-reviewers-v1"
     if span_summary is not None:
         coverage["extraction_span_coverage"] = span_summary
+    if sparse_autopilot:
+        coverage["sparse_autopilot_proposals"] = True
+        if deferred_proposals:
+            coverage["deferred_proposals"] = deferred_proposals
+        if deferred_span_notes:
+            coverage["deferred_span_notes"] = deferred_span_notes
     if candidate_snapshot is not None:
         coverage["extraction_snapshot_v1"] = candidate_snapshot
     if all_decisions:
