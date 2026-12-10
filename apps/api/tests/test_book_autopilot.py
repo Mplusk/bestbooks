@@ -762,6 +762,17 @@ def test_lqe_autopilot_minor_warnings_allows_single_medium_on_95_criterion_and_b
     high_res = lqe_quality.assess(text, high_defect, {"autopilot_ignore_minor_warnings": True})
     assert any(b.startswith("HIGH:plot:") for b in high_res["blockers"])
 
+    # Minor punctuation ISSUES with zero HIGH/CRITICAL and CLEAR contradictions
+    # passes under autopilot_ignore_minor_warnings, while contradictions=ISSUES always blocks.
+    minor_punct = {**single_medium, "punctuation": "ISSUES"}
+    assert "punctuation" in lqe_quality.assess(text, minor_punct, {})["blockers"]
+    assert lqe_quality.assess(text, minor_punct, {"autopilot_ignore_minor_warnings": True})["blockers"] == []
+
+    contradiction_fail = {**single_medium, "contradictions": "ISSUES"}
+    assert "contradictions" in lqe_quality.assess(
+        text, contradiction_fail, {"autopilot_ignore_minor_warnings": True}
+    )["blockers"]
+
 
 def test_lqe_edits_targets_include_medium_findings_that_block_criterion_threshold():
     from bookfactory import lqe_edits
@@ -799,6 +810,13 @@ def test_lqe_edits_targets_include_medium_findings_that_block_criterion_threshol
     assert len(items) == 1
     assert items[0]["category"] == "plot"
     assert items[0]["quote"] == "заметила жёлтую тесёмку"
+
+    branch_run = SimpleNamespace(
+        routing={"scene_branch_pipeline": "scene-branch-pipeline-v1"},
+        source=run.source,
+        steps=run.steps,
+    )
+    assert lqe_edits.targets(branch_run) == []
 
 
 

@@ -111,14 +111,18 @@ def assess(text, output, policy):
         raise ValueError("Не завершена обязательная проверка")
     configured_thresholds = policy.get("lqe_thresholds", DEFAULT_THRESHOLDS)
     ignore_minor = isinstance(policy, dict) and bool(policy.get("autopilot_ignore_minor_warnings"))
-    if (
+    has_severe = any(i["severity"] in ("HIGH", "CRITICAL") for i in issues)
+    minor_autopilot_ok = (
         ignore_minor
-        and all(v == "CLEAR" for v in checks.values())
-        and not any(i["severity"] in ("HIGH", "CRITICAL") for i in issues)
-    ):
+        and checks["contradictions"] == "CLEAR"
+        and "INCOMPLETE" not in checks.values()
+        and not has_severe
+    )
+    if minor_autopilot_ok:
         # When autopilot explicitly tolerates minor warnings and there are zero
-        # HIGH/CRITICAL defects or failed checks, a single MEDIUM remark (-7 -> 93)
-        # on a 95-threshold criterion (plot/audience) must not deadlock a >=90 scene.
+        # HIGH/CRITICAL defects or plot contradictions, a single MEDIUM remark
+        # (-7 -> 93) on a 95-threshold criterion or a LOW/MEDIUM spelling/punctuation
+        # nitpick must not stall a >=90 scene.
         effective_thresholds = {k: min(v, 90) for k, v in configured_thresholds.items()}
     else:
         effective_thresholds = configured_thresholds
@@ -138,5 +142,7 @@ def assess(text, output, policy):
         checks=checks,
         **({"sparse_canon_criteria": sparse_canon_criteria} if sparse_canon_criteria else {}),
     )
-    result["blockers"].extend(k for k, v in checks.items() if v != "CLEAR")
+    for k, v in checks.items():
+        if v != "CLEAR" and (not minor_autopilot_ok or k == "contradictions"):
+            result["blockers"].append(k)
     return result

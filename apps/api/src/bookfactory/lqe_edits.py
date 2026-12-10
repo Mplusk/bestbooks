@@ -90,6 +90,12 @@ def lineage(db, run):
 
 
 def targets(run):
+    routing = getattr(run, "routing", None)
+    if isinstance(routing, dict) and routing.get("scene_branch_pipeline"):
+        # Guarded branch pipelines have no in-place editor transition chain;
+        # returning empty targets lets the run pause cleanly in paused_review
+        # instead of appending an editor stage that immediately stops as paused_stale.
+        return []
     issues = []
     for step in run.steps:
         if (
