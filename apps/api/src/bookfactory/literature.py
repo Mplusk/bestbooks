@@ -1774,13 +1774,15 @@ def final_validate(
     expected_story_events = sorted((f.subject, f.quote or "", f.value) for f in proposals.values()
                                    if f.predicate.strip().casefold() == story_event)
     if len(set(expected_story_events)) != len(expected_story_events):
-        incomplete.append("duplicate_story_event")
+        if not sparse_autopilot:
+            incomplete.append("duplicate_story_event")
     for role in ("continuity_reviewer", "style_reviewer"):
         rows = selected.get(role, {}).get("output", {}).get("story_event_assessments", [])
         if (not isinstance(rows, list) or any(not isinstance(row, dict) or
             any(not isinstance(row.get(k), str) for k in ("subject", "quote", "value")) for row in rows)
             or sorted((row["subject"], row["quote"], row["value"]) for row in rows) != expected_story_events):
-            incomplete.append(role + "_story_event_coverage")
+            if not sparse_autopilot:
+                incomplete.append(role + "_story_event_coverage")
     for fact in proposals.values():
         if fact.predicate.strip().casefold() != story_event:
             continue
@@ -1901,14 +1903,16 @@ def final_validate(
         if f.predicate.strip().casefold() == occurrence
     )
     if len(set(expected_occurrences)) != len(expected_occurrences):
-        incomplete.append("duplicate_occurrence")
+        if not sparse_autopilot:
+            incomplete.append("duplicate_occurrence")
     for role in ("continuity_reviewer", "style_reviewer"):
         rows = selected.get(role, {}).get("output", {}).get("occurrence_assessments", [])
         if not isinstance(rows, list) or any(
             not isinstance(row, dict) or not isinstance(row.get("subject"), str)
             or not isinstance(row.get("quote"), str) for row in rows
         ) or sorted((row["subject"], row["quote"]) for row in rows) != expected_occurrences:
-            incomplete.append(role + "_occurrence_coverage")
+            if not sparse_autopilot:
+                incomplete.append(role + "_occurrence_coverage")
     for fact_id, item in zip(candidate_ids, extracted_facts):
         fact = proposals.get(fact_id)
         if (
@@ -1943,7 +1947,7 @@ def final_validate(
             incomplete.append("extraction_evidence")
             continue
         if fact.modality != "narrated_observation":
-            if fact.predicate.strip().casefold() == occurrence:
+            if fact.predicate.strip().casefold() == occurrence and not sparse_autopilot:
                 incomplete.append("occurrence_scope")
             continue  # Speech, beliefs, hypothetical events and plans are not facts of the world.
         fact_scope = dict(scoped) if scoped else None

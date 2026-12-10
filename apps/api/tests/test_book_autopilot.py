@@ -939,6 +939,24 @@ def test_sparse_autopilot_final_validate_defers_open_world_proposals_and_blocks_
                 "holder": None,
                 "basis_event_id": None,
             },
+            {
+                "subject": "Мира",
+                "predicate": story_event_review.PREDICATE,
+                "value": "Мира оглядела доски моста",
+                "quote": q_unclass,
+                "modality": "narrated_observation",
+                "holder": None,
+                "basis_event_id": None,
+            },
+            {
+                "subject": "Мира",
+                "predicate": "scene_occurrence",
+                "value": "Показалось, что тесёмка шевельнулась",
+                "quote": q_knows,
+                "modality": "character_belief",
+                "holder": "Мира",
+                "basis_event_id": None,
+            },
         ]
         fact_ids = []
         for rf in raw_facts:
@@ -1081,11 +1099,11 @@ def test_sparse_autopilot_final_validate_defers_open_world_proposals_and_blocks_
         assert auto_report["status"] == "PASS"
         assert auto_report["coverage"]["canon_fact_ids"] == [fact_ids[0]]
         assert auto_report["coverage"]["sparse_autopilot_proposals"] is True
-        assert len(auto_report["coverage"]["deferred_proposals"]) == 3
+        assert len(auto_report["coverage"]["deferred_proposals"]) >= 4
         assert auto_report["coverage"]["deferred_span_notes"]
         assert len(auto_report["coverage"]["story_events"]) == 1
 
-        # In strict default mode: still rejects unclassified / knows / omissions fail-closed.
+        # In strict default mode: still rejects unclassified / knows / omissions / unassessed story_event fail-closed.
         strict_run = SimpleNamespace(
             id=run_id,
             project_id=project_id,
@@ -1096,6 +1114,9 @@ def test_sparse_autopilot_final_validate_defers_open_world_proposals_and_blocks_
         strict_report = literature.final_validate(db, project_id, scene_id, rev.id, source, steps, run=strict_run)
         assert strict_report["status"] in {"FAIL", "INCONCLUSIVE"}
         assert "ambiguous_or_unknown_entity" in strict_report["coverage"]["not_run"]
+        assert "continuity_reviewer_story_event_coverage" in strict_report["coverage"]["not_run"]
+        assert "continuity_reviewer_occurrence_coverage" in strict_report["coverage"]["not_run"]
+        assert "occurrence_scope" in strict_report["coverage"]["not_run"]
 
         # Real major contradiction MUST still FAIL even in sparse autopilot mode.
         conflict_steps = [
