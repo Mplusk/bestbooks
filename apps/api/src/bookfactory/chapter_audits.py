@@ -572,7 +572,7 @@ def audit_chapter(audit_id):
             return
         connection, model, _ = get_binding(db, work["binding"])
         work_limits = work.get("limits")
-        if work_limits is None:
+        if work_limits is None and hasattr(db, "scalar"):
             from .settings import limits as get_limits
             work_limits = get_limits(db)
     api = None
