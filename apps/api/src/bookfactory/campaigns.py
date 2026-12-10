@@ -1243,12 +1243,20 @@ def qualified_runs(db: Session, obj: Campaign):
     ch = chapter(db, obj.project_id, obj.chapter_id)
     if obj.scene_ids != chapter_json(db, ch)["scene_ids"]:
         return None
+    repair_map = obj.config_snapshot.get("scene_repairs") if isinstance(obj.config_snapshot, dict) else None
     runs = []
     for index, sid in enumerate(obj.scene_ids):
+        repair_entry = repair_map.get(str(index)) if isinstance(repair_map, dict) else None
+        repair_attempt = int(repair_entry.get("attempts") or 0) if isinstance(repair_entry, dict) else 0
+        expected_key = (
+            f"campaign:{obj.id}:{index}"
+            if repair_attempt <= 0
+            else f"campaign:{obj.id}:{index}:repair:{repair_attempt}"
+        )
         run = db.scalar(
             select(jobs.Run).where(
                 jobs.Run.project_id == obj.project_id,
-                jobs.Run.request_key == f"campaign:{obj.id}:{index}",
+                jobs.Run.request_key == expected_key,
             )
         )
         try:
@@ -1342,6 +1350,39 @@ def finish_autopilot(db: Session, obj: Campaign):
     if audit.status in ("queued", "running"):
         return
     if audit.status != "PASS" or not audit.report:
+        policies = (
+            (obj.config_snapshot.get("policies") or {}).get("values") or {}
+            if isinstance(obj.config_snapshot, dict)
+            else {}
+        )
+        audit_retries = (
+            int(obj.config_snapshot.get("audit_retries") or 0)
+            if isinstance(obj.config_snapshot, dict)
+            else 0
+        )
+        if (
+            isinstance(obj.config_snapshot, dict)
+            and obj.config_snapshot.get("campaign_workflow_mode") == "semi_auto"
+            and isinstance(policies, dict)
+            and policies.get("mode") == "autopilot"
+            and audit.status in ("INCONCLUSIVE", "paused_provider")
+            and audit.error != "unknown_remote_outcome"
+            and audit_retries < 2
+        ):
+            from .automatic_consensus import require_audit_routes
+            from .chapter_audits import create_audit
+
+            try:
+                with db.begin_nested():
+                    retried = create_audit(db, obj.project_id, obj.chapter_id, obj.branch_id)
+                    require_audit_routes(retried)
+                    obj.audit_id = retried.id
+                    obj.config_snapshot = {**obj.config_snapshot, "audit_retries": audit_retries + 1}
+                    obj.status = "auditing"
+                    obj.reason = f"Повтор аудита главы ({audit_retries + 1}/2) после {audit.status}."
+                    return
+            except HTTPException:
+                pass
         obj.status = "needs_audit"
         obj.reason = "Аудит главы не пройден: " + (audit.error or audit.status)
         return
@@ -1478,18 +1519,26 @@ def _branch_semi_auto_repair_notes(run: jobs.Run, attempt: int) -> str | None:
                 final_step = step
                 break
     if final_step:
-        for item in (final_step.get("output") or {}).get("issues") or []:
-            if not isinstance(item, dict):
-                continue
-            sev = str(item.get("severity") or "").lower()
-            if sev not in {"blocker", "critical", "major"}:
-                continue
+        final_out = final_step.get("output") or {}
+        triage_hard = ((final_out.get("coverage") or {}).get("triage") or {}).get("hard_blockers") or []
+        final_issues = [item for item in triage_hard if isinstance(item, dict) and item.get("source") == "issue"]
+        if not final_issues:
+            final_issues = [
+                item
+                for item in (final_out.get("issues") or [])
+                if isinstance(item, dict) and str(item.get("severity") or "").lower() in {"blocker", "critical", "major"}
+            ]
+        for item in final_issues:
+            sev = str(item.get("severity") or "major").lower()
             cat = str(item.get("category") or "final_validate")
-            desc = str(item.get("description") or "").strip()[:260]
+            desc = str(item.get("description") or item.get("message") or "").strip()[:260]
             quote = str(item.get("quote") or "").strip()[:180]
+            rec = str(item.get("suggestion") or "").strip()[:180]
             line = f"[{sev.upper()}/{cat}] {desc}"
             if quote:
                 line += f" («{quote}»)"
+            if rec:
+                line += f" — рекомендация: {rec}"
             priority_items.append(line)
 
     chosen = []

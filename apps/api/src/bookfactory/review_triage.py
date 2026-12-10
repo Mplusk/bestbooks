@@ -1,6 +1,7 @@
 """Conservative, non-destructive grouping of a scene review's evidence."""
 
 import json
+import re
 from collections import Counter
 
 METHOD = "triage-v1"
@@ -15,11 +16,27 @@ HARD_CATEGORIES = {
 HARD_MARKERS = ("CANON", "CONTRADICT", "CONTINUITY", "CHRONOLOG", "TIMELINE", "TEMPORAL",
                 "WORLD_STATE", "FACTUAL", "КАНОН", "ПРОТИВОРЕЧ", "ХРОНОЛОГ", "ВРЕМЕНН", "СОСТОЯНИЕ МИРА")
 SOFT_STYLE_CATEGORIES = {
-    "STYLE", "STYLISTIC", "STYLISTICS", "RHYTHM", "REPETITION",
-    "CLARITY", "WORDING", "TONE", "PACING", "PUNCTUATION", "VOCABULARY", "CLICHES", "DIALOGUE",
-    "СТИЛЬ", "СТИЛИСТИКА", "РИТМ", "ПОВТОР", "ПОВТОРЫ",
-    "ЛЕКСИКА", "ТОН", "ТЕМП", "ПУНКТУАЦИЯ", "ЯСНОСТЬ", "КЛИШЕ", "ДИАЛОГ", "ФОРМУЛИРОВКА",
+    "STYLE", "STYLISTIC", "STYLISTICS", "RHYTHM", "REPETITION", "REDUNDANCY", "TAUTOLOGY",
+    "CLARITY", "WORDING", "PHRASING", "DICTION", "TONE", "VOICE", "MOOD", "PACING", "FLOW",
+    "PUNCTUATION", "GRAMMAR", "SPELLING", "SYNTAX", "LANGUAGE", "PROSE", "IMAGERY",
+    "VOCABULARY", "CLICHES", "DIALOGUE", "DETAIL", "EXPRESSION",
+    "СТИЛЬ", "СТИЛИСТИКА", "РИТМ", "ПОВТОР", "ПОВТОРЫ", "ПОВТОРЕНИЕ", "ТАВТОЛОГИЯ",
+    "ЛЕКСИКА", "СЛОВОУПОТРЕБЛЕНИЕ", "СЛОВА", "СЛОВ", "ФРАЗА", "ФРАЗЫ", "РЕЧЬ", "РЕЧЕВОЙ",
+    "ТОН", "ИНТОНАЦИЯ", "ТЕМП", "ДИНАМИКА", "АТМОСФЕРА", "ЗВУЧАНИЕ", "ГЛАДКОСТЬ", "ПОДАЧА",
+    "ПУНКТУАЦИЯ", "ГРАММАТИКА", "ОРФОГРАФИЯ", "СИНТАКСИС", "ЯСНОСТЬ", "КЛИШЕ", "ДИАЛОГ",
+    "ФОРМУЛИРОВКА", "ОБРАЗНОСТЬ", "ВЫРАЗИТЕЛЬНОСТЬ", "ПРОЗА", "МЕТАФОРА", "ЭПИТЕТ",
+    "ЭКСПРЕССИЯ", "КОМПОЗИЦИЯ", "ДЕТАЛЬ", "ДЕТАЛИ",
 }
+_STYLE_CONNECTORS = {"И", "В", "ПО", "С", "AND", "OF", "IN"}
+
+
+def _is_soft_style_category(category: str) -> bool:
+    if not category:
+        return False
+    if category in SOFT_STYLE_CATEGORIES:
+        return True
+    tokens = [tok for tok in re.split(r"[\s/,;:—–\-()]+", category) if tok and tok not in _STYLE_CONNECTORS]
+    return bool(tokens) and all(tok in SOFT_STYLE_CATEGORIES for tok in tokens)
 
 
 def build(issues, incomplete, blocked_facts, text):
@@ -43,7 +60,7 @@ def build(issues, incomplete, blocked_facts, text):
             item["triage_reason"] = "severity"
         elif not quote:
             item["triage_reason"] = "missing_quote"
-        elif issue.get("reviewer_role") != "style_reviewer" or category not in SOFT_STYLE_CATEGORIES:
+        elif issue.get("reviewer_role") != "style_reviewer" or not _is_soft_style_category(category):
             item["triage_reason"] = "unverified_warning_type"
         else:
             soft.append(item)

@@ -1470,6 +1470,75 @@ def test_semi_auto_branch_autopilot_auto_repairs_quality_blocked_draft_within_bu
         assert campaigns._queue_semi_auto_branch_repair(db, camp, run) is False
 
 
+def test_qualified_runs_resolves_repaired_scene_request_key(site, monkeypatch):
+    from bookfactory import campaigns, jobs, literature, qualification
+
+    client, mailbox, factory = site
+    login(client, mailbox)
+    project_id = client.post(P + "/projects", json={"title": "Ключ повтора"}).json()["id"]
+    book_id = client.post(P + f"/projects/{project_id}/books", json={"title": "Книга"}).json()["id"]
+    chapter = client.post(P + f"/projects/{project_id}/books/{book_id}/chapters", json={"title": "Глава 1"}).json()
+    scene = client.post(P + f"/projects/{project_id}/books/{book_id}/scenes", json={"title": "Сцена 1", "text": ""}).json()
+    assert client.post(
+        P + f"/projects/{project_id}/chapters/{chapter['id']}/scenes",
+        json={"scene_id": scene["id"]},
+    ).status_code == 201
+    branch = client.post(P + f"/projects/{project_id}/branches", json={"title": "Ветка"}).json()
+
+    with factory.begin() as db:
+        camp = campaigns.Campaign(
+            id=literature.uid(),
+            project_id=project_id,
+            chapter_id=chapter["id"],
+            branch_id=branch["id"],
+            scene_ids=[scene["id"]],
+            kind="write",
+            status="running",
+            cursor=0,
+            request_key="camp-key-qual",
+            body_hash="0" * 64,
+            config_snapshot={
+                "campaign_workflow_mode": "semi_auto",
+                "policies": {"values": {"mode": "autopilot", "repair_rounds": 3}},
+                "scene_repairs": {"0": {"attempts": 1, "notes": "fix"}},
+            },
+        )
+        old_run = jobs.Run(
+            id=literature.uid(),
+            project_id=project_id,
+            scene_id=scene["id"],
+            kind="write",
+            request_key=f"campaign:{camp.id}:0",
+            body_hash="0" * 64,
+            status="paused_review",
+            source={"branch_id": branch["id"]},
+            routing={},
+            steps=[],
+        )
+        repaired_run = jobs.Run(
+            id=literature.uid(),
+            project_id=project_id,
+            scene_id=scene["id"],
+            kind="write",
+            request_key=f"campaign:{camp.id}:0:repair:1",
+            body_hash="1" * 64,
+            status="succeeded",
+            source={"branch_id": branch["id"]},
+            routing={},
+            steps=[],
+        )
+        db.add_all([camp, old_run, repaired_run])
+        db.flush()
+        monkeypatch.setattr(
+            qualification,
+            "qualifies_for_automatic_acceptance",
+            lambda _db, r, _b: r.id == repaired_run.id,
+        )
+        found = campaigns.qualified_runs(db, camp)
+        assert found is not None and len(found) == 1 and found[0].id == repaired_run.id
+
+
+
 
 
 

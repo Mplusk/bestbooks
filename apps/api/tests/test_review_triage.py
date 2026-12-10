@@ -118,3 +118,24 @@ def test_final_report_exposes_versioned_triage_without_approving_missing_evidenc
         broken = literature.final_validate(db, project, scene["id"], scene["revision_id"], source, steps, run=run)
         assert broken["status"] == "FAIL"
         assert broken["coverage"]["triage"]["hard_blockers"][0]["triage_reason"] == "invalid_quote"
+
+
+def test_compound_russian_style_categories_are_soft_warnings_while_unknown_and_safety_remain_hard():
+    text = "И яркая — даже в гаснущем свете её было видно издалека, как виден издалека огонёк."
+    result = build([
+        {"severity": "info", "category": "стиль/повтор", "quote": text, "message": "Повтор слова «издалека».", "reviewer_role": "style_reviewer"},
+        {"severity": "minor", "category": "повтор слов", "quote": text, "message": "Стилистический повтор.", "reviewer_role": "style_reviewer"},
+        {"severity": "info", "category": "тавтология", "quote": text, "message": "Лёгкая тавтология.", "reviewer_role": "style_reviewer"},
+    ], [], [], text)
+    assert status(False, result) == "PASS"
+    assert len(result["soft_warnings"]) == 3
+    assert result["hard_blockers"] == []
+
+    # Compound label containing a non-style or safety token must remain a hard blocker.
+    unsafe = build([
+        {"severity": "info", "category": "стиль/канон", "quote": text, "message": "Спорный факт.", "reviewer_role": "style_reviewer"},
+        {"severity": "info", "category": "стиль/сюжет", "quote": text, "message": "Нарушен план.", "reviewer_role": "style_reviewer"},
+    ], [], [], text)
+    assert status(False, unsafe) == "FAIL"
+    assert [item["triage_reason"] for item in unsafe["hard_blockers"]] == ["safety_category", "unverified_warning_type"]
+
