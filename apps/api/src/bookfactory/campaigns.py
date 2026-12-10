@@ -1178,7 +1178,7 @@ def provider_steps_verified(run, db=None):
         return False
     remote = []
     reviews = {}
-    for step in run.steps:
+    for index, step in enumerate(run.steps):
         if not isinstance(step, dict):
             return False
         role = step.get("role")
@@ -1188,18 +1188,43 @@ def provider_steps_verified(run, db=None):
             continue
         if role == "final_validate":
             continue
-        if role == "quality_verifier":
-            role = run.routing.get("quality_verifier_role")
-        if role == "quality" and step.get("reviewer_role"):
-            role = step["reviewer_role"]
-        if role in {"regression_previous", "regression_original"}:
+        # Allow a single superseded invalid_quote attempt on LQE quality stages
+        # when the exact same provider route succeeded on its retry at the same stage.
+        superseded_quote = (
+            role in {"quality", "quality_verifier"}
+            and step.get("status") == "invalid_quote"
+            and type(step.get("stage_index")) is int
+            and sum(
+                isinstance(other, dict)
+                and other.get("role") == role
+                and other.get("stage_index") == step["stage_index"]
+                and other.get("status") == "invalid_quote"
+                for other in run.steps
+            ) == 1
+            and any(
+                isinstance(later, dict)
+                and later.get("role") == role
+                and later.get("stage_index") == step["stage_index"]
+                and later.get("status") == "succeeded"
+                for later in run.steps[index + 1:]
+            )
+        )
+        effective_role = role
+        if effective_role == "quality_verifier":
+            effective_role = run.routing.get("quality_verifier_role")
+        if effective_role == "quality" and step.get("reviewer_role"):
+            effective_role = step["reviewer_role"]
+        if effective_role in {"regression_previous", "regression_original"}:
             bindings = run.routing.get("bindings", {})
-            role = "regression_reviewer" if isinstance(bindings, dict) and "regression_reviewer" in bindings else "style_reviewer"
-        identity = scene_step_identity(run, role, step) if isinstance(role, str) else None
+            effective_role = "regression_reviewer" if isinstance(bindings, dict) and "regression_reviewer" in bindings else "style_reviewer"
+        checked_step = {**step, "status": "succeeded"} if superseded_quote else step
+        identity = scene_step_identity(run, effective_role, checked_step) if isinstance(effective_role, str) else None
         if not identity:
             return False
-        if role in {"continuity_reviewer", "style_reviewer"}:
-            reviews[role] = identity
+        if superseded_quote:
+            continue
+        if effective_role in {"continuity_reviewer", "style_reviewer"}:
+            reviews[effective_role] = identity
         remote.append(step)
     return bool(remote and set(reviews) == {"continuity_reviewer", "style_reviewer"}
                 and distinct_scene_reviewers(reviews["continuity_reviewer"], reviews["style_reviewer"]))

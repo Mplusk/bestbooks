@@ -1119,6 +1119,197 @@ def test_sparse_autopilot_final_validate_defers_open_world_proposals_and_blocks_
         conflict_report = literature.final_validate(db, project_id, scene_id, rev.id, source, conflict_steps, run=run)
         assert conflict_report["status"] == "FAIL"
 
+        # Verify require_current_scene_review_method accepts verified sparse_autopilot
+        # deferred_span_notes and rejects tampering or strict-mode bypass.
+        import pytest
+        from fastapi import HTTPException
+        from fastapi.encoders import jsonable_encoder
+
+        encoded_report = jsonable_encoder(auto_report)
+        persisted_run = jobs.Run(
+            id=run_id,
+            project_id=project_id,
+            scene_id=scene_id,
+            kind="write",
+            request_key="sparse-verify-run",
+            body_hash="0" * 64,
+            status="succeeded",
+            source=source,
+            routing=routing_base,
+            steps=[*steps, {"role": "final_validate", "status": "PASS", "output": encoded_report}],
+        )
+        db.add(persisted_run)
+        db.flush()
+        validation_row = db.get(literature.Validation, auto_report["id"])
+        literature.require_current_scene_review_method(db, project_id, scene_id, validation_row)
+
+        # Tampering with deferred_span_notes must still fail closed with 409.
+        tampered = literature.Validation(
+            id=literature.uid(),
+            project_id=project_id,
+            scene_id=scene_id,
+            revision_id=rev.id,
+            status="PASS",
+            coverage={**validation_row.coverage, "deferred_span_notes": []},
+            issues=validation_row.issues,
+        )
+        db.add(tampered)
+        persisted_run.steps = [
+            *steps,
+            {"role": "final_validate", "status": "PASS", "output": {**encoded_report, "id": tampered.id, "coverage": tampered.coverage}},
+        ]
+        db.flush()
+        with pytest.raises(HTTPException) as exc_info:
+            literature.require_current_scene_review_method(db, project_id, scene_id, tampered)
+        assert exc_info.value.status_code == 409
+
+
+def test_superseded_invalid_quote_retry_passes_qualification_and_provider_verification(site, monkeypatch):
+    import copy
+    from types import SimpleNamespace
+    from bookfactory import campaigns, qualification, scene_pipeline_preflight as local
+
+    client, mailbox, factory = site
+    login(client, mailbox)
+    project_id = client.post(P + "/projects", json={"title": "Ретрай цитат"}).json()["id"]
+    book_id = client.post(P + f"/projects/{project_id}/books", json={"title": "Книга"}).json()["id"]
+    scene = client.post(
+        P + f"/projects/{project_id}/books/{book_id}/scenes",
+        json={"title": "Сцена", "text": "Мира сняла тесёмку с перил."},
+    ).json()
+    source = {
+        "project_id": project_id,
+        "scene_id": scene["id"],
+        "scene_revision_id": scene["revision_id"],
+        "text": scene["text"],
+        "protected": [],
+    }
+    sequence = [
+        "writer",
+        "scene_local_preflight",
+        "extractor",
+        "continuity_reviewer",
+        "style_reviewer",
+        "quality",
+        "quality_verifier",
+    ]
+    routes = {
+        "writer": {"provider": "ollama", "model": "glm-5.4", "resolved": "glm-5.4"},
+        "extractor": {"provider": "openai", "model": "gpt-6.2-sol", "resolved": "gpt-6.2-sol"},
+        "continuity_reviewer": {"provider": "ollama", "model": "deepseek-v4.1-flash", "resolved": "deepseek-v4.1-flash"},
+        "style_reviewer": {"provider": "ollama", "model": "glm-5.3", "resolved": "glm-5.3"},
+        "literary_critic": {"provider": "ollama", "model": "kimi-k3.1-pro", "resolved": "kimi-k3.1-pro"},
+    }
+    config = {"bindings": routes}
+    bindings = {role: {"provider": route["provider"], "model": route["model"], "resolved_model": route["resolved"]} for role, route in routes.items()}
+    steps = [
+        {"role": "writer", "stage_index": 0, "status": "succeeded", "provider": "ollama", "model": "glm-5.4", "actual_model": "glm-5.4", "transport": "provider"},
+        local.build(source, project_id, scene["id"], 1),
+        {"role": "extractor", "stage_index": 2, "status": "succeeded", "provider": "openai", "model": "gpt-6.2-sol", "actual_model": "gpt-6.2-sol", "transport": "provider"},
+        {"role": "continuity_reviewer", "stage_index": 3, "status": "succeeded", "provider": "ollama", "model": "deepseek-v4.1-flash", "actual_model": "deepseek-v4.1-flash", "transport": "provider"},
+        {"role": "style_reviewer", "stage_index": 4, "status": "succeeded", "provider": "ollama", "model": "glm-5.3", "actual_model": "glm-5.3", "transport": "provider"},
+        {"role": "quality", "reviewer_role": "literary_critic", "stage_index": 5, "status": "succeeded", "provider": "ollama", "model": "kimi-k3.1-pro", "actual_model": "kimi-k3.1-pro", "transport": "provider"},
+        {"role": "quality_verifier", "stage_index": 6, "status": "invalid_quote", "provider": "ollama", "model": "deepseek-v4.1-flash", "actual_model": "deepseek-v4.1-flash", "transport": "provider"},
+        {"role": "quality_verifier", "stage_index": 6, "status": "succeeded", "provider": "ollama", "model": "deepseek-v4.1-flash", "actual_model": "deepseek-v4.1-flash", "transport": "provider"},
+        {"role": "final_validate", "status": "PASS"},
+    ]
+    run = SimpleNamespace(
+        id="synthetic-quote-retry-run",
+        status="succeeded",
+        project_id=project_id,
+        scene_id=scene["id"],
+        source=source,
+        routing={
+            "qualification_hash": qualification.manifest_hash(config),
+            "sequence": sequence,
+            "bindings": bindings,
+            "quality_verifier_role": "continuity_reviewer",
+        },
+        steps=steps,
+    )
+    monkeypatch.setattr(qualification, "configuration", lambda *_: config)
+    monkeypatch.setattr(qualification, "current", lambda *_: {"status": "qualified"})
+
+    with factory() as db:
+        assert campaigns.provider_steps_verified(run, db)
+        assert qualification.qualifies_for_automatic_acceptance(db, run, book_id)
+
+        # Without a succeeding retry on the same stage_index, invalid_quote must fail closed.
+        unretried = copy.deepcopy(run)
+        unretried.steps.pop(7)
+        assert not campaigns.provider_steps_verified(unretried, db)
+        assert not qualification.qualifies_for_automatic_acceptance(db, unretried, book_id)
+
+        # Two invalid_quote attempts or a test-transport attempt must fail closed.
+        test_transport = copy.deepcopy(run)
+        test_transport.steps[6]["transport"] = "test"
+        assert not campaigns.provider_steps_verified(test_transport, db)
+        assert not qualification.qualifies_for_automatic_acceptance(db, test_transport, book_id)
+
+
+def test_branch_chapter_audit_uses_workspace_review_output_limit(site, monkeypatch):
+    from types import SimpleNamespace
+    from bookfactory import chapter_audits
+
+    client, mailbox, factory = site
+    login(client, mailbox)
+    limits_resp = client.put(
+        P + "/settings/technical-limits",
+        json={"context_tokens": 128000, "writer_output": 128000, "review_output": 64000, "max_scenes": 20, "call_concurrency": 2, "network_attempts": 3},
+    )
+    assert limits_resp.status_code == 200, limits_resp.text
+
+    captured = {}
+
+    class FakeAdapter:
+        def count_tokens(self, _model, _material):
+            return 500
+
+        def generate(self, _model, _family, _system, _payload, output_limit, _schema):
+            captured["output_limit"] = output_limit
+            return SimpleNamespace(
+                text=(
+                    '{"summary":"Ок","findings":[],'
+                    '"continuity":{"status":"PASS","reason":"Ок"},'
+                    '"repetition":{"status":"PASS","reason":"Ок"},'
+                    '"pace":{"status":"PASS","reason":"Ок"},'
+                    '"reveals":{"status":"PASS","reason":"Ок"},'
+                    '"final_states":{"status":"PASS","reason":"Ок"},'
+                    '"plan_compliance":{"status":"PASS","reason":"Ок"},'
+                    '"intention_coverage":[]}'
+                ),
+                model="kimi-k3.1-pro",
+                response_id="resp-1",
+            )
+
+        def close(self):
+            pass
+
+    work = {
+        "id": "audit-1",
+        "binding": {"provider": "ollama", "model": "kimi-k3.1-pro", "family": "chatCompletions", "input_limit": 128000, "catalog_output_limit": 128000},
+        "manifest": {"project_id": "p1", "scenes": [{"revision_id": "r1", "text": "Тест."}]},
+        "fence": 1,
+        "automatic_campaign_id": None,
+        "retry_instruction": "",
+        "segments": None,
+    }
+
+    monkeypatch.setattr(chapter_audits, "claim", lambda _db, _id: work)
+    monkeypatch.setattr(
+        chapter_audits,
+        "get_binding",
+        lambda _db, _b: (SimpleNamespace(provider="ollama"), SimpleNamespace(input_limit=128000, output_limit=128000), "chatCompletions"),
+    )
+    monkeypatch.setattr(chapter_audits, "adapter", lambda _c: FakeAdapter())
+    monkeypatch.setattr(chapter_audits, "complete", lambda *_a, **_kw: None)
+    monkeypatch.setattr(chapter_audits, "SessionLocal", factory)
+    monkeypatch.setattr(chapter_audits, "heartbeat", lambda *_a, **_kw: __import__("contextlib").nullcontext())
+
+    chapter_audits.audit_chapter.run("audit-1")
+    assert captured["output_limit"] == 64000
+
+
 
 
 

@@ -190,7 +190,7 @@ def qualifies_for_automatic_acceptance(db, run, book_id):
         return False
     if current(db, run.project_id, book_id)["status"] != "qualified":
         return False
-    for step in run.steps:
+    for index, step in enumerate(run.steps):
         if not isinstance(step,dict):
             return False
         if step.get('role') == 'scene_local_preflight':
@@ -201,7 +201,8 @@ def qualifies_for_automatic_acceptance(db, run, book_id):
             if step.get("status") != "PASS":
                 return False
             continue
-        role = step["role"]
+        raw_role = step["role"]
+        role = raw_role
         if role == "quality_verifier":
             role = run.routing.get("quality_verifier_role")
         if role == "quality" and step.get("reviewer_role"):
@@ -213,10 +214,29 @@ def qualifies_for_automatic_acceptance(db, run, book_id):
         if role in {"quality", "regression_previous", "regression_original"}:
             role = ("regression_reviewer" if role != "quality" and
                     "regression_reviewer" in config["bindings"] else "style_reviewer")
+        superseded_quote = (
+            raw_role in {"quality", "quality_verifier"}
+            and step.get("status") == "invalid_quote"
+            and type(step.get("stage_index")) is int
+            and sum(
+                isinstance(other, dict)
+                and other.get("role") == raw_role
+                and other.get("stage_index") == step["stage_index"]
+                and other.get("status") == "invalid_quote"
+                for other in run.steps
+            ) == 1
+            and any(
+                isinstance(later, dict)
+                and later.get("role") == raw_role
+                and later.get("stage_index") == step["stage_index"]
+                and later.get("status") == "succeeded"
+                for later in run.steps[index + 1:]
+            )
+        )
         binding = config["bindings"].get(role)
         if (
             not binding
-            or step.get("status") != "succeeded"
+            or (step.get("status") != "succeeded" and not superseded_quote)
             or step.get("transport") != "provider"
             or step.get("fallback_index") is not None
         ):

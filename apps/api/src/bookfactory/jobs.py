@@ -4136,7 +4136,7 @@ def execute(id):
                     call_source = {**r.source, "specialist_reports": [
                         {"role": s["role"], "output": s["output"]} for s in specialists.previous(r)
                     ]}
-                if role in ("quality", *specialists.ROLES) and any(
+                if role in ("quality", "quality_verifier", *specialists.ROLES) and any(
                     step.get("stage_index") == r.stage and step.get("status") == "invalid_quote"
                     for step in r.steps
                 ):

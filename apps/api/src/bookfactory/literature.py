@@ -1353,8 +1353,32 @@ def require_current_scene_review_method(db, project_id, scene_id, report, *, req
             )
         except (TypeError, ValueError):
             raise HTTPException(409, "Не подтверждена проверка полноты извлечения")
-        if incomplete or omissions or span_summary != current_summary:
+        if span_summary != current_summary:
             raise HTTPException(409, "Не подтверждена проверка полноты извлечения")
+        if incomplete or omissions:
+            policy_values = (
+                (run.routing.get("configuration") or {}).get("policies", {}).get("values", {})
+                if isinstance(run.routing, dict)
+                else {}
+            )
+            sparse_autopilot = bool(
+                isinstance(policy_values, dict)
+                and policy_values.get("mode") == "autopilot"
+                and policy_values.get("lqe_allow_sparse_canon")
+                and policy_values.get("autopilot_ignore_minor_warnings")
+            )
+            continuity_out = selected["continuity_reviewer"].get("output", {})
+            plan_ok = (continuity_out.get("plan_compliance") or {}).get("status") == "PASS"
+            cov_ok = (continuity_out.get("extraction_coverage") or {}).get("status") == "PASS"
+            expected_deferred = [{"code": code} for code in sorted(set(incomplete))] + list(omissions)
+            if not (
+                sparse_autopilot
+                and plan_ok
+                and cov_ok
+                and report.coverage.get("sparse_autopilot_proposals") is True
+                and (report.coverage.get("deferred_span_notes") or []) == expected_deferred
+            ):
+                raise HTTPException(409, "Не подтверждена проверка полноты извлечения")
     if require_span:
         from .decision_review import decision_review_provenance
 
