@@ -1878,6 +1878,14 @@ def start(db, data, key=None, retry_of=None, commit=True, *, writer_resume_origi
             raise HTTPException(409,'Для совпадающих автора и стилиста нужно подтверждённое назначение независимого критика')
         if routing.get('specialists') and not scene_branch_specialist_provenance.route_supported(db,r):
             raise HTTPException(409,'Маршрут экспертов не подтверждён: проверьте защиту и независимые назначения моделей')
+        if (not specialists.passes(routing['bindings'])
+            and specialists.terminal(routing['bindings']) in {'literary_critic', 'final_reviewer'}
+            and isinstance(routing['bindings'].get('quality'), dict)
+            and isinstance(routing['bindings'].get('style_reviewer'), dict)
+            and any(quality_identity_overlap(a, b)
+                    for a in [routing['bindings']['style_reviewer'], *routing['bindings']['style_reviewer'].get('fallbacks', [])]
+                    for b in [routing['bindings']['quality'], *routing['bindings']['quality'].get('fallbacks', [])])):
+            raise HTTPException(409, 'Для проверки стиля и литературной оценки назначьте разные модели')
     if data.comparison:
         r.steps = [lqe_edits.prepare_comparison(db, r, data.comparison)]
     if data.reuse_extraction_run_id:

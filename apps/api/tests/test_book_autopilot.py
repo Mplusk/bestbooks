@@ -624,4 +624,89 @@ def test_book_autopilot_start_rejects_when_specialist_source_fence_open(site):
     assert "неизвестным исходом" in blocked.json()["detail"]
 
 
+def test_branch_pipeline_rejects_overlapping_style_reviewer_and_literary_critic(site, monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+    from bookfactory import jobs, scene_pipeline_intent
+
+    client, mailbox, factory = site
+    login(client, mailbox)
+    project_id = client.post(P + "/projects", json={"title": "Независимость критика"}).json()["id"]
+    book_id = client.post(P + f"/projects/{project_id}/books", json={"title": "Том 1"}).json()["id"]
+    style = client.post(
+        P + f"/projects/{project_id}/documents",
+        json={"kind": "style", "title": "Стиль", "content": "Ясный стиль."},
+    ).json()
+    assert client.post(P + f"/projects/{project_id}/documents/{style['id']}/approve").status_code == 200
+    scaffold = client.post(
+        P + f"/projects/{project_id}/books/{book_id}/scaffold-plan",
+        json={"chapters": [{"title": "Глава 1", "scenes": [{"title": "Сцена 1", "plan_text": "План."}]}]},
+    )
+    assert scaffold.status_code == 201
+    scene_id = scaffold.json()["chapters"][0]["scenes"][0]["scene_id"]
+    branch = client.post(P + f"/projects/{project_id}/branches", json={"title": "Ветка"}).json()
+
+    with factory.begin() as db:
+        conn_id = providers.uid()
+        db.add(providers.Connection(id=conn_id, provider="ollama", name="Mock Ollama"))
+        db.flush()
+        for model in ("glm-5.4", "glm-5.3", "deepseek-v4-pro", "kimi-k3.1-pro"):
+            db.add(
+                providers.Catalog(
+                    connection_id=conn_id,
+                    model=model,
+                    name=model,
+                    raw={},
+                    methods=["completion"],
+                    probes={
+                        "chatCompletions/text": {"result": "supported", "generation": 1},
+                        "chatCompletions/stream": {"result": "supported", "generation": 1},
+                        "chatCompletions/structured": {"result": "supported", "generation": 1},
+                        "resolved/chatCompletions": model,
+                    },
+                )
+            )
+        db.add(
+            providers.Profile(
+                scope="workspace",
+                preset="custom",
+                bindings={
+                    "writer": {"connection_id": conn_id, "model": "glm-5.4", "family": "chatCompletions"},
+                    "editor": {"connection_id": conn_id, "model": "glm-5.4", "family": "chatCompletions"},
+                    "extractor": {"connection_id": conn_id, "model": "kimi-k3.1-pro", "family": "chatCompletions"},
+                    "continuity_reviewer": {"connection_id": conn_id, "model": "deepseek-v4-pro", "family": "chatCompletions"},
+                    "style_reviewer": {"connection_id": conn_id, "model": "glm-5.3", "family": "chatCompletions"},
+                    "literary_critic": {"connection_id": conn_id, "model": "glm-5.3", "family": "chatCompletions"},
+                },
+            )
+        )
+
+    from bookfactory import (
+        scene_branch_contract,
+        scene_stage_evidence,
+        scene_writer_provenance,
+        specialist_source_guard,
+    )
+
+    monkeypatch.setattr(scene_branch_contract, "ENABLED", True)
+    monkeypatch.setattr(scene_stage_evidence, "ENABLED", True)
+    monkeypatch.setattr(scene_writer_provenance, "ENABLED", True)
+    monkeypatch.setattr(specialist_source_guard, "installed", lambda *_a, **_kw: True)
+    with factory() as db:
+        with pytest.raises(HTTPException) as exc:
+            jobs.start(
+                db,
+                jobs.TaskInput(
+                    project_id=project_id,
+                    scene_id=scene_id,
+                    kind="write",
+                    branch_id=branch["id"],
+                    scene_pipeline=scene_pipeline_intent.METHOD,
+                ),
+            )
+        assert exc.value.status_code == 409
+        assert "Для проверки стиля и литературной оценки назначьте разные модели" in str(exc.value.detail)
+
+
+
 
