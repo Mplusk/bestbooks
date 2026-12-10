@@ -38,9 +38,11 @@ it('preserves smaller configured limits', async () => {
 });
 
 
-it('allows token budgets up to 128000', async () => {
+it('allows 1M context and 128000 output token budgets', async () => {
   render(<QueryClientProvider client={new QueryClient()}><EditorialSettings /></QueryClientProvider>);
-  for (const name of ['Контекст, токенов', 'Токенов ответа писателя', 'Токенов ответа проверяющего']) {
+  const ctx = await screen.findByRole('spinbutton', { name: 'Контекст, токенов' }) as HTMLInputElement;
+  expect(ctx.max).toBe('1048576');
+  for (const name of ['Токенов ответа писателя', 'Токенов ответа проверяющего']) {
     const field = await screen.findByRole('spinbutton', { name }) as HTMLInputElement;
     expect(field.max).toBe('128000');
   }

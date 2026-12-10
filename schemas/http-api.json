@@ -2093,7 +2093,7 @@
           },
           "context_tokens": {
             "default": 64000,
-            "maximum": 128000.0,
+            "maximum": 1048576.0,
             "minimum": 1024.0,
             "title": "Context Tokens",
             "type": "integer"

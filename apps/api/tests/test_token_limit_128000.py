@@ -9,11 +9,11 @@ from bookfactory.anchor_disclosure_continuation import ContinueRequest
 
 
 def test_settings_and_role_allow_128k_but_reject_higher():
-    limits = Limits(context_tokens=128000, writer_output=128000, review_output=128000)
-    assert (limits.context_tokens, limits.writer_output, limits.review_output)==(128000,128000,128000)
+    limits = Limits(context_tokens=1048576, writer_output=128000, review_output=128000)
+    assert (limits.context_tokens, limits.writer_output, limits.review_output)==(1048576,128000,128000)
     assert Target(connection_id='c', model='m', output_limit=128000).output_limit==128000
     assert ContinueRequest(operator='owner',output_limit=128000).output_limit==128000
-    for args in ({'context_tokens':128001},{'writer_output':128001},{'review_output':128001}):
+    for args in ({'context_tokens':1048577},{'writer_output':128001},{'review_output':128001}):
         with pytest.raises(ValidationError): Limits(**args)
     with pytest.raises(ValidationError): Target(connection_id='c',model='m',output_limit=128001)
     with pytest.raises(ValidationError): ContinueRequest(operator='owner',output_limit=128001)
@@ -88,6 +88,8 @@ def test_modern_openai_models_without_catalog_input_limit_use_128k_floor():
     )
     assert cap == 128000 and output == 16000
     # Explicit lower input_limit and legacy/non-chat OpenAI models remain conservatively capped.
+    assert generation_limits({'provider': 'openai', 'model': 'gpt-6.2-sol', 'input_limit': None, 'output_limit': 32000}, 1048576, 8000, structured=True)[0] == 400000
+    assert generation_limits({'provider': 'deepseek', 'model': 'deepseek-flash', 'input_limit': 1048576, 'output_limit': 32000}, 1048576, 8000, structured=True)[0] == 1048576
     assert generation_limits({'provider': 'openai', 'model': 'gpt-6.2-sol', 'input_limit': 32000}, 128000, 8000)[0] == 32000
     assert generation_limits({'provider': 'openai', 'model': 'gpt-3.5-turbo', 'input_limit': None}, 128000, 8000)[0] == 16000
 

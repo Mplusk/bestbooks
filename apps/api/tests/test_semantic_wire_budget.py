@@ -29,3 +29,5 @@ def test_adapted_instruction_and_schema_count_against_budget():
     result=input_budget({'input_limit':64000},10000,1000,64000,wire,'payload',schema)
     assert result['input_bound_bytes']>len(internal.encode())+len('payload'.encode())+9000
     assert not result['within_limit']
+    # Schema already embedded in wire_system is counted once, not double-counted.
+    assert result['input_bound_bytes']==len(wire.encode('utf-8'))+len('payload'.encode('utf-8'))+4096

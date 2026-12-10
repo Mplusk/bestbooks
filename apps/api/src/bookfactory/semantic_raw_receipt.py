@@ -10,8 +10,15 @@ MAX_RAW_RESPONSE_BYTES = 1024 * 1024
 def input_budget(binding, cap, output_limit, context_limit, wire_system, wire_payload, schema):
     """Estimate provider input after adaptation; not an exact token count."""
     schema_text=json.dumps(schema or {},ensure_ascii=False,sort_keys=True)
+    # ChatCompletions adapters embed the schema directly into wire_system via
+    # schema_instruction(schema); avoid double-counting those bytes.
+    schema_embedded=bool(schema) and (
+        json.dumps(schema,ensure_ascii=False) in wire_system
+        or schema_text in wire_system
+    )
+    schema_bytes=0 if schema_embedded else len(schema_text.encode('utf-8'))
     bound=(len(wire_system.encode('utf-8'))+len(wire_payload.encode('utf-8'))
-           +len(schema_text.encode('utf-8'))+4096)
+           +schema_bytes+4096)
     # generation_limits already reserves output for an explicit shared window.
     # An input limit may be separate; unknown shared-window semantics must be
     # recorded as a limitation, not guessed from the independent input cap.

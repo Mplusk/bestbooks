@@ -62,7 +62,7 @@ class Policy(Profile):
 
 
 class Limits(Strict):
-    context_tokens: int = Field(default=64000, ge=1024, le=128000)
+    context_tokens: int = Field(default=64000, ge=1024, le=1048576)
     max_scenes: int = Field(default=20, ge=1, le=20)
     call_concurrency: int = Field(default=2, ge=1, le=2)
     network_attempts: int = Field(default=3, ge=1, le=3)

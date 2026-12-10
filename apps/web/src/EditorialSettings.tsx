@@ -222,7 +222,7 @@ export function EditorialSettings() {
               </p>
               {(
                 [
-                  ['context_tokens', 'Контекст, токенов', 1024, 128000],
+                  ['context_tokens', 'Контекст, токенов', 1024, 1048576],
                   ['max_scenes', 'Сцен в кампании', 1, 20],
                   ['call_concurrency', 'Одновременных запросов', 1, 2],
                   ['network_attempts', 'Сетевых попыток', 1, 3],
