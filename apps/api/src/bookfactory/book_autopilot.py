@@ -735,6 +735,15 @@ def _build_chapter_autopilot_instructions(db: Session, obj: BookAutopilotRun) ->
     if base:
         parts.append(base[:3600])
 
+    total_chapters = len(obj.chapter_ids or [])
+    if total_chapters > 1:
+        parts.append(
+            f"Границы главы ({obj.cursor + 1} из {total_chapters}): пиши и проверяй только события "
+            "утверждённого плана текущей сцены и главы. Общее описание проекта/книги охватывает всю "
+            "книгу целиком — события следующих глав происходят позже и не являются противоречием "
+            "или незавершённостью текущей сцены."
+        )
+
     # Rolling recap of up to 3 most recent already-completed chapters so even
     # lightweight writer models preserve plot momentum, tone, and chapter bridges.
     prior_ids = list((obj.chapter_ids or [])[: obj.cursor])[-3:]

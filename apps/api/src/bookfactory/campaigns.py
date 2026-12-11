@@ -1551,7 +1551,10 @@ def _branch_semi_auto_repair_notes(run: jobs.Run, attempt: int) -> str | None:
             break
 
     if not chosen and not blockers_seen:
-        return None
+        err = str(getattr(run, "error", "") or "").strip()
+        if not err:
+            return None
+        chosen = [f"Предыдущий запуск остановился с причиной «{err}» — перепиши сцену чисто, связно и строго по плану."]
 
     header = (
         f"АВТОИСПРАВЛЕНИЕ ЧЕРНОВИКА (попытка {attempt}): предыдущий черновик не прошёл независимую проверку качества. "
@@ -1582,6 +1585,12 @@ def _queue_semi_auto_branch_repair(db: Session, obj: Campaign, run: jobs.Run) ->
     if run.error not in {
         "Остаются замечания или не достигнуты пороги качества",
         "Нужна проверка автора: FAIL",
+        "Проверяющий не подтвердил цитату",
+        "Неполная проверка критериев или замечаний",
+        "Итоговая проверка не пройдена",
+        "Нужна проверка автора: INCOMPLETE",
+        "Нужна проверка автора: INCONCLUSIVE",
+        "Проверяющий не объяснил замечание или не указал действие либо недостающие данные",
     }:
         return False
     if uncertain_campaign_run(run):

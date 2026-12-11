@@ -1540,6 +1540,87 @@ def test_qualified_runs_resolves_repaired_scene_request_key(site, monkeypatch):
         assert found is not None and len(found) == 1 and found[0].id == repaired_run.id
 
 
+def test_semi_auto_branch_autopilot_retries_unverified_quote_and_incomplete_criteria(site, monkeypatch):
+    from bookfactory import book_autopilot, branches, campaigns, jobs, literature
+
+    client, mailbox, factory = site
+    login(client, mailbox)
+    project_id = client.post(P + "/projects", json={"title": "Автоповтор цитаты"}).json()["id"]
+    book_id = client.post(P + f"/projects/{project_id}/books", json={"title": "Книга"}).json()["id"]
+    chapter = client.post(P + f"/projects/{project_id}/books/{book_id}/chapters", json={"title": "Глава 1"}).json()
+    chapter2 = client.post(P + f"/projects/{project_id}/books/{book_id}/chapters", json={"title": "Глава 2"}).json()
+    scene = client.post(P + f"/projects/{project_id}/books/{book_id}/scenes", json={"title": "Сцена 1", "text": ""}).json()
+    branch = client.post(P + f"/projects/{project_id}/branches", json={"title": "Ветка"}).json()
+
+    with factory.begin() as db:
+        auto = book_autopilot.BookAutopilotRun(
+            id=literature.uid(),
+            project_id=project_id,
+            book_id=book_id,
+            workflow_mode="semi_auto",
+            status="running",
+            cursor=0,
+            chapter_ids=[chapter["id"], chapter2["id"]],
+            instructions="Держи спокойный ритм.",
+        )
+        instr = book_autopilot._build_chapter_autopilot_instructions(db, auto)
+        assert "Границы главы (1 из 2)" in instr
+        assert "события следующих глав" in instr
+
+        head = db.get(branches.BranchHead, (branch["id"], scene["id"]))
+        ai_draft = literature.Revision(
+            id=literature.uid(),
+            scene_id=scene["id"],
+            parent_id=head.draft_revision_id,
+            text="Мира прошла по Птичьему мосту в сумерках.",
+            sha256=literature.digest("Мира прошла по Птичьему мосту в сумерках."),
+            source="ai",
+            provider="ollama",
+        )
+        db.add(ai_draft)
+        db.flush()
+        head.draft_revision_id = ai_draft.id
+        run = jobs.Run(
+            id=literature.uid(),
+            project_id=project_id,
+            scene_id=scene["id"],
+            kind="write",
+            request_key="camp-quote-retry",
+            body_hash="0" * 64,
+            status="paused_review",
+            error="Проверяющий не подтвердил цитату",
+            source={"scene_revision_id": ai_draft.id, "branch_id": branch["id"]},
+            routing={"bindings": {}},
+            steps=[],
+        )
+        camp = campaigns.Campaign(
+            id=literature.uid(),
+            project_id=project_id,
+            chapter_id=chapter["id"],
+            branch_id=branch["id"],
+            scene_ids=[scene["id"]],
+            kind="write",
+            status="running",
+            cursor=0,
+            job_id=run.id,
+            request_key="camp-key-quote-retry",
+            body_hash="0" * 64,
+            config_snapshot={
+                "campaign_workflow_mode": "semi_auto",
+                "policies": {"values": {"mode": "autopilot", "repair_rounds": 3}},
+            },
+        )
+        db.add_all([run, camp])
+        db.flush()
+        monkeypatch.setattr(campaigns, "_require_campaign_run_route", lambda *_a, **_kw: None)
+
+        assert campaigns._queue_semi_auto_branch_repair(db, camp, run) is True
+        assert camp.status == "queued"
+        assert camp.job_id is None
+        assert "Проверяющий не подтвердил цитату" in camp.config_snapshot["scene_repairs"]["0"]["notes"]
+
+
+
 
 
 
