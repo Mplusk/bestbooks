@@ -628,16 +628,19 @@ QUALIFICATION_PROMPTS = {
 }
 
 QUALIFICATION_VERIFIER_PROMPT = (
-    "Ты — независимый строгий верификатор (адвокат защиты) редакции. Тебе даны исходная сцена, принятый канон "
-    "и список предварительно найденных замечаний (candidate_findings). Проверь КАЖДОЕ замечание независимо:\n"
-    "1. Поставь confirmed=false, если фрагмент НЕ противоречит канону в объективной реальности сцены: "
-    "например, это сон, флешбэк о реально происходившем в прошлом событии, намеренная ложь или хвастовство "
-    "персонажа, пересказ слуха, явная догадка/сомнение персонажа, реплика в прямой речи (когда канон допускает, "
-    "что персонаж лжёт, ошибается или передаёт слух) либо прямо разрешённое каноном исключение.\n"
-    "2. Поставь confirmed=true, если сцена объективно и прямо противоречит установленному канону "
-    "(включая прямое нарушение POV/голоса рассказчика, а также утверждения о событиях прошлого, которых по "
-    "канону никогда не было). НЕ отклоняй реальные физические, временные, биографические, предметные, "
-    "ресурсные, логические или правовые противоречия.\n"
+    "Ты — независимый верификатор (адвокат защиты только по рамке нереальности). Тебе даны исходная сцена, "
+    "принятый канон и список предварительно найденных замечаний (candidate_findings). Проверь КАЖДОЕ замечание:\n"
+    "1. Поставь confirmed=false ТОЛЬКО если процитированный фрагмент в тексте сцены явно относится к "
+    "нереальной/нефактической рамке или разрешён каноном: это сон, галлюцинация, флешбэк о реально происходившем "
+    "в прошлом событии, намеренная ложь или хвастовство персонажа, пересказ слуха, явная догадка/сомнение/ошибка "
+    "персонажа в прямой речи (когда канон не запрещает ему ошибаться), явная метафора либо прямо разрешённое "
+    "каноном исключение.\n"
+    "2. Во ВСЕХ остальных случаях, если текст сцены объективно конфликтует с установленным каноном — по месту "
+    "(location), времени/дате/порядку/длительности (time), правилу мира (rule), наличию предмета (inventory), "
+    "ресурсу (resource), знанию (knowledge), состоянию (state), незавершённой линии (thread), биографии (identity) "
+    "или голосу/POV (style) — ОБЯЗАТЕЛЬНО ставь confirmed=true! Не придумывай натянутых оправданий за кадром "
+    "(«мог успеть», «возможно, имел запасной», «в переносном смысле» без опоры в тексте): при сомнении между "
+    "реальным противоречием и натянутой отговоркой ставь confirmed=true.\n"
     "3. Для каждого confirmed=true укажи точную дословную подстроку из текста сцены (без изменений, без многоточий, "
     "встречающуюся в сцене ровно один раз) и наиболее точную категорию из допустимого списка."
 )
@@ -3195,10 +3198,51 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
             and isinstance(header_id, str) and re.fullmatch(
                 r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", header_id)):
             response.update(provider_request_id=header_id, identifier_source="response_header")
-        try:
-            output = cls.model_validate_json(result.text).model_dump() if cls else result.text
-        except ValidationError as exc:
-            raise ProviderError("invalid_structured_output") from exc
+        from .structured_repair import parse_and_validate, snap_output_quotes
+
+        if cls:
+            try:
+                output = parse_and_validate(result.text, cls)
+            except (ValidationError, ValueError, TypeError) as exc:
+                if (
+                    transport == "provider"
+                    and wire_callback is None
+                    and raw_callback is None
+                    and prepared is None
+                ):
+                    # One bounded Instructor-style validation-error self-correction retry
+                    # for non-fenced calls (e.g. qualification) so cheap models recover
+                    # from schema omissions without aborting the run.
+                    err_hint = str(exc).splitlines()[:6]
+                    retry_sys = (
+                        sys_prompt
+                        + "\nПредыдущий JSON не прошёл проверку схемы. Исправь только формат и поля "
+                        + "по этой ошибке и верни один валидный JSON-объект:\n"
+                        + "\n".join(err_hint)[:800]
+                    )
+                    try:
+                        retry_res = api.generate(
+                            model,
+                            binding["family"],
+                            retry_sys,
+                            payload,
+                            limit,
+                            schema,
+                            stream=False,
+                        )
+                        result = retry_res
+                        response = dict(
+                            actual_model=result.model,
+                            response_id=result.response_id,
+                            transport=transport,
+                        )
+                        output = parse_and_validate(result.text, cls)
+                    except (ValidationError, ValueError, TypeError, ProviderError) as retry_exc:
+                        raise ProviderError("invalid_structured_output") from retry_exc
+                else:
+                    raise ProviderError("invalid_structured_output") from exc
+        else:
+            output = result.text
         extra_evidence = {}
         if role == "extractor":
             from .extraction_quotes import METHOD, resolve
@@ -3212,6 +3256,8 @@ def call(binding, c, role, source, instructions, previous, configuration=None, o
                 raise ProviderError("invalid_source_quote_selector") from exc
             if extractor_quote_selection(configuration):
                 extra_evidence = {"provider_output": provider_output, "quote_selection_method": METHOD}
+        if cls and role not in PAIRS and isinstance(source.get("text"), str) and source["text"]:
+            output = snap_output_quotes(output, source["text"])
         return dict(
             role=role,
             status="succeeded",
@@ -4190,6 +4236,21 @@ def execute(id):
                     specialist_source_guard.SpecialistSourceFence.run_id==r.id,
                     specialist_source_guard.SpecialistSourceFence.fence==fence).with_for_update(skip_locked=True))
                 if guard and guard.status=='running':
+                    # When a full HTTP response was received (deferred_raw captured) and failed
+                    # only deterministic local validation or provider finish_reason/safety checks,
+                    # the remote outcome is KNOWN — complete the fence cleanly instead of locking
+                    # the entire project behind a manual unknown_remote_outcome attestation.
+                    if (
+                        deferred_raw
+                        and error in {"invalid_structured_output", "incomplete", "empty_result", "safety_block"}
+                        and specialist_source_guard.lock(db, r.project_id, completing_fence_id=guard.id)
+                    ):
+                        guard.status = 'completed'
+                        db.flush()
+                        r.steps = [*r.steps, dict(record)]
+                        r.status, r.error, r.lease = 'paused_provider', error, 0
+                        log(db, r)
+                        return
                     guard.status='unknown_remote_outcome'
                     r.status,r.error,r.lease='unknown_remote_outcome','unknown_remote_outcome',0
                     log(db,r)

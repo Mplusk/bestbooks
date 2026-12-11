@@ -450,10 +450,20 @@ class ChatCompletionsAdapter:
         self.validate_identity(model, actual)
         if schema:
             try:
-                if not isinstance(json.loads(text), dict):
+                parsed = json.loads(text)
+                if not isinstance(parsed, dict):
                     raise ValueError("JSON object required")
             except (ValueError, TypeError) as exc:
-                raise ProviderError("invalid_structured_output") from exc
+                from .structured_repair import repair_json_text
+
+                repaired = repair_json_text(text)
+                try:
+                    parsed = json.loads(repaired)
+                    if not isinstance(parsed, dict):
+                        raise ValueError("JSON object required")
+                    text = repaired
+                except (ValueError, TypeError):
+                    raise ProviderError("invalid_structured_output") from exc
         return Result(text, actual, ident, usage)
 
 

@@ -15569,6 +15569,46 @@
         ]
       }
     },
+    "/api/v1/qualifications/{id}/cancel": {
+      "post": {
+        "operationId": "cancel_api_v1_qualifications__id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel",
+        "tags": [
+          "Квалификация ИИ"
+        ]
+      }
+    },
     "/api/v1/routing": {
       "get": {
         "operationId": "routing_api_v1_routing_get",

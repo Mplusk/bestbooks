@@ -1591,6 +1591,10 @@ def _queue_semi_auto_branch_repair(db: Session, obj: Campaign, run: jobs.Run) ->
         "Нужна проверка автора: INCOMPLETE",
         "Нужна проверка автора: INCONCLUSIVE",
         "Проверяющий не объяснил замечание или не указал действие либо недостающие данные",
+        "Обнаружены символы чужого алфавита (артефакт генерации)",
+        "invalid_structured_output",
+        "incomplete",
+        "empty_result",
     }:
         return False
     if uncertain_campaign_run(run):
@@ -2020,6 +2024,14 @@ def tick_campaigns(db: Session):
                 if not _queue_semi_auto_branch_repair(db, obj, run):
                     obj.status = "paused_review"
                     obj.reason = run.error or "Требуется проверка автора."
+            elif run.status == "paused_provider" and run.error in {
+                "invalid_structured_output",
+                "incomplete",
+                "empty_result",
+            }:
+                if not _queue_semi_auto_branch_repair(db, obj, run):
+                    obj.status = "paused_provider"
+                    obj.reason = run.error or run.status
             elif run.status in (
                 "failed",
                 "cancelled",

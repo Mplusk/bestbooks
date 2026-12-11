@@ -8,6 +8,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, Text, select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .adapters import GeminiAdapter, OpenAIAdapter, GigaChatAdapter, DeepSeekAdapter, OllamaAdapter, ProviderError, normalize_error
@@ -424,8 +425,14 @@ def models(
 ):
     c = connection(db, id, True)
     if c.enabled and now() - c.last_success > 900 and c.status == "ready":
-        c.status, c.due = "pending", 0
-        db.commit()
+        try:
+            c.status, c.due = "pending", 0
+            db.commit()
+        except SQLAlchemyError:
+            # A read-only model list must not 500 when a project source fence
+            # temporarily guards configuration writes; return the cached catalog.
+            db.rollback()
+            c = connection(db, id, True)
     items = list(
         db.scalars(
             select(Catalog)

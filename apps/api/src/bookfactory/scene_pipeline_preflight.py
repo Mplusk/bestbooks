@@ -145,6 +145,28 @@ def _guarded_source(db,run):
         yield jobs.current_run_source(db,run)
 
 
+_CYRILLIC_RE = re.compile(r"[А-Яа-яЁё]")
+_FOREIGN_SCRIPT_RE = re.compile(
+    r"[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\uAC00-\uD7AF\u0600-\u06FF\u0900-\u097F]+"
+)
+
+
+def _foreign_script_artifacts(text: str) -> list[str]:
+    """Detect stray CJK/Hangul/Arabic/Devanagari generation glitches in Cyrillic prose."""
+    if not isinstance(text, str) or len(_CYRILLIC_RE.findall(text)) < 50:
+        return []
+    found = _FOREIGN_SCRIPT_RE.findall(text)
+    if not found:
+        return []
+    seen: list[str] = []
+    for token in found:
+        if token not in seen:
+            seen.append(token[:32])
+        if len(seen) >= 5:
+            break
+    return seen
+
+
 def build(source, project_id, scene_id, index):
     if (not isinstance(source, dict) or source.get('project_id') != project_id
         or source.get('scene_id') != scene_id or not isinstance(source.get('scene_revision_id'),str)
@@ -161,11 +183,14 @@ def build(source, project_id, scene_id, index):
                 'source_hash':literature.manifest_hash(source), 'raw_text_sha256':hashlib.sha256(text.encode()).hexdigest(),
                 'revision_sha256':literature.digest(text), 'protected_hash':literature.manifest_hash(protected),
                 'model_route':'local-none'}
+    foreign = _foreign_script_artifacts(text)
     output = {'method':METHOD,'word_count':len(re.findall(r'[^\W_]+(?:[-’\'][^\W_]+)*',text,re.UNICODE)),
               'protected_quote_counts':counts, 'voice':voice_signals.observations(text),
               'protected_ok':all(count == 1 for count in counts),
+              **({'foreign_script_artifacts':foreign} if foreign else {}),
               'limitations':['Локальные наблюдения не оценивают качество и не разрешают публикацию.']}
-    return {'role':ROLE,'status':'succeeded' if output['protected_ok'] else 'failed',
+    ok = output['protected_ok'] and not foreign
+    return {'role':ROLE,'status':'succeeded' if ok else 'failed',
             'stage_index':index,'revision_id':source['scene_revision_id'],
             'source_manifest_hash':manifest['source_hash'],'source_snapshot':copy.deepcopy(source),
             'input_manifest':manifest,'input_hash':literature.manifest_hash(manifest),
@@ -245,7 +270,12 @@ def run_local(db, run, resume_decision=None):
             jobs.log(db,run); return
     run.steps = [*run.steps,record]
     if record['status'] != 'succeeded':
-        run.status,run.error,run.lease = 'paused_review','Защищённый фрагмент отсутствует или встречается неоднократно',0
+        reason = (
+            'Обнаружены символы чужого алфавита (артефакт генерации)'
+            if record.get('output', {}).get('foreign_script_artifacts')
+            else 'Защищённый фрагмент отсутствует или встречается неоднократно'
+        )
+        run.status,run.error,run.lease = 'paused_review',reason,0
     else:
         run.stage += 1
         run.status,run.error,run.lease,run.due = 'queued',None,0,0

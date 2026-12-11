@@ -199,6 +199,7 @@
 | POST | `/api/v1/qualifications` | Enqueue |
 | GET | `/api/v1/qualifications/current` | Status |
 | GET | `/api/v1/qualifications/{id}` | Report |
+| POST | `/api/v1/qualifications/{id}/cancel` | Cancel |
 | GET | `/api/v1/routing` | Routing |
 | PUT | `/api/v1/routing` | Set Routing |
 | GET | `/api/v1/routing/ollama-literary` | Preview |

@@ -710,8 +710,10 @@ def audit_chapter(audit_id):
                 attempt_receipt = True
             report_schema = lqe_chapters.ChapterQuality if literary else ChapterReport
             try:
-                report = report_schema.model_validate_json(result.text).model_dump()
-            except ValidationError as exc:
+                from .structured_repair import parse_and_validate
+
+                report = parse_and_validate(result.text, report_schema)
+            except (ValidationError, ValueError, TypeError) as exc:
                 # The provider returned; only its structured response failed
                 # local validation. Do not retain response or manuscript text.
                 raise ProviderError("invalid_structured_output") from exc

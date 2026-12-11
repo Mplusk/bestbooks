@@ -54,6 +54,19 @@ export function Qualification({ projectId, bookId }: { projectId?: string; bookI
       setBusy(false);
     }
   }
+  async function cancel() {
+    if (!data?.id) return;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await api<Result>('/qualifications/' + data.id + '/cancel', { method: 'POST' });
+      client.setQueryData(key, result);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Не удалось остановить оценку');
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <section className="panel">
       <h2>Оценка редакционного профиля</h2>
@@ -100,13 +113,24 @@ export function Qualification({ projectId, bookId }: { projectId?: string; bookI
           {error || 'Не удалось загрузить состояние профиля'}
         </p>
       )}
-      <button
-        className="button"
-        disabled={busy || !!data?.reason || ['pending', 'running'].includes(data?.status ?? '')}
-        onClick={() => void start()}
-      >
-        Запустить оценку через подключённые API
-      </button>
+      <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+        <button
+          className="button"
+          disabled={busy || !!data?.reason || ['pending', 'running'].includes(data?.status ?? '')}
+          onClick={() => void start()}
+        >
+          Запустить оценку через подключённые API
+        </button>
+        {data?.id && ['pending', 'running'].includes(data.status) && (
+          <button
+            className="button"
+            disabled={busy}
+            onClick={() => void cancel()}
+          >
+            Остановить оценку
+          </button>
+        )}
+      </div>
     </section>
   );
 }

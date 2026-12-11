@@ -34,10 +34,12 @@ MAX_INCONCLUSIVE_RATE = 0.04
 # Owner-approved strict false-positive ceiling on clean control scenes (<= 3 of 30).
 MAX_FALSE_POSITIVE_RATE = 0.10
 VERIFIER_INSTRUCTION = (
-    "Проверь каждое замечание из candidate_findings как адвокат защиты: отклони (confirmed=false) "
-    "сон, воспоминание/флешбэк, ложь, слух, предположение, ошибку персонажа или разрешённое каноном "
-    "исключение. Подтверди (confirmed=true) только объективное прямое противоречие канону с точной "
-    "дословной уникальной цитатой из текста сцены и наиболее точной категорией."
+    "Проверь каждое замечание из candidate_findings (адвокат защиты только по рамке нереальности): "
+    "ставь confirmed=false ТОЛЬКО если цитата явно является сном, флешбэком реального прошлого, "
+    "ложью, слухом, догадкой/ошибкой персонажа или прямо разрешённым каноном исключением. "
+    "Любое объективное противоречие канону по location, time, rule, inventory, resource, knowledge, "
+    "state, thread, identity или style ОБЯЗАТЕЛЬНО подтверди (confirmed=true) с точной дословной "
+    "уникальной цитатой из текста сцены и наиболее точной категорией."
 )
 EXTRACTOR_RETRY_HINT = (
     "Повторно проверь исходную сцену и извлеки все значимые утверждения с точными цитатами; "
@@ -145,6 +147,47 @@ def configuration(db, project_id=None, book_id=None):
     }
 
 
+def qualification_key(config):
+    """Hash only the checking roles and contracts actually tested by the 50-case benchmark.
+
+    Swapping writer/editor/planner/literary_critic/series_auditor or raising context_tokens
+    does not invalidate a verified extractor + continuity_reviewer + style_reviewer trio.
+    """
+    if not isinstance(config, dict) or not isinstance(config.get("bindings"), dict):
+        return manifest_hash(config)
+    scoped_bindings = {
+        role: config["bindings"][role]
+        for role in CHECK_ROLES
+        if role in config["bindings"]
+    }
+    raw_settings = config.get("settings")
+    if isinstance(raw_settings, dict):
+        raw_prompts = raw_settings.get("prompts")
+        if isinstance(raw_prompts, dict):
+            raw_values = raw_prompts.get("values") if isinstance(raw_prompts.get("values"), dict) else {}
+            scoped_prompts = {
+                k: v for k, v in raw_prompts.items() if k not in {"values", "version"}
+            }
+            scoped_prompts["values"] = {
+                role: raw_values[role] for role in CHECK_ROLES if role in raw_values
+            }
+        else:
+            scoped_prompts = raw_prompts
+        scoped_settings = {
+            k: v for k, v in raw_settings.items() if k not in {"limits", "prompts"}
+        }
+        if scoped_prompts is not None:
+            scoped_settings["prompts"] = scoped_prompts
+    else:
+        scoped_settings = raw_settings
+    scoped = {
+        "bindings": scoped_bindings,
+        "settings": scoped_settings,
+        "versions": config.get("versions"),
+    }
+    return manifest_hash(scoped)
+
+
 def summary(row, full=False):
     item = {
         "id": row.id,
@@ -167,7 +210,7 @@ def current(db, project_id=None, book_id=None):
             "status": "unverified",
             "reason": "Для оценки назначьте автора, редактора, экстрактор и двух проверяющих.",
         }
-    key = manifest_hash(config)
+    key = qualification_key(config)
     rows = db.scalars(
         select(Qualification)
         .where(Qualification.key == key)
@@ -357,7 +400,7 @@ def enqueue(body: Scope, db: Session = Depends(get_db)):
     config = configuration(db, body.project_id, body.book_id)
     if not config:
         raise HTTPException(409, "Назначьте модели для обязательных ролей")
-    key = manifest_hash(config)
+    key = qualification_key(config)
     if db.get_bind().dialect.name == "postgresql":
         db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": int(key[:15], 16)})
     active = db.scalar(
@@ -375,6 +418,18 @@ def enqueue(body: Scope, db: Session = Depends(get_db)):
                         results=[], metrics={}, at=timestamp)
     db.add(row)
     db.commit()
+    return summary(row)
+
+
+@router.post("/{id}/cancel")
+def cancel(id: str, db: Session = Depends(get_db)):
+    lock_configuration_barrier(db)
+    row = db.scalar(select(Qualification).where(Qualification.id == id).with_for_update())
+    if not row:
+        raise HTTPException(404, "Оценка не найдена")
+    if row.status in {"pending", "running"}:
+        _stop(row, "cancelled_by_owner")
+        db.commit()
     return summary(row)
 
 
@@ -713,10 +768,10 @@ def _configuration_matches(db, row):
         if not isinstance(scope, dict) or set(scope) != {"project_id", "book_id"}:
             return False
         saved = {key: value for key, value in source.items() if key != "scope"}
-        if manifest_hash(saved) != row.key:
+        if qualification_key(saved) != row.key:
             return False
         live = configuration(db, scope["project_id"], scope["book_id"])
-        return live is not None and manifest_hash(live) == row.key
+        return live is not None and qualification_key(live) == row.key
     except (HTTPException, ValueError, KeyError, TypeError, AttributeError):
         return False
 
@@ -724,6 +779,25 @@ def _configuration_matches(db, row):
 def _stop(row, reason):
     row.status, row.due = "unavailable", 0
     row.metrics = {**row.metrics, "reason": reason}
+
+
+def _early_stop_reason(results, cases):
+    """Stop full-corpus qualification early once passing thresholds become mathematically impossible."""
+    total = len(cases)
+    if total < 50 or len(results) >= total:
+        return None
+    total_pos = sum(1 for c in cases if c.get("label") != "correct")
+    total_clean = total - total_pos
+    missed_pos = sum(1 for r in results if r.get("gold") != "correct" and r.get("result") != "conflict")
+    if total_pos > 0 and (total_pos - missed_pos) / total_pos < 0.9:
+        return "early_stop_recall_unreachable"
+    fp_clean = sum(1 for r in results if r.get("gold") == "correct" and r.get("result") == "conflict")
+    if total_clean > 0 and fp_clean / total_clean > MAX_FALSE_POSITIVE_RATE:
+        return "early_stop_fpr_exceeded"
+    inc = sum(1 for r in results if r.get("result") == "inconclusive")
+    if inc / total > MAX_INCONCLUSIVE_RATE:
+        return "early_stop_inconclusive_exceeded"
+    return None
 
 
 def evaluate_one(id):
@@ -798,7 +872,12 @@ def evaluate_one(id):
         }:
             _stop(row, result["reason"])
         elif len(row.results) < len(cases):
-            row.status = "pending"
+            early_reason = _early_stop_reason(row.results, cases)
+            if early_reason:
+                row.status = "experimental"
+                row.metrics = {**row.metrics, "early_stopped": True, "reason": early_reason}
+            else:
+                row.status = "pending"
         elif (
             row.metrics["recall"] >= 0.9
             and row.metrics["precision"] >= 0.85
