@@ -1370,11 +1370,16 @@ def require_current_scene_review_method(db, project_id, scene_id, report, *, req
             continuity_out = selected["continuity_reviewer"].get("output", {})
             plan_ok = (continuity_out.get("plan_compliance") or {}).get("status") == "PASS"
             cov_ok = (continuity_out.get("extraction_coverage") or {}).get("status") == "PASS"
-            expected_deferred = [{"code": code} for code in sorted(set(incomplete))] + list(omissions)
+            has_facts = bool(selected["extractor"].get("output", {}).get("facts"))
+            expected_deferred = []
+            if not cov_ok and has_facts:
+                expected_deferred.append({"code": "independent_extraction_coverage"})
+            expected_deferred.extend({"code": code} for code in sorted(set(incomplete)))
+            expected_deferred.extend(omissions)
             if not (
                 sparse_autopilot
                 and plan_ok
-                and cov_ok
+                and (cov_ok or has_facts)
                 and report.coverage.get("sparse_autopilot_proposals") is True
                 and (report.coverage.get("deferred_span_notes") or []) == expected_deferred
             ):
@@ -1681,9 +1686,25 @@ def final_validate(
         or rev.text.count(plan.get("quote", "")) != 1
     ):
         incomplete.append("scene_contract")
+    policy_values = (
+        (run.routing.get("configuration") or {}).get("policies", {}).get("values", {})
+        if run is not None and isinstance(run.routing, dict)
+        else {}
+    )
+    sparse_autopilot = bool(
+        isinstance(policy_values, dict)
+        and policy_values.get("mode") == "autopilot"
+        and policy_values.get("lqe_allow_sparse_canon")
+        and policy_values.get("autopilot_ignore_minor_warnings")
+    )
+    deferred_span_notes = []
+    has_extracted_facts = bool(extracted and extracted.get("output", {}).get("facts"))
     extraction_coverage = continuity.get("extraction_coverage", {})
     if extraction_coverage.get("status") != "PASS" or not extraction_coverage.get("reason"):
-        incomplete.append("independent_extraction_coverage")
+        if sparse_autopilot and plan.get("status") == "PASS" and has_extracted_facts:
+            deferred_span_notes.append({"code": "independent_extraction_coverage"})
+        else:
+            incomplete.append("independent_extraction_coverage")
     entities = db.scalars(select(Entity).where(Entity.project_id == project_id)).all()
     events = db.scalars(select(WorldEvent).where(WorldEvent.project_id == project_id)).all()
     verified_decision_proposals, verified_decision_events = [], []
@@ -1715,18 +1736,6 @@ def final_validate(
     accepted_candidates = []
     blocked_facts = []
     deferred_proposals = []
-    deferred_span_notes = []
-    policy_values = (
-        (run.routing.get("configuration") or {}).get("policies", {}).get("values", {})
-        if run is not None and isinstance(run.routing, dict)
-        else {}
-    )
-    sparse_autopilot = bool(
-        isinstance(policy_values, dict)
-        and policy_values.get("mode") == "autopilot"
-        and policy_values.get("lqe_allow_sparse_canon")
-        and policy_values.get("autopilot_ignore_minor_warnings")
-    )
     existing_accepted_keys = set()
     seen_story_keys = set()
     story_dedup_key = None
@@ -1888,7 +1897,11 @@ def final_validate(
                 raise ValueError("unsupported coverage method or revision")
             quotes = [proposals[event["fact_id"]].quote for event in story_events]
             missing, omissions, span_summary = assess(rev.text, extracted_facts, selected, manifest(rev.text), quotes)
-            if sparse_autopilot and plan.get("status") == "PASS" and extraction_coverage.get("status") == "PASS":
+            if (
+                sparse_autopilot
+                and plan.get("status") == "PASS"
+                and (extraction_coverage.get("status") == "PASS" or bool(extracted_facts))
+            ):
                 if missing:
                     deferred_span_notes.extend({"code": code} for code in sorted(set(missing)))
                 if omissions:
@@ -2324,7 +2337,13 @@ def final_validate(
         triage_method = run.routing.get("triage_method")
         if triage_method == "triage-v1":
             from .review_triage import build as build_triage
-            triage = build_triage(issues, incomplete, blocked_facts, rev.text)
+            triage = build_triage(
+                issues,
+                incomplete,
+                blocked_facts,
+                rev.text,
+                autopilot_ignore_minor=sparse_autopilot,
+            )
         elif triage_method is not None:
             incomplete.append("unsupported_triage_method")
     status = (

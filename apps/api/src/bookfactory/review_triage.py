@@ -15,6 +15,8 @@ HARD_CATEGORIES = {
 }
 HARD_MARKERS = ("CANON", "CONTRADICT", "CONTINUITY", "CHRONOLOG", "TIMELINE", "TEMPORAL",
                 "WORLD_STATE", "FACTUAL", "КАНОН", "ПРОТИВОРЕЧ", "ХРОНОЛОГ", "ВРЕМЕНН", "СОСТОЯНИЕ МИРА")
+AUTOPILOT_HARD_MARKERS = ("CANON", "CONTRADICT", "CONTINUITY", "CHRONOLOG", "TIMELINE",
+                          "WORLD_STATE", "FACTUAL", "КАНОН", "ПРОТИВОРЕЧ", "ХРОНОЛОГ", "СОСТОЯНИЕ МИРА")
 SOFT_STYLE_CATEGORIES = {
     "STYLE", "STYLISTIC", "STYLISTICS", "RHYTHM", "REPETITION", "REDUNDANCY", "TAUTOLOGY",
     "CLARITY", "WORDING", "PHRASING", "DICTION", "TONE", "VOICE", "MOOD", "PACING", "FLOW",
@@ -39,9 +41,10 @@ def _is_soft_style_category(category: str) -> bool:
     return bool(tokens) and all(tok in SOFT_STYLE_CATEGORIES for tok in tokens)
 
 
-def build(issues, incomplete, blocked_facts, text):
+def build(issues, incomplete, blocked_facts, text, *, autopilot_ignore_minor=False):
     """Group immutable findings; never treat missing evidence as a warning."""
     hard, soft = [], []
+    markers = AUTOPILOT_HARD_MARKERS if autopilot_ignore_minor else HARD_MARKERS
     for issue in issues:
         item = {**issue, "source": "issue"}
         severity = str(issue.get("severity", "")).casefold()
@@ -54,12 +57,15 @@ def build(issues, incomplete, blocked_facts, text):
         invalid_quote = quote is not None and (start < 0 or text.find(quote, start + 1) >= 0)
         if invalid_quote:
             item["triage_reason"] = "invalid_quote"
-        elif category in HARD_CATEGORIES or any(marker in category or marker in explanation for marker in HARD_MARKERS):
+        elif category in HARD_CATEGORIES or any(marker in category or marker in explanation for marker in markers):
             item["triage_reason"] = "safety_category"
         elif severity not in {"minor", "info"}:
             item["triage_reason"] = "severity"
         elif not quote:
             item["triage_reason"] = "missing_quote"
+        elif autopilot_ignore_minor and issue.get("reviewer_role") in {"style_reviewer", "continuity_reviewer"}:
+            soft.append(item)
+            continue
         elif issue.get("reviewer_role") != "style_reviewer" or not _is_soft_style_category(category):
             item["triage_reason"] = "unverified_warning_type"
         else:
@@ -68,7 +74,10 @@ def build(issues, incomplete, blocked_facts, text):
         hard.append(item)
     hard.extend({"source": "missing_check", "code": code} for code in sorted(set(incomplete)))
     hard.extend({**fact, "source": "blocked_fact"} for fact in blocked_facts)
-    return {"version": METHOD, "hard_blockers": hard, "soft_warnings": soft}
+    result = {"version": METHOD, "hard_blockers": hard, "soft_warnings": soft}
+    if autopilot_ignore_minor:
+        result["autopilot_ignore_minor"] = True
+    return result
 
 
 def status(stale, triage):
@@ -91,7 +100,13 @@ def verified_warnings(coverage, issues, text):
     if (not isinstance(triage, dict) or triage.get("version") != METHOD
         or not isinstance(issues, list) or not isinstance(missing, list) or not isinstance(blocked, list)):
         raise ValueError("Invalid triage evidence")
-    expected = build(issues, missing, blocked, text)
+    expected = build(
+        issues,
+        missing,
+        blocked,
+        text,
+        autopilot_ignore_minor=bool(triage.get("autopilot_ignore_minor")),
+    )
     if triage != expected or expected["hard_blockers"]:
         raise ValueError("Unresolved or changed triage evidence")
     return expected["soft_warnings"]

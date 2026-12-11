@@ -147,3 +147,49 @@ def test_qualification_early_stop_triggers_once_threshold_unreachable():
     # 3 inconclusive on 50 cases -> 6% > 4% -> early stop!
     three_inc = [{"gold": "correct", "result": "inconclusive"}] * 3
     assert q._early_stop_reason(three_inc, cases) == "early_stop_inconclusive_exceeded"
+
+
+def test_review_triage_autopilot_softens_non_canon_minor_notes_while_strict_mode_stays_hard():
+    from bookfactory import review_triage
+
+    scene = "Мира нашла жёлтую тесёмку на перилах и заметила низкую ступень."
+    minor_note = {
+        "category": "Мотивация поступка",
+        "severity": "minor",
+        "quote": "Мира нашла жёлтую тесёмку",
+        "description": "Выбор места можно пояснить яснее.",
+        "reviewer_role": "continuity_reviewer",
+    }
+    minor_clarity = {
+        "category": "Временная и причинная ясность",
+        "severity": "minor",
+        "quote": "заметила низкую ступень",
+        "description": "Уточнить оттенок фразы.",
+        "reviewer_role": "style_reviewer",
+    }
+    real_canon = {
+        "category": "CANON",
+        "severity": "minor",
+        "quote": "Мира нашла жёлтую тесёмку",
+        "description": "Противоречие канону.",
+        "reviewer_role": "continuity_reviewer",
+    }
+    # Strict default mode keeps free-form minor labels blocking.
+    strict_res = review_triage.build([minor_note, minor_clarity], [], [], scene)
+    assert len(strict_res["hard_blockers"]) == 2 and strict_res["soft_warnings"] == []
+
+    # Explicit autopilot_ignore_minor softens non-canon minor craft notes and round-trips verified_warnings.
+    auto_res = review_triage.build([minor_note, minor_clarity], [], [], scene, autopilot_ignore_minor=True)
+    assert auto_res["hard_blockers"] == [] and len(auto_res["soft_warnings"]) == 2
+    assert review_triage.status(False, auto_res) == "PASS"
+    verified = review_triage.verified_warnings(
+        {"triage": auto_res, "not_run": [], "blocked_facts": []},
+        [minor_note, minor_clarity],
+        scene,
+    )
+    assert len(verified) == 2
+
+    # Real canon/safety issues remain hard blockers even under autopilot_ignore_minor=True.
+    canon_res = review_triage.build([real_canon], [], [], scene, autopilot_ignore_minor=True)
+    assert len(canon_res["hard_blockers"]) == 1 and review_triage.status(False, canon_res) == "FAIL"
+
