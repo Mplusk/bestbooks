@@ -193,3 +193,35 @@ def test_review_triage_autopilot_softens_non_canon_minor_notes_while_strict_mode
     canon_res = review_triage.build([real_canon], [], [], scene, autopilot_ignore_minor=True)
     assert len(canon_res["hard_blockers"]) == 1 and review_triage.status(False, canon_res) == "FAIL"
 
+
+def test_qualifies_for_automatic_acceptance_accepts_scoped_qualification_key(monkeypatch):
+    from types import SimpleNamespace
+
+    cfg = {
+        "bindings": {
+            "writer": {"model": "gpt-6.1-terra", "provider": "openai", "resolved": "gpt-6.1-terra"},
+            "extractor": {"model": "gpt-6.2-sol", "provider": "openai", "resolved": "gpt-6.2-sol"},
+            "continuity_reviewer": {"model": "gpt-6.2-astra", "provider": "openai", "resolved": "gpt-6.2-astra"},
+            "style_reviewer": {"model": "gpt-6-astra", "provider": "openai", "resolved": "gpt-6-astra"},
+            "literary_critic": {"model": "o3", "provider": "openai", "resolved": "o3-2025-04-16"},
+        },
+        "settings": {"limits": {"version": 4, "values": {"context_tokens": 1048576}}},
+        "versions": {"jobs.py": "abc"},
+    }
+    monkeypatch.setattr(q, "configuration", lambda *a: cfg)
+    monkeypatch.setattr(q, "current", lambda *a: {"status": "qualified", "configuration_hash": q.qualification_key(cfg)})
+    run = SimpleNamespace(
+        status="succeeded",
+        project_id="p",
+        routing={"qualification_hash": q.qualification_key(cfg)},
+        steps=[
+            {"role": "writer", "model": "gpt-6.1-terra", "actual_model": "gpt-6.1-terra", "provider": "openai", "transport": "provider", "status": "succeeded"},
+            {"role": "extractor", "model": "gpt-6.2-sol", "actual_model": "gpt-6.2-sol", "provider": "openai", "transport": "provider", "status": "succeeded"},
+            {"role": "continuity_reviewer", "model": "gpt-6.2-astra", "actual_model": "gpt-6.2-astra", "provider": "openai", "transport": "provider", "status": "succeeded"},
+            {"role": "style_reviewer", "model": "gpt-6-astra", "actual_model": "gpt-6-astra", "provider": "openai", "transport": "provider", "status": "succeeded"},
+            {"role": "final_validate", "status": "PASS"},
+        ],
+    )
+    assert q.qualifies_for_automatic_acceptance(None, run, "b") is True
+
+

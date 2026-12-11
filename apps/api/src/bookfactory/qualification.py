@@ -229,7 +229,7 @@ def qualifies_for_automatic_acceptance(db, run, book_id):
     if run.status != "succeeded" or not run.routing.get("qualification_hash"):
         return False
     config = configuration(db, run.project_id, book_id)
-    if not config or run.routing["qualification_hash"] != manifest_hash(config):
+    if not config or run.routing["qualification_hash"] not in {qualification_key(config), manifest_hash(config)}:
         return False
     if current(db, run.project_id, book_id)["status"] != "qualified":
         return False
